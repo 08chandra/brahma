@@ -31,8 +31,18 @@ public enum StreamGate {
         return false
     }
 
-    /// `text` split into chunks of `size` characters and scanned.
+    /// `text` split into chunks of `size` characters and scanned; then, when it has any, its skeleton (white space, controls
+    /// and format characters removed, as `TextGate`'s skeleton check drops them) scanned the same way. G fix round 1: a value
+    /// spelled with more hidden characters between its characters than the overlap allows for (more than 3 per character)
+    /// is contiguous in the skeleton, so it is seen there across any boundary.
     public static func holds(_ text: String, gate: DisplayGate, chunk size: Int = LineGateLimits.chunk) -> Bool {
+        if scan(chunks: chunks(text, size: size), gate: gate) { return true }
+        guard overlap(for: gate) != nil else { return false }   // scanned whole: the gate's own skeleton check saw it
+        let skeleton = ValuePieces.compact(text)
+        return skeleton.unicodeScalars.count != text.unicodeScalars.count && scan(chunks: chunks(skeleton, size: size), gate: gate)
+    }
+
+    static func chunks(_ text: String, size: Int) -> [String] {
         var chunks: [String] = []
         var i = text.startIndex
         while i < text.endIndex {
@@ -40,7 +50,7 @@ public enum StreamGate {
             chunks.append(String(text[i..<j]))
             i = j
         }
-        return scan(chunks: chunks, gate: gate)
+        return chunks
     }
 }
 

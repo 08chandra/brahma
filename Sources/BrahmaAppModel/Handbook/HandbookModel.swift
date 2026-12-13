@@ -15,6 +15,8 @@ public final class HandbookModel {
     public nonisolated static let exportNeedsEmptyFolder = "Choose an empty folder: the handbook is exported only into an empty folder."
     /// The edit sheet's chip on a tainted page, exactly.
     public nonisolated static let editVouchNotice = "Saving vouches for the whole page, including agent-written text"
+    /// Plan G8: `editVouchNotice` as drawn (engine text).
+    public nonisolated static var shownEditVouchNotice: Shown { .engine("Saving vouches for the whole page, including agent-written text") }
 
     public let companyId: String
     public var tab: HandbookTab = .pages
@@ -33,7 +35,8 @@ public final class HandbookModel {
     public private(set) var isSearching = false
     public private(set) var isWorking = false
     /// The last refusal or failure, verbatim (an edit conflict's text is the Store's).
-    public var error: String?
+    /// The last failure, as `failure` gated it (drawn as `shownError`).
+    var error: String?
     /// The MEMORY tab.
     public let memory: MemoryBrowserModel
     /// Runs after an owner decision (the app refreshes its snapshot).
@@ -64,7 +67,7 @@ public final class HandbookModel {
         self.secretVault = secretVault
         self.gateNow = displayGate
         self.refreshGate = refreshGate
-        self.memory = MemoryBrowserModel(store: store, companyId: companyId)
+        self.memory = MemoryBrowserModel(store: store, companyId: companyId, displayGate: displayGate)
     }
 
     /// A model on its own (no app): its gate is a `DisplayGateSource` over `secretVault`.
@@ -82,7 +85,7 @@ public final class HandbookModel {
     // MARK: Presentation
 
     /// `kb:<path> · REV <n> · @<owner> · UPDATED <yyyy-MM-dd HH:mm>`, or empty with no page.
-    public var headerLine: String {
+    var headerLine: String {
         view.map { shown(HandbookPresentation.header($0, handles: snapshot.handles, timeZone: snapshot.timeZone)) } ?? ""
     }
 
@@ -117,26 +120,76 @@ public final class HandbookModel {
 
     /// Ruling FW-B6-9 (1): what the views draw as plain text, each gated and marked (`HandbookPresentation.shown`).
     /// The search's hits as drawn (`target` is what a click selects).
-    public var hitRows: [HandbookHitRow] { HandbookPresentation.hitRows(searchHits, gate: gate) }
+    var hitRows: [HandbookHitRow] { HandbookPresentation.hitRows(searchHits, gate: gate) }
     /// The tree as drawn.
-    public var treeRows: [HandbookTreeRow] { HandbookPresentation.treeRows(tree, gate: gate) }
+    var treeRows: [HandbookTreeRow] { HandbookPresentation.treeRows(tree, gate: gate) }
     /// The selected page's title as drawn.
-    public var pageTitle: String? { view.map { shown($0.page.title) } }
+    var pageTitle: String? { view.map { shown($0.page.title) } }
     /// The selected page's taint reason as drawn.
-    public var taintReason: String? { view?.taintReason.map(shown) }
+    var taintReason: String? { view?.taintReason.map(shown) }
     /// Any other handbook string drawn as plain text (a recent page's title, a backlink, a taint reason).
-    public func shown(_ s: String) -> String { HandbookPresentation.shown(s, gate: gate) }
+    func shown(_ s: String) -> String { HandbookPresentation.shown(s, gate: gate) }
 
     /// The page-level restriction's chip, if any.
-    public var pageRestrictedChip: String? {
+    var pageRestrictedChip: String? {
         view?.page.pageRestriction.flatMap { HandbookPresentation.restrictedChip([$0]) }
     }
 
-    public func revisionLabel(_ r: KBRevision) -> String {
+    func revisionLabel(_ r: KBRevision) -> String {
         shown(HandbookPresentation.revisionLabel(r, handles: snapshot.handles, timeZone: snapshot.timeZone))
     }
 
-    public func recentLine(_ p: KBPageSummary) -> String { HandbookPresentation.recentLine(p, timeZone: snapshot.timeZone) }
+    func recentLine(_ p: KBPageSummary) -> String { HandbookPresentation.recentLine(p, timeZone: snapshot.timeZone) }
+
+    // MARK: Plan G8: what the views draw, typed `Shown`
+
+    /// One Handbook string as drawn (single line, hidden characters as markers): `DisplayGate.show` through the observed
+    /// gate, as `shown(_:)`.
+    public func shownText(_ s: String) -> Shown { gateNow().show(s, multiline: false) }
+    /// `kb:<path> · REV <n> · @<owner> · UPDATED …`, or empty with no page.
+    public var shownHeaderLine: Shown {
+        view.map { shownText(HandbookPresentation.header($0, handles: snapshot.handles, timeZone: snapshot.timeZone)) } ?? .empty
+    }
+    public var shownPageTitle: Shown? { view.map { shownText($0.page.title) } }
+    public var shownTaintReason: Shown? { view?.taintReason.map(shownText) }
+    /// The page-level restriction's chip (its roles are company text).
+    public var shownPageRestrictedChip: Shown? { pageRestrictedChip.map(shownText) }
+    public func shownRevisionLabel(_ r: KBRevision) -> Shown {
+        shownText(HandbookPresentation.revisionLabel(r, handles: snapshot.handles, timeZone: snapshot.timeZone))
+    }
+    public func shownRecentLine(_ p: KBPageSummary) -> Shown {
+        .engine("\(p.updatedAt, pattern: "yyyy-MM-dd HH:mm", timeZone: snapshot.timeZone) · REV \(p.revision)")
+    }
+    /// The last failure as drawn (`failure` already gated it with the values read then; drawn through today's gate too).
+    public var shownError: Shown? {
+        error.map { $0 == RefBodies.withheldText || $0 == RefBodies.withheldLine ? .withheld : gateNow().line($0, max: 1000) }
+    }
+    public func dismissError() { error = nil }
+    /// A failure the view met (the export's), gated as the model's own are.
+    public func report(_ message: String) async { error = await failure(message, path: selection) }
+    /// The search's hits as drawn (`target` is what a click selects).
+    public var shownHitRows: [ShownHandbookHitRow] {
+        HandbookPresentation.hitRows(searchHits, gate: gate).map {
+            ShownHandbookHitRow(id: $0.id, ref: shownText($0.ref), target: $0.target, text: shownText($0.text), tainted: $0.tainted)
+        }
+    }
+    /// The tree as drawn (`path` is what a click selects).
+    public var shownTreeRows: [ShownHandbookTreeRow] {
+        HandbookTree.rows(tree).map { row in
+            ShownHandbookTreeRow(id: row.id, path: row.node.path, title: shownText(row.node.title),
+                                 chips: HandbookTree.shownChips(row.node.chips), isPage: row.node.isPage,
+                                 hasChildren: !row.node.children.isEmpty, depth: row.depth)
+        }
+    }
+    /// The page's sections as drawn: the heading and restriction chip `Shown`; the Markdown (already withheld whole when it
+    /// holds a value) rendered by `SafeMarkdown`.
+    public var shownBlocks: [ShownKBBlock] {
+        blocks.map { b in
+            ShownKBBlock(id: b.id, heading: b.heading.map { $0 == RefBodies.withheldText ? .withheld : shownText($0) }, level: b.level,
+                         restrictedChip: b.restrictedChip.map(shownText),
+                         rendered: b.markdown.isEmpty ? AttributedString() : SafeMarkdown.renderPrechecked(b.markdown), isEmpty: b.markdown.isEmpty)
+        }
+    }
 
     /// Edit: an owner page (never an engine-generated one), at its current revision, whose text the editor may show raw
     /// (Ruling FW-B6-9 (1): `HandbookPresentation.editable`).
@@ -151,7 +204,8 @@ public final class HandbookModel {
     /// the edit sheet says so (`editVouchNotice`) and its primary button is `Save and vouch`.
     public var editVouches: Bool { view?.page.tainted == true }
     /// The edit sheet's primary button.
-    public var saveTitle: String { editVouches ? "Save and vouch" : "Save" }
+    var saveTitle: String { editVouches ? "Save and vouch" : "Save" }
+    public var shownSaveTitle: Shown { editVouches ? .engine("Save and vouch") : .engine("Save") }
 
     // MARK: Loading
 
@@ -305,6 +359,28 @@ public final class HandbookModel {
 
     /// Owner: exports every page as Markdown into `folder`, which must be empty (or not exist yet). Returns the number of
     /// files written, or the refusal.
+    /// Plan G9 (owner decision 6): before the handbook leaves Brahma, every page's path, title and text (as the owner reads
+    /// them) through the gate, refreshed first: `.holds` when any holds a stored value or the values can't be read (the view
+    /// asks, Cancel the default).
+    public func exportCheck() async -> HandoffVerdict {
+        await refreshGate()
+        let gate = gateNow()
+        guard gate.isRead else { return .holds(names: []) }
+        let (store, companyId) = (self.store, self.companyId)
+        let texts: [String]
+        do {
+            texts = try await Task.detached {
+                try store.kbPages(companyId: companyId, reader: .owner).map { summary in
+                    let view = try store.kbRead(companyId: companyId, reader: .owner, path: summary.path)
+                    return [summary.path, summary.title, view?.text ?? ""].joined(separator: "\n")
+                }
+            }.value
+        } catch {
+            return .refused(.engine("The handbook can't be read for export"))
+        }
+        return texts.contains { gate.holds($0) } ? .holds(names: []) : .clean
+    }
+
     public func export(to folder: URL) async -> Result<Int, FormError> {
         let fm = FileManager.default
         if let entries = try? fm.contentsOfDirectory(atPath: folder.path), !entries.isEmpty {

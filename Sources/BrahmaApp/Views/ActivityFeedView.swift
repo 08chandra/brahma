@@ -13,6 +13,8 @@ struct ActivityFeedView: View {
     var body: some View {
         let events = model.filteredActivity
         let handles = model.handles
+        // Plan G7: every line is drawn through the observed gate (a value stored later redraws it withheld).
+        let gate = model.displayGate(for: model.selectedCompanyId)
         Panel(title: "Activity", padded: false, accessory: {
             HStack(spacing: BrahmaTheme.spaceS) {
                 filterPicker
@@ -31,7 +33,8 @@ struct ActivityFeedView: View {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 0) {
                             ForEach(events, id: \.id) { event in
-                                ActivityRow(event: event, handles: handles, flashing: event.id == flashId, timeZone: model.ownerTimeZone)
+                                ActivityRow(event: event, handles: handles, flashing: event.id == flashId, timeZone: model.ownerTimeZone,
+                                            gate: gate)
                                     .id(event.id)
                             }
                         }
@@ -58,7 +61,7 @@ struct ActivityFeedView: View {
         let binding = Bindable(model).activityFilter
         if compact {
             Picker("Filter", selection: binding) {
-                ForEach(ActivityFilter.allCases, id: \.self) { Text(verbatim: $0.title).tag($0) }
+                ForEach(ActivityFilter.allCases, id: \.self) { Text(shown: $0.shownTitle).tag($0) }
             }
             .pickerStyle(.menu)
             .labelsHidden()
@@ -66,7 +69,7 @@ struct ActivityFeedView: View {
             .fixedSize()
         } else {
             Picker("Filter", selection: binding) {
-                ForEach(ActivityFilter.allCases, id: \.self) { Text(verbatim: $0.title).tag($0) }
+                ForEach(ActivityFilter.allCases, id: \.self) { Text(shown: $0.shownTitle).tag($0) }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
@@ -85,17 +88,18 @@ struct ActivityRow: View {
     let handles: [String: String]
     let flashing: Bool
     var timeZone: TimeZone = .current
+    var gate: DisplayGate = .unread
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: BrahmaTheme.spaceS) {
-            Text(verbatim: TimeText.hms(event.createdAt, timeZone: timeZone))
+            GatedText(ActivityText.time(event, timeZone: timeZone))
                 .font(BrahmaTheme.monoSmall)
                 .foregroundStyle(BrahmaTheme.text2)
             Image(systemName: Self.symbol(event.kind))
                 .font(.system(size: 10))
                 .foregroundStyle(Self.color(event.kind))
                 .frame(width: 14)
-            Text(verbatim: ActivityText.line(event, handles: handles))
+            GatedText(ActivityText.shown(event, handles: handles, gate: gate))
                 .font(BrahmaTheme.body)
                 .foregroundStyle(BrahmaTheme.text0)
                 .lineLimit(2)

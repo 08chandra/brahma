@@ -55,11 +55,11 @@ final class UNNotificationPoster: NSObject, NotificationPosting, UNUserNotificat
         }
     }
 
-    func post(_ notice: PostedNotice) async -> Bool {
+    /// Plan G9 (D7): the system's title and body come only from the `GatedNotice`'s `Shown` text.
+    func post(_ notice: GatedNotice) async -> Bool {
         guard authorized, let center else { return false }
         let content = UNMutableNotificationContent()
-        content.title = notice.title
-        content.body = notice.body
+        content.setText(notice)
         content.sound = .default
         content.threadIdentifier = notice.companyId ?? "brahma"
         content.userInfo = ["target": notice.target, "companyId": notice.companyId ?? ""]

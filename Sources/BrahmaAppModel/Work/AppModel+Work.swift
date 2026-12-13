@@ -22,13 +22,47 @@ extension AppModel {
     /// Asks waiting for the owner in the selected company.
     public var inboxCount: Int { work.inbox.count }
 
-    public var backlogRows: [ItemRow] {
+    /// The backlog's raw rows (Plan G6: internal; `backlogRows` is what is drawn).
+    var backlogItemRows: [ItemRow] {
         ItemRows.backlog(items: work.items, handles: handles, runs: work.latestRuns, sprints: work.openSprints,
                          includeDone: showDoneItems)
     }
 
-    public var boardColumns: [BoardColumn] {
+    /// Plan G6 (D1): the backlog as drawn, through the selected company's gate; memoized per row under the gate's token (G6–G9
+    /// fix round 1), so a quiet poll re-gates nothing, one changed row re-gates that row, and a value change redraws every row.
+    public var backlogRows: [ShownItemRow] {
+        let gate = displayGate(for: selectedCompanyId)
+        return ShownRows.backlog(backlogItemRows, gate: gate, memo: backlogMemo)
+    }
+
+    /// The board's raw columns (Plan G6: internal).
+    var boardItemColumns: [BoardColumn] {
         BoardColumns.make(items: work.items, handles: handles, runs: work.latestRuns, sprints: work.openSprints, sprintId: boardSprintId)
+    }
+
+    /// Plan G6 (D1): the board as drawn.
+    public var boardColumns: [ShownBoardColumn] {
+        let gate = displayGate(for: selectedCompanyId)
+        let cache = LineCache(gate: gate)
+        return boardItemColumns.map { ShownRows.column($0, gate: gate, lines: cache) }
+    }
+
+    /// Plan G6: an item's read view as drawn (the backlog inspector), through its company's gate at render.
+    public func itemCard(_ item: WorkItem, detail: ItemDetail?, merge: ItemMergeDetail?) -> ShownItemCard {
+        ShownRows.itemCard(item: item, row: ItemRows.row(item, handles: handles, run: work.latestRuns[item.id]), detail: detail,
+                           merge: merge, gate: displayGate(for: item.companyId), timeZone: ownerTimeZone)
+    }
+
+    /// Plan G6: the assignee and reviewer pickers' choices (live agents, sorted), each `@handle` a gated line.
+    public var handleChoices: [ShownHandleChoice] {
+        let gate = displayGate(for: selectedCompanyId)
+        return snapshot.agents.filter { $0.state != .killed }.map(\.name).sorted().map { ShownHandleChoice(handle: $0, shown: gate.line("@" + $0)) }
+    }
+
+    /// Plan G6: the open sprints of the board's picker, each name a gated line (the id is the selection value).
+    public var sprintChoices: [(id: String, name: Shown)] {
+        let gate = displayGate(for: selectedCompanyId)
+        return work.openSprints.map { ($0.id, gate.line($0.name)) }
     }
 
     public var inboxRows: [InboxRow] { InboxRows.make(work, handles: handles) }

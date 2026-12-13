@@ -3,6 +3,29 @@ import BrahmaCore
 
 /// What an item's last check run (and merge) looks like to the owner.
 public enum CheckText {
+    /// Plan G6: what an item's check label is made from (engine state only).
+    struct Inputs: Equatable, Sendable {
+        var status: VerificationStatus?
+        var flaky = false
+        var merging = false
+        var hasCheck = true
+    }
+
+    /// `label` as an engine `Shown` (the same words; pinned by `ShownRowsTests`).
+    static func shown(_ i: Inputs) -> Shown {
+        if i.merging { return .engine("Merging") }
+        guard let status = i.status else { return i.hasCheck ? .engine("No check run yet") : .engine("No check") }
+        switch status {
+        case .queued: return .engine("Check queued")
+        case .running: return .engine("Checking")
+        case .passed: return i.flaky ? .engine("Check passed (flaky)") : .engine("Check passed")
+        case .failed: return .engine("Check failed")
+        case .timedOut: return .engine("Check timed out")
+        case .inconclusive: return .engine("Check inconclusive")
+        case .error: return .engine("Check error")
+        }
+    }
+
     public static func label(status: VerificationStatus?, flaky: Bool = false, mergeState: MergeState = .none,
                              hasCheck: Bool = true) -> String {
         if mergeState != .none { return "Merging" }
@@ -32,41 +55,45 @@ public enum IntensityText {
     public static let unconfirmedNote = "unconfirmed: runs as M until a manager confirms"
 }
 
-/// One line of the backlog, board or a picker.
-public struct ItemRow: Equatable, Identifiable, Sendable {
-    public var id: String
-    public var key: String
-    public var title: String
-    public var type: String
-    public var depth: Int
-    public var status: WorkItemStatus
-    public var statusTitle: String
-    public var priority: Int
-    public var priorityLabel: String
-    public var tier: String
-    public var assignee: String?
-    public var reviewer: String?
-    public var team: String?
-    public var sprintName: String?
-    public var checkLabel: String
+/// One line of the backlog, board or a picker, raw (Plan G6, spec §6.5: internal; a view draws `ShownItemRow`).
+struct ItemRow: Equatable, Identifiable, Sendable {
+    var id: String
+    var key: String
+    var title: String
+    var type: String
+    var depth: Int
+    var status: WorkItemStatus
+    var statusTitle: String
+    var priority: Int
+    var priorityLabel: String
+    var tier: String
+    var assignee: String?
+    var reviewer: String?
+    var team: String?
+    var sprintName: String?
+    var checkLabel: String
     /// "Thorough" or "Ultra"; nil for Auto.
-    public var intensityChip: String?
-    public var intensity: WorkIntensity
+    var intensityChip: String?
+    var intensity: WorkIntensity
     /// Nil when the spec was set or confirmed by someone the engine trusts; else the note that tier L / P0 run as M.
-    public var unconfirmedNote: String?
-    public var reviewFlags: [String]
-    public var blockedReason: String?
-    public var hasChildren: Bool
+    var unconfirmedNote: String?
+    var reviewFlags: [String]
+    var blockedReason: String?
+    var hasChildren: Bool
+    /// Plan G6: the engine's inputs of the drawn engine words (`ShownRows.item` draws them as `Shown.engine`).
+    var effortTier: EffortTier = .m
+    var check: CheckText.Inputs = CheckText.Inputs()
+    var specConfirmed: Bool = true
 }
 
-public enum ItemRows {
+enum ItemRows {
     /// Priority first (0 is most urgent), then creation order.
     private static func before(_ a: WorkItem, _ b: WorkItem) -> Bool {
         a.priority != b.priority ? a.priority < b.priority : a.number < b.number
     }
 
-    public static func row(_ item: WorkItem, depth: Int = 0, handles: [String: String], run: VerificationRun?,
-                           sprints: [String: String] = [:], hasChildren: Bool = false) -> ItemRow {
+    static func row(_ item: WorkItem, depth: Int = 0, handles: [String: String], run: VerificationRun?,
+                    sprints: [String: String] = [:], hasChildren: Bool = false) -> ItemRow {
         var note: String?
         if item.specConfirmedBy == nil, item.tier == .l || item.priority < 2 { note = IntensityText.unconfirmedNote }
         return ItemRow(
@@ -79,13 +106,16 @@ public enum ItemRows {
             intensityChip: item.intensity == .auto ? nil : IntensityText.title(item.intensity)
                 + (item.specConfirmedBy == nil ? " (unconfirmed)" : ""),
             intensity: item.intensity, unconfirmedNote: note, reviewFlags: item.reviewFlags, blockedReason: item.blockedReason,
-            hasChildren: hasChildren)
+            hasChildren: hasChildren, effortTier: item.tier,
+            check: CheckText.Inputs(status: run?.status, flaky: run?.flaky ?? false, merging: item.mergeState != .none,
+                                    hasCheck: item.checkSpec != nil),
+            specConfirmed: item.specConfirmedBy != nil)
     }
 
     /// The backlog as a tree: a parent, then its children, each level by priority and creation. Done items are left out unless
     /// asked for; an item whose parent is not shown becomes a root.
-    public static func backlog(items: [WorkItem], handles: [String: String], runs: [String: VerificationRun] = [:],
-                               sprints: [Sprint] = [], includeDone: Bool = false) -> [ItemRow] {
+    static func backlog(items: [WorkItem], handles: [String: String], runs: [String: VerificationRun] = [:],
+                        sprints: [Sprint] = [], includeDone: Bool = false) -> [ItemRow] {
         let shown = items.filter { includeDone || $0.status != .done }
         let ids = Set(shown.map(\.id))
         var children: [String: [WorkItem]] = [:]
@@ -107,21 +137,22 @@ public enum ItemRows {
     }
 }
 
-public struct BoardColumn: Equatable, Identifiable, Sendable {
-    public var status: WorkItemStatus
-    public var title: String
-    public var rows: [ItemRow]
-    public var id: WorkItemStatus { status }
+/// A board column, raw (Plan G6: internal; a view draws `ShownBoardColumn`).
+struct BoardColumn: Equatable, Identifiable, Sendable {
+    var status: WorkItemStatus
+    var title: String
+    var rows: [ItemRow]
+    var id: WorkItemStatus { status }
 }
 
-public enum BoardColumns {
+enum BoardColumns {
     public static let order: [WorkItemStatus] = [.backlog, .ready, .inProgress, .inReview, .blocked, .done]
     /// The Done column shows the newest this many.
     public static let doneLimit = 30
 
     /// One column per status in `order`. With `sprintId` only that sprint's items are shown.
-    public static func make(items: [WorkItem], handles: [String: String], runs: [String: VerificationRun] = [:],
-                            sprints: [Sprint] = [], sprintId: String? = nil) -> [BoardColumn] {
+    static func make(items: [WorkItem], handles: [String: String], runs: [String: VerificationRun] = [:],
+                     sprints: [Sprint] = [], sprintId: String? = nil) -> [BoardColumn] {
         let names = Dictionary(sprints.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
         let scoped = sprintId == nil ? items : items.filter { $0.sprintId == sprintId }
         return order.map { status in

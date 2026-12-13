@@ -4,7 +4,18 @@ import Foundation
 public enum MessageText {
     private static let mention = try! NSRegularExpression(pattern: "(?<![A-Za-z0-9_])@([A-Za-z0-9_-]+)")
 
-    public static func attributed(_ text: String, handles: Set<String>) -> AttributedString {
+    /// Plan G7: a gated message as styled: the text was gated whole (`DisplayGate.show`) before any styling; a withheld text
+    /// is drawn as it is, italic.
+    public static func attributed(_ shown: Shown, handles: Set<String>) -> AttributedString {
+        guard !shown.isWithheld else {
+            var withheld = AttributedString(shown.text)
+            withheld.inlinePresentationIntent = .emphasized
+            return withheld
+        }
+        return attributed(shown.text, handles: handles)
+    }
+
+    static func attributed(_ text: String, handles: Set<String>) -> AttributedString {
         var result = AttributedString(text)  // plain String initializer: never parsed as Markdown
         let known = Set(handles.map { $0.lowercased() }).union(["owner"])
         let ns = text as NSString

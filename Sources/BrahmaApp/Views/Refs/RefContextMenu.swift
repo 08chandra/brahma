@@ -12,8 +12,9 @@ enum RefActions {
         Task {
             let literal = await model.copyRef(ref)
             guard !literal.isEmpty else { return }
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(literal, forType: .string)
+            // Plan G9 (D8): through the one pasteboard path, gated again with the company's current gate. G6–G9 fix round 1:
+            // copied exactly or not at all (never a cut or display-altered literal).
+            Pasteboard.copy(model.displayGate(for: model.selectedCompanyId).exact(literal, max: 4000))
         }
     }
 
@@ -85,6 +86,11 @@ struct RefActionHost: ViewModifier {
 
     init(model: AppModel) { self.model = model }
 
+    private var purgeTitle: Shown {
+        guard let title = sheets.purge?.title else { return .engine("Purge this?") }
+        return model.displayGate(for: model.selectedCompanyId).line("Purge " + title + "?", max: 400)
+    }
+
     func body(content: Content) -> some View {
         content
             .sheet(item: $sheets.share) { share in
@@ -92,7 +98,8 @@ struct RefActionHost: ViewModifier {
                     .background(BrahmaTheme.bg1)
                     .preferredColorScheme(.dark)
             }
-            .alert(Text(verbatim: "Purge \(sheets.purge?.title ?? "this")?"),
+            // Plan G9: the title through the observed gate (the model's title was gated when the header was made).
+            .alert(Text(shown: purgeTitle),
                    isPresented: Binding(get: { sheets.purge != nil }, set: { if !$0 { sheets.purge = nil } })) {
                 Button("Purge", role: .destructive) {
                     guard let p = sheets.purge else { return }

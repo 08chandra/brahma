@@ -37,7 +37,7 @@ struct MapHeader: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            TextField("Find agent", text: $query, prompt: Text(verbatim: "FIND @AGENT"))
+            TextField("Find agent", text: $query, prompt: Text(shown: .engine("FIND @AGENT")))
                 .focused($searchFocused)
                 .brahmaField(focused: searchFocused, compact: true)
                 .frame(width: 160)
@@ -92,13 +92,14 @@ struct MapHeader: View {
                 .disabled(controller.follow == nil)
             Divider()
             ForEach(info.choices) { choice in
-                Button { controller.follow(choice.id) } label: { Text(verbatim: choice.handle) }
+                // Plan G7: through the observed gate.
+                Button { controller.follow(choice.id) } label: { Text(shown: model.displayGate(for: model.selectedCompanyId).line(choice.handle)) }
             }
             if info.more > 0 {
-                Text(verbatim: "+\(info.more) more: use find")
+                Text(shown: Shown.engine("+\(info.more) more: use find"))
             }
         } label: {
-            Text(verbatim: "FOLLOW ▾")
+            Text(shown: .engine("FOLLOW ▾"))
         }
         .menuStyle(.button)
         .buttonStyle(.brahma)
@@ -160,16 +161,19 @@ struct MapHeader: View {
 /// The hit list under the search field: at most 8 `@handle · role` rows. The row text is the cleaned map text.
 struct MapSearchResults: View {
     let controller: MapController
+    /// Plan G7: the observed gate the rows are drawn through; a row holding a stored value is left out (the find is no
+    /// oracle for a value's characters).
+    let gate: DisplayGate
     let onPick: (String) -> Void
     @State private var rows: [Row] = []
 
-    struct Row: Equatable, Identifiable { var id: String; var text: String }
+    struct Row: Equatable, Identifiable { var id: String; var text: Shown }
     static let limit = 8
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if rows.isEmpty {
-                Text(verbatim: "NO MATCHES")
+                Text(shown: .engine("NO MATCHES"))
                     .font(BrahmaTheme.label).tracking(BrahmaTheme.labelTracking)
                     .foregroundStyle(BrahmaTheme.text2)
                     .padding(.horizontal, BrahmaTheme.spaceS)
@@ -177,7 +181,7 @@ struct MapSearchResults: View {
             }
             ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                 Button { onPick(row.id) } label: {
-                    Text(verbatim: row.text)
+                    GatedText(row.text)
                         .font(BrahmaTheme.monoSmall)
                         .foregroundStyle(BrahmaTheme.text0)
                         .lineLimit(1)
@@ -193,8 +197,10 @@ struct MapSearchResults: View {
     }
 
     private func refresh(_ hits: [String]) {
-        rows = hits.prefix(Self.limit).compactMap { id in
-            controller.model.agents[id].map { Row(id: id, text: "\($0.handle) · \($0.role)") }
-        }
+        rows = hits.compactMap { id in
+            controller.model.agents[id].flatMap { a in
+                gate.holds(a.handle + " · " + a.role) ? nil : Row(id: id, text: gate.line("\(a.handle) · \(a.role)"))
+            }
+        }.prefix(Self.limit).map { $0 }
     }
 }

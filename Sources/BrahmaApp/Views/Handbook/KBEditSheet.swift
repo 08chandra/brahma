@@ -25,12 +25,12 @@ struct KBEditSheet: View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
             HStack(spacing: BrahmaTheme.spaceS) {
                 CapsLabel("Edit page")
-                Text(verbatim: handbook.shown("kb:\(path)") + " · REV \(baseRevision)").font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
+                GatedText(handbook.shownText("kb:\(path) · REV \(baseRevision)")).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
                     .lineLimit(1).truncationMode(.middle)
             }
             if handbook.editVouches {
                 // A `warning` chip with the text as written (StatusChip would upper-case it).
-                Text(verbatim: HandbookModel.editVouchNotice)
+                Text(shown: HandbookModel.shownEditVouchNotice)
                     .font(BrahmaTheme.label)
                     .foregroundStyle(BrahmaTheme.warning)
                     .padding(.horizontal, 6)
@@ -47,21 +47,21 @@ struct KBEditSheet: View {
                 .background(RoundedRectangle(cornerRadius: BrahmaTheme.radius).fill(BrahmaTheme.bg2))
                 .overlay(RoundedRectangle(cornerRadius: BrahmaTheme.radius).strokeBorder(BrahmaTheme.lineStrong, lineWidth: 1))
                 .frame(minHeight: 360)
-            if let error = handbook.error {
-                Text(verbatim: error).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
+            if let error = handbook.shownError {
+                GatedText(error).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
                     .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
             HStack {
-                Text(verbatim: "Sections marked [restricted] stay restricted. Secrets are refused.")
+                Text(shown: .engine("Sections marked [restricted] stay restricted. Secrets are refused."))
                     .font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
                 Spacer()
                 Button("Cancel", role: .cancel) {
-                    handbook.error = nil
+                    handbook.dismissError()
                     close()
                 }
                 .buttonStyle(.brahma)
                 .keyboardShortcut(.cancelAction)
-                Button(handbook.saveTitle) {
+                Button(handbook.shownSaveTitle) {
                     saving = true
                     Task {
                         let ok = await handbook.save(edit: text, baseRevision: baseRevision)
@@ -77,6 +77,6 @@ struct KBEditSheet: View {
         .padding(BrahmaTheme.spaceL)
         .frame(width: 720, height: 520)
         .background(BrahmaTheme.bg1)
-        .onAppear { handbook.error = nil }
+        .onAppear { handbook.dismissError() }
     }
 }

@@ -28,6 +28,17 @@ public enum DisplayGateReader {
     }
 }
 
+/// Ruling G-R (a): the app's published display gates, readable off the main actor (a chat's card maker runs detached).
+/// `AppModel.refreshDisplayGates` writes it whenever it publishes; a company not in it is `.unread`.
+final class DisplayGateBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var gates: [String: DisplayGate] = [:]
+
+    func set(_ gates: [String: DisplayGate]) { lock.withLock { self.gates = gates } }
+
+    func gate(for companyId: String) -> DisplayGate { lock.withLock { gates[companyId] } ?? .unread }
+}
+
 /// A single company's observed display gate, for a sub-model used on its own (a test, or a model the app has not wired): the
 /// app's models read `AppModel.displayGate(for:)` instead. It holds no value of its own beyond the gate.
 @MainActor @Observable

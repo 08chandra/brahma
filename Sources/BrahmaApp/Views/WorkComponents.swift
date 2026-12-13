@@ -22,16 +22,19 @@ struct ItemStatusChip: View {
     let status: WorkItemStatus
 
     var body: some View {
-        StatusChip(label: status.title, color: status.chipColor)
+        StatusChip(label: status.shownTitle, color: status.chipColor)
     }
 }
 
 /// A `warning` chip: review flags, over-budget, ahead-of-pace, "changed since proposed", reserved matters, "unconfirmed".
 struct WarningChip: View {
-    let label: String
+    let label: ThemeText
+
+    init(label: Shown) { self.label = .shown(label) }
+    init(label: StaticString) { self.label = ThemeText(label) }
 
     var body: some View {
-        StatusChip(label: label, color: BrahmaTheme.warning)
+        StatusChip(themeLabel: label, color: BrahmaTheme.warning)
     }
 }
 
@@ -71,6 +74,16 @@ struct MonoBlock: View {
         .frame(maxHeight: maxHeight)
         .background(BrahmaTheme.bg0)
         .overlay(RoundedRectangle(cornerRadius: BrahmaTheme.radius).strokeBorder(BrahmaTheme.line, lineWidth: 1))
+    }
+}
+
+/// Plan G6: the color of a check line's tone (`CheckTone`, never read off the drawn text).
+func checkColor(_ tone: CheckTone) -> Color {
+    switch tone {
+    case .danger: BrahmaTheme.danger
+    case .warning: BrahmaTheme.warning
+    case .success: BrahmaTheme.success
+    case .neutral: BrahmaTheme.text1
     }
 }
 

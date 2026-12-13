@@ -21,8 +21,8 @@ struct HireSheet: View {
                 VStack(alignment: .leading, spacing: BrahmaTheme.spaceXS) {
                     CapsLabel("Handle")
                     HStack(spacing: 4) {
-                        Text(verbatim: "@").font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text2)
-                        TextField("Handle", text: $form.handle, prompt: Text(verbatim: "qa1"))
+                        Text(shown: .engine("@")).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text2)
+                        TextField("Handle", text: $form.handle, prompt: Text(shown: .engine("qa1")))
                             .font(BrahmaTheme.mono)
                             .focused($focus, equals: .handle)
                             .textFieldStyle(.plain)
@@ -35,14 +35,14 @@ struct HireSheet: View {
                         Spacer()
                         Menu("Suggestions") {
                             ForEach(HireForm.roleSuggestions, id: \.self) { r in
-                                Button { form.role = r } label: { Text(verbatim: r) }
+                                Button { form.role = r } label: { Text(shown: model.displayGate(for: model.selectedCompanyId).line(r)) }
                             }
                         }
                         .menuStyle(.borderlessButton)
                         .fixedSize()
                         .font(BrahmaTheme.label)
                     }
-                    TextField("Role", text: $form.role, prompt: Text(verbatim: "engineer"))
+                    TextField("Role", text: $form.role, prompt: Text(shown: .engine("engineer")))
                         .focused($focus, equals: .role)
                         .brahmaField(focused: focus == .role)
                 }
@@ -51,7 +51,8 @@ struct HireSheet: View {
                     ModelControl(choice: $form.model)
                 }
                 if let message = submitError ?? validation {
-                    Text(verbatim: message).foregroundStyle(BrahmaTheme.danger).font(BrahmaTheme.monoSmall)
+                    // Plan G7: a refusal can quote the handle typed (or a store error): gated.
+                    GatedText(model.displayGate(for: model.selectedCompanyId).line(message, max: 400)).foregroundStyle(BrahmaTheme.danger).font(BrahmaTheme.monoSmall)
                 }
             }
             .padding(BrahmaTheme.spaceL)
@@ -101,7 +102,7 @@ private struct ModelControl: View {
                 let selected = value == choice
                 if index > 0 { Hairline(axis: .vertical, color: BrahmaTheme.lineStrong) }
                 Button { choice = value } label: {
-                    Text(verbatim: value.title.uppercased())
+                    Text(shown: value.shownCaps)
                         .font(BrahmaTheme.label)
                         .tracking(BrahmaTheme.labelTracking)
                         .foregroundStyle(selected ? Color.white : BrahmaTheme.text1)
@@ -111,7 +112,7 @@ private struct ModelControl: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(Text(verbatim: value.title))
+                .accessibilityLabel(value.shownTitle)
                 .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
             }
         }

@@ -53,6 +53,10 @@ public final class MapController {
 
     public static func modeKey(_ id: String) -> String { "brahma.map.mode.\(id)" }
 
+    /// G7b: the gate every string the SpriteKit chart draws passes (`MapModel.shownAgent` and friends), read at each frame,
+    /// so a value stored later withholds the chart's text within one rebuild (the scene rebuilds when its token changes).
+    public var displayGate: DisplayGate { gateLookup?() ?? syntheticGate ?? .unread }
+
     // MARK: Setup
 
     public let companyId: String
@@ -63,6 +67,10 @@ public final class MapController {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored let clock: @Sendable () -> Date
     @ObservationIgnored private let createdAt: Date
+    /// G7b (Ruling G-R7b): where the chart's gate comes from: `AppModel.displayGate(for: companyId)` for a live map (set by
+    /// `AppModel.ensureMapController`); unset, everything is withheld. The synthetic demo holds no stored values.
+    @ObservationIgnored var gateLookup: (@MainActor () -> DisplayGate)?
+    @ObservationIgnored private let syntheticGate: DisplayGate?
 
     // MARK: State
 
@@ -148,6 +156,7 @@ public final class MapController {
         self.clock = clock
         let now = clock()
         self.createdAt = now
+        if case .synthetic = source { syntheticGate = .noStoredValues() } else { syntheticGate = nil }
         switch source {
         case .live(let store, let companyId):
             self.companyId = companyId

@@ -43,6 +43,10 @@ public struct OrgPreview: Equatable, Sendable {
     public var vacant: Int
     /// "Org sizes over 50 are experimental." when it applies.
     public var warning: String?
+
+    /// G6–G9 fix round 1: the lines as drawn, typed as pack text (`Shown.packText`): the installed industry pack's seat names,
+    /// before any company (or its stored values) exists, every hidden or bidi character marked.
+    public var shownLines: [Shown] { lines.map(Shown.packText) }
 }
 
 public struct CompanyForm: Equatable, Sendable {

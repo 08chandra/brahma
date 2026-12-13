@@ -43,4 +43,18 @@ import Foundation
         #expect(StreamGate.overlap(for: bare) == nil)
         #expect(StreamGate.scan(chunks: ["aa Qz7Kp9", "Lm2Xw4 bb"], gate: bare), "scanned whole")
     }
+
+    /// G fix round 1 (minor): a value spelled with many hidden characters between its characters (more than the overlap's
+    /// 3 per character) is still seen across a chunk boundary.
+    @Test func manyHiddenCharactersPerValueCharacter() throws {
+        let gate = DisplayGate(knownValues: [("K", Self.value)])
+        let overlap = try #require(StreamGate.overlap(for: gate))
+        let spelled = Self.value.map { String($0) + String(repeating: "\u{200B}", count: 40) }.joined()
+        #expect(spelled.count > overlap)
+        #expect(gate.holds(spelled))
+        for k in stride(from: 1, to: spelled.count, by: 37) {
+            let text = String(repeating: "x", count: 1024 - k) + spelled + String(repeating: "y", count: 2000)
+            #expect(StreamGate.holds(text, gate: gate, chunk: 1024), Comment(rawValue: "k \(k)"))
+        }
+    }
 }

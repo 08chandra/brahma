@@ -15,8 +15,17 @@ struct FileCardView: View {
     let bytes: Int64
     let publishedBy: String
     let url: URL
+    /// The company's gate (a refusal can name an extension or a reason the file system gave).
+    var gate: DisplayGate = .unread
+    /// Plan G9: the hand-off check (G6–G9 fix round 1: it also writes the copy from the bytes it scanned). Unwired, nothing
+    /// is handed over.
+    var handoffCheck: @MainActor (URL) async -> HandoffCheck = { _ in HandoffCheck(verdict: .refused(.engine("Not opened: this file can't be checked"))) }
+    /// Removes a check's copy that was not handed over (`AppModel.discardHandoffCopy`).
+    var discardCopy: @MainActor (HandoffCheck?) -> Void = { _ in }
+    /// The check said the file holds a stored value: the owner is asked (Cancel is the default, and discards the copy).
+    @State private var asking: HandoffCheck?
     /// Why the last "Open in…" was refused (engine-written), or nil.
-    @State private var refusal: String?
+    @State private var refusal: Shown?
     @State private var opening = false
 
     var body: some View {
@@ -41,7 +50,7 @@ struct FileCardView: View {
                     Spacer(minLength: 0)
                 }
                 if let refusal {
-                    Text(verbatim: refusal)
+                    GatedText(refusal)
                         .font(BrahmaTheme.monoTiny)
                         .foregroundStyle(BrahmaTheme.warning)
                         .fixedSize(horizontal: false, vertical: true)
@@ -51,6 +60,22 @@ struct FileCardView: View {
         .padding(BrahmaTheme.spaceL)
         .frame(maxWidth: 420, alignment: .topLeading)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .confirmationDialog("Open a file that holds a stored secret?",
+                            isPresented: Binding(get: { asking != nil }, set: { if !$0 { dismissOpenQuestion() } })) {
+            Button("Open anyway", role: .destructive) {
+                let copy = asking?.copy
+                asking = nil
+                if let copy { open(copy) }
+            }
+            Button("Cancel", role: .cancel) {
+                dismissOpenQuestion()
+            }
+                .keyboardShortcut(.defaultAction)
+        } message: {
+            Text(shown: asking?.verdict.holdsMessage ?? .empty)
+        }
+        // Re-review minor: the copy is discarded whenever the question goes away unanswered (Cancel, Escape, the view leaving).
+        .onDisappear { dismissOpenQuestion() }
     }
 
     /// The copy is made off the main actor; `NSWorkspace` is given the copy on it. The data home is the process's
@@ -59,12 +84,26 @@ struct FileCardView: View {
         guard !opening else { return }
         opening = true
         refusal = nil
-        let folder = OpenInHandoff.folder(paths: BrahmaPaths.fromEnvironment())
-        let url = self.url
         Task { @MainActor in
-            let result = await OpenInHandoff.openCopy(url, into: folder) { NSWorkspace.shared.open($0) }
-            if case .failure(let why) = result { refusal = OpenInHandoff.message(why) }
+            let checked = await handoffCheck(url)
             opening = false
+            switch checked.verdict {
+            case .clean: if let copy = checked.copy { open(copy) }
+            case .holds: asking = checked
+            case .refused(let why): refusal = why
+            }
         }
+    }
+
+    /// Re-review minor: the question went away unanswered (Cancel, Escape, the card leaving): its copy is discarded.
+    private func dismissOpenQuestion() {
+        guard let pending = asking else { return }
+        asking = nil
+        discardCopy(pending)
+    }
+
+    /// The copy the check wrote (from the bytes it scanned) goes to the default app; the original never does.
+    private func open(_ copy: URL) {
+        if !NSWorkspace.shared.open(copy) { refusal = gate.line(OpenInHandoff.message(.noApp), max: 400) }
     }
 }

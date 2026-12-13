@@ -46,7 +46,7 @@ private let failing = DoctorReport(cliVersion: "2.1.306", items: [DoctorItem(nam
         #expect(prioritized.priority == 3)
         let intense = try #require(await w.model.setIntensity(key: created.key, .auto))
         #expect(intense.intensity == .auto)
-        #expect(w.model.backlogRows.contains { $0.key == created.key && $0.depth == 1 })
+        #expect(w.model.backlogItemRows.contains { $0.key == created.key && $0.depth == 1 })
 
         // A form that fails validation never reaches the store.
         var bad = ItemForm()

@@ -6,6 +6,10 @@ import BrahmaCore
 /// 2. Otherwise each line holding a value on its own is `Shown.withheldLine`.
 /// 3. The kept lines are joined again and gated; still holding one (a value split across lines, a PEM block), the whole tail
 ///    is withheld.
+/// G fix round 1 (M1): before step 1, a tail any line of which carries a piece of a multi-line value (`holdsValuePart`: one of
+/// its lines, prefixed or not, or a stretch of its compact text however re-wrapped) is withheld whole, as step 3 withholds a
+/// PEM block: a tail holding only the middle of a key (its BEGIN line scrolled out) never takes the clean path. "Holds" in
+/// the steps is `DisplayGate.holds`, which sees such pieces too (a value re-wrapped into lines too short to hold a piece).
 /// ANSI parsing (`AnsiText.parse`) runs after this, on the kept lines' text only: a withheld line is never parsed. The gate
 /// sees the raw bytes, escape sequences included, and `holdsSecret` also checks the skeleton. A tail is re-gated on every
 /// poll (it is small, and the gate may be newer than the text). Owner decision 1 (provisional: plan recommendation adopted
@@ -34,6 +38,9 @@ public enum LineGate {
         guard gate.isRead else { return Result(lines: [], withheldWhole: true) }
         func holdsLine(_ line: String) -> Bool { gate.holds(line) || (ansi && gate.holds(rendered(line))) }
         func show(_ line: String) -> Shown { ansi ? gate.terminalLine(line) : gate.show(line, multiline: false) }
+        if raw.contains(where: { gate.holdsValuePart($0) || (ansi && gate.holdsValuePart(rendered($0))) }) {
+            return Result(lines: [], withheldWhole: true)
+        }
         if !holds(raw, gate, ansi: ansi) {
             let shown = raw.map(show)
             if !shown.contains(where: \.isWithheld) { return Result(lines: shown, withheldWhole: false) }

@@ -179,10 +179,25 @@ public struct GlobalSearch: Sendable {
             } else {
                 needles = nil
             }
+            needleSet = needles.map(NeedleSet.init)
+            slugNeedleSet = NeedleSet(slugs)
         }
 
-        /// Whether `s` could hold a secret at all (exact UTF-16 search, as `ContentScan.redact` searches).
-        private func mayHold(_ s: String) -> Bool {
+        /// Ruling G-R9: `slugNeedles` as one automaton (built once per gate), so `slugHolds` is one pass per candidate.
+        let slugNeedleSet: NeedleSet
+
+        /// Ruling G-R8: `needles` as one automaton (built once per gate), so `mayHold` is one pass over `s`.
+        let needleSet: NeedleSet?
+
+        /// Whether `s` could hold a secret at all (exact UTF-16 search, as `ContentScan.redact` searches). Ruling G-R8: one
+        /// pass (`NeedleSet`), the same answer as `mayHoldByScan` (`TextGateMayHoldTests`).
+        func mayHold(_ s: String) -> Bool {
+            guard let needleSet else { return true }
+            return needleSet.matches(s)
+        }
+
+        /// The needle-by-needle scan `mayHold` replaced (Ruling G-R8), kept for the equivalence test.
+        func mayHoldByScan(_ s: String) -> Bool {
             guard let needles else { return true }
             let ns = s as NSString
             return needles.contains { ns.range(of: $0, options: .literal).location != NSNotFound }
@@ -231,7 +246,17 @@ public struct GlobalSearch: Sendable {
 
         /// Ruling FW-B6-10 (N1): the text, slug-normalized (`KBMarkdown.slug`, as written and NFKC), holds a value's slug: a
         /// section ref of a heading holding a mixed-case, `_`, space or punctuation value, or the value lowercased.
-        private func slugHolds(_ s: String) -> Bool {
+        /// Ruling G-R9: one pass over each candidate's slug (`NeedleSet`), the same answer as `slugHoldsByScan`
+        /// (`TextGateMayHoldTests.slugOnePassMatchesTheScanOnFuzzedInputs`).
+        func slugHolds(_ s: String) -> Bool {
+            guard !slugNeedles.isEmpty else { return false }
+            let nfkc = s.precomposedStringWithCompatibilityMapping
+            for candidate in nfkc == s ? [s] : [s, nfkc] where slugNeedleSet.matches(KBMarkdown.slug(candidate)) { return true }
+            return false
+        }
+
+        /// The needle-by-needle scan `slugHolds` replaced (Ruling G-R9), kept for the equivalence test.
+        func slugHoldsByScan(_ s: String) -> Bool {
             guard !slugNeedles.isEmpty else { return false }
             let nfkc = s.precomposedStringWithCompatibilityMapping
             for candidate in nfkc == s ? [s] : [s, nfkc] {

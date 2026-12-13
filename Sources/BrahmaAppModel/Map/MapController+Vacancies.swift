@@ -39,6 +39,10 @@ public struct FillPreview: Equatable, Sendable {
 
     public static let costLine =
         "This starts a new paid agent. It runs Claude turns, and uses your usage allowance, as soon as it has work."
+    /// Plan G7: `costLine` as drawn (engine text).
+    public static var shownCostLine: Shown {
+        .engine("This starts a new paid agent. It runs Claude turns, and uses your usage allowance, as soon as it has work.")
+    }
 
     public init(handle: String, roleTitle: String, companyName: String, managerHandle: String? = nil, team: String? = nil) {
         self.handle = handle; self.roleTitle = roleTitle; self.companyName = companyName

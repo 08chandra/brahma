@@ -44,7 +44,7 @@
 
 A different answer changes only the tasks named.
 
-**Order:** G0 → G1 → G2 → **G3 → G4 → G5** (all High-severity work, right after the two foundation tasks; no Medium task lands before all three) → G6 → G7 → G8 → G9 → G10 → G11 → G12 → G13.
+**Order:** G0 → G1 → G2 → **G3 → G4 → G5** (all High-severity work, right after the two foundation tasks; no Medium task lands before all three) → G6 → G7 → G7b → G8 → G9 → G10 → G11 → G12 → G13.
 - **Lanes.** G6, G7 and G8 touch disjoint view files. The controller may run them as lanes after G5, merging one at a time, because each touches `AppModel` projections in its own extension file.
 - **Independent merges.** Each task leaves `main` green and shippable on its own. After G1 and G2, any of G3–G5 can be cherry-picked to `main` as a hotfix.
 - **Ordering against other plans** (spec §12, owner decision 7):
@@ -58,6 +58,8 @@ Copied from Plans 2, C and S (as amended) and still binding, except where Plan G
 - Prefix every `swift`, `xcrun` and `codesign` command with `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`. The manifest stays `swift-tools-version: 6.0` and `.macOS(.v14)`.
   - **G:** `swift build` must build **every** target, `BrahmaApp` included, in every task.
 - `BrahmaCore` stays Linux-portable. **G** changes no `BrahmaCore` code: `GlobalSearch.TextGate.fingerprint` stays internal (Ruling FW-B6-11 (2): no public API returns a value-derived hash), and `DisplayGate.fingerprint` is an opaque generation token (spec §6.4). Any `BrahmaCore` change needs a controller ruling.
+  - **Ruling G-R8** (owner-approved via the controller, 2026-12-12, G6–G9 fix round 1): `GlobalSearch.TextGate.mayHold` may be one pass (`NeedleSet`: Aho–Corasick over UTF-16 code units, built once per gate) with identical answers, pinned against the old scan on fuzzed inputs (`TextGateMayHoldTests`). No other `BrahmaCore` change.
+  - **Ruling G-R9** (controller, 2026-12-12, after G6–G9 fix round 1): `TextGate.slugHolds` may be one pass too, reusing `NeedleSet` over the slug needles (built once per gate); the old scan stays as `slugHoldsByScan`, pinned equal on fuzzed inputs (`TextGateMayHoldTests.slugOnePassMatchesTheScanOnFuzzedInputs`). If the PEM cold backlog is still over 50 ms under load, the number is recorded and the final measure is G12's, on an idle machine. Measured after G-R9 (release, load average 12–18): PEM backlog cold 54.7 ms (was 133 after G-R8, 1121 before), warm 2.7 ms, one row changed 2.6 ms; gate build 56.6 ms; tail 5.3 ms; tail+PEM 11.3 ms. G12 re-measures on an idle machine.
 - `BrahmaAppModel` keeps Plan 2's rule: Foundation, Observation and BrahmaCore only. Apple UI frameworks appear only in `Sources/BrahmaApp`.
 - **G:** Company-derived text reaches a view only as `Shown`. Only `DisplayGate` (company text) and `Shown.engine` (engine literals and `EngineText`) create one.
 - **G:** A view never reads the vault, builds a `TextGate`, or calls `knownSecretValues`.
@@ -476,6 +478,22 @@ G0 changes no product code. It records the current names and file:line sites, an
 
 ---
 
+### Task G7b: The SpriteKit chart draws only gated text (Ruling G-R7b)
+
+Added by the G6–G9 fix round 1 (review MUST 1). **Ruling G-R7b** (controller, 2026-12-12): G7 gated the map's SwiftUI views, but the SpriteKit chart (`Sources/BrahmaMapKit`) still drew company text from `MapText.clean` output with no stored-value gate: `OrgCards.swift` (handle, role, current item, trust label, vacancy title and note), `OrgParticles.swift` (hand-off label, meeting title), `OrgScene.swift` (team band title), the right-click menu (`MapSKView.swift`), and so every `MapSnapshotter` image. The gate goes at the model/controller choke point, and the scene's types make anything else unrepresentable.
+
+**Files:**
+- Modify (models): `Map/MapModel.swift` (`shownAgent`, `shownVacancy`, `shownMeetingTitle`, `shownBandTitle`; the raw snapshot text kept, never drawn, so a field is withheld when its raw source holds a value even where cleaning cut or joined it), `Map/MapController.swift` (`displayGate`: `AppModel.displayGate(for:)` through `gateLookup`, set by `ensureMapController`; unset → `.unread`; the synthetic demo holds no values), `Display/MapShown.swift` (`ShownMapAgent`, `ShownMapVacancy`, `DisplayGate.mapLine`, `VisualEvent.shownLabel`), `Display/Shown.swift` (`Shown.clipped`: a prefix of gated text).
+- Modify (MapKit): `LabelTextures.text`/`emoji` take `Shown` (the one texture path; `draw` private); `OrgCardNode.Content` holds `ShownMapAgent`/`ShownMapVacancy`; `fit` cuts a `Shown`; band, hull and particle labels are `Shown`; `MapMenu.Entry.title` is `Shown`; the scene rebuilds its cards when the gate's token changes, and hulls and particle labels use the frame's gate.
+- Lint: `DisplayLint.Rule.spriteText` scans `Sources/BrahmaMapKit` (`SKLabelNode`, `.text`/`.attributedText`/`.toolTip` assignments, an `NSAttributedString` or menu title from anything but `shown.text`/`title.text`); baseline zero.
+- Test: `MapTextTests` (model projections), `OrgSceneTests.sceneAndSnapshotNeverDrawAStoredValue` (every texture string of a rebuilt scene and its `MapSnapshotter` render), `OrgSceneTests.gateTokenChangeRebuildsCards`, `DisplayLintTests.mapKitDrawsOnlyShown`.
+
+**Review notes:** cards wait for a running leave fade to end before they rebuild under a new token; particle labels and hulls switch on the next frame.
+
+**Size:** M.
+
+---
+
 ### Task G8: Memory, resources and the Handbook residue (Medium)
 
 **Files:**
@@ -603,6 +621,8 @@ G0 changes no product code. It records the current names and file:line sites, an
   - `Sources/BrahmaApp/Theme/Gated.swift`, `Theme/Components.swift` and the other re-typed components: the `String` inits and modifiers become `@available(*, unavailable, message: "draw company text as Shown (Plan G)")`.
   - `Tests/BrahmaAppModelTests/DisplayLintTests.swift`, `Fixtures/display-lint-baseline.json`: every rule except `modelStrings` becomes zero-scope over its whole scope. `modelStrings` gets its reviewed allowlist, the properties annotated `// not drawn`. `escape` must be ≤ `escapeCap` (25), and each escape needs a non-empty reason.
   - Remaining escape sites: each `// engine-text: <reason>` is reviewed. Any company text found is fixed here.
+  - **The `modifier` rule sees `Shown` arguments** (carried from the G6–G9 fix round 1, which left it at 121): a regex can't tell `.help(row.titleShown)` from `.help(row.title)`, so the `Shown` modifier overloads in `Gated.swift` take a label (`.help(shown:)`, `.accessibilityLabel(shown:)`, `.accessibilityValue(shown:)`, `.navigationTitle(shown:)`, and `.alert`/`.confirmationDialog` titles as `Text(shown:)`), the rule skips a `shown:` or `Text(shown:` first argument, and the unlabelled `String` forms become unavailable with the rest. Counting it to zero is this task's work.
+  - Re-measure the backlog projection's tail cost (`DisplayBenchTests.backlogRowsWithPEM`, release) and the 200-line tail (14 ms against the 10 ms budget at the fix round, on a loaded machine).
 
 - [ ] **Step 1: Write the failing tests.**
   - `DisplayLintTests.everyRuleIsZero`.

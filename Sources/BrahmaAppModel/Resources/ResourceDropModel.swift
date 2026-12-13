@@ -58,7 +58,7 @@ public struct PendingDrop: Identifiable, Equatable, Sendable {
     var needsSecretChoice: Bool { hasFindings && secretChoice == .none }
 
     /// `LINK`, `FOLDER`, the one file's extension (`MD`, `PDF`) or `FILES`.
-    public var kindLabel: String {
+    var kindLabel: String {
         if link != nil { return "LINK" }
         if plan.folderName != nil { return "FOLDER" }
         if plan.items.count == 1, let item = plan.items.first {
@@ -68,7 +68,7 @@ public struct PendingDrop: Identifiable, Equatable, Sendable {
     }
 
     /// A link's host and path, the folder's name, the file's name, or `<n> files` (sanitized names: `ResourceIntake`).
-    public var name: String {
+    var name: String {
         if let link { return ResourcesPresentation.linkShown(link) }
         if let folder = plan.folderName { return folder }
         if plan.items.count == 1, let item = plan.items.first { return item.displayName }
@@ -76,14 +76,14 @@ public struct PendingDrop: Identifiable, Equatable, Sendable {
     }
 
     /// Empty for a link; `<n> files · <size>` for a folder.
-    public var sizeText: String {
+    var sizeText: String {
         if link != nil { return "" }
         let size = ResourceText.size(plan.totalBytes)
         return plan.folderName == nil ? size : "\(plan.items.count) files · \(size)"
     }
 
     /// `<k> SKIPPED` when inspection left paths out (links inside a folder, `.git`, too deep), else nil.
-    public var skippedNote: String? { plan.skipped.isEmpty ? nil : "\(plan.skipped.count) SKIPPED" }
+    var skippedNote: String? { plan.skipped.isEmpty ? nil : "\(plan.skipped.count) SKIPPED" }
 }
 
 /// Who a drop is for: the conversation's default (`Store.defaultScope`), a team, the company, or an item by key.
@@ -100,7 +100,7 @@ public struct SecretSheetState: Equatable, Identifiable, Sendable {
     /// The pending drop it is about.
     public var id: UUID
     /// `This file looks like it contains a secret (<label>, line <n>)`, from the first finding.
-    public var title: String
+    var title: String
     /// One text file of at most `ResourcePolicy.secretFileBytes`.
     public var canStoreAsSecret: Bool
     /// Every file with a finding is text.
@@ -109,12 +109,12 @@ public struct SecretSheetState: Equatable, Identifiable, Sendable {
     public var showsUploadAnyway: Bool
     /// The name typed for "Store it as a secret instead".
     public var secretName = ""
-    public var error: String?
+    var error: String?
 
-    public static let storeTitle = "Store it as a secret instead"
-    public static let redactedTitle = "Upload redacted"
-    public static let anywayTitle = "Upload anyway"
-    public static let cancelTitle = "Cancel"
+    static let storeTitle = "Store it as a secret instead"
+    static let redactedTitle = "Upload redacted"
+    static let anywayTitle = "Upload anyway"
+    static let cancelTitle = "Cancel"
 
     public var nameIsValid: Bool { SecretName.isValid(secretName) }
 
@@ -141,6 +141,10 @@ public struct SecretSheetState: Equatable, Identifiable, Sendable {
 public final class ResourceDropModel {
     public static let advisoryText =
         "Resource scopes, lab privacy and mirror integrity are enforced only by Brahma's tools; an agent's shell can read or change them."
+    /// Plan G8: `advisoryText` as drawn (engine text).
+    public static var shownAdvisoryText: Shown {
+        .engine("Resource scopes, lab privacy and mirror integrity are enforced only by Brahma's tools; an agent's shell can read or change them.")
+    }
     /// The hint on an Inbox question's drop zone.
     public static let inboxHint = "Drop a file to answer"
     /// What the trust chip says after "Mark untrusted" (the engine stores the same reason).
@@ -171,7 +175,7 @@ public final class ResourceDropModel {
     /// Tests only: awaited on the main actor by a commit after it has taken its drops and before anything is written.
     @ObservationIgnored var commitWillWrite: (@MainActor () async -> Void)?
 
-    @ObservationIgnored private weak var app: AppModel?
+    @ObservationIgnored weak var app: AppModel?
     @ObservationIgnored private let defaults: UserDefaults
     /// Pending drops that are a pasted image: the temporary PNG under `paths.tmpDir`, deleted once the drop is gone.
     @ObservationIgnored private var pasted: [UUID: URL] = [:]

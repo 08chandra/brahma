@@ -57,7 +57,8 @@ private struct Shell: View {
         // Plan C C7a: the ⌘K palette over any view, and the sheets the ref actions open (Share to…, Quote, Purge).
         .showPaletteHost(model: model)
         .refActionHost(model: model)
-        .navigationTitle(Text(verbatim: model.selectedCompany?.company.name ?? "Brahma"))
+        // Plan G9: the company's name through its observed gate.
+        .navigationTitle(model.selectedCompany.map { model.displayGate(for: $0.id).line($0.company.name, max: 200) } ?? .engine("Brahma"))
         .sheet(item: $model.presentedSheet) { sheet in
             Group {
                 switch sheet {

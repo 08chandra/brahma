@@ -19,16 +19,17 @@ struct ResourceSecretSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
             CapsLabel("Secret found")
-            Text(verbatim: state.title)
+            // Plan G8: the finding's label and the error through the observed gate; the buttons engine titles.
+            GatedText(state.shownTitle(gate: model.displayGate))
                 .font(BrahmaTheme.bodyLarge.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
                 .fixedSize(horizontal: false, vertical: true)
             Hairline()
             VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
-                TextField("Secret name", text: name, prompt: Text(verbatim: "SECRET_NAME"))
+                TextField("Secret name", text: name, prompt: Text(shown: .engine("SECRET_NAME")))
                     .font(BrahmaTheme.mono)
                     .brahmaField()
                     .disabled(!state.canStoreAsSecret)
-                Button(SecretSheetState.storeTitle) {
+                Button("Store it as a secret instead") {
                     Task { await model.resolveSecret(.storeAsSecret(name: state.secretName)) }
                 }
                 .buttonStyle(.brahmaPrimary)
@@ -37,21 +38,21 @@ struct ResourceSecretSheet: View {
                                              : "Only one text file of up to 64 KB can be stored as a secret")
             }
             HStack(spacing: BrahmaTheme.spaceS) {
-                Button(SecretSheetState.redactedTitle) { Task { await model.resolveSecret(.uploadRedacted) } }
+                Button("Upload redacted") { Task { await model.resolveSecret(.uploadRedacted) } }
                     .buttonStyle(.brahma)
                     .disabled(!state.canUploadRedacted || model.isWorking)
                 if state.showsUploadAnyway {
-                    Button(SecretSheetState.anywayTitle) { Task { await model.resolveSecret(.uploadAnyway) } }
+                    Button("Upload anyway") { Task { await model.resolveSecret(.uploadAnyway) } }
                         .buttonStyle(.brahma)
                         .disabled(model.isWorking)
                 }
                 Spacer()
-                Button(SecretSheetState.cancelTitle, role: .cancel) { Task { await model.resolveSecret(.none) } }
+                Button("Cancel", role: .cancel) { Task { await model.resolveSecret(.none) } }
                     .buttonStyle(.brahma)
                     .keyboardShortcut(.cancelAction)
             }
-            if let error = state.error {
-                Text(verbatim: error).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
+            if let error = state.shownError(gate: model.displayGate) {
+                GatedText(error).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }

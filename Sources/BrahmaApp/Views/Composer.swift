@@ -19,18 +19,18 @@ struct Composer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if let reason = chat.readOnlyReason {
-                Text(verbatim: reason.uppercased())
+            if let reason = chat.shownReadOnlyReason {
+                GatedText(reason)
                     .font(BrahmaTheme.monoSmall)
                     .foregroundStyle(BrahmaTheme.text2)
                     .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
             } else {
-                let suggestions = chat.mentionSuggestions
+                let suggestions = chat.shownMentionSuggestions
                 if !suggestions.isEmpty {
                     VStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(suggestions.enumerated()), id: \.element) { index, handle in
-                            Button { chat.acceptMention(handle) } label: {
-                                Text(verbatim: "@" + handle)
+                        ForEach(Array(suggestions.enumerated()), id: \.element.handle) { index, choice in
+                            Button { chat.acceptMention(choice.handle) } label: {
+                                GatedText(choice.shown)
                                     .font(BrahmaTheme.mono)
                                     .foregroundStyle(index == 0 ? BrahmaTheme.text0 : BrahmaTheme.text1)
                                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -61,7 +61,7 @@ struct Composer: View {
                 }
                 HStack(alignment: .bottom, spacing: BrahmaTheme.spaceS) {
                     attachMenu
-                    TextField(text: $chat.draft, prompt: Text(verbatim: chat.placeholder), axis: .vertical) { EmptyView() }
+                    TextField(text: $chat.draft, prompt: Text(shown: chat.shownPlaceholder), axis: .vertical) { EmptyView() }
                     .lineLimit(1...6)
                     .focused($focused)
                     .brahmaField(focused: focused)
@@ -92,8 +92,8 @@ struct Composer: View {
         .padding(.horizontal, BrahmaTheme.spaceL)
         .padding(.vertical, BrahmaTheme.spaceS)
         .background(BrahmaTheme.bg1)
-        .resourceDrops(chat.drops, enabled: chat.readOnlyReason == nil) { Task { await chat.send() } }
-        .modifier(PasteImageMonitor(active: focused && chat.drops != nil && chat.readOnlyReason == nil) { png in
+        .resourceDrops(chat.drops, enabled: !chat.isReadOnly) { Task { await chat.send() } }
+        .modifier(PasteImageMonitor(active: focused && chat.drops != nil && !chat.isReadOnly) { png in
             guard let drops = chat.drops else { return }
             Task { await drops.addPasteboardImage(png) }
         })

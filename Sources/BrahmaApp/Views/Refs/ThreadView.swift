@@ -12,19 +12,21 @@ struct ThreadView: View {
     let replies: [Message]
 
     var body: some View {
+        // Plan G7: senders through the observed gate.
+        let gate = model.displayGate(for: model.selectedCompanyId)
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
-                        ThreadMessageRow(message: root, handles: model.handles, timeZone: model.ownerTimeZone, isRoot: true)
+                        ThreadMessageRow(message: root, handles: model.handles, timeZone: model.ownerTimeZone, isRoot: true, gate: gate)
                         if !replies.isEmpty {
                             HStack(spacing: BrahmaTheme.spaceS) {
-                                CapsLabel("\(replies.count) \(replies.count == 1 ? "reply" : "replies")")
+                                CapsLabel(replies.count == 1 ? .engine("1 reply") : Shown.engine("\(replies.count) replies"))
                                 Hairline()
                             }
                         }
                         ForEach(replies, id: \.id) { m in
-                            ThreadMessageRow(message: m, handles: model.handles, timeZone: model.ownerTimeZone, isRoot: false).id(m.id)
+                            ThreadMessageRow(message: m, handles: model.handles, timeZone: model.ownerTimeZone, isRoot: false, gate: gate).id(m.id)
                         }
                     }
                     .padding(BrahmaTheme.spaceM)
@@ -44,14 +46,16 @@ struct ThreadMessageRow: View {
     let handles: [String: String]
     var timeZone: TimeZone = .current
     var isRoot = false
+    var gate: DisplayGate = .unread
 
     var body: some View {
+        let sender = self.sender
         HStack(alignment: .top, spacing: BrahmaTheme.spaceS) {
-            MonogramAvatar(monogram: String(sender.filter { $0 != "@" }.prefix(2)).uppercased(), color: avatarColor)
+            MonogramAvatar(monogram: sender.isWithheld ? "··" : String(sender.text.filter { $0 != "@" }.prefix(2)).uppercased(), color: avatarColor)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(verbatim: sender).font(BrahmaTheme.bodyStrong).foregroundStyle(BrahmaTheme.text0)
-                    Text(verbatim: TimeText.hm(message.createdAt, timeZone: timeZone)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
+                    GatedText(sender).font(BrahmaTheme.bodyStrong).foregroundStyle(BrahmaTheme.text0)
+                    Text(shown: Shown.engine("\(message.createdAt, pattern: "HH:mm", timeZone: timeZone)")).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
                     if isRoot { MonoChip(text: "ROOT", color: BrahmaTheme.text1, fill: BrahmaTheme.bg4) }
                     if message.taintedOrigin || message.fromTaintedSession {
                         WarningChip(label: "Untrusted").help("Written by a session that read outside content.")
@@ -71,12 +75,12 @@ struct ThreadMessageRow: View {
     }
 
     /// "You", "Concierge", "Brahma", or "@handle".
-    private var sender: String {
+    private var sender: Shown {
         switch message.senderId {
-        case "owner": "You"
-        case ConciergeCaps.agentId: "Concierge"
-        case "system": "Brahma"
-        default: "@" + (handles[message.senderId] ?? "unknown")
+        case "owner": .engine("You")
+        case ConciergeCaps.agentId: .engine("Concierge")
+        case "system": .engine("Brahma")
+        default: gate.line("@" + (handles[message.senderId] ?? "unknown"))
         }
     }
 
@@ -104,7 +108,7 @@ struct ThreadReplyBox: View {
         VStack(alignment: .leading, spacing: 6) {
             if let drops, !drops.pending.isEmpty { PendingDropChips(model: drops) }
             HStack(alignment: .bottom, spacing: BrahmaTheme.spaceS) {
-                TextField(text: $text, prompt: Text(verbatim: "Reply in thread"), axis: .vertical) { EmptyView() }
+                TextField(text: $text, prompt: Text(shown: .engine("Reply in thread")), axis: .vertical) { EmptyView() }
                     .lineLimit(1...4)
                     .focused($focused)
                     .brahmaField(focused: focused)
@@ -114,10 +118,10 @@ struct ThreadReplyBox: View {
                     }
                 Button("Reply", action: send).buttonStyle(.brahmaPrimary).disabled(sending)
             }
-            Text(verbatim: "↩ REPLY · ⇧↩ NEWLINE · DROP FILES")
+            Text(shown: .engine("↩ REPLY · ⇧↩ NEWLINE · DROP FILES"))
                 .font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2).accessibilityHidden(true)
             if let refusal {
-                Text(verbatim: refusal).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
+                GatedText(model.displayGate(for: model.selectedCompanyId).line(refusal, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger)
             }
         }
         .padding(.horizontal, BrahmaTheme.spaceM)

@@ -63,7 +63,7 @@ import Observation
         #expect(String(try #require(w.model.digest.rendered).characters) == DigestModel.withheld)
         #expect(after.line(item.title) == .withheldLine)
         let card = try #require(await w.model.refItemCard(itemId: item.id))
-        #expect(card.row.title == RefBodies.withheldLine)
+        #expect(card.shown(gate: w.model.displayGate(for: w.company.id), timeZone: .current).row.title.text == RefBodies.withheldLine)
     }
 
     @Test func unreadableWithholdsAll() async throws {
@@ -100,9 +100,37 @@ import Observation
         await model.refreshDisplayGates(force: true)
         #expect(model.displayGate(for: company.id) == .unread)
         vault.locked = false
-        await model.tick(forceSnapshot: true)
-        #expect(model.displayGate(for: company.id).isRead, "an unread gate is retried on the next poll")
+        await model.refreshDisplayGates(force: true)
+        #expect(model.displayGate(for: company.id).isRead, "an unread gate is read again (Load secrets; or a poll after the backoff)")
         #expect(model.secretsBanner == nil)
+    }
+
+    /// G fix round 1 (minor): while a company's values can't be read, the vault is retried with a backoff, not on every poll;
+    /// a forced read (Load secrets) and a value change still read at once.
+    @Test func unreadVaultIsRetriedWithBackoff() async throws {
+        let (store, paths) = try makeHome()
+        let company = try store.createCompany(name: "Acme", goal: "Build", workspacesRoot: paths.workspaces)
+        let vault = ToggleVault()
+        try store.setSecret(companyId: company.id, name: "KEY_1", value: Self.value, isTest: false, vault: vault)
+        vault.locked = true
+        let clock = BackoffClock()
+        let model = AppModel(store: store, paths: paths, secretVault: vault, clock: { clock.now })
+        model.navDefaults = TestDefaults.make("freshness-backoff")
+        await model.load()
+        await model.selectCompany(company.id)
+        #expect(model.displayGate(for: company.id) == .unread)
+        let tried = vault.tries
+        for _ in 0..<5 { await model.tick(forceSnapshot: true) }
+        #expect(vault.tries == tried, "no vault read per poll while unread")
+        clock.now += AppModel.displayGateRetryMax + 1
+        await model.tick(forceSnapshot: true)
+        #expect(vault.tries > tried, "retried once the backoff has passed")
+        let again = vault.tries
+        await model.refreshDisplayGates(force: true)
+        #expect(vault.tries > again, "Load secrets reads at once")
+        vault.locked = false
+        await model.refreshDisplayGates(force: true)
+        #expect(model.displayGate(for: company.id).isRead)
     }
 
     @Test func quietPollReadsNoVault() async throws {
@@ -153,10 +181,23 @@ final class ToggleVault: SecretVault, @unchecked Sendable {
         set { lock.withLock { isLocked = newValue } }
     }
     func set(companyId: String, name: String, value: String) throws { try inner.set(companyId: companyId, name: name, value: value) }
+    private var count = 0
+    /// Every `value` call, failed or not.
+    var tries: Int { lock.withLock { count } }
     func value(companyId: String, name: String) throws -> String? {
+        lock.withLock { count += 1 }
         if locked { throw SecretError.vaultUnavailable }
         return try inner.value(companyId: companyId, name: name)
     }
     func delete(companyId: String, name: String) throws { try inner.delete(companyId: companyId, name: name) }
     func nonInteractive() -> any SecretVault { self }
+}
+
+final class BackoffClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var t = Date(timeIntervalSince1970: 1_800_000_000)
+    var now: Date {
+        get { lock.withLock { t } }
+        set { lock.withLock { t = newValue } }
+    }
 }

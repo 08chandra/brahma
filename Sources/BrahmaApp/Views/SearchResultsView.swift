@@ -15,7 +15,7 @@ struct SearchResultsView: View {
         let groups = model.search.groups
         let total = hits.count + groups.reduce(0) { $0 + $1.hits.count }
         Panel(title: "Search results", padded: false, accessory: {
-            CapsLabel(model.search.isSearching ? "searching…" : "\(total) hits", font: BrahmaTheme.monoTiny)
+            CapsLabel(model.search.isSearching ? .engine("SEARCHING…") : Shown.engine("\(total) HITS"), font: BrahmaTheme.monoTiny)
         }) {
             // Plan G5 (Plan C carry): while the values can't be read the memory groups are hidden; that is said here, inline, for
             // as long as it holds (the model clears it on a run that reads them, and on a company switch).
@@ -30,12 +30,12 @@ struct SearchResultsView: View {
                 .background(BrahmaTheme.bg2)
                 .overlay(alignment: .bottom) { Hairline() }
             }
-            if total == 0 && groups.isEmpty {
+            if total == 0 && groups.isEmpty && model.search.withheldMessages == 0 {
                 if model.search.isSearching {
                     Color.clear
                 } else {
                     VStack {
-                        Text(verbatim: "Nothing matches “\(query)”.")
+                        Text(shown: model.displayGate(for: model.selectedCompanyId).line("Nothing matches “" + query + "”.", max: 400))
                             .font(BrahmaTheme.monoSmall.weight(.medium))
                             .foregroundStyle(BrahmaTheme.text2)
                             .multilineTextAlignment(.center)
@@ -46,13 +46,20 @@ struct SearchResultsView: View {
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        if !hits.isEmpty {
+                        if !hits.isEmpty || model.search.withheldMessages > 0 {
                             groupHeader("Messages", count: hits.count)
                             ForEach(Array(hits.enumerated()), id: \.element.id) { index, hit in
                                 Button { Task { await model.open(hit) } } label: { row(hit) }
                                     .buttonStyle(.plain)
                                     .tableRow(index: index, height: 46)
                                     .accessibilityElement(children: .combine)
+                            }
+                            if model.search.withheldMessages > 0 {
+                                // Plan G7: message hits holding a stored value: one withheld row, never drawn.
+                                Text(shown: SearchModel.withheldHitsText(model.search.withheldMessages))
+                                    .font(BrahmaTheme.monoSmall).italic().foregroundStyle(BrahmaTheme.text2)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .tableRow(index: hits.count, height: BrahmaTheme.denseRowHeight)
                             }
                         }
                         ForEach(groups) { group in
@@ -93,13 +100,15 @@ struct SearchResultsView: View {
         .accessibilityAddTraits(.isHeader)
     }
 
+    /// Plan G7: drawn through the observed gate at render (`SearchModel.shown`).
     private func row(_ hit: SearchHit) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(verbatim: "\(hit.channelTitle) · \(hit.isOwner ? "You" : "@" + hit.senderHandle) · \(TimeText.hm(hit.message.createdAt, timeZone: model.ownerTimeZone))")
+        let shown = SearchModel.shown(hit, gate: model.displayGate(for: model.selectedCompanyId), timeZone: model.ownerTimeZone)
+        return VStack(alignment: .leading, spacing: 2) {
+            GatedText(shown.header)
                 .font(BrahmaTheme.monoTiny)
                 .foregroundStyle(BrahmaTheme.text2)
                 .lineLimit(1)
-            Text(verbatim: hit.message.text)
+            GatedText(shown.text)
                 .font(BrahmaTheme.body)
                 .foregroundStyle(BrahmaTheme.text0)
                 .lineLimit(2)
@@ -108,15 +117,17 @@ struct SearchResultsView: View {
     }
 
     private func row(_ hit: MemoryHit) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        // G6–G9 fix round 1: the hit's text (gated when searched) is drawn through the observed gate again, as `Shown`.
+        let gate = model.displayGate(for: model.selectedCompanyId)
+        return VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: BrahmaTheme.spaceXS) {
-                Text(verbatim: "\(hit.ref) · \(author(hit)) · \(HandbookPresentation.timestamp(hit.updatedAt, model.ownerTimeZone))")
+                Text(shown: gate.line("\(hit.ref) · \(author(hit)) · \(HandbookPresentation.timestamp(hit.updatedAt, model.ownerTimeZone))", max: 400))
                     .font(BrahmaTheme.monoTiny)
                     .foregroundStyle(BrahmaTheme.text2)
                     .lineLimit(1).truncationMode(.middle)
-                if hit.tainted { HandbookChip(label: "TAINTED").help(Text(verbatim: hit.taintReason ?? "outside content")) }
+                if hit.tainted { HandbookChip(label: "TAINTED").help(gate.line(hit.taintReason ?? "outside content", max: 400)) }
             }
-            Text(verbatim: hit.snippet.map { hit.title + " — " + $0 } ?? hit.title)
+            Text(shown: gate.show(hit.snippet.map { hit.title + " — " + $0 } ?? hit.title))
                 .font(BrahmaTheme.body)
                 .foregroundStyle(hit.tainted ? BrahmaTheme.text2 : BrahmaTheme.text0)
                 .lineLimit(2)

@@ -24,11 +24,10 @@ public enum SharingRows {
 
     /// The sharing rows of `events` (only `.share`, `.access`, `.export` and `.show` kinds; every text is the engine's) plus, when
     /// `reads` is given (the READS toggle), one row per `refRead`. Newest first. `handles` maps agent ids to handles.
-    /// `knownValues` are the stored values (from the injected vault; the caller refuses the view when they can't be read): every
+    /// `gate` is the company's display gate's matcher (Ruling G-R (a); the caller refuses the view when the values can't be read): every
     /// string is gated as the final display string (`TextGate.final`, inert), `"(withheld)"` when it holds a value.
     public static func make(events: [ActivityEvent], reads: [RefRead]?, handles: [String: String] = [:], timeZone: TimeZone = .current,
-                            knownValues: [(name: String, value: String)]) -> [SharingRow] {
-        let gate = GlobalSearch.TextGate(knownValues: knownValues)
+                            gate: GlobalSearch.TextGate) -> [SharingRow] {
         func shown(_ s: String) -> String { s.isEmpty ? "" : (gate.final(s, max: 400, inert: true) ?? "(withheld)") }
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")

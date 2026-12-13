@@ -94,8 +94,7 @@ extension RefBodies {
     /// The markdown of revision `revision` of page `path` as the owner reads it in the OPENED tab: `kbRead` (the owner's view,
     /// filtered and redacted), cut, and withheld whole when it or its rendered projection holds a value (I4).
     public static func kbRevision(path: String, section: String?, revision: Int, store: Store, companyId: String,
-                                  knownValues: [(name: String, value: String)]) throws -> RefKBRevision? {
-        let gate = GlobalSearch.TextGate(knownValues: knownValues)
+                                  gate: GlobalSearch.TextGate) throws -> RefKBRevision? {
         guard let view = try store.kbRead(companyId: companyId, reader: .owner, path: path, section: section, revision: revision) else { return nil }
         let markdown = kbMarkdown(view.text, gate: gate)
         return RefKBRevision(markdown: markdown, revision: view.revision, hasHidden: InvisibleMarkers.holdsHidden(markdown))

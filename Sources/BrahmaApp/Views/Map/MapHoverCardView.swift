@@ -5,16 +5,16 @@ import BrahmaAppModel
 /// and is drawn with `Text(verbatim:)`. The card never takes the pointer, so the map keeps its hover.
 struct MapHoverCardView: View {
     static let width: CGFloat = 240
-    let card: MapHoverCard
+    let card: ShownMapHoverCard
 
     var body: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: card.handle)
+                GatedText(card.handle)
                     .font(BrahmaTheme.bodyStrong)
                     .foregroundStyle(BrahmaTheme.text0)
                     .lineLimit(1)
-                Text(verbatim: card.role)
+                GatedText(card.role)
                     .font(BrahmaTheme.body)
                     .foregroundStyle(BrahmaTheme.text1)
                     .lineLimit(1)
@@ -23,7 +23,7 @@ struct MapHoverCardView: View {
                 StatusChip(label: card.stateLabel, color: BrahmaTheme.statusColor(for: card.state), pulse: card.state == .running)
                 if let trust = card.trust {
                     MonoChip(text: trust.label, color: Self.trustColor(tier: trust.tier), fill: BrahmaTheme.bg4)
-                        .help(Text(verbatim: trust.title))
+                        .help(trust.title)
                 }
             }
             KeyValueGrid(rows: rows)
@@ -46,17 +46,16 @@ struct MapHoverCardView: View {
     }
 
     private var rows: [KeyValueRow] {
-        func text(_ s: String?) -> String { s.flatMap { $0.isEmpty ? nil : $0 } ?? "—" }
         var rows = [
-            KeyValueRow(label: "Team", value: text(card.team)),
-            KeyValueRow(label: "Manager", value: text(card.manager), mono: true),
-            KeyValueRow(label: "Reports", value: "\(card.reports)", mono: true),
-            KeyValueRow(label: "Item", value: text(card.item), mono: true),
-            KeyValueRow(label: "Blocker", value: text(card.blocker),
-                        valueColor: card.blocker.isEmpty ? BrahmaTheme.text0 : BrahmaTheme.blocked),
+            KeyValueRow(label: "Team", value: card.team),
+            KeyValueRow(label: "Manager", value: card.manager, mono: true),
+            KeyValueRow(label: "Reports", value: card.reports, mono: true),
+            KeyValueRow(label: "Item", value: card.item, mono: true),
+            KeyValueRow(label: "Blocker", value: card.blocker,
+                        valueColor: card.hasBlocker ? BrahmaTheme.blocked : BrahmaTheme.text0),
         ]
-        if let meter = card.meter { rows.append(KeyValueRow(label: "Meter", value: meter.line, mono: true)) }
-        if !card.perks.isEmpty { rows.append(KeyValueRow(label: "Perks", value: card.perks.joined(separator: ", "))) }
+        if let meter = card.meter { rows.append(KeyValueRow(label: "Meter", value: meter, mono: true)) }
+        if let perks = card.perks { rows.append(KeyValueRow(label: "Perks", value: perks)) }
         return rows
     }
 }

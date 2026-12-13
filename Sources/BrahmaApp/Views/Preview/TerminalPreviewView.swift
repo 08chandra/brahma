@@ -41,7 +41,7 @@ struct AnsiLinesView: View {
     /// Plan G3 (H2, H3): gated lines (`LineGate`, `ansi`); a withheld line is drawn as it is and never parsed, and a tail
     /// withheld whole says so.
     let lines: [Shown]
-    var emptyTitle = "NO OUTPUT"
+    var emptyTitle: StaticString = "NO OUTPUT"
     /// Scroll to the last line on appear and whenever the tail changes.
     var followsTail = false
     /// Final wave B6 (item 18): already-parsed (and gated) lines, drawn as given.
@@ -63,7 +63,7 @@ struct AnsiLinesView: View {
             case .timedOut?:
                 MonoEmptyState(PreviewBodies.cantShowTitle, detail: PreviewBodies.tookTooLong)
             case .lines(let rows)? where rows.isEmpty:
-                MonoEmptyState(themeTitle: .engine(emptyTitle))
+                MonoEmptyState(themeTitle: ThemeText(emptyTitle))
             case .lines? where LineGate.isWithheldWhole(lines):
                 MonoEmptyState("LOG WITHHELD", detail: "it held a stored secret")
             case .lines(let rows)?:

@@ -48,19 +48,22 @@ struct HumanTaskCardView: View {
         .onAppear { if editedPost.isEmpty { editedPost = card.postText ?? "" } }
     }
 
+    /// G6–G9 fix round 1: the card's header and links draw through the company's observed gate.
+    private var gate: DisplayGate { model.displayGate(for: model.selectedCompanyId) }
+
     private var header: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: BrahmaTheme.spaceS) {
-                Text(verbatim: "HUMAN TASK · " + card.ref).font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
+                Text(shown: gate.line("HUMAN TASK · " + card.ref, max: 400)).font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
                 WarningChip(label: "Needs you")
                 Spacer(minLength: 0)
             }
-            Text(verbatim: card.title).font(BrahmaTheme.bodyLarge.weight(.semibold)).foregroundStyle(BrahmaTheme.text0).textSelection(.enabled)
+            Text(shown: gate.line(card.title, max: 400)).font(BrahmaTheme.bodyLarge.weight(.semibold)).foregroundStyle(BrahmaTheme.text0).textSelection(.enabled)
             HStack(spacing: BrahmaTheme.spaceS) {
-                Text(verbatim: "from " + card.requester).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
+                Text(shown: gate.line("from " + card.requester, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
                 if let key = card.itemKey {
                     Text(verbatim: "·").foregroundStyle(BrahmaTheme.text2)
-                    Text(verbatim: key).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
+                    Text(shown: gate.line(key, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
                 }
             }
         }
@@ -83,18 +86,19 @@ struct HumanTaskCardView: View {
             CapsLabel("Links")
             ForEach(Array(card.links.enumerated()), id: \.offset) { _, link in
                 HStack(spacing: BrahmaTheme.spaceS) {
-                    Text(verbatim: link.title).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0).lineLimit(1)
+                    Text(shown: gate.line(link.title, max: 400)).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0).lineLimit(1)
                     // B6 fix round 1: an agent-supplied link is inert text, never opened from Brahma; the owner copies it and decides.
-                    Text(verbatim: link.url).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1).lineLimit(1)
+                    Text(shown: gate.line(link.url, max: 4000)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1).lineLimit(1)
                         .truncationMode(.middle).textSelection(.enabled)
                     Spacer(minLength: 0)
                     if !link.url.isEmpty {
                         Button("Copy link") {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(link.url, forType: .string)
+                            // Plan G9 (D8): a link holding a value copies nothing (and beeps). G6–G9 fix round 1: so does one
+                            // the gate would cut or alter (hidden characters, odd white space): it is copied exactly or not at all.
+                            Pasteboard.copy(gate.exact(link.url, max: 4000))
                         }
                         .buttonStyle(.brahma)
-                        .help(Text(verbatim: link.url))
+                        .help(gate.line(link.url, max: 4000))
                     }
                 }
             }

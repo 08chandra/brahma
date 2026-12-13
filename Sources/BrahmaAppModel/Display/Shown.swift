@@ -29,6 +29,20 @@ public struct Shown: Sendable, Hashable {
     /// `RefBodies.withheldLine`: one line or field withheld.
     public static let withheldLine = Shown(text: RefBodies.withheldLine, isWithheld: true)
     public static let empty = Shown(text: "", isWithheld: false)
+
+    /// G6–G9 fix round 1: pack text: an installed industry pack's wording drawn before the company it shapes exists (the
+    /// new-company org preview), so no company gate applies; every hidden or bidi character is marked. Internal: only a model
+    /// that draws pack text makes one (`OrgPreview.shownLines`).
+    static func packText(_ s: String) -> Shown { Shown(text: InvisibleMarkers.marked(s), isWithheld: false) }
+
+    /// G7b: the first `max` grapheme clusters of the drawn text, the last one `…` when cut: a pure prefix of text the gate
+    /// passed (every stretch of it is a stretch of the whole), so the cut shows nothing the whole did not. The map fits labels
+    /// with it.
+    public func clipped(_ max: Int) -> Shown {
+        let max = Swift.max(1, max)
+        guard text.count > max else { return self }
+        return Shown(text: String(text.prefix(max - 1)) + "\u{2026}", isWithheld: isWithheld)
+    }
 }
 
 /// Plan G (spec §6.2, §6.4): a company's stored-value gate as the app draws through it. It wraps `GlobalSearch.TextGate` and
@@ -43,21 +57,31 @@ public struct DisplayGate: Sendable, Equatable {
     /// The longest UTF-8 form a value can take in the gate (`StreamGate.overlap`); nil when it is not known (built from a bare
     /// `TextGate`): a stream is then scanned whole.
     let maxFormBytes: Int?
-    /// Plan G3 (spec §6.6.1): the lines of every multi-line value (a PEM block), each a value of its own, so a log line that
-    /// carries one piece of it is known (`holdsValuePart`); nil when built from a bare `TextGate` or no value spans lines.
-    let partsGate: GlobalSearch.TextGate?
+    /// G fix round 1 (M1), re-review minors 5–6: every multi-line value with its white space and hidden characters removed,
+    /// each of its value-like 16-character stretches kept (`ValuePieces`), so a text carrying 16 consecutive characters of one
+    /// however it is wrapped or prefixed (a PEM body re-wrapped at 76, its BEGIN line scrolled out) is known (`holdsValuePart`).
+    /// Each line of such a value (value-like, `minPartLength` or longer) and its stride-16 pieces are also in `gate` itself
+    /// (re-review minor 1), so every path that gates through `textGate` or `values` (renders, cards, titles, search) sees them.
+    let pieces: ValuePieces
+    /// Ruling G-R (a): the stored values this gate was read from, carried opaquely (internal; never handed to a view): a model
+    /// that renders through the engine's gated reads (`Store.renderRef`, `fileRequestCard`) passes them on from here instead of
+    /// reading the vault itself. Nil when unread, or built from a bare `TextGate`.
+    let values: [(name: String, value: String)]?
 
     public static let unread = DisplayGate(fingerprint: "unread", gate: nil, maxFormBytes: nil)
 
-    private init(fingerprint: String, gate: GlobalSearch.TextGate?, maxFormBytes: Int?, partsGate: GlobalSearch.TextGate? = nil) {
+    private init(fingerprint: String, gate: GlobalSearch.TextGate?, maxFormBytes: Int?,
+                 pieces: ValuePieces = ValuePieces([]), values: [(name: String, value: String)]? = nil) {
+        self.values = values
         self.fingerprint = fingerprint
         self.gate = gate
         self.maxFormBytes = maxFormBytes
-        self.partsGate = partsGate
+        self.pieces = pieces
     }
 
-    /// A gate over `textGate` (nil: `unread`).
-    public init(textGate: GlobalSearch.TextGate?) {
+    /// A gate over `textGate` (nil: `unread`). G fix round 1 (S1): internal, as is `init(knownValues:)`: the app never makes a
+    /// gate (it reads `AppModel.displayGate(for:)`); tests reach these through `@testable`.
+    init(textGate: GlobalSearch.TextGate?) {
         guard let textGate else { self = .unread; return }
         self.init(fingerprint: Self.nextToken(), gate: textGate, maxFormBytes: nil)
     }
@@ -69,20 +93,27 @@ public struct DisplayGate: Sendable, Equatable {
     }
 
     /// A gate over `knownValues` (`Store.knownSecretValues`), with the stream overlap known.
-    public init(knownValues: [(name: String, value: String)]) {
+    init(knownValues: [(name: String, value: String)]) {
         let forms = knownValues.flatMap { v -> [(name: String, value: String)] in
             [v.value, v.value.precomposedStringWithCompatibilityMapping,
              GlobalSearch.TextGate.display(v.value, inert: false), GlobalSearch.TextGate.display(v.value, inert: true)]
                 .map { (v.name, $0) }
         }
         let longest = EncodedForms.expand(forms).map { $0.value.utf8.count }.max() ?? 0
-        let parts = knownValues.flatMap { v in
-            v.value.split(whereSeparator: { $0 == "\n" || $0 == "\r\n" || $0 == "\r" }).count < 2 ? [] :
-                v.value.split(whereSeparator: { $0 == "\n" || $0 == "\r\n" || $0 == "\r" })
-                    .map { $0.trimmingCharacters(in: .whitespaces) }.filter { $0.count >= Self.minPartLength }.map { (name: v.name, value: $0) }
+        let multiLine = knownValues.filter { v in v.value.split(whereSeparator: { $0 == "\n" || $0 == "\r\n" || $0 == "\r" }).count >= 2 }
+        // Re-review minors 1 and 6: each value-like line of a multi-line value (not boilerplate such as `[default]` or
+        // `"type": "service_account",`) and its value-like stride-16 pieces join the stored values, named as the value.
+        var extra: [(name: String, value: String)] = []
+        var seen = Set(knownValues.map(\.value))
+        for v in multiLine {
+            let lines = v.value.split(whereSeparator: { $0 == "\n" || $0 == "\r\n" || $0 == "\r" })
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { $0.count >= Self.minPartLength && ValuePieces.valueLike(Substring($0)) }
+            for part in lines + ValuePieces.stridePieces(v.value) where seen.insert(part).inserted { extra.append((v.name, part)) }
         }
-        self.init(fingerprint: Self.nextToken(), gate: GlobalSearch.TextGate(knownValues: knownValues), maxFormBytes: longest,
-                  partsGate: parts.isEmpty ? nil : GlobalSearch.TextGate(knownValues: parts))
+        let all = knownValues + extra
+        self.init(fingerprint: Self.nextToken(), gate: GlobalSearch.TextGate(knownValues: all), maxFormBytes: longest,
+                  pieces: ValuePieces(multiLine.map(\.value)), values: all)
     }
 
     /// The same value set (`TextGate.sameValues(as:)`); two `unread` gates are equal.
@@ -106,7 +137,7 @@ public struct DisplayGate: Sendable, Equatable {
     /// read), else every hidden or bidi character marked. With `multiline` (the default) line breaks are kept and each line is
     /// marked; without it a line break is drawn as its marker too, as a single-line field must be.
     public func show(_ raw: String, multiline: Bool = true) -> Shown {
-        guard let gate, !gate.holdsSecret(raw) else { return .withheld }
+        guard gate != nil, !holds(raw) else { return .withheld }
         guard multiline, raw.contains(where: { $0 == "\n" || $0 == "\r\n" }) else {
             return Shown(text: InvisibleMarkers.marked(raw), isWithheld: false)
         }
@@ -119,8 +150,25 @@ public struct DisplayGate: Sendable, Equatable {
     /// One line as drawn (the shape of `TextGate.final`): the display pipeline, the whole text gated, cut to `max` characters
     /// and the cut gated again, then marked. A value anywhere, or no values read: `Shown.withheldLine`.
     public func line(_ raw: String, max: Int = SafeTitle.max) -> Shown {
-        guard let gate, let cut = gate.final(raw, max: max) else { return .withheldLine }
+        guard let gate, !holdsValuePart(raw) else { return .withheldLine }
+        // `TextGate.final`'s steps (display pipeline, gate the whole, cut, gate the cut), with the second gate skipped when
+        // nothing was cut (the same string, so the same answer): G6's backlog budget. `ShownTests.lineMatchesFinal` pins it.
+        let full = GlobalSearch.TextGate.display(raw, inert: false)
+        guard !gate.holdsSecret(full) else { return .withheldLine }
+        guard full.count > max else { return Shown(text: InvisibleMarkers.marked(full), isWithheld: false) }
+        let cut = String(full.prefix(max - 1)) + "\u{2026}"
+        guard !gate.holdsSecret(cut) else { return .withheldLine }
         return Shown(text: InvisibleMarkers.marked(cut), isWithheld: false)
+    }
+
+    /// G6–G9 fix round 1: text for the pasteboard, copied exactly as written or not at all: `withheldLine` when it holds a
+    /// value (or the values are not read), when it is longer than `max` (a cut copy would be a different text), or when
+    /// drawing it would alter it (a hidden or bidi character, odd white space, a compatibility form): `Pasteboard.copy` then
+    /// copies nothing and beeps.
+    public func exact(_ raw: String, max: Int) -> Shown {
+        guard gate != nil, !holds(raw), raw.count <= max, !InvisibleMarkers.holdsHidden(raw),
+              GlobalSearch.TextGate.display(raw, inert: false) == raw else { return .withheldLine }
+        return Shown(text: raw, isWithheld: false)
     }
 
     /// A log or terminal tail, line by line (spec §6.6.1; `LineGate`): each line holding a value is `withheldLine`; a value split
@@ -131,7 +179,7 @@ public struct DisplayGate: Sendable, Equatable {
     /// draws from them (escape sequences dropped, a `\r` overwrite applied) hold a value. A kept line's C0 controls (ESC, CR)
     /// are left for the parser; every other hidden or bidi character is marked.
     public func terminalLine(_ raw: String) -> Shown {
-        guard let gate, !gate.holdsSecret(raw), !gate.holdsSecret(LineGate.rendered(raw)) else { return .withheldLine }
+        guard gate != nil, !holds(raw), !holds(LineGate.rendered(raw)) else { return .withheldLine }
         var out = String.UnicodeScalarView()
         for s in raw.unicodeScalars {
             if s.value < 0x20 || s.value == 0x7F || !InvisibleMarkers.isHidden(s) {
@@ -143,21 +191,24 @@ public struct DisplayGate: Sendable, Equatable {
         return Shown(text: String(out), isWithheld: false)
     }
 
-    /// A line of a multi-line value shorter than this is not looked for on its own (a blank or a one-word line).
-    static let minPartLength = 4
+    /// A line of a multi-line value shorter than this is not looked for on its own (re-review minor 6: a blank, a one-word or
+    /// a section line such as `[default]`).
+    static let minPartLength = 16
 
-    /// Plan G3: whether `line` carries one line of a multi-line stored value (true when the values are not read). A tail whose
-    /// whole text holds a value and whose kept lines carry such a piece is withheld whole (`LineGate`).
-    func holdsValuePart(_ line: String) -> Bool {
+    /// Plan G3, G fix round 1 (M1): whether `text` carries a piece of a multi-line stored value: a value-like stretch of 16
+    /// characters of its compact text, however it is wrapped (`pieces`). Its lines and stride pieces are in `gate` too. True
+    /// when the values are not read. Every showing call (`show`, `line`, `terminalLine`) and `holds` check it, so a tail or
+    /// body holding only the middle of a PEM key is withheld on the clean path too.
+    func holdsValuePart(_ text: String) -> Bool {
         guard gate != nil else { return true }
-        return partsGate?.holdsSecret(line) ?? false
+        return pieces.holds(text)
     }
 
-    /// Whether `raw` holds a stored value; true when the values are not read (fail closed). For read-only decisions
-    /// (FW-B6-2/3b), on the raw field.
+    /// Whether `raw` holds a stored value, or a piece of a multi-line one (`holdsValuePart`); true when the values are not
+    /// read (fail closed). For read-only decisions (FW-B6-2/3b), on the raw field.
     public func holds(_ raw: String) -> Bool {
         guard let gate else { return true }
-        return gate.holdsSecret(raw)
+        return gate.holdsSecret(raw) || holdsValuePart(raw)
     }
 
     /// The text for the redacted editor (spec §6.7). G10 implements it; until then it is nil (fail closed: no editor opens).
@@ -172,6 +223,96 @@ public struct DisplayGate: Sendable, Equatable {
             tokenCounter += 1
             return "g\(tokenCounter)"
         }
+    }
+}
+
+/// G fix round 1 (M1), re-review minors 2, 5, 6 and 7: the compact 16-scalar stretches of a gate's multi-line values. Compact:
+/// white space, controls, format characters and every default-ignorable code point (U+034F, variation selectors, …)
+/// removed, by unicode scalar (a combining mark never hides a stretch inside a grapheme). Every value-like stretch is kept
+/// (minor 5: not only the stride ones), as a 64-bit rolling hash: a text is matched in one pass over its scalars, and a hash
+/// collision only withholds more (fail closed). Value-like (minor 6): no `-----` armor, at least 8 distinct characters, and
+/// upper, lower and digits, or at least 4 digits and 4 letters (a hex or `svc-7781-…` id), so config boilerplate in a
+/// multi-line value (`[default]`, `"type": "service_account",`, `auth_provider_x509_cert_url`) withholds nothing.
+struct ValuePieces: Sendable {
+    static let pieceLength = 16
+    let hashes: Set<UInt64>
+
+    init(_ values: [String]) {
+        var out = Set<UInt64>()
+        for value in values {
+            let scalars = Self.compactScalars(value)
+            guard scalars.count >= Self.pieceLength else { continue }
+            Self.windows(scalars) { start, hash in
+                if Self.valueLike(scalars[start..<(start + Self.pieceLength)]) { out.insert(hash) }
+                return false
+            }
+        }
+        hashes = out
+    }
+
+    var isEmpty: Bool { hashes.isEmpty }
+
+    /// Re-review minor 2: dropped as `SecretGate.isInvisible` drops (white space, controls, format, U+2028/2029; that function
+    /// is internal to BrahmaCore, mirrored here and pinned by a test), plus every default-ignorable code point.
+    static func isDropped(_ s: Unicode.Scalar) -> Bool {
+        CharacterSet.whitespacesAndNewlines.contains(s) || CharacterSet.controlCharacters.contains(s)
+            || s.properties.generalCategory == .format || s.value == 0x2028 || s.value == 0x2029
+            || s.properties.isDefaultIgnorableCodePoint || s.value == 0x034F
+    }
+
+    static func compactScalars(_ text: String) -> [Unicode.Scalar] { text.unicodeScalars.filter { !isDropped($0) } }
+
+    static func compact(_ text: String) -> String { String(String.UnicodeScalarView(compactScalars(text))) }
+
+    /// The value-like stride-16 pieces of `value`'s compact text (and its last 16), for the stored-value gate (minor 1).
+    static func stridePieces(_ value: String) -> [String] {
+        let s = compactScalars(value)
+        let p = pieceLength
+        guard s.count >= p else { return [] }
+        var starts = Array(stride(from: 0, through: s.count - p, by: p))
+        if (s.count - p) % p != 0 { starts.append(s.count - p) }
+        return starts.map { s[$0..<($0 + p)] }.filter(valueLike).map { String(String.UnicodeScalarView($0)) }
+    }
+
+    static func valueLike<C: Collection>(_ piece: C) -> Bool where C.Element == Unicode.Scalar {
+        var upper = false, lower = false, digits = 0, letters = 0
+        var distinct = Set<UInt32>()
+        for s in piece {
+            distinct.insert(s.value)
+            if s.properties.isUppercase { upper = true; letters += 1 } else if s.properties.isLowercase { lower = true; letters += 1 }
+            else if s.properties.numericType == .decimal { digits += 1 }
+        }
+        guard distinct.count >= 8, !String(String.UnicodeScalarView(piece)).contains("-----") else { return false }
+        return (upper && lower && digits > 0) || (digits >= 4 && letters >= 4)
+    }
+
+    static func valueLike(_ piece: Substring) -> Bool { valueLike(piece.unicodeScalars) }
+
+    static let base: UInt64 = 0x100000001B3
+
+    /// Every 16-scalar window of `scalars` with its rolling hash, until `body` returns true (then true).
+    @discardableResult
+    static func windows(_ scalars: [Unicode.Scalar], _ body: (Int, UInt64) -> Bool) -> Bool {
+        let p = pieceLength
+        guard scalars.count >= p else { return false }
+        var top: UInt64 = 1
+        for _ in 1..<p { top = top &* base }
+        var h: UInt64 = 0
+        for i in 0..<p { h = h &* base &+ UInt64(scalars[i].value) }
+        if body(0, h) { return true }
+        var start = 1
+        while start + p <= scalars.count {
+            h = (h &- UInt64(scalars[start - 1].value) &* top) &* base &+ UInt64(scalars[start + p - 1].value)
+            if body(start, h) { return true }
+            start += 1
+        }
+        return false
+    }
+
+    /// Whether the compact form of `text` holds a stretch (one pass; minor 7: no re-compacting per piece length).
+    func holds(_ text: String) -> Bool {
+        guard !hashes.isEmpty else { return false }
+        return Self.windows(Self.compactScalars(text)) { _, h in hashes.contains(h) }
     }
 }
 

@@ -50,6 +50,11 @@ public final class OrgScene: SKScene {
     private(set) var builtTree: OrgTree?
     private(set) var builtCollapsed: Set<String> = []
     private(set) var builtRevision = -1
+    /// G7b: the gate the cards, bands, hulls and particle labels were last drawn through (its token rebuilds them).
+    private(set) var builtGate = DisplayGate.unread
+    /// G7b: the controller's gate at this frame: particle labels and meeting hulls are drawn through it (cards wait for a
+    /// running leave fade to end before they rebuild).
+    var frameGate = DisplayGate.unread
     /// Bumped whenever the layout changed: cached routes and the shapes drawn from them are stale.
     private(set) var layoutVersion = 0
     private(set) var cards: [String: OrgCardNode] = [:]
@@ -69,7 +74,7 @@ public final class OrgScene: SKScene {
     struct BandSpec: Equatable {
         var id: String
         var rect: CGRect
-        var title: String
+        var title: Shown
         var department: Department
     }
 
@@ -224,7 +229,10 @@ public final class OrgScene: SKScene {
     // MARK: Rebuild
 
     /// Recomputes the layout when the tree or the collapsed set changed, then brings the nodes in line with `model`.
-    public func rebuild(model: MapModel, collapsed: Set<String>) {
+    /// G7b: every string is drawn through `gate` (the controller's observed gate).
+    public func rebuild(model: MapModel, collapsed: Set<String>, gate: DisplayGate) {
+        builtGate = gate
+        frameGate = gate
         let tree = model.tree
         let layoutChanged = builtTree != tree || builtCollapsed != collapsed || builtRevision != model.structureRevision
         if layoutChanged {
@@ -245,8 +253,8 @@ public final class OrgScene: SKScene {
             if id == tree.rootId {
                 content = .board
             } else if let seat = vacancies[id] {
-                content = .vacancy(roleTitle: seat.roleTitle, note: seat.note)
-            } else if let agent = model.agents[id] {
+                content = .vacancy(model.shownVacancy(seat, gate: gate))
+            } else if let agent = model.shownAgent(id, gate: gate) {
                 let expanded = tree.nodes[id]?.tier == .manager && !(tree.nodes[id]?.childIds.isEmpty ?? true) && layout.stubs[id] == nil
                 content = .agent(agent, expanded: expanded)
             } else {
@@ -264,7 +272,7 @@ public final class OrgScene: SKScene {
         }
         for id in stubs.keys where layout.stubs[String(id.dropFirst(5))] == nil { retire(id, from: &stubs) }
 
-        let specs = Self.bands(layout: layout, tree: tree, model: model)
+        let specs = Self.bands(layout: layout, tree: tree, model: model, gate: gate)
         if layoutChanged || specs != bandSpecs {
             bandSpecs = specs
             rebuildBands(specs)
@@ -381,7 +389,7 @@ public final class OrgScene: SKScene {
 
     /// One band per expanded manager: its subtree's bounding box padded (more above, for the label), and padded again around
     /// any nested manager's band so nested bands never touch.
-    static func bands(layout: OrgLayout, tree: OrgTree, model: MapModel) -> [BandSpec] {
+    static func bands(layout: OrgLayout, tree: OrgTree, model: MapModel, gate: DisplayGate) -> [BandSpec] {
         let managers = Set(tree.order.filter { id in
             tree.nodes[id]?.tier == .manager && layout.teamBands[id] != nil && layout.stubs[id] == nil
                 && !(tree.nodes[id]?.childIds.isEmpty ?? true)
@@ -399,7 +407,7 @@ public final class OrgScene: SKScene {
             let agent = model.agents[id]
             let department = model.groups.first { $0.id == "team:" + (agent?.team ?? "") }?.department
                 ?? agent?.department ?? .engineering
-            let title = model.teamCard(managerId: id)?.title ?? department.title
+            let title = model.shownBandTitle(managerId: id, department: department, gate: gate)
             specs.append(BandSpec(id: id, rect: rect, title: title, department: department))
         }
         return specs

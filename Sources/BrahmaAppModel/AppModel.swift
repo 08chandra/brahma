@@ -28,6 +28,16 @@ public final class AppModel {
     /// The `Store.secretsVersion()` the gates were built at.
     @ObservationIgnored var displayGateVersion: String?
     @ObservationIgnored var displayGateGeneration = 0
+    /// The generation of the read last published (`refreshDisplayGates`).
+    @ObservationIgnored var displayGatePublishedGeneration = 0
+    /// G fix round 1: when an unread company's values are read again (`refreshDisplayGates`), and the current backoff.
+    @ObservationIgnored var displayGateRetryAt: Date?
+    @ObservationIgnored var displayGateRetryDelay: TimeInterval = 0
+    /// Plan G6 (spec §9): the backlog's and the merge queue's projections, one memo slot each.
+    @ObservationIgnored let backlogMemo = ShownRowMemo<ShownItemRow>()
+    @ObservationIgnored let mergeMemo = ShownMemo<[ShownMergeRow]>()
+    /// Ruling G-R (a): `displayGates` as last published, for code off the main actor (`makeCardMaker`).
+    @ObservationIgnored let displayGateBox = DisplayGateBox()
     /// The interactive secret store for the owner's Load secrets action, Company › Settings › Secrets and the phone-alert
     /// credentials (set by the app; nil in tests unless given).
     @ObservationIgnored public var ownerSecretVault: (any SecretVault)? {
@@ -69,7 +79,7 @@ public final class AppModel {
     /// An artifact older than the snapshot's newest ones, opened by `artifact:AR-n` (`openArtifact(number:)`); per company.
     var pinnedArtifact: PinnedArtifact?
     /// Plan G4: the ARTIFACTS tab's one rendered body and its key (`artifactBody`), and the request counter that keeps the latest.
-    @ObservationIgnored var artifactBodyMemo: (key: ArtifactBodyKey, body: RefBody)?
+    @ObservationIgnored var artifactBodyMemo: (key: ArtifactMemoKey, body: RefBody)?
     @ObservationIgnored var artifactBodyGeneration = 0
     /// Shown in the ARTIFACTS tab beside the list (never in its place): the pinned artifact was deleted outside the app
     /// (`checkPinnedArtifact`). Cleared by the next artifact pick, tab pick or a refresh that has something selected.
@@ -200,6 +210,8 @@ public final class AppModel {
         // Plan G2: the digest is drawn through the selected company's observed gate.
         digest.useGate({ [weak self] in self?.displayGate(for: self?.digest.companyId) ?? .unread },
                        refresh: { [weak self] in await self?.refreshDisplayGates() })
+        // Ruling G-R (a): search gates its memory groups through the company's display gate, fresh.
+        search.useGate { [weak self] companyId in await self?.freshDisplayGate(for: companyId) ?? .unread }
     }
 
     public var selectedCompany: CompanySummary? {
@@ -457,6 +469,7 @@ public final class AppModel {
         let model = ChatModel(store: store, companyId: companyId, target: target)
         model.drops = dropContext(for: target).map { ResourceDropModel(app: self, context: $0, defaults: dropDefaults) }
         model.cardMaker = makeCardMaker(companyId: companyId)
+        model.displayGate = { [weak self] in self?.displayGate(for: companyId) ?? .unread }
         chat = model
         Task { await model.refresh() }
     }
@@ -565,6 +578,7 @@ public final class AppModel {
         guard !storeClosed, let id = selectedCompanyId else { return nil }
         let controller = MapController(source: .live(store: store, companyId: id), people: mapPeopleProvider,
                                        vault: mapVault, clock: clock)
+        controller.gateLookup = { [weak self] in self?.displayGate(for: id) ?? .unread }
         controller.sync(snapshot: snapshot)
         mapController = controller
         return controller

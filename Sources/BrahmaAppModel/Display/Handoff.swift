@@ -1,0 +1,139 @@
+import Foundation
+import BrahmaCore
+
+/// Plan G9 (spec §6.8, owner decision 6): what the hand-off check found before company bytes or text leave Brahma (Open in…,
+/// the handbook export): clean (go), it holds stored values (the view asks, Cancel the default), or it can't be checked or
+/// handed off at all (the reason, gated).
+public enum HandoffVerdict: Equatable, Sendable {
+    case clean
+    /// The stored secrets' names whose values it holds (empty when they can't be told apart, e.g. the values are unread).
+    case holds(names: [String])
+    case refused(Shown)
+
+    /// The confirmation sheet's text for `.holds`: engine words and the secrets' names (names are the owner's, never values).
+    public var holdsMessage: Shown {
+        guard case .holds(let names) = self else { return .empty }
+        if names.isEmpty { return .engine("This may contain a stored secret's value. Hand it off anyway?") }
+        return .engine("This contains the value of \(names.count) stored secret(s). Hand it off anyway?")
+    }
+}
+
+/// G6–G9 fix round 1: a hand-off check's verdict and, when the file may go (`.clean`, or `.holds` once the owner confirms),
+/// the engine-made copy written from the very bytes the check scanned (never re-read by path). Hand the copy to the opener,
+/// or `OpenInHandoff.discard` it when the owner cancels.
+public struct HandoffCheck: Equatable, Sendable {
+    public let verdict: HandoffVerdict
+    public let copy: URL?
+
+    public init(verdict: HandoffVerdict, copy: URL? = nil) {
+        self.verdict = verdict
+        self.copy = copy
+    }
+}
+
+extension AppModel {
+    /// Plan G9: the file at `url` through `Store.gatedBytes` with the selected company's values (refreshed first), under the
+    /// ref's own `canonical` (the name a vouch is recorded under): clean, `.holds` when it holds a stored value, or `.refused`
+    /// with the gate's own reason (an archive or PDF that can't be scanned, a file that can't be read or isn't handed over).
+    /// G6–G9 fix round 1: the file is vetted, read and scanned from one descriptor (`OpenInHandoff.readVetted`) and the copy
+    /// is written from those bytes; `.holds` is told from the refusal by type (the same bytes pass the gate with no stored
+    /// values), never from the message's wording.
+    public func handoffCheck(url: URL, canonical: String, kinds: Set<ArtifactKind>? = OpenInHandoff.allowedKinds) async -> HandoffCheck {
+        guard let companyId = selectedCompanyId else { return HandoffCheck(verdict: .refused(.engine("No company is selected"))) }
+        let gate = await freshDisplayGate(for: companyId)
+        let store = self.store, paths = self.paths, archives = refArchives(store, paths, companyId)
+        let folder = OpenInHandoff.folder(paths: paths)
+        enum Outcome: Sendable { case clean, holds([String]), refusedBy(OpenInHandoff.Refusal), refused(String) }
+        let values = gate.values
+        let (outcome, data, ext): (Outcome, Data?, String) = await Task.detached(priority: .userInitiated) {
+            let read: (data: Data, ext: String)
+            switch OpenInHandoff.readVetted(url, kinds: kinds) {
+            case .success(let r): read = r
+            case .failure(let why): return (.refusedBy(why), nil, "")
+            }
+            // Ruling G-R10: the bytes handed over are the bytes the gate checked and returned (`GatedBytes.data`): for a PDF
+            // the owner vouched for, the flattened copy, never the original; for any other file, the bytes read.
+            func gated(_ known: [(name: String, value: String)]) throws -> GatedBytes {
+                try store.gatedBytes(read.data, ext: read.ext, canonical: canonical, companyId: companyId, archives: archives,
+                                     knownValues: known, paths: paths)
+            }
+            guard let values else {
+                // Values unread: nothing can be told about stored values, so the owner is asked; the gate's other checks
+                // (structure, patterns, the vouched copy) still run.
+                do {
+                    let checked = try gated([])
+                    return (.holds([]), checked.data, checked.ext)
+                } catch {
+                    return (.refused((error as? WorkError)?.message ?? "This file can't be read"), nil, read.ext)
+                }
+            }
+            do {
+                let checked = try gated(values)
+                switch checked.verdict {
+                case .knownValue: return (.holds(Self.heldNames(data: checked.data, values: values)), checked.data, checked.ext)
+                case .clean, .pattern: return (.clean, checked.data, checked.ext)
+                }
+            } catch {
+                // The gate refused. With no stored values the same bytes pass: the refusal was a stored value (typed by the
+                // outcome, not the message); what is handed over is what that pass checked. Anything else stays refused with
+                // the gate's reason.
+                if values.isEmpty == false, let checked = try? gated([]) {
+                    return (.holds(Self.heldNames(data: checked.data, values: values)), checked.data, checked.ext)
+                }
+                return (.refused((error as? WorkError)?.message ?? "This file can't be read"), nil, read.ext)
+            }
+        }.value
+        switch outcome {
+        case .refusedBy(let why): return HandoffCheck(verdict: .refused(gate.line(OpenInHandoff.message(why), max: 400)))
+        case .refused(let message): return HandoffCheck(verdict: .refused(gate.line(message, max: 400)))
+        case .clean, .holds:
+            guard let data else { return HandoffCheck(verdict: .refused(.engine("This file can't be read"))) }
+            let written = await Task.detached(priority: .userInitiated) {
+                OpenInHandoff.writeCopy(data, originalName: url.lastPathComponent, ext: ext, into: folder)
+            }.value
+            switch written {
+            case .failure(let why): return HandoffCheck(verdict: .refused(gate.line(OpenInHandoff.message(why), max: 400)))
+            case .success(let copy):
+                if case .holds(let names) = outcome { return HandoffCheck(verdict: .holds(names: names), copy: copy) }
+                return HandoffCheck(verdict: .clean, copy: copy)
+            }
+        }
+    }
+
+    /// Re-review minor: the copy a hand-off check wrote, removed when it is not handed over, whatever took the question away
+    /// (Cancel, Escape, the view going away). Only a file in this home's copies folder is removed (`OpenInHandoff.discard`).
+    public func discardHandoffCopy(_ check: HandoffCheck?) {
+        guard let copy = check?.copy else { return }
+        OpenInHandoff.discard(copy, folder: OpenInHandoff.folder(paths: paths))
+    }
+
+    /// The names of the stored values the checked bytes carry as text (best effort: none for bytes that aren't UTF-8).
+    nonisolated static func heldNames(data: Data, values: [(name: String, value: String)]) -> [String] {
+        guard let text = String(data: data, encoding: .utf8) else { return [] }
+        var names: [String] = []
+        for v in values where text.contains(v.value) && !names.contains(v.name) { names.append(v.name) }
+        return names
+    }
+}
+
+extension AppModel {
+    /// G6–G9 fix round 1: a link about to be handed to the browser (a release's deploy URL) is checked again at the click,
+    /// against the values read now (`freshDisplayGate`): as written and percent-decoded. A value stored after the row was
+    /// drawn, or values that can't be read, keep the link closed.
+    /// Re-review minor: a refusal says why (`Shown`, engine words); nil when the link may go.
+    public func linkHandoffRefusal(_ url: URL, companyId: String?) async -> Shown? {
+        let gate = await freshDisplayGate(for: companyId)
+        guard gate.values != nil else {
+            return .engine("This link wasn't opened: the stored secrets couldn't be read to check it. Try again.")
+        }
+        let text = url.absoluteString
+        guard !gate.holds(text) && !gate.holds(text.removingPercentEncoding ?? "") else {
+            return .engine("This link wasn't opened: it holds the value of a stored secret.")
+        }
+        return nil
+    }
+
+    public func linkHandoffAllowed(_ url: URL, companyId: String?) async -> Bool {
+        await linkHandoffRefusal(url, companyId: companyId) == nil
+    }
+}

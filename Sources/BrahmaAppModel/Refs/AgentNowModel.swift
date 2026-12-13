@@ -7,26 +7,40 @@ import BrahmaCore
 public struct AgentNowModel: Equatable, Sendable {
     public static let activityLines = 30
 
-    public var handle: String
-    public var role: String
-    public var state: String
+    var handle: String
+    var role: String
+    var state: String
     /// The key of the item it holds a lease on.
-    public var item: String?
+    var item: String?
     public var liveDiff: DiffModel?
     public var stream: (turnId: String?, running: Bool, lines: [TurnStreamLine])
     /// The last `activityLines` lines (`ActivityText.line`).
-    public var activity: [String]
+    var activity: [String]
     /// `"4% of today's 5H"`.
-    public var usageShare: String
+    var usageShare: String
     /// The owner's open show requests to this agent, as their queries.
-    public var openRequests: [String]
+    var openRequests: [String]
     /// `"session tainted by F-12"` while its session read outside content.
-    public var taintedBy: String?
+    var taintedBy: String?
     /// C7a fix round 1 (I-1): the live diff's chips, the CHANGES model's own (`ChangesTabModel.chips`: UNCOMMITTED, LIVE, TAINTED
     /// with its gated reason, TRUNCATED, HIDDEN CHARACTERS); never LIVE when the diff was refused.
     public var liveChips: [RefChip] = []
     /// `ChangesTabModel.unverifiedText` when the parse disagreed with the engine's sections (then `liveDiff` is nil).
-    public var liveRefusal: String?
+    var liveRefusal: String?
+
+    /// The agent's handle without `@` (an action value: DM it, ask it for a file), never drawn.
+    public var actionHandle: String { String(handle.drop { $0 == "@" }) }
+    /// The key of the item it holds (an action value), never drawn.
+    public var actionItem: String? { item }
+
+    /// Plan G7: the body as drawn through `gate` (the view's observed gate: a value stored after the body was loaded is
+    /// withheld at the next render, not at the next load).
+    public func shown(gate: DisplayGate) -> ShownAgentNow {
+        ShownAgentNow(handle: gate.line(handle), role: gate.line(role), state: gate.line(state), running: state.hasPrefix("running"),
+                      item: item.map { gate.line($0) }, activity: gate.lines(activity), usageShare: gate.line(usageShare.uppercased()),
+                      openRequests: openRequests.map { gate.line($0, max: 400) }, taintedBy: taintedBy.map { gate.line($0) },
+                      liveRefusal: liveRefusal.map { gate.line($0, max: 400) })
+    }
 
     public init(handle: String, role: String, state: String, item: String?, liveDiff: DiffModel?,
                 stream: (turnId: String?, running: Bool, lines: [TurnStreamLine]), activity: [String], usageShare: String,
@@ -64,4 +78,18 @@ public struct AgentNowModel: Equatable, Sendable {
         let shown = source.hasPrefix("ref:") ? String(source.dropFirst(4)) : source
         return "session tainted by \(shown)"
     }
+}
+
+/// Plan G7: an agent's "now" as drawn.
+public struct ShownAgentNow: Equatable, Sendable {
+    public var handle: Shown
+    public var role: Shown
+    public var state: Shown
+    public var running: Bool
+    public var item: Shown?
+    public var activity: [Shown]
+    public var usageShare: Shown
+    public var openRequests: [Shown]
+    public var taintedBy: Shown?
+    public var liveRefusal: Shown?
 }

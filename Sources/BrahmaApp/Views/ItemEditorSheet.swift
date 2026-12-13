@@ -7,10 +7,11 @@ import BrahmaAppModel
 struct ItemFormFields: View {
     @Binding var form: ItemForm
     /// Handles of the company's agents, for the assignee and reviewer pickers.
-    let handles: [String]
+    /// Plan G6: each handle with its gated `@handle` (the handle is the picker's value; the `Shown` is drawn).
+    let handles: [ShownHandleChoice]
     var isNew = false
     /// Non-nil while the spec has not been confirmed by a trusted role: shown beside the intensity picker.
-    var unconfirmedNote: String?
+    var unconfirmedNote: Shown?
 
     private static let types = [WorkItemType.epic, .story, .task, .bug, .spike].map(\.rawValue)
 
@@ -33,7 +34,7 @@ struct ItemFormFields: View {
                     if unconfirmedNote != nil { WarningChip(label: "unconfirmed") }
                 }
                 if let unconfirmedNote {
-                    Text(verbatim: unconfirmedNote).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning)
+                    GatedText(unconfirmedNote).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning)
                 }
             }
             labeled("Description") { editor($form.description, height: 70) }
@@ -91,7 +92,7 @@ struct ItemFormFields: View {
     private func handlePicker(_ selection: Binding<String>) -> some View {
         Picker("", selection: selection) {
             Text(verbatim: "Unassigned").tag("")
-            ForEach(handles, id: \.self) { Text(verbatim: "@" + $0).tag($0) }
+            ForEach(handles, id: \.handle) { GatedText($0.shown).tag($0.handle) }
         }
         .labelsHidden()
         .pickerStyle(.menu)
@@ -121,7 +122,7 @@ struct ItemEditorSheet: View {
         VStack(alignment: .leading, spacing: 0) {
             PanelHeader(title: "New item")
             ScrollView {
-                ItemFormFields(form: $form, handles: model.snapshot.agents.filter { $0.state != .killed }.map(\.name).sorted(),
+                ItemFormFields(form: $form, handles: model.handleChoices,
                                isNew: true)
                     .padding(BrahmaTheme.spaceL)
             }

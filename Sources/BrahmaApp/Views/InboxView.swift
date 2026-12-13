@@ -272,7 +272,7 @@ private struct InboxCard: View {
                 Text(verbatim: row.ref).font(BrahmaTheme.mono.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
                 StatusChip(label: row.kindTitle, color: BrahmaTheme.ready)
                 if !row.categoryLabel.isEmpty {
-                    if row.isReserved { WarningChip(label: row.categoryLabel + " · reserved") }
+                    if row.isReserved { StatusChip(label: row.categoryLabel + " · reserved", color: BrahmaTheme.warning) }
                     else { StatusChip(label: row.categoryLabel, color: BrahmaTheme.text2) }
                 } else if row.isReserved {
                     WarningChip(label: "reserved")

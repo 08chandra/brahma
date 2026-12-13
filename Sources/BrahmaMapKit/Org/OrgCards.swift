@@ -10,9 +10,9 @@ import BrahmaAppModel
 /// status bar) and `details` (text, chips, meter), which are hidden below `OrgScene.textZoom`; `itemLine` (the current
 /// item or a vacancy's note) shows from `OrgScene.itemZoom`.
 ///
-/// Every string that reaches a texture goes through `fit`, which is `MapText.clean` with a cluster cap chosen to fit the
-/// card: handles, roles, items, notes, trust labels and perk emoji (the model cleaned them already; this is the second
-/// gate), and the fixed labels (`BOARD`, `▸ 3 REPORTS`).
+/// G7b (Ruling G-R7b): every string that reaches a texture is `Shown`: the card's text comes as `ShownMapAgent` /
+/// `ShownMapVacancy` (the controller's observed gate over the model's `MapText.clean` output), and the fixed labels
+/// (`BOARD`, `▸ 3 REPORTS`) are engine literals. `fit` only cuts a `Shown` to the card (`Shown.clipped`).
 @MainActor
 final class OrgCardNode: SKNode {
     struct Segment: Equatable {
@@ -22,9 +22,9 @@ final class OrgCardNode: SKNode {
 
     enum Content: Equatable {
         /// `expanded`: a manager whose reports are drawn, which shows `▾`.
-        case agent(MapAgent, expanded: Bool)
+        case agent(ShownMapAgent, expanded: Bool)
         case board
-        case vacancy(roleTitle: String, note: String)
+        case vacancy(ShownMapVacancy)
         case stub(count: Int, segments: [Segment])
     }
 
@@ -78,7 +78,7 @@ final class OrgCardNode: SKNode {
         switch content {
         case .agent(let agent, let expanded): buildAgent(agent, expanded: expanded)
         case .board: buildBoard()
-        case .vacancy(let title, let note): buildVacancy(title: title, note: note)
+        case .vacancy(let seat): buildVacancy(seat)
         case .stub(let count, let segments): buildStub(count: count, segments: segments)
         }
         reusableBar = nil
@@ -122,7 +122,11 @@ final class OrgCardNode: SKNode {
         agent.paused && agent.state != .killed ? .sleeping : agent.state
     }
 
-    private func buildAgent(_ agent: MapAgent, expanded: Bool) {
+    static func displayState(_ agent: ShownMapAgent) -> AgentState {
+        agent.paused && agent.state != .killed ? .sleeping : agent.state
+    }
+
+    private func buildAgent(_ agent: ShownMapAgent, expanded: Bool) {
         let w = OrgLayout.card.w, h = OrgLayout.card.h
         cardSize = CGSize(width: w, height: h)
         let state = Self.displayState(agent)
@@ -182,12 +186,12 @@ final class OrgCardNode: SKNode {
         // Bottom right: the expanded marker, then the meter bar.
         var bottomRight = right
         if expanded {
-            let marker = label(Self.fit("▾", width: 12, size: 9, mono: true), size: 9, mono: true, color: ThemeHex.text2,
+            let marker = label(Self.fit(.engine("▾"), width: 12, size: 9, mono: true), size: 9, mono: true, color: ThemeHex.text2,
                                right: right, y: -15)
             details.addChild(marker)
             bottomRight = right - marker.size.width - 2
         }
-        if let meter = agent.meter, let fraction = meter.fraction {
+        if let fraction = agent.meterFraction {
             let track = rect(ThemeHex.line, 40, 3, at: CGPoint(x: bottomRight - 20, y: -18.5))
             track.name = "meterBar"
             details.addChild(track)
@@ -209,7 +213,7 @@ final class OrgCardNode: SKNode {
 
     /// The chip's frame in card coordinates. The sprite named `trustChip` is its border and carries the tier color.
     @discardableResult
-    private func trustChip(_ trust: MapTrust, rightEdge: CGFloat, y: CGFloat) -> CGRect {
+    private func trustChip(_ trust: ShownMapAgent.Trust, rightEdge: CGFloat, y: CGFloat) -> CGRect {
         let hex = ThemeHex.trustTier(trust.tier)
         let text = Self.fit(trust.label, width: 28, size: 9, mono: true)
         let texture = LabelTextures.shared.text(text, size: 9, weight: .semibold, mono: true, color: hex)
@@ -285,9 +289,9 @@ final class OrgCardNode: SKNode {
         addChild(details)
         addChild(itemLine)
         let left = -w / 2 + 12
-        details.addChild(label(Self.fit("BOARD", width: 120, size: 11, mono: true), size: 11, mono: true, color: ThemeHex.text0,
+        details.addChild(label(Self.fit(.engine("BOARD"), width: 120, size: 11, mono: true), size: 11, mono: true, color: ThemeHex.text0,
                                left: left, y: 7))
-        details.addChild(label(Self.fit("OWNER", width: 120, size: 10, mono: false), size: 10, mono: false,
+        details.addChild(label(Self.fit(.engine("OWNER"), width: 120, size: 10, mono: false), size: 10, mono: false,
                                color: ThemeHex.text1, left: left, y: -8))
     }
 
@@ -297,7 +301,7 @@ final class OrgCardNode: SKNode {
         border.size = CGSize(width: cardSize.width + 2 * t, height: cardSize.height + 2 * t)
     }
 
-    private func buildVacancy(title: String, note: String) {
+    private func buildVacancy(_ seat: ShownMapVacancy) {
         let w = OrgLayout.vacancy.w, h = OrgLayout.vacancy.h
         cardSize = CGSize(width: w, height: h)
         addChild(rect(ThemeHex.bg1, w, h, name: "fill"))
@@ -312,12 +316,12 @@ final class OrgCardNode: SKNode {
         addChild(details)
         addChild(itemLine)
         let left = -w / 2 + 8
-        let text = Self.fit(("OPEN · " + title).uppercased(), width: w - 16, size: 10, mono: true)
+        let text = Self.fit(seat.title, width: w - 16, size: 10, mono: true)
         let titleSprite = label(text, size: 10, mono: true, color: ThemeHex.text2, left: left, y: 0)
         details.addChild(titleSprite)
         vacancyTitle = titleSprite
-        vacancyHasNote = !note.isEmpty
-        if !note.isEmpty {
+        vacancyHasNote = seat.note != nil
+        if let note = seat.note {
             itemLine.addChild(label(Self.fit(note, width: w - 16, size: 9, mono: true), size: 9, mono: true,
                                     color: ThemeHex.text2, left: left, y: -7))
         }
@@ -328,8 +332,8 @@ final class OrgCardNode: SKNode {
         cardSize = CGSize(width: w, height: h)
         addChild(details)
         addChild(itemLine)
-        let words = count == 1 ? "REPORT" : "REPORTS"
-        details.addChild(label(Self.fit("▸ \(count) \(words)", width: w - 4, size: 10, mono: true), size: 10, mono: true,
+        let words: Shown = count == 1 ? .engine("▸ \(count) REPORT") : .engine("▸ \(count) REPORTS")
+        details.addChild(label(Self.fit(words, width: w - 4, size: 10, mono: true), size: 10, mono: true,
                                color: ThemeHex.text1, left: -w / 2 + 2, y: 3.5))
         // The state micro-bar: 148 × 3, segments proportional to the subtree's counts.
         let y = -h / 2 + 1.5
@@ -376,7 +380,7 @@ final class OrgCardNode: SKNode {
     }
 
     /// A text sprite whose left (or right) edge of the glyphs is at `left` (`right`); the texture has 1 pt of padding.
-    private func label(_ text: String, size: CGFloat, weight: NSFont.Weight = .regular, mono: Bool, color: UInt32,
+    private func label(_ text: Shown, size: CGFloat, weight: NSFont.Weight = .regular, mono: Bool, color: UInt32,
                        left: CGFloat? = nil, right: CGFloat? = nil, y: CGFloat) -> SKSpriteNode {
         let texture = LabelTextures.shared.text(text, size: size, weight: weight, mono: mono, color: color)
         let sprite = SKSpriteNode(texture: texture, size: Self.points(texture))
@@ -397,18 +401,18 @@ final class OrgCardNode: SKNode {
 
     // MARK: Fitting text
 
-    /// `s` cut to the most clusters that fit in `width` points: `MapText.clean(s, max:)`, so a cut ends in "…" and the
-    /// result is clean whatever the caller passed.
-    static func fit(_ s: String, width: CGFloat, size: CGFloat, mono: Bool, weight: NSFont.Weight = .regular) -> String {
+    /// `s` cut to the most clusters that fit in `width` points (`Shown.clipped`: a prefix of the gated text, a cut ending in
+    /// "…").
+    static func fit(_ s: Shown, width: CGFloat, size: CGFloat, mono: Bool, weight: NSFont.Weight = .regular) -> Shown {
         let font = mono ? NSFont.monospacedSystemFont(ofSize: size, weight: weight) : NSFont.systemFont(ofSize: size, weight: weight)
-        func measure(_ text: String) -> CGFloat { NSAttributedString(string: text, attributes: [.font: font]).size().width }
-        let clusters = Swift.max(1, s.count)
+        func measure(_ shown: Shown) -> CGFloat { NSAttributedString(string: shown.text, attributes: [.font: font]).size().width }
+        let clusters = Swift.max(1, s.text.count)
         let average = mono ? size * 0.6 : size * 0.5
         var cap = Swift.min(clusters, Swift.max(1, Int(width / average) + 2))
-        var text = MapText.clean(s, max: cap)
+        var text = s.clipped(cap)
         while cap > 1, measure(text) > width {
             cap -= 1
-            text = MapText.clean(s, max: cap)
+            text = s.clipped(cap)
         }
         return text
     }

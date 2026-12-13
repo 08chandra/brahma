@@ -163,4 +163,39 @@ import GRDB
         #expect(text != RefBodies.unavailableText, "the gate's words, not the generic text")
         #expect(text == Self.unavailable(try await Self.refBody(w, pdf).content))
     }
+
+    // MARK: G fix round 1 (S3)
+
+    /// A body rendered before a value was stored is no longer the one to draw: the view compares the whole key (the gate's
+    /// token included) and shows progress until the new render lands.
+    @Test func bodyRenderedBeforeAValueIsStoredIsNotCurrent() async throws {
+        let w = try await WorkWorld.make()
+        await w.model.selectCompany(w.company.id)
+        await w.refresh()
+        let csv = try Self.put(w, number: 1, kind: .table, entry: "keys.csv", files: ["keys.csv": Data("name,key\nprod,\(Self.value)\n".utf8)])
+        let key = w.model.artifactBodyKey(csv)
+        _ = await w.model.artifactBody(csv)
+        #expect(w.model.artifactBodyIsCurrent(key, for: csv))
+        try w.store.setSecret(companyId: w.company.id, name: "KEY_1", value: Self.value, isTest: false, vault: w.model.secretVault)
+        await w.refresh()
+        #expect(!w.model.artifactBodyIsCurrent(key, for: csv), "the stale body is not drawn")
+        var other = csv
+        other.id = "other"
+        #expect(!w.model.artifactBodyIsCurrent(w.model.artifactBodyKey(csv), for: other))
+    }
+
+    /// G fix round 1 (minor): the memo is keyed by the entry's SHA-256 read now, not its size: an entry rewritten with the same
+    /// size renders again.
+    @Test func memoFollowsTheEntryDigest() async throws {
+        let w = try await WorkWorld.make()
+        await w.model.selectCompany(w.company.id)
+        await w.refresh()
+        let csv = try Self.put(w, number: 1, kind: .table, entry: "parts.csv", files: ["parts.csv": Data("a,b\n1,2\n".utf8)])
+        let first = try #require(Self.file(await w.model.artifactBody(csv).content))
+        #expect(try String(contentsOf: first.url, encoding: .utf8) == "a,b\n1,2\n")
+        let ws = URL(fileURLWithPath: w.company.workspacePath, isDirectory: true)
+        try Data("a,b\n3,4\n".utf8).write(to: ws.appending(path: ".brahma/artifacts/1-a/parts.csv"))
+        let second = try #require(Self.file(await w.model.artifactBody(csv).content))
+        #expect(try String(contentsOf: second.url, encoding: .utf8) == "a,b\n3,4\n")
+    }
 }

@@ -6,10 +6,17 @@ extension AppModel {
     public static let artifactDeletedTitle = "ARTIFACT DELETED"
     public static let artifactDeletedNotice = "This artifact was deleted"
 
-    /// Plan G4 (H4): what the ARTIFACTS tab's body is memoized by: the artifact, its row's size (4a's copy is written once and
-    /// records no hash) and the company's gate token, so a value stored, replaced or removed renders it again.
+    /// Plan G4 (H4): what the ARTIFACTS tab renders its body for: the artifact and the company's gate token, so a value
+    /// stored, replaced or removed renders it again. (The memo itself is also keyed by the entry's SHA-256, read at render.)
     public func artifactBodyKey(_ a: Artifact) -> ArtifactBodyKey {
-        ArtifactBodyKey(artifactId: a.id, bytes: a.bytes, gate: displayGate(for: a.companyId).fingerprint)
+        ArtifactBodyKey(artifactId: a.id, gate: displayGate(for: a.companyId).fingerprint)
+    }
+
+    /// G fix round 1 (S3): whether a body rendered for `key` may be drawn for `a` now: the whole key must be the current one
+    /// (the same artifact and the company's gate now). A body made under an older gate is never drawn; the tab shows progress
+    /// until the render for the current key lands.
+    public func artifactBodyIsCurrent(_ key: ArtifactBodyKey, for a: Artifact) -> Bool {
+        key == artifactBodyKey(a)
     }
 
     /// Plan G4 (H4): THE body of the ARTIFACTS tab: the `AR-<n>` ref's render (`RefBodies`' `.artifact`: the entry through
@@ -18,8 +25,11 @@ extension AppModel {
     /// removes the last one's copy. Unread values, a missing owner or any refusal: `.unavailable` with the engine's words.
     public func artifactBody(_ a: Artifact) async -> RefBody {
         let gate = await freshDisplayGate(for: a.companyId)
-        let key = ArtifactBodyKey(artifactId: a.id, bytes: a.bytes, gate: gate.fingerprint)
-        if let memo = artifactBodyMemo, memo.key == key { return memo.body }
+        // G fix round 1: the entry's digest, read now (nil when it can't be read: no memo hit, the render says why).
+        let digestStore = self.store
+        let digest = await Task.detached { Self.entryDigest(a, store: digestStore) }.value
+        let key = ArtifactMemoKey(artifactId: a.id, gate: gate.fingerprint, entrySHA256: digest)
+        if digest != nil, let memo = artifactBodyMemo, memo.key == key { return memo.body }
         func unavailable(_ text: String) -> RefBody {
             RefBody(header: RefHeader(title: "", subtitle: "", chips: [], actions: []), content: .unavailable(text))
         }
@@ -42,6 +52,16 @@ extension AppModel {
         }
         artifactBodyMemo = (key, body)
         return body
+    }
+
+    /// The SHA-256 of `a`'s entry file as it is now (read through `SafeFS`: no link followed), or nil. Only a memo key: nothing
+    /// read here is shown.
+    nonisolated static func entryDigest(_ a: Artifact, store: Store) -> String? {
+        guard let company = try? store.company(id: a.companyId),
+              let fs = try? SafeFS(workspace: URL(fileURLWithPath: company.workspacePath, isDirectory: true), ownHandle: nil),
+              let data = try? fs.open(workspacePath: "\(a.storedPath)/\(a.entryFile)", maxBytes: ArtifactPolicy.maxFileBytes).readAll()
+        else { return nil }
+        return SHA256.hex(data)
     }
 
     /// Where the tab's copies go under `renderScratch` (removed with the rest at launch).
@@ -217,9 +237,15 @@ struct PinnedArtifact: Equatable, Sendable {
 /// Plan G4: the ARTIFACTS tab body's memo key (`AppModel.artifactBodyKey`).
 public struct ArtifactBodyKey: Hashable, Sendable {
     public var artifactId: String // not drawn
-    public var bytes: Int64
     /// The company's `DisplayGate.fingerprint` (an opaque token).
     public var gate: String // not drawn
+}
+
+/// The memo of the tab's one body (`AppModel.artifactBodyMemo`): the view's key and the entry's SHA-256 read at render.
+struct ArtifactMemoKey: Hashable, Sendable {
+    var artifactId: String
+    var gate: String
+    var entrySHA256: String?
 }
 
 struct OpenAPIKey: Hashable, Sendable {

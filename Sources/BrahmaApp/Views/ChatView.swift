@@ -34,7 +34,7 @@ struct ChatView: View {
     private var conversation: some View {
         let replies = Self.replyCounts(chat.messages)
         return VStack(spacing: 0) {
-            ChatHeader(title: chat.title, count: chat.messages.count)
+            ChatHeader(title: chat.shownTitle, count: chat.messages.count)
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
@@ -48,9 +48,9 @@ struct ChatView: View {
                             .frame(maxWidth: .infinity)
                         }
                         ForEach(chat.messages) { item in
-                            MessageRow(item: item, role: chat.role(of: item.senderHandle), handles: Set(chat.handles),
-                                       highlighted: item.id == highlightedId, timeZone: timeZone, model: model,
-                                       cards: chat.attachments[item.id] ?? [], replies: replies[item.id] ?? 0)
+                            MessageRow(item: item, shown: chat.shown(item, timeZone: timeZone), role: chat.role(of: item.senderHandle),
+                                       highlighted: item.id == highlightedId, model: model,
+                                       cards: chat.cards(for: item.id), replies: replies[item.id] ?? 0)
                                 .id(item.id)
                         }
                     }
@@ -85,7 +85,7 @@ struct ChatView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(BrahmaTheme.bg0)
-        .navigationTitle(Text(verbatim: chat.title))
+        .navigationTitle(chat.shownTitle)
     }
 
     /// Plan C C7a: the replies of each loaded root (the thread affordance's count).
@@ -107,17 +107,17 @@ struct ChatView: View {
 
 /// 28 pt strip naming the conversation (verbatim, not uppercased: handles keep their case).
 private struct ChatHeader: View {
-    let title: String
+    let title: Shown
     let count: Int
 
     var body: some View {
         HStack(spacing: BrahmaTheme.spaceS) {
-            Text(verbatim: title)
+            GatedText(title)
                 .font(BrahmaTheme.mono.weight(.semibold))
                 .foregroundStyle(BrahmaTheme.text0)
                 .lineLimit(1)
             Spacer()
-            CapsLabel("\(count) msgs", font: BrahmaTheme.monoTiny)
+            CapsLabel(Shown.engine("\(count) MSGS"), font: BrahmaTheme.monoTiny)
         }
         .padding(.horizontal, BrahmaTheme.spaceL)
         .frame(height: BrahmaTheme.panelHeaderHeight)
@@ -128,22 +128,16 @@ private struct ChatHeader: View {
 
 private struct MessageRow: View {
     let item: ChatMessage
+    /// Plan G7: the message as drawn (`ChatModel.shown`).
+    let shown: ShownChatMessage
+    /// The sender's role, for the avatar's color only (drawn as `shown.role`).
     let role: String?
-    let handles: Set<String>
     var highlighted = false
-    var timeZone: TimeZone = .current
     /// Plan C C7a: the app, the message's attachment cards and how many replies its thread holds.
     let model: AppModel
     var cards: [AttachmentCard] = []
     var replies = 0
     @State private var hovered = false
-
-    /// "You", "Concierge" (C4c, Ruling 60: the concierge's answers are never engine text), or "@handle".
-    private var senderName: String {
-        if item.isOwner { return "You" }
-        if item.isConcierge { return "Concierge" }
-        return "@" + item.senderHandle
-    }
 
     var body: some View {
         HStack(alignment: .top, spacing: BrahmaTheme.spaceS) {
@@ -152,14 +146,14 @@ private struct MessageRow: View {
                 .padding(.top, 1)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(verbatim: senderName)
+                    GatedText(shown.sender)
                         .font(BrahmaTheme.bodyStrong)
                         .foregroundStyle(BrahmaTheme.text0)
                     if item.isConcierge { MonoChip(text: "CONCIERGE", color: BrahmaTheme.text1, fill: BrahmaTheme.bg4) }
-                    if let role, !item.isOwner, !item.isConcierge {
-                        Text(verbatim: role).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text2)
+                    if let role = shown.role {
+                        GatedText(role).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text2)
                     }
-                    Text(verbatim: TimeText.hm(item.message.createdAt, timeZone: timeZone))
+                    GatedText(shown.time)
                         .font(BrahmaTheme.monoSmall)
                         .foregroundStyle(BrahmaTheme.text2)
                     // Task 10: the sender's text claims to be the owner; the owner speaks only as "You".
@@ -187,7 +181,8 @@ private struct MessageRow: View {
                         .controlSize(.small)
                     }
                 }
-                Text(Self.styled(MessageText.attributed(item.message.text, handles: handles)))
+                // Plan G7: gated whole first (`ChatModel.shown`), then styled.
+                Text(Self.styled(shown.attributed))
                     .font(BrahmaTheme.bodyLarge)
                     .foregroundStyle(BrahmaTheme.text0)
                     .lineSpacing(2)
@@ -204,7 +199,7 @@ private struct MessageRow: View {
                 }
                 if replies > 0 {
                     Button { RefActions.replyInThread(model: model, messageId: item.id) } label: {
-                        Text(verbatim: "\(replies) \(replies == 1 ? "REPLY" : "REPLIES") · OPEN THREAD")
+                        Text(shown: replies == 1 ? .engine("1 REPLY · OPEN THREAD") : Shown.engine("\(replies) REPLIES · OPEN THREAD"))
                             .font(BrahmaTheme.monoTiny)
                             .foregroundStyle(BrahmaTheme.accent)
                     }

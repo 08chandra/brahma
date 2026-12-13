@@ -47,8 +47,8 @@ public enum AttachmentCards {
             let meta = r.state == .purged && r.visibility == .full ? "purged" : lockedMeta
             return AttachmentCard(kindChip: kindChip, title: "", meta: meta, preview: .none, chips: [], locked: true)
         }
-        let gate = GlobalSearch.TextGate(knownValues: ctx.knownValues)
-        let title = RefBodies.askTitle(for: r.ref, store: store, companyId: ctx.companyId, knownValues: ctx.knownValues)
+        let gate = ctx.textGate
+        let title = RefBodies.askTitle(for: r.ref, store: store, companyId: ctx.companyId, gate: ctx.gate)
             ?? gate.final(r.title, max: SafeTitle.max).flatMap { $0.isEmpty ? nil : $0 } ?? gate.final(r.ref.canonical, max: SafeTitle.max) ?? kindChip
         let meta = gate.final(r.subtitle, max: SafeTitle.max) ?? ""
         var chips: [RefChip] = []
@@ -67,7 +67,7 @@ public enum AttachmentCards {
                                                   archives: ctx.archives, via: nil, now: ctx.now, owner: ctx.owner), let text = render.text {
                 // C7a fix round 1 (I-1): counts only from a parse the engine's reading of the same text agrees with.
                 if let m = RefBodies.verifiedDiff(patch: RefBodies.redacted(text, knownValues: ctx.knownValues),
-                                                  gate: GlobalSearch.TextGate(knownValues: ctx.knownValues)) {
+                                                  gate: ctx.textGate) {
                     preview = .diffStat(added: m.added, removed: m.removed, files: m.files.count)
                 }
             }

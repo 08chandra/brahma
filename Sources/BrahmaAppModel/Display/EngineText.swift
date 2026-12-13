@@ -12,7 +12,8 @@ public struct EngineText: Sendable, Hashable, ExpressibleByStringInterpolation {
     public init(stringInterpolation: StringInterpolation) { string = stringInterpolation.out }
 
     public struct StringInterpolation: StringInterpolationProtocol {
-        var out = ""
+        /// G fix round 1 (S2): written only by the interpolation's own appends (no caller can put a `String` in it).
+        fileprivate(set) var out = ""
         public init(literalCapacity: Int, interpolationCount: Int) { out.reserveCapacity(literalCapacity) }
         public mutating func appendLiteral(_ literal: StaticString) { out += literal.description }
         public mutating func appendInterpolation(_ n: Int) { out += String(n) }
@@ -20,6 +21,14 @@ public struct EngineText: Sendable, Hashable, ExpressibleByStringInterpolation {
         public mutating func appendInterpolation(_ d: Double, format: FloatingPointFormatStyle<Double>) { out += d.formatted(format) }
         public mutating func appendInterpolation(_ date: Date, format: Date.FormatStyle) { out += date.formatted(format) }
         public mutating func appendInterpolation(_ token: EngineToken) { out += token.text }
+        /// Plan G6: a date in a fixed engine pattern (a literal, `en_US_POSIX`) in the owner's time zone (`TimeText`'s shape).
+        public mutating func appendInterpolation(_ date: Date, pattern: StaticString, timeZone: TimeZone) {
+            let f = DateFormatter()
+            f.locale = Locale(identifier: "en_US_POSIX")
+            f.timeZone = timeZone
+            f.dateFormat = pattern.description
+            out += f.string(from: date)
+        }
     }
 }
 

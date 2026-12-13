@@ -4,7 +4,8 @@ import BrahmaCore
 /// Work › Merge queue (Plan 4a Task 8b). The owner's writes go through the owner-only Store methods; nothing here moves `main`
 /// or sets a request's status (the engine is the referee).
 extension AppModel {
-    public var mergeRows: [MergeRow] {
+    /// The merge queue's raw rows (Plan G6: internal; `mergeRows` is what is drawn).
+    var mergeRequestRows: [MergeRow] {
         var keys: [String: String] = [:], titles: [String: String] = [:], holders: [String: String] = [:]
         for item in snapshot.work.items {
             keys[item.id] = item.key
@@ -14,7 +15,25 @@ extension AppModel {
         return MergeRows.make(snapshot.merge, itemKeys: keys, itemTitles: titles, holders: holders, handles: handles, timeZone: ownerTimeZone)
     }
 
-    public var mergeHeader: MergeHeader { MergeHeader.make(snapshot.merge) }
+    var mergeQueueHeader: MergeHeader { MergeHeader.make(snapshot.merge) }
+
+    /// Plan G6 (D1): the merge queue as drawn, memoized by the gate's token and the rows.
+    public var mergeRows: [ShownMergeRow] {
+        let gate = displayGate(for: selectedCompanyId)
+        let rows = mergeRequestRows
+        let tz = ownerTimeZone
+        let key = rows.map { [$0.id, $0.ref, $0.itemKey, $0.title, $0.holder, $0.detail, $0.commit, $0.when, $0.status.rawValue,
+                              "\($0.position ?? -1)", "\($0.canRetry)"].joined(separator: "\u{1}") }.joined(separator: "\u{0}")
+        return mergeMemo.value(fingerprint: gate.fingerprint, raw: key) {
+            let cache = LineCache(gate: gate)
+            return rows.map { ShownRows.merge($0, gate: gate, timeZone: tz, lines: cache) }
+        }
+    }
+
+    /// Plan G6 (D1): the queue's header strip as drawn.
+    public var mergeHeader: ShownMergeHeader {
+        ShownRows.mergeHeader(mergeQueueHeader, openCount: snapshot.merge.open.count, gate: displayGate(for: selectedCompanyId))
+    }
 
     /// Open requests (the sidebar chip).
     public var openMergeCount: Int { snapshot.merge.open.count }

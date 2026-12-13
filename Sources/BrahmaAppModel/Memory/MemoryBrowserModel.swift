@@ -19,28 +19,29 @@ public struct MemoryBrowserFilter: Equatable, Sendable {
 
 /// One memory entry as the owner's table shows it. The fact is agent-written and rendered verbatim; a deleted entry's is
 /// `[purged]` (its text is gone from the database).
+/// Plan G8: raw (its text is internal); a view draws `ShownMemoryRow` (`MemoryBrowserModel.shownRows`).
 public struct MemoryRow: Equatable, Identifiable, Sendable {
     public var id: String
     /// `mem:<n>`.
-    public var ref: String
+    var ref: String
     public var number: Int
     /// `SEMANTIC` or `EPISODIC`.
-    public var kind: String
+    var kind: String
     /// `FACT`, `PREFERENCE`, `HOWTO`, `PERSON`, `DECISION`, `EPISODE`.
-    public var type: String
+    var type: String
     /// `company`, `team payments`, `agent @eng-1`, `item ENG-7` …
-    public var scope: String
+    var scope: String
     /// `@handle`, `owner` or `engine`.
-    public var author: String
+    var author: String
     /// Two decimals.
-    public var confidence: String
+    var confidence: String
     /// `yyyy-MM-dd HH:mm` in the owner's zone.
-    public var created: String
-    public var fact: String
-    public var key: String?
+    var created: String
+    var fact: String
+    var key: String?
     public var isContradicted: Bool
     public var isTainted: Bool
-    public var taintReason: String?
+    var taintReason: String?
     public var isExpired: Bool
     public var isInherited: Bool
     /// Deleted by the owner (purged) or removed.
@@ -48,7 +49,7 @@ public struct MemoryRow: Equatable, Identifiable, Sendable {
     public var isPurged: Bool
 
     /// `CONTRADICTED`, `TAINTED`, `EXPIRED`, `INHERITED`, then `PURGED` or `REMOVED`.
-    public var flags: [String] {
+    var flags: [String] {
         var out: [String] = []
         if isContradicted { out.append("CONTRADICTED") }
         if isTainted { out.append("TAINTED") }
@@ -59,6 +60,52 @@ public struct MemoryRow: Equatable, Identifiable, Sendable {
     }
 
     public var canDelete: Bool { !isPurged }
+
+    /// The flags as drawn (engine words).
+    var shownFlags: [Shown] {
+        var out: [Shown] = []
+        if isContradicted { out.append(.engine("CONTRADICTED")) }
+        if isTainted { out.append(.engine("TAINTED")) }
+        if isExpired { out.append(.engine("EXPIRED")) }
+        if isInherited { out.append(.engine("INHERITED")) }
+        if isPurged { out.append(.engine("PURGED")) } else if isRemoved { out.append(.engine("REMOVED")) }
+        return out
+    }
+
+    /// Plan G8: the row as drawn through `gate`.
+    public func shown(gate: DisplayGate) -> ShownMemoryRow {
+        ShownMemoryRow(id: id, ref: gate.line(ref), kind: gate.line(kind), type: gate.line(type), scope: gate.line(scope),
+                       author: gate.line(author), confidence: gate.line(confidence), created: gate.line(created),
+                       fact: isPurged ? .engine("[purged]") : gate.show(fact), factLine: isPurged ? .engine("[purged]") : gate.line(fact, max: 400),
+                       key: key.map { gate.line($0) } ?? .engine("—"),
+                       trust: isTainted ? gate.line(taintReason ?? "outside content", max: 400) : .engine("—"),
+                       flags: shownFlags, isTainted: isTainted, isRemoved: isRemoved, canDelete: canDelete,
+                       deleteConfirm: gate.holds(ref) ? .engine("Delete this entry? Its text is erased; a tombstone remains.")
+                                                      : gate.line(MemoryBrowserModel.deleteConfirmText(ref), max: 400))
+    }
+}
+
+/// Plan G8: a memory row as drawn.
+public struct ShownMemoryRow: Equatable, Identifiable, Sendable {
+    public var id: String
+    public var ref: Shown
+    public var kind: Shown
+    public var type: Shown
+    public var scope: Shown
+    public var author: Shown
+    public var confidence: Shown
+    public var created: Shown
+    /// The fact whole (the inspector) and as one line (the table).
+    public var fact: Shown
+    public var factLine: Shown
+    public var key: Shown
+    public var trust: Shown
+    public var flags: [Shown]
+    public var isTainted: Bool
+    public var isRemoved: Bool
+    public var canDelete: Bool
+    /// The delete dialog's title (withheld whole into an engine line when the ref holds a value).
+    public var deleteConfirm: Shown
 }
 
 /// Handbook › MEMORY: the owner's browser over remembered facts and recorded episodes, with the owner-only decisions delete
@@ -70,7 +117,7 @@ public final class MemoryBrowserModel {
     public nonisolated static let inheritNeedsKilled = "Only a killed agent's memory can be handed over."
 
     /// The delete dialog, exactly.
-    public nonisolated static func deleteConfirmText(_ ref: String) -> String {
+    nonisolated static func deleteConfirmText(_ ref: String) -> String {
         "Delete \(ref)? Its text is erased; a tombstone remains."
     }
 
@@ -83,18 +130,40 @@ public final class MemoryBrowserModel {
     public private(set) var isWorking = false
     /// The entry the owner confirmed deleting in the dialog (`delete(_:)` refuses any other; cleared either way).
     public var confirmDelete: String?
-    public var error: String?
+    var error: String?
     /// The last decision's outcome (`copied 2 entries from @old to @new`).
-    public var notice: String?
+    var notice: String?
+    /// Plan G8: the company's observed display gate (the Handbook's; `.unread` on its own: everything withheld).
+    @ObservationIgnored let displayGate: @MainActor () -> DisplayGate
+
+    /// Plan G8: the rows, the notice, the error and the agent names as drawn through the observed gate.
+    public var shownRows: [ShownMemoryRow] {
+        let gate = displayGate()
+        return rows.map { $0.shown(gate: gate) }
+    }
+    public var shownNotice: Shown? { notice.map { displayGate().line($0, max: 400) } }
+    public var shownError: Shown? { error.map { displayGate().line($0, max: 400) } }
+    public func shownHandle(_ a: Agent, killedMark: Bool = false) -> Shown {
+        displayGate().line("@" + a.name + (killedMark && a.state == .killed ? " (killed)" : ""))
+    }
+    /// A filter menu's label: `prefix` and the picked agent's `@handle` gated as one line, or `none` when none is picked.
+    public func shownPick(id: String?, in list: [Agent], prefix: String, none: Shown) -> Shown {
+        guard let a = list.first(where: { $0.id == id }) else { return none }
+        let gate = displayGate()
+        return gate.holds(a.name) ? .withheldLine : gate.line(prefix + "@" + a.name)
+    }
+
+    public func dismissError() { error = nil }
     /// Runs after a delete or inherit (the app refreshes its snapshot).
     @ObservationIgnored public var afterChange: (@MainActor () async -> Void)?
 
     @ObservationIgnored private let store: Store
     @ObservationIgnored private var generation = 0
 
-    public init(store: Store, companyId: String) {
+    public init(store: Store, companyId: String, displayGate: @escaping @MainActor () -> DisplayGate = { .unread }) {
         self.store = store
         self.companyId = companyId
+        self.displayGate = displayGate
     }
 
     /// Killed agents: the only ones whose private facts the owner can hand over.

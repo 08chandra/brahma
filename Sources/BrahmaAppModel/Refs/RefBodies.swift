@@ -73,7 +73,14 @@ public struct RefRenderContext: Sendable {
     public var companyId: String
     /// Ruling C6-2(b): the owner principal every owner-only Store call takes (only an owner surface has one).
     public var owner: OwnerPrincipal
-    public var knownValues: [(name: String, value: String)]
+    /// Ruling G-R (a): the company's display gate, read (`AppModel.freshDisplayGate(for:)`). It carries the stored values
+    /// opaquely: a render hands them to the engine's gated reads (`Store.renderRef`, `gatedBytes`) and gates its strings
+    /// through `textGate`; no caller reads the vault for a render.
+    let gate: DisplayGate
+    /// `gate`'s matcher (present: a context is made only from a gate whose values were read).
+    let textGate: GlobalSearch.TextGate
+    /// The values `gate` carries, for the engine's gated reads.
+    var knownValues: [(name: String, value: String)] { gate.values ?? [] }
     public var paths: BrahmaPaths
     public var archives: any ArchiveReader
     public var timeZone: TimeZone
@@ -84,11 +91,22 @@ public struct RefRenderContext: Sendable {
     /// removes another's copy.
     public var scratchPrefix: String
 
-    public init(companyId: String, owner: OwnerPrincipal, knownValues: [(name: String, value: String)], paths: BrahmaPaths, archives: any ArchiveReader,
-                timeZone: TimeZone, tempRoot: URL, handles: [String: String], now: Date, scratchPrefix: String = "open-tab") {
-        self.companyId = companyId; self.owner = owner; self.scratchPrefix = scratchPrefix; self.knownValues = knownValues; self.paths = paths; self.archives = archives; self.timeZone = timeZone; self.tempRoot = tempRoot
+    /// Throws (the refusal every render shows) when `gate`'s values were not read.
+    init(companyId: String, owner: OwnerPrincipal, gate: DisplayGate, paths: BrahmaPaths, archives: any ArchiveReader,
+         timeZone: TimeZone, tempRoot: URL, handles: [String: String], now: Date, scratchPrefix: String = "open-tab") throws {
+        guard let textGate = gate.textGate, gate.values != nil else { throw WorkError.forbidden(RefRenderContext.unreadRefusal) }
+        self.companyId = companyId; self.owner = owner; self.scratchPrefix = scratchPrefix; self.gate = gate; self.textGate = textGate
+        self.paths = paths; self.archives = archives; self.timeZone = timeZone; self.tempRoot = tempRoot
         self.handles = handles; self.now = now
     }
+
+    /// This context over another gate (a test seam; throws as `init` does).
+    func replacingGate(_ gate: DisplayGate) throws -> RefRenderContext {
+        try RefRenderContext(companyId: companyId, owner: owner, gate: gate, paths: paths, archives: archives, timeZone: timeZone,
+                             tempRoot: tempRoot, handles: handles, now: now, scratchPrefix: scratchPrefix)
+    }
+
+    public static let unreadRefusal = "REFUSED · the stored secrets can't be read"
 }
 
 /// One body per kind (collab design §1.3). Bytes come only through `Store.renderRef` (C2b-carry Ruling 42: `gatedBytes`); every
@@ -120,7 +138,7 @@ public enum RefBodies {
     public static func bodyNow(for resolved: ResolvedRef, store: Store, companyId: String, context ctx: RefRenderContext, via: String?) throws -> RefBody {
         var body = try contentBody(for: resolved, store: store, companyId: companyId, context: ctx, via: via)
         if case .unavailable = body.content { return body }
-        let gate = GlobalSearch.TextGate(knownValues: ctx.knownValues)
+        let gate = ctx.textGate
         let ref = resolved.ref
         if let footer = try? footer(for: ref, store: store, companyId: companyId, ctx: ctx, gate: gate), !footer.isEmpty { body.footer = footer }
         if case .kb = body.content { body.revisions = (try? kbRevisions(path: ref.id, store: store, companyId: companyId, ctx: ctx, gate: gate)) ?? [] }
@@ -131,13 +149,13 @@ public enum RefBodies {
     }
 
     static func contentBody(for resolved: ResolvedRef, store: Store, companyId: String, context ctx: RefRenderContext, via: String?) throws -> RefBody {
-        let gate = GlobalSearch.TextGate(knownValues: ctx.knownValues)
+        let gate = ctx.textGate
         guard resolved.visibility == .full, resolved.state != .purged else {
             return RefBody(header: RefHeader(title: "", subtitle: "", chips: [], actions: []), content: .unavailable(unavailableText))
         }
         let ref = resolved.ref
         func header(chips extra: [RefChip] = [], hasHidden: Bool = false, live: Bool = false, actions: [RefAction]? = nil) -> RefHeader {
-            self.header(for: resolved, store: store, companyId: companyId, gate: gate, knownValues: ctx.knownValues, extra: extra, hasHidden: hasHidden,
+            self.header(for: resolved, store: store, companyId: companyId, gate: gate, displayGate: ctx.gate, extra: extra, hasHidden: hasHidden,
                         live: live, actions: actions)
         }
         func unavailable(_ text: String = unavailableText) -> RefBody { RefBody(header: header(), content: .unavailable(text)) }
@@ -401,10 +419,10 @@ public enum RefBodies {
 
     // MARK: Header
 
-    static func header(for resolved: ResolvedRef, store: Store, companyId: String, gate: GlobalSearch.TextGate,
-                       knownValues: [(name: String, value: String)], extra: [RefChip], hasHidden: Bool, live: Bool, actions: [RefAction]?) -> RefHeader {
+    static func header(for resolved: ResolvedRef, store: Store, companyId: String, gate: GlobalSearch.TextGate, displayGate: DisplayGate,
+                       extra: [RefChip], hasHidden: Bool, live: Bool, actions: [RefAction]?) -> RefHeader {
         let ref = resolved.ref
-        let title = askTitle(for: ref, store: store, companyId: companyId, knownValues: knownValues)
+        let title = askTitle(for: ref, store: store, companyId: companyId, gate: displayGate)
             ?? gate.final(resolved.title, max: SafeTitle.max).flatMap { $0.isEmpty ? nil : $0 }
             ?? gate.final(ref.canonical, max: SafeTitle.max) ?? ref.kind.rawValue
         let subtitle = gate.final(resolved.subtitle, max: SafeTitle.max) ?? ""
@@ -443,9 +461,8 @@ public enum RefBodies {
     /// A `show` answer's body (design §2.4): the note gated as one final string (a stored value withholds it whole), its claims
     /// through `CitationCheck` (uncited sentences listed with no citation), UNVERIFIED when the citations don't hold, and the
     /// answerer named: the concierge's answers are the concierge's, never engine text (C4c, Ruling 60).
-    public static func answerBody(message: Message, refs: [WorkRef], by: String, knownValues: [(name: String, value: String)],
+    public static func answerBody(message: Message, refs: [WorkRef], by: String, gate: GlobalSearch.TextGate,
                                   title: String? = nil) -> RefBody {
-        let gate = GlobalSearch.TextGate(knownValues: knownValues)
         // M7: a note holding a value (as written, or in any spelling the gate checks) is withheld whole, as the engine does.
         let note = gate.holdsSecret(message.text) ? ShowLimits.withheldNote : message.text
         // I2: the per-ref notes (agent-written) gated as final strings, impersonation flagged; the refs lose the note parameter.
@@ -587,13 +604,13 @@ public enum RefBodies {
 
     /// I3: an ask's title as the owner's lines show it (`Store.ownerShownTitle`: gated, impersonation flagged, `titleHeldText` when
     /// the values are unknown, `FileRequestCard.withheld` when it holds one), prefixed by its ref; nil for any other kind.
-    static func askTitle(for ref: WorkRef, store: Store, companyId: String, knownValues: [(name: String, value: String)]?) -> String? {
+    static func askTitle(for ref: WorkRef, store: Store, companyId: String, gate: DisplayGate) -> String? {
         guard ref.kind == .ask, let n = Int(ref.id),
               let ask = try? store.asks(companyId: companyId).first(where: { $0.number == n }) else { return nil }
-        let joined = "\(ask.ref) " + Store.ownerShownTitle(ask, knownValues: knownValues)
+        let joined = "\(ask.ref) " + Store.ownerShownTitle(ask, knownValues: gate.values)
         // Ruling 55: the joined string is what is shown, so it is what is gated.
-        guard let knownValues else { return joined }  // (the held-back text, an engine constant)
-        return GlobalSearch.TextGate(knownValues: knownValues).holdsSecret(joined) ? "\(ask.ref) \(FileRequestCard.withheld)" : joined
+        guard let textGate = gate.textGate, gate.values != nil else { return joined }  // (the held-back text, an engine constant)
+        return textGate.holdsSecret(joined) ? "\(ask.ref) \(FileRequestCard.withheld)" : joined
     }
 
     // MARK: Text

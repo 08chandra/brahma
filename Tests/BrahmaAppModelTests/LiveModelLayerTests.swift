@@ -30,7 +30,7 @@ import BrahmaCore
         #expect(w.model.previewBody == .web(url: URL(string: "https://acme.pages.dev")!, origin: URL(string: "https://acme.pages.dev")!,
                                             builtBy: "R-1"))
         #expect(w.model.previewBody(forTab: PreviewTabID.surface(surface.id)) == .status(title: "WEB STOPPED", detail: nil, logTail: []))
-        #expect(w.model.releaseRows.map(\.ref) == ["R-1"])
+        #expect(w.model.releaseRecordRows.map(\.ref) == ["R-1"])
         #expect(w.model.snapshot.releases.hosting == nil)
         #expect(w.model.mainHealth.title == "NO SMOKE CHECK")
 
@@ -89,11 +89,11 @@ import BrahmaCore
         let w = try await WorkWorld.make()
         try Self.release(w, 1, .deployed)
         await w.refresh()
-        #expect(w.model.releaseRows.first?.canRollBack == true)
+        #expect(w.model.releaseRecordRows.first?.canRollBack == true)
         await w.model.rollback(releaseRef: "R-1")
         #expect(w.model.errorMessage == nil)
         #expect(try w.store.release(companyId: w.company.id, ref: "R-1")?.rollbackStatus == .requested)
-        #expect(w.model.releaseRows.first?.rollbackTitle == "ROLLBACK REQUESTED")
+        #expect(w.model.releaseRecordRows.first?.rollbackTitle == "ROLLBACK REQUESTED")
 
         let w2 = try await WorkWorld.make()
         try Self.release(w2, 1, .proposed)

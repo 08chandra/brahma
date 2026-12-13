@@ -5,9 +5,9 @@ import BrahmaCore
 /// Titles and paths may be agent-written and are rendered verbatim.
 public struct HandbookNode: Equatable, Identifiable, Sendable {
     public var path: String
-    public var title: String
+    var title: String
     /// `AUTO`, `DRAFT`, `DEPRECATED`, `TAINTED`, in that order (a placeholder has none).
-    public var chips: [String]
+    var chips: [String]
     /// False for a placeholder (no page at this path).
     public var isPage: Bool
     public var children: [HandbookNode]
@@ -76,6 +76,19 @@ public enum HandbookTree {
         nodes.flatMap { [HandbookTreeRow(node: $0, depth: depth)] + rows($0.children, depth: depth + 1) }
     }
 
+    /// Plan G8: a node's chips as drawn (engine words only; anything else is not drawn).
+    static func shownChips(_ chips: [String]) -> [Shown] {
+        chips.compactMap { c in
+            switch c {
+            case "AUTO": .engine("AUTO")
+            case "DRAFT": .engine("DRAFT")
+            case "DEPRECATED": .engine("DEPRECATED")
+            case "TAINTED": .engine("TAINTED")
+            default: nil
+            }
+        }
+    }
+
     static func chips(_ page: KBPageSummary) -> [String] {
         var out: [String] = []
         if page.isAuto { out.append("AUTO") }
@@ -94,19 +107,19 @@ public enum HandbookTree {
 public struct KBBlock: Equatable, Identifiable, Sendable {
     public var id: String
     /// Nil for the text before the first heading. From `blocks(_:gate:)`, gated and with hidden characters as markers.
-    public var heading: String?
+    var heading: String?
     public var level: Int
-    public var restrictedChip: String?
-    public var markdown: String
+    var restrictedChip: String?
+    var markdown: String
 }
 
 /// One handbook search hit as the PAGES list draws it (Ruling FW-B6-9 (1)): `ref` and `text` (the snippet, else the title) are
 /// gated and marked; `target` is the hit's own ref, never drawn, only selected.
 public struct HandbookHitRow: Equatable, Identifiable, Sendable {
     public var id: Int64
-    public var ref: String
+    var ref: String
     public var target: String
-    public var text: String
+    var text: String
     public var tainted: Bool
 }
 
@@ -215,4 +228,38 @@ public enum HandbookPresentation {
         if let hash = s.firstIndex(of: "#") { s = String(s[..<hash]) }
         return s
     }
+}
+
+/// Plan G8: a tree row as drawn.
+public struct ShownHandbookTreeRow: Equatable, Identifiable, Sendable {
+    public var id: String
+    /// The page's path (an action value: select it), never drawn.
+    public var path: String
+    public var title: Shown
+    public var chips: [Shown]
+    public var isPage: Bool
+    public var hasChildren: Bool
+    public var depth: Int
+}
+
+/// Plan G8: a search hit as drawn.
+public struct ShownHandbookHitRow: Equatable, Identifiable, Sendable {
+    public var id: Int64
+    public var ref: Shown
+    /// The hit's own ref (an action value: select it), never drawn.
+    public var target: String
+    public var text: Shown
+    public var tainted: Bool
+}
+
+/// Plan G8: a page section as drawn.
+public struct ShownKBBlock: Equatable, Identifiable, Sendable {
+    public var id: String
+    public var heading: Shown?
+    public var level: Int
+    public var restrictedChip: Shown?
+    /// The section's Markdown rendered (`SafeMarkdown.renderPrechecked`): withheld whole when it held a value
+    /// (`HandbookPresentation.blocks`). Empty for a heading with no text.
+    public var rendered: AttributedString
+    public var isEmpty: Bool
 }

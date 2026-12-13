@@ -31,32 +31,32 @@ import SpriteKit
 
     @Test func texturesAreCachedPerKeyAndCapped() {
         let textures = LabelTextures(capacity: 5)
-        let a = textures.text("@ceo", size: 11, mono: true, color: ThemeHex.text0)
-        #expect(textures.text("@ceo", size: 11, mono: true, color: ThemeHex.text0) === a)
-        let b = textures.text("@ceo", size: 11, mono: false, color: ThemeHex.text0)
+        let a = textures.text(.engine("@ceo"), size: 11, mono: true, color: ThemeHex.text0)
+        #expect(textures.text(.engine("@ceo"), size: 11, mono: true, color: ThemeHex.text0) === a)
+        let b = textures.text(.engine("@ceo"), size: 11, mono: false, color: ThemeHex.text0)
         #expect(b !== a)
-        #expect(textures.text("@ceo", size: 11, mono: true, color: ThemeHex.text1) !== a)
-        #expect(textures.text("@ceo", size: 12, mono: true, color: ThemeHex.text0) !== a)
-        #expect(textures.text("@ceo", size: 11, weight: .semibold, mono: true, color: ThemeHex.text0) !== a)
+        #expect(textures.text(.engine("@ceo"), size: 11, mono: true, color: ThemeHex.text1) !== a)
+        #expect(textures.text(.engine("@ceo"), size: 12, mono: true, color: ThemeHex.text0) !== a)
+        #expect(textures.text(.engine("@ceo"), size: 11, weight: .semibold, mono: true, color: ThemeHex.text0) !== a)
         #expect(textures.count == 5)
         // Reading `a` makes it the most recent, so `b` is now the least recent and is the one a sixth entry evicts.
-        #expect(textures.text("@ceo", size: 11, mono: true, color: ThemeHex.text0) === a)
-        _ = textures.text("sixth", size: 10, mono: false, color: ThemeHex.text2)
+        #expect(textures.text(.engine("@ceo"), size: 11, mono: true, color: ThemeHex.text0) === a)
+        _ = textures.text(.engine("sixth"), size: 10, mono: false, color: ThemeHex.text2)
         #expect(textures.count == 5)
-        #expect(textures.text("@ceo", size: 11, mono: true, color: ThemeHex.text0) === a)
-        #expect(textures.text("@ceo", size: 11, mono: false, color: ThemeHex.text0) !== b)   // redrawn: it was evicted
+        #expect(textures.text(.engine("@ceo"), size: 11, mono: true, color: ThemeHex.text0) === a)
+        #expect(textures.text(.engine("@ceo"), size: 11, mono: false, color: ThemeHex.text0) !== b)   // redrawn: it was evicted
         #expect(textures.count == 5)
     }
 
     @Test func texturesAreDrawnAtTwoTimesScale() {
         let textures = LabelTextures(capacity: 10)
-        let texture = textures.text("TEAM-1 · ENGINEERING", size: 10, mono: true, color: ThemeHex.text2)
+        let texture = textures.text(.engine("TEAM-1 · ENGINEERING"), size: 10, mono: true, color: ThemeHex.text2)
         let size = texture.size()
         #expect(size.width > 100 * LabelTextures.scale)   // ~20 glyphs of a 10 pt mono font, at 2×
         #expect(size.height >= 10 * LabelTextures.scale)
         #expect(size.height < 20 * LabelTextures.scale)
         // Blank and empty input still yield a texture.
-        #expect(textures.text("", size: 10, mono: false, color: ThemeHex.text0).size().width >= 1)
-        #expect(textures.emoji("🚀", size: 12).size().width >= 12 * LabelTextures.scale)
+        #expect(textures.text(.engine(""), size: 10, mono: false, color: ThemeHex.text0).size().width >= 1)
+        #expect(textures.emoji(.engine("🚀"), size: 12).size().width >= 12 * LabelTextures.scale)
     }
 }

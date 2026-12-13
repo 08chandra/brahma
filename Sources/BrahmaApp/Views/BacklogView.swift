@@ -46,7 +46,7 @@ struct BacklogView: View {
         .padding(BrahmaTheme.spaceS)
     }
 
-    @ViewBuilder private func table(_ rows: [ItemRow]) -> some View {
+    @ViewBuilder private func table(_ rows: [ShownItemRow]) -> some View {
         if rows.isEmpty {
             MonoEmptyState("No items yet", detail: "New Item adds the first one; agents can add more.")
         } else {
@@ -72,14 +72,15 @@ struct BacklogView: View {
                     LazyVStack(spacing: 0) {
                         ForEach(Array(visible.enumerated()), id: \.element.id) { index, row in
                             rowView(row)
-                                .tableRow(index: index, selected: row.key == model.selectedItemKey)
-                                .onTapGesture { model.selectedItemKey = row.key }
+                                .tableRow(index: index, selected: row.actionKey == model.selectedItemKey)
+                                .onTapGesture { model.selectedItemKey = row.actionKey }
                         }
                     }
                 }
                 Hairline()
                 HStack(spacing: BrahmaTheme.spaceS) {
-                    CapsLabel("Showing \(visible.count) of \(rows.count)\(model.work.truncated ? "+" : "")", color: BrahmaTheme.text1)
+                    CapsLabel(model.work.truncated ? Shown.engine("SHOWING \(visible.count) OF \(rows.count)+") : Shown.engine("SHOWING \(visible.count) OF \(rows.count)"),
+                              color: BrahmaTheme.text1)
                     Spacer()
                     if visible.count < rows.count {
                         Button("Load more") { shown += Self.pageSize }.buttonStyle(.brahma)
@@ -93,29 +94,29 @@ struct BacklogView: View {
         }
     }
 
-    private func rowView(_ row: ItemRow) -> some View {
+    private func rowView(_ row: ShownItemRow) -> some View {
         HStack(spacing: BrahmaTheme.spaceS) {
             HStack(spacing: 3) {
                 if row.reviewFlags.isEmpty {
                     Color.clear.frame(width: 10)
                 } else {
                     Image(systemName: "flag.fill").font(.system(size: 9)).foregroundStyle(BrahmaTheme.warning)
-                        .help(ShownRows.item(row, gate: model.displayGate(for: model.selectedCompanyId)).reviewFlagsHelp)
+                        .help(row.reviewFlagsHelp)
                 }
-                Text(verbatim: row.key).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text0).lineLimit(1)
+                GatedText(row.key).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text0).lineLimit(1)
             }
             .frame(width: Self.keyWidth, alignment: .leading)
             if !compact {
-                Text(verbatim: row.type).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1).lineLimit(1)
+                GatedText(row.type).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1).lineLimit(1)
                     .frame(width: Self.typeWidth, alignment: .leading)
             }
             HStack(spacing: 6) {
-                Text(verbatim: row.title)
+                GatedText(row.title)
                     .font(row.hasChildren ? BrahmaTheme.bodyStrong : BrahmaTheme.body)
                     .foregroundStyle(row.status == .done ? BrahmaTheme.text2 : BrahmaTheme.text0)
                     .lineLimit(1)
                 if let chip = row.intensityChip {
-                    if chip.contains("unconfirmed") { WarningChip(label: chip) } else { StatusChip(label: chip, color: BrahmaTheme.accent) }
+                    if row.intensityUnconfirmed { WarningChip(label: chip) } else { StatusChip(label: chip, color: BrahmaTheme.accent) }
                 }
             }
             .padding(.leading, CGFloat(row.depth) * 14)
@@ -127,14 +128,14 @@ struct BacklogView: View {
     }
 
     /// P, Tier, Owner and Check (left out of the compact table).
-    @ViewBuilder private func trailingColumns(_ row: ItemRow) -> some View {
-        Text(verbatim: row.priorityLabel).font(BrahmaTheme.monoSmall).foregroundStyle(row.priority < 2 ? BrahmaTheme.warning : BrahmaTheme.text1)
+    @ViewBuilder private func trailingColumns(_ row: ShownItemRow) -> some View {
+        GatedText(row.priorityLabel).font(BrahmaTheme.monoSmall).foregroundStyle(row.priority < 2 ? BrahmaTheme.warning : BrahmaTheme.text1)
             .frame(width: Self.pWidth, alignment: .leading)
-        Text(verbatim: row.tier).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
+        GatedText(row.tier).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
             .frame(width: Self.tierWidth, alignment: .leading)
-        Text(verbatim: row.assignee.map { "@" + $0 } ?? "—").font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
+        GatedText(row.assignee ?? .engine("—")).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
             .lineLimit(1).frame(width: Self.ownerWidth, alignment: .leading)
-        Text(verbatim: row.checkLabel).font(BrahmaTheme.monoSmall).foregroundStyle(checkColor(row.checkLabel))
+        GatedText(row.checkLabel).font(BrahmaTheme.monoSmall).foregroundStyle(checkColor(row.checkTone))
             .lineLimit(1).frame(width: 100, alignment: .leading)
     }
 }
@@ -149,9 +150,9 @@ private struct ItemInspector: View {
     @State private var saving = false
 
     var body: some View {
-        let row = ItemRows.row(item, handles: model.handles, run: model.work.latestRuns[item.id])
+        let card = model.itemCard(item, detail: detail, merge: merge)
         VStack(alignment: .leading, spacing: 0) {
-            PanelHeader(title: item.key) {
+            PanelHeader(title: card.row.key) {
                 // HISTORY: the item's whole history (owner only), in place of the detail.
                 Segmented(options: [(false, "Detail"), (true, "History")], selection: model.isReplaying(itemId: item.id),
                           label: "Inspector view") { on in
@@ -167,7 +168,7 @@ private struct ItemInspector: View {
             if model.isReplaying(itemId: item.id), let replay = model.replay {
                 ReplayView(replay: replay)
             } else {
-                detailScroll(row)
+                detailScroll(card)
             }
         }
         .task(id: item.updatedAt) {
@@ -184,16 +185,15 @@ private struct ItemInspector: View {
         }
     }
 
-    private func detailScroll(_ row: ItemRow) -> some View {
+    private func detailScroll(_ card: ShownItemCard) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
                 // Final wave B6 (item 18): the read view is shared with an item ref's body (which draws a gated copy).
-                ItemReadView(row: row, reviewFlags: ShownRows.item(row, gate: model.displayGate(for: item.companyId)).reviewFlags, status: item.status, checkCommand: item.checkSpec.map { "$ " + $0.command }, detail: detail,
-                             merge: merge?.lines)
+                ItemReadView(card: card)
                 Hairline()
                 moves
-                ItemFormFields(form: $form, handles: model.snapshot.agents.filter { $0.state != .killed }.map(\.name).sorted(),
-                               unconfirmedNote: row.unconfirmedNote)
+                ItemFormFields(form: $form, handles: model.handleChoices,
+                               unconfirmedNote: card.row.unconfirmedNote)
                 HStack {
                     Spacer()
                     Button("Save") {
@@ -203,9 +203,9 @@ private struct ItemInspector: View {
                     .buttonStyle(.brahmaPrimary)
                     .disabled(saving || form == fresh || form.validate(knownHandles: Set(model.snapshot.agents.map(\.name))) != nil)
                 }
-                if let detail, !detail.events.isEmpty {
+                if let events = card.detail?.events, !events.isEmpty {
                     Hairline()
-                    ItemEventsView(events: detail.events, timeZone: model.ownerTimeZone)
+                    ItemEventsView(events: events)
                 }
             }
             .padding(BrahmaTheme.spaceM)
@@ -224,7 +224,7 @@ private struct ItemInspector: View {
             HStack(spacing: BrahmaTheme.spaceS) {
                 CapsLabel("Move to")
                 ForEach(targets, id: \.self) { target in
-                    Button(target.title) { Task { _ = await model.moveItem(key: item.key, to: target) } }
+                    Button { Task { _ = await model.moveItem(key: item.key, to: target) } } label: { Text(shown: target.shownTitle) }
                         .buttonStyle(.brahma)
                 }
             }
@@ -236,15 +236,11 @@ private struct ItemInspector: View {
 
 /// The 3a item sheet's read view: title and chips (status, priority, tier, intensity), the blocked reason and review flags, the
 /// check line and command with its tail, owner / reviewer / team / sprint / parent / branch / worktree, the MERGE section and
-/// what the item waits for. Every string is drawn `Text(verbatim:)`; a ref body passes a gated copy (`RefItemCard`).
+/// what the item waits for. Plan G6: it draws only the card's `Shown` fields (`AppModel.itemCard`, `RefItemCard.shown`).
 struct ItemReadView: View {
-    let row: ItemRow
-    /// Plan G5 (H5): the row's review flags through the company's gate (`ShownRows.item`).
-    let reviewFlags: [Shown]
-    let status: WorkItemStatus
-    let checkCommand: String?
-    let detail: ItemDetail?
-    let merge: ItemMergeLines?
+    let card: ShownItemCard
+
+    private var row: ShownItemRow { card.row }
 
     var body: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
@@ -254,14 +250,14 @@ struct ItemReadView: View {
             Hairline()
             where_
             Hairline()
-            ItemMergeSection(lines: merge)
-            if let detail, !detail.dependencies.isEmpty {
+            ItemMergeSection(lines: card.merge)
+            if let deps = card.detail?.dependencies, !deps.isEmpty {
                 Hairline()
                 CapsLabel("Waits for")
-                ForEach(detail.dependencies) { dep in
+                ForEach(deps) { dep in
                     HStack(spacing: BrahmaTheme.spaceS) {
-                        Text(verbatim: dep.key).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text0)
-                        Text(verbatim: dep.title).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1).lineLimit(1)
+                        GatedText(dep.key).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text0)
+                        GatedText(dep.title).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1).lineLimit(1)
                         Spacer(minLength: 4)
                         ItemStatusChip(status: dep.status)
                     }
@@ -272,21 +268,21 @@ struct ItemReadView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
-            Text(verbatim: row.title).font(BrahmaTheme.bodyLarge.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
+            GatedText(row.title).font(BrahmaTheme.bodyLarge.weight(.semibold)).foregroundStyle(BrahmaTheme.text0)
                 .textSelection(.enabled)
             HStack(spacing: BrahmaTheme.spaceS) {
-                ItemStatusChip(status: status)
+                ItemStatusChip(status: card.status)
                 StatusChip(label: row.priorityLabel, color: row.priority < 2 ? BrahmaTheme.warning : BrahmaTheme.text2)
-                StatusChip(label: "Tier " + row.tier, color: BrahmaTheme.text2)
+                StatusChip(label: row.tierChip, color: BrahmaTheme.text2)
                 if let chip = row.intensityChip {
-                    if chip.contains("unconfirmed") { WarningChip(label: chip) } else { StatusChip(label: chip, color: BrahmaTheme.accent) }
+                    if row.intensityUnconfirmed { WarningChip(label: chip) } else { StatusChip(label: chip, color: BrahmaTheme.accent) }
                 }
             }
-            if let reason = row.blockedReason, status == .blocked {
-                Text(verbatim: "Blocked: " + reason).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.danger)
+            if let blocked = row.blockedLine, card.status == .blocked {
+                GatedText(blocked).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.danger)
             }
-            if !reviewFlags.isEmpty {
-                ForEach(Array(reviewFlags.enumerated()), id: \.offset) { _, flag in
+            if !row.reviewFlags.isEmpty {
+                ForEach(Array(row.reviewFlags.enumerated()), id: \.offset) { _, flag in
                     HStack(alignment: .firstTextBaseline, spacing: 5) {
                         Image(systemName: "flag.fill").font(.system(size: 9)).foregroundStyle(BrahmaTheme.warning)
                         GatedText(flag).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.warning)
@@ -299,40 +295,39 @@ struct ItemReadView: View {
     private var checkSection: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
             CapsLabel("Check")
-            Text(verbatim: row.checkLabel).font(BrahmaTheme.mono).foregroundStyle(checkColor(row.checkLabel))
-            if let checkCommand {
-                Text(verbatim: checkCommand).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
+            GatedText(row.checkLabel).font(BrahmaTheme.mono).foregroundStyle(checkColor(row.checkTone))
+            if let command = card.checkCommand {
+                GatedText(command).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
                     .textSelection(.enabled)
             }
-            if let tail = detail?.checkTail { MonoBlock(text: tail) }
+            if let tail = card.detail?.checkTail { MonoBlock(text: tail) }
         }
     }
 
     private var where_: some View {
-        var rows = [KeyValueRow(label: "Owner", value: row.assignee.map { "@" + $0 } ?? "unassigned"),
-                    KeyValueRow(label: "Reviewer", value: row.reviewer.map { "@" + $0 } ?? "none")]
+        var rows = [KeyValueRow(label: "Owner", value: row.assignee ?? .engine("unassigned")),
+                    KeyValueRow(label: "Reviewer", value: row.reviewer ?? .engine("none"))]
         if let team = row.team { rows.append(KeyValueRow(label: "Team", value: team)) }
         if let sprint = row.sprintName { rows.append(KeyValueRow(label: "Sprint", value: sprint, mono: true)) }
-        if let parent = detail?.parentKey { rows.append(KeyValueRow(label: "Parent", value: parent, mono: true)) }
-        if let branch = detail?.branch { rows.append(KeyValueRow(label: "Branch", value: branch, mono: true)) }
-        if let worktree = detail?.worktree { rows.append(KeyValueRow(label: "Worktree", value: worktree, mono: true)) }
+        if let parent = card.detail?.parentKey { rows.append(KeyValueRow(label: "Parent", value: parent, mono: true)) }
+        if let branch = card.detail?.branch { rows.append(KeyValueRow(label: "Branch", value: branch, mono: true)) }
+        if let worktree = card.detail?.worktree { rows.append(KeyValueRow(label: "Worktree", value: worktree, mono: true)) }
         return KeyValueGrid(rows: rows)
     }
 }
 
-/// The item's last events, newest first (the 3a inspector's list; a ref body's gated copy).
+/// The item's last events, newest first (the 3a inspector's list; an item ref's card).
 struct ItemEventsView: View {
-    let events: [ItemDetail.EventLine]
-    let timeZone: TimeZone
+    let events: [ShownItemDetail.Event]
 
     var body: some View {
         VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
-            CapsLabel("Last \(events.count) events")
+            CapsLabel(Shown.engine("LAST \(events.count) EVENTS"))
             ForEach(events.reversed()) { e in
                 HStack(alignment: .firstTextBaseline, spacing: BrahmaTheme.spaceS) {
-                    Text(verbatim: TimeText.hm(e.time, timeZone: timeZone)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
-                    Text(verbatim: e.actor).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
-                    Text(verbatim: e.text.isEmpty ? e.kind : e.text).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0)
+                    GatedText(e.time).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
+                    GatedText(e.actor).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
+                    GatedText(e.text).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0)
                         .lineLimit(3)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }

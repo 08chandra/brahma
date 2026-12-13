@@ -15,27 +15,29 @@ public protocol MapInteractive: AnyObject {
 /// here), so the menu and the controller's rules cannot drift apart.
 public enum MapMenu {
     public struct Entry: Equatable, Sendable {
-        public var title: String
+        public var title: Shown
         public var action: MapAction
     }
 
     /// One entry per action, in order. Titles that name an agent use `MapText.clean` on the handle (an action carries the
     /// raw name). While a replay is on, the write items (Add vacancy, Fill…, Remove vacancy) are left out: the
-    /// controller does not gate them. `Fill…` ends in an ellipsis because a confirmation follows.
-    public static func entries(for actions: [MapAction], replaying: Bool) -> [Entry] {
+    /// controller does not gate them. `Fill…` ends in an ellipsis because a confirmation follows. G7b: a title naming an agent
+    /// goes through `gate` (withheld when the raw handle or the title holds a value); the rest are engine literals.
+    public static func entries(for actions: [MapAction], replaying: Bool, gate: DisplayGate) -> [Entry] {
         actions.compactMap { action in
             switch action {
             case .message(let handle):
-                return Entry(title: "Message " + at(handle), action: action)
+                return Entry(title: gate.mapLine("Message " + at(handle), raw: [handle]), action: action)
             case .follow:
-                return Entry(title: "Follow", action: action)
+                return Entry(title: .engine("Follow"), action: action)
             case .addVacancy(let handle):
                 guard !replaying else { return nil }
-                return Entry(title: handle.map { "Add vacancy under " + at($0) } ?? "Add vacancy", action: action)
+                return Entry(title: handle.map { gate.mapLine("Add vacancy under " + at($0), raw: [$0]) } ?? .engine("Add vacancy"),
+                             action: action)
             case .fill:
-                return replaying ? nil : Entry(title: "Fill…", action: action)
+                return replaying ? nil : Entry(title: .engine("Fill…"), action: action)
             case .removeVacancy:
-                return replaying ? nil : Entry(title: "Remove vacancy", action: action)
+                return replaying ? nil : Entry(title: .engine("Remove vacancy"), action: action)
             }
         }
     }
@@ -221,7 +223,8 @@ public final class MapSKView: SKView {
     /// else; no menu when there are no actions.
     public override func menu(for event: NSEvent) -> NSMenu? {
         guard let controller, let found = hit(event) else { return nil }
-        let entries = MapMenu.entries(for: controller.actions(for: found.hit), replaying: controller.isReplaying)
+        let entries = MapMenu.entries(for: controller.actions(for: found.hit), replaying: controller.isReplaying,
+                                      gate: controller.displayGate)
         guard !entries.isEmpty else { return nil }
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -247,9 +250,9 @@ public final class MapSKView: SKView {
 private final class ActionMenuItem: NSMenuItem {
     private let handler: () -> Void
 
-    init(title: String, handler: @escaping () -> Void) {
+    init(title: Shown, handler: @escaping () -> Void) {
         self.handler = handler
-        super.init(title: title, action: #selector(fire), keyEquivalent: "")
+        super.init(title: title.text, action: #selector(fire), keyEquivalent: "")
         target = self
     }
 

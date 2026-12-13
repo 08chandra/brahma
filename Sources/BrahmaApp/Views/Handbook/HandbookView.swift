@@ -33,8 +33,8 @@ private struct HandbookContent: View {
     var body: some View {
         VStack(spacing: BrahmaTheme.spaceS) {
             header
-            if let error = handbook.error {
-                ErrorStrip(text: error) { handbook.error = nil }
+            if let error = handbook.shownError {
+                ErrorStrip(text: error) { handbook.dismissError() }
             }
             switch handbook.tab {
             case .pages: pages
@@ -83,7 +83,7 @@ private struct HandbookContent: View {
         HStack(spacing: BrahmaTheme.spaceS) {
             Panel(title: handbook.query.trimmingCharacters(in: .whitespaces).isEmpty ? "Pages" : "Search", padded: false, accessory: {
                 MonoChip(text: handbook.query.trimmingCharacters(in: .whitespaces).isEmpty
-                         ? "\(handbook.pages.count)" : (handbook.isSearching ? "…" : "\(handbook.hitRows.count)"))
+                         ? Shown.engine("\(handbook.pages.count)") : (handbook.isSearching ? .engine("…") : Shown.engine("\(handbook.shownHitRows.count)")))
             }) {
                 if handbook.query.trimmingCharacters(in: .whitespaces).isEmpty { tree } else { hits }
             }
@@ -98,7 +98,7 @@ private struct HandbookContent: View {
     }
 
     private var tree: some View {
-        let rows = handbook.treeRows
+        let rows = handbook.shownTreeRows
         return Group {
             if rows.isEmpty {
                 MonoEmptyState("No pages yet")
@@ -114,43 +114,43 @@ private struct HandbookContent: View {
         }
     }
 
-    private func treeRow(_ row: HandbookTreeRow, index: Int) -> some View {
-        let selected = handbook.selection?.lowercased() == row.node.path.lowercased()
+    private func treeRow(_ row: ShownHandbookTreeRow, index: Int) -> some View {
+        let selected = handbook.selection?.lowercased() == row.path.lowercased()
         return HStack(spacing: 6) {
-            Image(systemName: row.node.isPage ? (row.node.children.isEmpty ? "doc.text" : "book.closed") : "folder")
+            Image(systemName: row.isPage ? (row.hasChildren ? "book.closed" : "doc.text") : "folder")
                 .font(.system(size: 9))
                 .foregroundStyle(selected ? BrahmaTheme.accent : BrahmaTheme.text2)
                 .frame(width: 12)
-            Text(verbatim: row.node.title)
+            GatedText(row.title)
                 .font(row.depth == 0 ? BrahmaTheme.bodyStrong : BrahmaTheme.body)
-                .foregroundStyle(row.node.isPage ? (selected ? BrahmaTheme.text0 : BrahmaTheme.text1) : BrahmaTheme.text2)
+                .foregroundStyle(row.isPage ? (selected ? BrahmaTheme.text0 : BrahmaTheme.text1) : BrahmaTheme.text2)
                 .lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 2)
-            ForEach(row.node.chips, id: \.self) { HandbookChip(label: $0) }
+            ForEach(Array(row.chips.enumerated()), id: \.offset) { HandbookChip(label: $0.element) }
         }
         .padding(.leading, CGFloat(row.depth) * BrahmaTheme.spaceM)
         .tableRow(index: index, selected: selected, height: BrahmaTheme.denseRowHeight)
-        .onTapGesture { if row.node.isPage { Task { await handbook.select(row.node.path) } } }
+        .onTapGesture { if row.isPage { Task { await handbook.select(row.path) } } }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
 
     private var hits: some View {
         Group {
-            if handbook.hitRows.isEmpty {
+            if handbook.shownHitRows.isEmpty {
                 MonoEmptyState(handbook.isSearching ? "Searching" : "No pages match")
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        ForEach(Array(handbook.hitRows.enumerated()), id: \.element.id) { index, row in
+                        ForEach(Array(handbook.shownHitRows.enumerated()), id: \.element.id) { index, row in
                             Button { Task { await handbook.select(row.target) } } label: {
                                 VStack(alignment: .leading, spacing: 2) {
                                     HStack(spacing: 4) {
-                                        Text(verbatim: row.ref).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
+                                        GatedText(row.ref).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
                                             .lineLimit(1).truncationMode(.middle)
                                         if row.tainted { HandbookChip(label: "TAINTED") }
                                     }
-                                    Text(verbatim: row.text).font(BrahmaTheme.body)
+                                    GatedText(row.text).font(BrahmaTheme.body)
                                         .foregroundStyle(BrahmaTheme.text0).lineLimit(2)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                 }
@@ -168,7 +168,7 @@ private struct HandbookContent: View {
 
     private var backlinks: some View {
         let links = handbook.view?.backlinks ?? []
-        return Panel(title: "Backlinks", padded: false, accessory: { MonoChip(text: "\(links.count)") }) {
+        return Panel(title: "Backlinks", padded: false, accessory: { MonoChip(text: Shown.engine("\(links.count)")) }) {
             if links.isEmpty {
                 MonoEmptyState("No backlinks")
             } else {
@@ -176,7 +176,7 @@ private struct HandbookContent: View {
                     LazyVStack(spacing: 0) {
                         ForEach(Array(links.enumerated()), id: \.offset) { index, path in
                             Button { Task { await handbook.select(path) } } label: {
-                                Text(verbatim: handbook.shown("kb:" + path)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.accent)
+                                GatedText(handbook.shownText("kb:" + path)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.accent)
                                     .lineLimit(1).truncationMode(.middle)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                             }
@@ -191,14 +191,14 @@ private struct HandbookContent: View {
     }
 
     private var recent: some View {
-        Panel(title: "Recently changed", padded: false, accessory: { MonoChip(text: "\(handbook.recent.count)") }) {
+        Panel(title: "Recently changed", padded: false, accessory: { MonoChip(text: Shown.engine("\(handbook.recent.count)")) }) {
             ScrollView {
                 LazyVStack(spacing: 0) {
                     ForEach(Array(handbook.recent.enumerated()), id: \.element.path) { index, summary in
                         Button { Task { await handbook.select(summary.path) } } label: {
                             VStack(alignment: .leading, spacing: 1) {
-                                Text(verbatim: handbook.shown(summary.title)).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0).lineLimit(1)
-                                Text(verbatim: handbook.recentLine(summary)).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
+                                GatedText(handbook.shownText(summary.title)).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0).lineLimit(1)
+                                GatedText(handbook.shownRecentLine(summary)).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
                                     .lineLimit(1)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -215,10 +215,15 @@ private struct HandbookContent: View {
 /// A Handbook / memory chip in its token color: TAINTED, RESTRICTED and CONTRADICTED `warning`; DRAFT `ready`; AUTO,
 /// DEPRECATED, PURGED and the rest `text2`.
 struct HandbookChip: View {
-    let label: String
+    let text: ThemeText
+
+    init(label: Shown) { text = .shown(label) }
+    init(label: StaticString) { text = ThemeText(label) }
+
+    private var label: String { text.string() }
 
     var body: some View {
-        StatusChip(label: label, color: color).fixedSize()
+        StatusChip(themeLabel: text, color: color).fixedSize()
     }
 
     private var color: Color {

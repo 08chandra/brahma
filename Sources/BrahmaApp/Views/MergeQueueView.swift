@@ -36,19 +36,19 @@ struct MergeQueueView: View {
 
     // MARK: Header strip
 
-    private func strip(_ header: MergeHeader) -> some View {
+    private func strip(_ header: ShownMergeHeader) -> some View {
         let health = model.mainHealth
         return VStack(alignment: .leading, spacing: BrahmaTheme.spaceS) {
             HStack(spacing: BrahmaTheme.spaceS) {
                 MonoChip(text: header.main, color: BrahmaTheme.text0, fill: BrahmaTheme.bg4)
                 MonoChip(text: header.batch, color: BrahmaTheme.text0, fill: BrahmaTheme.bg4)
-                Text(verbatim: header.strategy).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1).lineLimit(1)
+                GatedText(header.strategy).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1).lineLimit(1)
                 // The command is agent-controlled and may be long: one line, cut in the middle, whole in the tooltip.
                 MonoChip(text: header.mainCheck, color: header.hasMainCheck ? BrahmaTheme.text0 : BrahmaTheme.text2, fill: BrahmaTheme.bg4)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .frame(maxWidth: 520, alignment: .leading)
-                    .help(Text(verbatim: header.mainCheck))
+                    .help(header.mainCheck)
                 StatusChip(label: health.title, color: PreviewPane<EmptyView>.toneColor(health.tone), pulse: health.tone == .busy)
                 Spacer(minLength: 0)
             }
@@ -56,7 +56,7 @@ struct MergeQueueView: View {
                 HStack(spacing: BrahmaTheme.spaceS) {
                     if let held = header.held {
                         StatusChip(label: held, color: BrahmaTheme.warning)
-                            .help(Text(verbatim: held))
+                            .help(held)
                         Button("Resume") { Task { await model.resumeMergeQueue() } }
                             .buttonStyle(.brahmaPrimary)
                             .help("Release the hold; a root-behind hold lifts only once the root checkout is on main")
@@ -71,7 +71,7 @@ struct MergeQueueView: View {
         .padding(BrahmaTheme.panelPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(Text(verbatim: header.detail))
+        .accessibilityLabel(header.detail)
     }
 
     // MARK: Table
@@ -121,7 +121,7 @@ struct MergeQueueView: View {
         }
     }
 
-    private func table(_ rows: [MergeRow]) -> some View {
+    private func table(_ rows: [ShownMergeRow]) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: BrahmaTheme.spaceS) {
                 ForEach(Column.allCases, id: \.self) { column in
@@ -141,26 +141,26 @@ struct MergeQueueView: View {
                         }
                         .tableRow(index: index)
                         .accessibilityElement(children: .combine)
-                        .accessibilityLabel(Text(verbatim: "\(row.ref) \(row.itemKey) \(row.statusTitle) \(row.detail)"))
+                        .accessibilityLabel(row.accessibility)
                     }
                 }
             }
         }
     }
 
-    @ViewBuilder private func cell(_ column: Column, _ row: MergeRow) -> some View {
+    @ViewBuilder private func cell(_ column: Column, _ row: ShownMergeRow) -> some View {
         switch column {
-        case .ref: Text(verbatim: row.ref).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0)
-        case .key: Text(verbatim: row.itemKey).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0).lineLimit(1)
-        case .title: Text(verbatim: row.title).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1).lineLimit(1)
-        case .owner: Text(verbatim: row.holder).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text1).lineLimit(1)
+        case .ref: GatedText(row.ref).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0)
+        case .key: GatedText(row.itemKey).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text0).lineLimit(1)
+        case .title: GatedText(row.title).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1).lineLimit(1)
+        case .owner: GatedText(row.holder).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text1).lineLimit(1)
         case .status: StatusChip(label: row.statusTitle, color: Self.toneColor(row.tone), pulse: row.tone == .running)
         case .detail:
-            Text(verbatim: row.detail).font(BrahmaTheme.monoSmall).foregroundStyle(detailColor(row)).lineLimit(1)
+            GatedText(row.detail).font(BrahmaTheme.monoSmall).foregroundStyle(detailColor(row)).lineLimit(1)
                 .truncationMode(.tail)
-                .help(Text(verbatim: row.detail))
-        case .commit: Text(verbatim: row.commit).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text1)
-        case .queued: Text(verbatim: row.when).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
+                .help(row.detail)
+        case .commit: GatedText(row.commit).font(BrahmaTheme.mono).foregroundStyle(BrahmaTheme.text1)
+        case .queued: GatedText(row.when).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
         case .retry:
             if row.canRetry {
                 Button("Retry") { Task { await model.retryMerge(requestId: row.id) } }
@@ -174,7 +174,7 @@ struct MergeQueueView: View {
         }
     }
 
-    private func detailColor(_ row: MergeRow) -> Color {
+    private func detailColor(_ row: ShownMergeRow) -> Color {
         switch row.tone {
         case .danger: BrahmaTheme.danger
         case .warning: BrahmaTheme.warning

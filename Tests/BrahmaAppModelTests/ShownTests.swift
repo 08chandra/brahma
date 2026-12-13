@@ -216,4 +216,20 @@ import Foundation
         _ = get("g2", "a"); _ = get("g2", "b")
         #expect(made == 3)
     }
+
+    /// G7b: a map label's cut is a prefix of the gated text with `…`; a withheld text stays withheld.
+    @Test func clippedIsAPrefixOfGatedText() {
+        let gate = DisplayGate(knownValues: [])
+        let shown = gate.line("TEAM-1 · ENGINEERING")
+        #expect(shown.clipped(100) == shown)
+        #expect(shown.clipped(7).text == "TEAM-1\u{2026}")
+        #expect(Shown.withheldLine.clipped(3).isWithheld)
+    }
+
+    /// G6–G9 fix round 1: the org preview's pack text is typed, its hidden characters marked.
+    @Test func orgPreviewLinesArePackText() {
+        let preview = OrgPreview(lines: ["ceo", "eng\u{202E}-1 (vacant)"], total: 2, seated: 1, vacant: 1, warning: nil)
+        #expect(preview.shownLines[0].text == "ceo")
+        #expect(!preview.shownLines[1].text.contains("\u{202E}") && preview.shownLines[1].text.contains("⟦U+202E⟧"))
+    }
 }

@@ -17,42 +17,47 @@ public enum ReleaseTone: Sendable {
     }
 }
 
-public struct ReleaseRow: Equatable, Identifiable, Sendable {
-    public var id: String
+/// A release row, raw (Plan G6, spec §6.5: internal; a view draws `ShownReleaseRow`).
+struct ReleaseRow: Equatable, Identifiable, Sendable {
+    var id: String
     /// `R-<n>`.
-    public var ref: String
+    var ref: String
     /// "release <version>" (PR-29: the engine's ref is `refs/brahma/releases/<version>`).
-    public var version: String
-    public var statusTitle: String
+    var version: String
+    var statusTitle: String
     /// sha7.
-    public var commit: String
+    var commit: String
     /// The production URL, else the deploy URL, else "—" (agent-controlled: provider output).
-    public var url: String
+    var url: String
     /// The deploy smoke's status, uppercased, or "—".
-    public var smoke: String
+    var smoke: String
     /// "@handle".
-    public var proposer: String
+    var proposer: String
     /// yyyy-MM-dd HH:mm in the owner's time zone.
-    public var when: String
+    var when: String
     /// "ROLLBACK REQUESTED" | "ROLLING BACK" | "ROLLED BACK" | "ROLLBACK FAILED" | "ROLLBACK INTERRUPTED".
-    public var rollbackTitle: String?
-    public var status: ReleaseStatus
+    var rollbackTitle: String?
+    var status: ReleaseStatus
     /// Mirrors `Store.requestRollback`'s rule over the listed releases.
-    public var canRollBack: Bool
+    var canRollBack: Bool
     /// The recorded rollback commands, exactly as the owner approved them.
-    public var rollbackDisplay: String
+    var rollbackDisplay: String
     /// The URL's host, lowercased, or "—": what the table and inspector show.
-    public var urlHost: String = "—"
+    var urlHost: String = "—"
     /// Ruling FW-B6-4: the URL Open opens: the release record's `deployURL` (the engine parsed it from the hosting CLI's output;
     /// never agent text, and never the production URL, which the owner may have typed), only when it is https with a host;
     /// nil otherwise, and the URL is then text only.
-    public var openURL: URL?
+    var openURL: URL?
     /// The full text of `openURL`, shown beside Open (nil with it).
-    public var openText: String?
+    var openText: String?
+    /// Plan G6: the engine's inputs of the drawn engine words.
+    var number: Int = 0
+    var createdAt: Date = Date(timeIntervalSince1970: 0)
+    var rollbackStatus: RollbackStatus?
 }
 
-public enum ReleaseRows {
-    public static func make(_ r: ReleasesSnapshot, handles: [String: String], timeZone: TimeZone = .current) -> [ReleaseRow] {
+enum ReleaseRows {
+    static func make(_ r: ReleasesSnapshot, handles: [String: String], timeZone: TimeZone = .current) -> [ReleaseRow] {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.timeZone = timeZone
@@ -71,7 +76,8 @@ public enum ReleaseRows {
                               when: f.string(from: rel.createdAt), rollbackTitle: rel.rollbackStatus.map(rollbackTitle),
                               status: rel.status, canRollBack: can, rollbackDisplay: rel.rollbackPlan.display,
                               urlHost: host(rel.productionURL ?? rel.deployURL) ?? "—", openURL: https(rel.deployURL),
-                              openText: https(rel.deployURL).map { _ in rel.deployURL ?? "" })
+                              openText: https(rel.deployURL).map { _ in rel.deployURL ?? "" }, number: rel.number,
+                              createdAt: rel.createdAt, rollbackStatus: rel.rollbackStatus)
         }
     }
 

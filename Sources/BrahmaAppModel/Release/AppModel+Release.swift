@@ -2,7 +2,32 @@ import Foundation
 import BrahmaCore
 
 extension AppModel {
-    public var releaseRows: [ReleaseRow] { ReleaseRows.make(snapshot.releases, handles: handles, timeZone: ownerTimeZone) }
+    /// The releases' raw rows (Plan G6: internal; `releaseRows` is what is drawn).
+    var releaseRecordRows: [ReleaseRow] { ReleaseRows.make(snapshot.releases, handles: handles, timeZone: ownerTimeZone) }
+
+    /// Plan G6 (D1): the releases as drawn, through the selected company's gate.
+    public var releaseRows: [ShownReleaseRow] {
+        let gate = displayGate(for: selectedCompanyId)
+        let tz = ownerTimeZone
+        return releaseRecordRows.map { ShownRows.release($0, gate: gate, timeZone: tz) }
+    }
+
+    /// Plan G6: the PATH TO LIVE milestone chips as drawn (engine-composed titles, gated as lines).
+    public var milestoneChips: [(id: String, title: Shown, tone: ReleaseTone)] {
+        let gate = displayGate(for: selectedCompanyId)
+        return MilestoneChips.make(snapshot.releases.milestones).map { ($0.id, gate.line($0.title, max: 400), $0.tone) }
+    }
+
+    /// Plan G6: the HOSTING grid's values as drawn (owner-typed settings and the smoke list, each a gated line).
+    public var hostingSummary: [(label: StaticString, value: Shown)] {
+        let gate = displayGate(for: selectedCompanyId)
+        let h = snapshot.releases.hosting
+        func one(_ s: String?) -> Shown { s.map { gate.line($0, max: 400) } ?? .engine("—") }
+        let smoke = h.flatMap { $0.smoke.isEmpty ? nil : $0.smoke.map { "\($0.method) \($0.path)" + ($0.expectStatus.map { " \($0)" } ?? "") }
+                                                     .joined(separator: " · ") }
+        return [("Provider", one(h?.provider.title)), ("Project", one(h?.project)), ("URL", one(h?.productionURL)),
+                ("Domain", one(h?.customDomain)), ("Build", one(h?.build)), ("Output", one(h?.outputDir)), ("Smoke", one(smoke))]
+    }
 
     public var mainHealth: MainHealth { MainHealth.make(snapshot.releases, mainHead: snapshot.releases.mainHead) }
 

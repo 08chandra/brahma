@@ -146,6 +146,9 @@ public struct MapModel: Sendable {
     var queue = QueueState()
 
     private var raw: [String: Agent] = [:]
+    /// G7b: the snapshot's text as it arrived (before `MapText.clean`), so a drawn field is withheld when its raw source holds a
+    /// value even where cleaning cut or joined it (`shownAgent`, `shownVacancy`, `shownMeetingTitle`). Never drawn.
+    private var rawText = RawText()
     private var roleKinds: [String: RoleKind] = [:]
     private var reportIds: [String: [String]] = [:]
     private var trustLabels: [String: String] = [:]
@@ -197,6 +200,9 @@ public struct MapModel: Sendable {
         }
         agents = mapped
         trustLabels = trust
+        rawText = RawText(items: inputs.currentItems, blockers: inputs.blockers, people: inputs.people,
+                          vacancies: Dictionary(inputs.vacancies.map { ($0.cleaned().id, $0) }, uniquingKeysWith: { first, _ in first }),
+                          meetings: Dictionary(inputs.meetings.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first }))
 
         var seen = Set<String>()
         vacancies = inputs.vacancies.map { $0.cleaned() }.filter { seen.insert($0.id).inserted }
@@ -423,6 +429,52 @@ public struct MapModel: Sendable {
             result.append(MapEdge(key: k, weight: w, pulse: pulse))
         }
         return result.sorted { ($0.key.a, $0.key.b) < ($1.key.a, $1.key.b) }
+    }
+
+    // MARK: Gated text (G7b)
+
+    struct RawText: Sendable {
+        var items: [String: String] = [:]
+        var blockers: [String: String] = [:]
+        var people = MapPeople.empty
+        var vacancies: [String: Vacancy] = [:]
+        var meetings: [String: String] = [:]
+    }
+
+    /// G7b (Ruling G-R7b): an agent's card text as SpriteKit draws it, through `gate` (the controller's observed gate). Each
+    /// field is withheld when the drawn (cleaned) text or its raw source holds a value.
+    public func shownAgent(_ id: String, gate: DisplayGate) -> ShownMapAgent? {
+        guard let a = agents[id] else { return nil }
+        let r = raw[id], people = rawText.people
+        let rawPerks = people.perks[id] ?? []
+        return ShownMapAgent(
+            id: id, state: a.state, paused: a.paused,
+            handle: gate.mapLine(a.handle, raw: [r?.name]), role: gate.mapLine(a.role, raw: [r?.role]),
+            item: a.item.map { gate.mapLine($0, raw: [rawText.items[id]]) },
+            trust: a.trust.map { ShownMapAgent.Trust(label: gate.mapLine($0.label, raw: [people.trust[id]?.label]), tier: $0.tier) },
+            perks: a.perks.map { gate.mapLine($0, raw: rawPerks) }, meterFraction: a.meter?.fraction)
+    }
+
+    /// G7b: an open seat's card text: `OPEN · <ROLE TITLE>` (withheld when the title, raw or cleaned, holds a value in any
+    /// case) and the note (nil when empty).
+    public func shownVacancy(_ v: Vacancy, gate: DisplayGate) -> ShownMapVacancy {
+        let source = rawText.vacancies[v.id]
+        let title = gate.holds(v.roleTitle) || gate.holds(v.roleTitle.uppercased())
+            ? Shown.withheldLine : gate.mapLine(("OPEN · " + v.roleTitle).uppercased(), raw: [source?.roleTitle, source?.roleTitle.uppercased()])
+        return ShownMapVacancy(title: title, note: v.note.isEmpty ? nil : gate.mapLine(v.note, raw: [source?.note]))
+    }
+
+    /// G7b: a meeting hull's title.
+    public func shownMeetingTitle(_ m: Meeting, gate: DisplayGate) -> Shown {
+        gate.mapLine(m.title, raw: [rawText.meetings[m.id]])
+    }
+
+    /// G7b: a team band's label: the team card's title (the team uppercased, so the raw team is checked as written and
+    /// uppercased), or the department's engine title.
+    public func shownBandTitle(managerId: String, department: Department, gate: DisplayGate) -> Shown {
+        guard let card = teamCard(managerId: managerId) else { return gate.line(department.title) }
+        let team = raw[managerId]?.team
+        return gate.mapLine(card.title, raw: [team, team?.uppercased()])
     }
 
     // MARK: Cards

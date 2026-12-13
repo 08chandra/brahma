@@ -39,7 +39,7 @@ struct MotionRoute: Equatable {
 /// What a meeting hull shows (tests read it): the padded rect around the participants' visible cards and the cleaned title.
 struct MeetingHull: Equatable {
     var rect: CGRect
-    var title: String
+    var title: Shown
 }
 
 struct GlowEdge: Equatable {
@@ -50,6 +50,7 @@ struct GlowEdge: Equatable {
 private struct HullSignature: Equatable {
     var version: Int
     var meetings: [Meeting]
+    var gate: String
 }
 
 // MARK: - Pooled sprites
@@ -97,8 +98,12 @@ final class MotionParticle {
     var route: MotionRoute?
     var routeVersion = -1
 
-    func configure(event: VisualEvent, from: String, to: String?, route: MotionRoute, version: Int) {
+    /// G7b: a hand-off's key as the scene's gate passed it when the particle spawned (`VisualEvent.shownLabel`).
+    private(set) var handoffLabel: Shown?
+
+    func configure(event: VisualEvent, label: Shown?, from: String, to: String?, route: MotionRoute, version: Int) {
         self.event = event
+        handoffLabel = label
         self.from = from
         self.to = to
         self.route = route
@@ -128,16 +133,16 @@ final class MotionParticle {
         refreshLabel()
     }
 
-    /// The `×n` of a coalesced message, or a hand-off's key; nothing for a lone message and for a ring. Every string goes
-    /// through `MapText.clean` (via `fit`) before it becomes a texture.
+    /// The `×n` of a coalesced message, or a hand-off's key; nothing for a lone message and for a ring. G7b: only `Shown`
+    /// reaches the texture (the count is engine text, the key was gated at spawn).
     func refreshLabel() {
-        var text: String?
+        var text: Shown?
         switch event.kind {
-        case .message where event.count > 1: text = "×\(event.count)"
-        case .handoff: text = event.label
+        case .message where event.count > 1: text = .engine("×\(event.count)")
+        case .handoff: text = handoffLabel
         default: break
         }
-        guard let text, !text.isEmpty else {
+        guard let text, !text.text.isEmpty else {
             label?.isHidden = true
             return
         }
@@ -278,10 +283,20 @@ extension OrgScene {
         // arrives: refresh now, before the effect is played on it (a refresh later would replace the card's content and cut
         // the effect short).
         let contentEvent = events.contains { Self.isContentEvent($0) } || m.waiting.contains { Self.isContentEvent($0) }
-        let due = builtRevision != model.structureRevision || builtCollapsed != collapsed || contentEvent
+        let gate = controller.displayGate
+        frameGate = gate
+        // G7b: a new gate token (a value stored, replaced or removed, or the values unread) rebuilds every card at once.
+        let gateChanged = builtGate.fingerprint != gate.fingerprint
+        // Re-review minor: a leaving card still draws the old gate's text, so a new token ends its fade at once (hidden now,
+        // gone in the rebuild below) rather than waiting for the fade.
+        if gateChanged && !m.leaving.isEmpty {
+            for id in m.leaving.keys { cards[id]?.alpha = 0 }
+            m.leaving = [:]
+        }
+        let due = builtRevision != model.structureRevision || builtCollapsed != collapsed || contentEvent || gateChanged
             || now - m.lastRebuild >= MotionState.refreshInterval || now < m.lastRebuild
         if due && m.leaving.isEmpty {
-            rebuild(model: model, collapsed: collapsed)
+            rebuild(model: model, collapsed: collapsed, gate: gate)
             m.lastRebuild = now
         }
 
@@ -460,7 +475,7 @@ extension OrgScene {
         } else {
             return
         }
-        particle.configure(event: e, from: from, to: to, route: route, version: layoutVersion)
+        particle.configure(event: e, label: e.shownLabel(gate: frameGate), from: from, to: to, route: route, version: layoutVersion)
         m.used[e.id] = particle
     }
 
@@ -580,7 +595,7 @@ extension OrgScene {
     /// gets a hull around it; a meeting with no participant on the chart has none.
     private func updateHulls(model: MapModel) {
         let m = motion
-        let signature = HullSignature(version: layoutVersion, meetings: model.meetings)
+        let signature = HullSignature(version: layoutVersion, meetings: model.meetings, gate: frameGate.fingerprint)
         guard signature != m.hullSignature else { return }
         m.hullSignature = signature
         m.hullLayer.removeAllChildren()
@@ -607,7 +622,7 @@ extension OrgScene {
             hull.name = "meetingHull"
             m.hullLayer.addChild(hull)
 
-            let title = OrgCardNode.fit(meeting.title, width: rect.width - 12, size: 10, mono: true)
+            let title = OrgCardNode.fit(model.shownMeetingTitle(meeting, gate: frameGate), width: rect.width - 12, size: 10, mono: true)
             let texture = LabelTextures.shared.text(title, size: 10, mono: true, color: ThemeHex.accent)
             let label = SKSpriteNode(texture: texture, size: OrgCardNode.points(texture))
             label.anchorPoint = CGPoint(x: 0, y: 0.5)

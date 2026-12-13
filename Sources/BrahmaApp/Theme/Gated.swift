@@ -1,11 +1,12 @@
 import SwiftUI
 import AppKit
+import UserNotifications
 import BrahmaCore
 import BrahmaAppModel
 
 // Plan G (spec §6.3): the one drawing path for company text. A view draws only `Shown` (made by the company's `DisplayGate`
-// or `Shown.engine`); this file holds the only non-literal `Text(verbatim:)` and the only pasteboard write the display lint
-// allows. A withheld value is drawn `text2` italic.
+// or `Shown.engine`); this file holds the only non-literal `Text(verbatim:)`, the only pasteboard write and (Plan G9) the only
+// notification text the display lint allows. A withheld value is drawn `text2` italic.
 
 /// A `Shown` as a view.
 struct GatedText: View {
@@ -61,6 +62,14 @@ enum Pasteboard {
         }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(shown.text, forType: .string)
+    }
+}
+
+/// The only way the app sets a desktop notice's text (spec §6.8, D7): from a `GatedNotice`, gated at the moment of posting.
+extension UNMutableNotificationContent {
+    func setText(_ notice: GatedNotice) {
+        title = notice.title.text
+        body = notice.body.text
     }
 }
 

@@ -20,6 +20,17 @@ public struct ChatMessage: Equatable, Identifiable, Sendable {
     public var taintSource: String? { isTainted ? message.taintSource ?? "outside content" : nil }
 }
 
+/// Plan G7: a chat message as drawn.
+public struct ShownChatMessage: Equatable, Sendable {
+    public var id: String
+    public var sender: Shown
+    public var role: Shown?
+    public var time: Shown
+    public var text: Shown
+    /// `text` with known `@handles` emphasized (styled after the gate).
+    public var attributed: AttributedString
+}
+
 @MainActor @Observable
 public final class ChatModel {
     public nonisolated static let pageSize = 200
@@ -38,7 +49,12 @@ public final class ChatModel {
     /// Plan C: the message the next send replies to (`msg:<id>` or the bare id), set by "Reply in thread".
     public var replyTo: String?
     /// Plan C: the cards of each message's attached refs (shares, quotes, inline chips), by message id, from `cardMaker`.
+    /// Plan G7: built through the gate whose token is `attachmentsGateToken`; `cards(for:)` draws none of them once the gate
+    /// changed, and the next load rebuilds every one (re-review minor 4: a card never keeps an older, weaker gate).
     public private(set) var attachments: [String: [AttachmentCard]] = [:]
+    @ObservationIgnored private(set) var attachmentsGateToken: String?
+    /// Plan G7: the company's observed display gate (set by `AppModel`; `.unread` on its own: everything withheld).
+    @ObservationIgnored public var displayGate: @MainActor () -> DisplayGate = { .unread }
     /// Plan C: builds the cards of a message off-main (set by `AppModel`; nil shows no cards).
     @ObservationIgnored public var cardMaker: (@Sendable (Message) throws -> [AttachmentCard])?
 
@@ -58,20 +74,60 @@ public final class ChatModel {
 
     // MARK: Derived
 
-    public var title: String {
+    /// Plan G7: the conversation's title as drawn (a channel slug, a DM's name: company text).
+    public var shownTitle: Shown { displayGate().line(title) }
+
+    /// Plan G7: the composer's placeholder as drawn (it names the channel).
+    public var shownPlaceholder: Shown { displayGate().line(placeholder) }
+
+    /// Plan G7: a message's read-only reason as drawn (it can name an agent).
+    /// Drawn uppercased: withheld when the reason as written holds a value, else its uppercased form gated.
+    public var shownReadOnlyReason: Shown? {
+        let gate = displayGate()
+        return readOnlyReason.map { gate.holds($0) ? .withheldLine : gate.line($0.uppercased(), max: 400) }
+    }
+
+    /// Whether the owner can't post here (`shownReadOnlyReason` says why).
+    public var isReadOnly: Bool { readOnlyReason != nil }
+
+    /// Plan G7: the mention suggestions as drawn (`@handle`, gated), each with the handle it inserts.
+    public var shownMentionSuggestions: [ShownHandleChoice] {
+        let gate = displayGate()
+        return mentionSuggestions.map { ShownHandleChoice(handle: $0, shown: gate.line("@" + $0)) }
+    }
+
+    /// Plan G7: a message as drawn: the sender (`You`, `Concierge` or `@handle`), the role, the time, and the text gated whole
+    /// before mention styling (`MessageText.attributed(_ shown:)`): styling never splits a value out of the gate.
+    public func shown(_ item: ChatMessage, timeZone: TimeZone) -> ShownChatMessage {
+        let gate = displayGate()
+        let sender: Shown = item.isOwner ? .engine("You") : item.isConcierge ? .engine("Concierge") : gate.line("@" + item.senderHandle)
+        let role = item.isOwner || item.isConcierge ? nil : self.role(of: item.senderHandle).map { gate.line($0) }
+        let body = gate.show(item.message.text)
+        return ShownChatMessage(id: item.id, sender: sender, role: role,
+                                time: .engine("\(item.message.createdAt, pattern: "HH:mm", timeZone: timeZone)"),
+                                text: body, attributed: MessageText.attributed(body, handles: Set(handles)))
+    }
+
+    /// Plan G7: the cards of message `id`, or none while they were built through an older gate (they are rebuilt).
+    public func cards(for id: String) -> [AttachmentCard] {
+        guard attachmentsGateToken == displayGate().fingerprint else { return [] }
+        return attachments[id] ?? []
+    }
+
+    var title: String {
         if let channel { return ChannelTitle.title(channel) }
         if case .dm(let h) = target { return h == "system" ? h : "@" + h }
         return "Channel"
     }
 
-    public var placeholder: String {
+    var placeholder: String {
         if let channel, channel.kind == .channel { return "Message #" + channel.name }
         if case .dm(let h) = target { return h == "system" ? "System notices" : "Message @" + h }
         if let channel { return "Message " + ChannelTitle.title(channel) }
         return "Message"
     }
 
-    public var readOnlyReason: String? {
+    var readOnlyReason: String? {
         guard loaded else { return nil }
         switch target {
         case .channel:
@@ -281,12 +337,18 @@ public final class ChatModel {
     /// `cardMaker`; a message's cards are kept once built. Dropped when a newer load superseded this one.
     func loadAttachments(generation gen: Int) async {
         guard let maker = cardMaker else { return }
+        // Plan G7: a gate change (a value stored, replaced or removed) rebuilds every card through the new gate.
+        let token = displayGate().fingerprint
+        if token != attachmentsGateToken {
+            attachments = [:]
+            attachmentsGateToken = token
+        }
         let wanted = messages.map(\.message).filter { attachments[$0.id] == nil }
         guard !wanted.isEmpty else { return }
         let built: [(String, [AttachmentCard])] = await Task.detached {
             wanted.compactMap { m in (try? maker(m)).map { (m.id, $0) } }
         }.value
-        guard gen == generation else { return }
+        guard gen == generation, token == attachmentsGateToken else { return }
         for (id, cards) in built { attachments[id] = cards }
     }
 

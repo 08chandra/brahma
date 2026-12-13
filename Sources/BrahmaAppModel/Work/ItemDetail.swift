@@ -2,36 +2,37 @@ import Foundation
 import BrahmaCore
 
 /// What the backlog inspector shows besides the item's own fields: its newest events, what it waits for, and where its work lives.
+/// Plan G6: its text is internal (raw); a view draws `ShownItemDetail` (`AppModel.itemCard`).
 public struct ItemDetail: Equatable, Sendable {
-    public struct EventLine: Equatable, Sendable, Identifiable {
-        public var id: Int64
-        public var time: Date
-        public var actor: String
-        public var kind: String
-        public var text: String
+    struct EventLine: Equatable, Sendable, Identifiable {
+        var id: Int64
+        var time: Date
+        var actor: String
+        var kind: String
+        var text: String
     }
 
-    public struct Dependency: Equatable, Sendable, Identifiable {
-        public var key: String
-        public var title: String
-        public var status: WorkItemStatus
-        public var id: String { key }
+    struct Dependency: Equatable, Sendable, Identifiable {
+        var key: String
+        var title: String
+        var status: WorkItemStatus
+        var id: String { key }
     }
 
     /// The inspector shows this many events, newest first.
     public static let eventLimit = 20
 
-    public var key: String
-    public var events: [EventLine] = []
-    public var dependencies: [Dependency] = []
+    var key: String
+    var events: [EventLine] = []
+    var dependencies: [Dependency] = []
     /// The mono tail of the newest check run's output, nil when there is none.
-    public var checkTail: String?
+    var checkTail: String?
     /// "item/<KEY>" while the item has a branch or a lease.
-    public var branch: String?
-    public var worktree: String?
-    public var parentKey: String?
+    var branch: String?
+    var worktree: String?
+    var parentKey: String?
 
-    public static func load(store: Store, item: WorkItem, handles: [String: String], workspace: String) throws -> ItemDetail {
+    static func load(store: Store, item: WorkItem, handles: [String: String], workspace: String) throws -> ItemDetail {
         var d = ItemDetail(key: item.key)
         let events = try store.itemEvents(itemId: item.id, limit: eventLimit)
         d.events = events.reversed().compactMap { e in

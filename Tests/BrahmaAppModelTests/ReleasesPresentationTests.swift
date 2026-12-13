@@ -101,7 +101,8 @@ enum ReleaseFixtures {
         let text = try String(contentsOf: file, encoding: .utf8)
         #expect(text.components(separatedBy: "NSWorkspace.shared.open(").count == 2, "one opener")
         #expect(text.contains("if let url = row.openURL, let full = row.openText"))
-        #expect(text.contains("Text(verbatim: full)"))
+        // Plan G6: the full text is the row's gated `Shown` (a URL holding a value is not opened: `openURL` is nil).
+        #expect(text.contains("GatedText(full)"))
         #expect(!text.contains("productionURL, let url"))
     }
 

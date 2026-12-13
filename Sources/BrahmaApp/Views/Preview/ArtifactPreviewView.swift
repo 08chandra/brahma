@@ -22,15 +22,17 @@ struct ArtifactPreviewView: View {
     let all: [Artifact]
     let model: AppModel
     /// Why the entry cannot be revealed right now (engine-written), or nil; re-vetted when the entry changes.
-    @State private var revealRefusal: String?
+    @State private var revealRefusal: Shown?
     @State private var revealing = false
+    /// G6–G9 fix round 1: the reveal check found a stored value; the owner is asked (Cancel discards the copy).
+    @State private var revealAsking: HandoffCheck?
     /// The model's render of `AR-<n>`, and the key it was made for.
     @State private var rendered: (key: ArtifactBodyKey, body: RefBody)?
 
     private var key: ArtifactBodyKey { model.artifactBodyKey(artifact) }
 
     private var fileBody: FileBody? {
-        guard let rendered, rendered.key.artifactId == artifact.id, case .file(let fb, _) = rendered.body.content else { return nil }
+        guard let rendered, model.artifactBodyIsCurrent(rendered.key, for: artifact), case .file(let fb, _) = rendered.body.content else { return nil }
         return fb
     }
 
@@ -53,6 +55,22 @@ struct ArtifactPreviewView: View {
             content
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .confirmationDialog("Reveal a file that holds a stored secret?",
+                            isPresented: Binding(get: { revealAsking != nil }, set: { if !$0 { dismissRevealQuestion() } })) {
+            Button("Reveal anyway", role: .destructive) {
+                let copy = revealAsking?.copy
+                revealAsking = nil
+                if let copy { NSWorkspace.shared.activateFileViewerSelecting([copy]) }
+            }
+            Button("Cancel", role: .cancel) {
+                dismissRevealQuestion()
+            }
+                .keyboardShortcut(.defaultAction)
+        } message: {
+            Text(shown: revealAsking?.verdict.holdsMessage ?? .empty)
+        }
+        // Re-review minor: the copy is discarded whenever the question goes away unanswered (Cancel, Escape, the view leaving).
+        .onDisappear { dismissRevealQuestion() }
         .task(id: key) {
             let key = self.key
             let body = await model.artifactBody(artifact)
@@ -61,7 +79,9 @@ struct ArtifactPreviewView: View {
     }
 
     @ViewBuilder private var content: some View {
-        if let rendered, rendered.key.artifactId == artifact.id {
+        // G fix round 1 (S3): the whole key (the gate's token included) must be the current one; a body made before a value
+        // was stored is never drawn, the tab shows progress while it renders again.
+        if let rendered, model.artifactBodyIsCurrent(rendered.key, for: artifact) {
             switch rendered.body.content {
             case .file(let fb, _):
                 FileBodyView(body: fb, provenance: artifact.provenance, builtBy: byHandle, publishedBy: byHandle,
@@ -69,7 +89,9 @@ struct ArtifactPreviewView: View {
                              onPhoneFrame: { model.setPhoneFrame($0, artifactId: artifact.id) },
                              scripts: model.artifactScriptsEnabled(artifact),
                              renderMarkdown: { await model.renderGatedMarkdown($0) },
-                             gate: model.displayGate(for: artifact.companyId))
+                             gate: model.displayGate(for: artifact.companyId),
+                             handoffCheck: { [canonical = artifact.ref] in await model.handoffCheck(url: $0, canonical: canonical) },
+                             discardCopy: { model.discardHandoffCopy($0) })
                     .id(fb.url)
             case .code(let lines, let firstLine, let highlight, let hasHidden):
                 CodeView(lines: lines, firstLine: firstLine, highlight: highlight, hasHidden: hasHidden)
@@ -104,7 +126,7 @@ struct ArtifactPreviewView: View {
             StatusChip(label: artifact.kind.rawValue, color: BrahmaTheme.text2)
             StatusChip(label: provenanceChip, color: artifact.provenance == .owner ? BrahmaTheme.accent : BrahmaTheme.text1)
             if let notice = model.artifactNotice {
-                WarningChip(label: AppModel.artifactDeletedTitle)
+                WarningChip(label: "ARTIFACT DELETED")
                 if !compact {
                     Text(verbatim: notice).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).lineLimit(1)
                 }
@@ -113,7 +135,7 @@ struct ArtifactPreviewView: View {
             if model.artifactScriptsNeedOwner(artifact) { scriptsToggle(compact: compact) }
             if let url = fileBody?.url {
                 if let revealRefusal, !compact {
-                    Text(verbatim: revealRefusal).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.warning).lineLimit(1)
+                    GatedText(revealRefusal).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.warning).lineLimit(1)
                 }
                 Button { reveal(url) } label: {
                     Label("Reveal in Finder", systemImage: "folder").labelStyle(compact ? AnyLabelStyle.iconOnly : .titleAndIcon)
@@ -121,8 +143,11 @@ struct ArtifactPreviewView: View {
                 .buttonStyle(.brahma)
                 .fixedSize()
                 .disabled(revealRefusal != nil || revealing)
-                .help(revealRefusal ?? "Reveal a vetted copy in Finder")
-                .task(id: url) { revealRefusal = OpenInHandoff.vet(url, kinds: nil).map(OpenInHandoff.message) }
+                .help(revealRefusal ?? .engine("Reveal a vetted copy in Finder"))
+                .task(id: url) {
+                    let gate = model.displayGate(for: artifact.companyId)
+                    revealRefusal = OpenInHandoff.vet(url, kinds: nil).map { gate.line(OpenInHandoff.message($0), max: 400) }
+                }
             }
         }
     }
@@ -146,20 +171,28 @@ struct ArtifactPreviewView: View {
         .accessibilityLabel(Text(verbatim: title))
     }
 
-    /// The copy is made off the main actor; Finder is given the copy on it (`activateFileViewerSelecting` has no result, so a
-    /// revealed copy counts as opened). The data home is the model's.
+    /// G6–G9 fix round 1: the reveal goes through the hand-off check (`AppModel.handoffCheck`, any artifact kind): the copy is
+    /// written from the bytes the gate scanned, Finder is pointed at that copy (never the agent's path), and a file holding a
+    /// stored value asks first (Cancel the default).
     private func reveal(_ url: URL) {
         guard !revealing else { return }
         revealing = true
-        let folder = OpenInHandoff.folder(paths: model.paths)
         Task { @MainActor in
-            let result = await OpenInHandoff.openCopy(url, into: folder, kinds: nil) { copy in
-                NSWorkspace.shared.activateFileViewerSelecting([copy])
-                return true
-            }
-            if case .failure(let why) = result { revealRefusal = OpenInHandoff.message(why) }
+            let checked = await model.handoffCheck(url: url, canonical: artifact.ref, kinds: nil)
             revealing = false
+            switch checked.verdict {
+            case .clean: if let copy = checked.copy { NSWorkspace.shared.activateFileViewerSelecting([copy]) }
+            case .holds: revealAsking = checked
+            case .refused(let why): revealRefusal = why
+            }
         }
+    }
+
+    /// Re-review minor: the question went away unanswered (Cancel, Escape, the view leaving): its copy is discarded.
+    private func dismissRevealQuestion() {
+        guard let pending = revealAsking else { return }
+        revealAsking = nil
+        model.discardHandoffCopy(pending)
     }
 
     /// The artifact list, newest first: `AR-<n>` in mono, then the title. A pick goes through `AppModel.selectArtifact`.

@@ -8,13 +8,26 @@ import Foundation
 enum DisplayLint {
     enum Rule: String, CaseIterable, Sendable {
         case verbatim, textInit, modifier, titleInit, pasteboard, notification, rawSearch, privateGate, modelStrings, escape
+        /// G fix round 1 (S1): a `DisplayGate` made in the app (its initializers are internal to `BrahmaAppModel`).
+        case gateInit
+        /// G fix round 1 (S2): a `ThemeText.raw`/`.engine` made from a `String` that is not a lone literal (either draws any
+        /// string ungated).
+        case themeString
+        /// G fix round 1 (S4): a deprecated `String` overload of a theme component (the G3–G11 work list), declared.
+        case deprecatedOverload
+        /// G7b (Ruling G-R7b): a string drawn by the SpriteKit chart or its AppKit host without a `Shown`: an `SKLabelNode`, a
+        /// `.text`/`.attributedText`/`.toolTip` assignment, or an `NSAttributedString` or menu title made from anything but a
+        /// `shown.text`/`title.text` (`LabelTextures.text(_: Shown, …)` is the one texture path). Zero, and stays zero.
+        case spriteText
 
         /// The source folders the rule scans.
         var scopes: [String] {
             switch self {
-            case .verbatim, .textInit, .modifier, .titleInit, .pasteboard, .notification: ["Sources/BrahmaApp"]
+            case .verbatim, .textInit, .modifier, .titleInit, .pasteboard, .notification, .gateInit, .themeString, .deprecatedOverload:
+                ["Sources/BrahmaApp"]
             case .rawSearch, .privateGate, .modelStrings: ["Sources/BrahmaAppModel"]
             case .escape: ["Sources/BrahmaApp", "Sources/BrahmaAppModel"]
+            case .spriteText: ["Sources/BrahmaMapKit"]
             }
         }
     }
@@ -57,11 +70,23 @@ enum DisplayLint {
         case .rawSearch:
             return #"MemoryIndex\s*\([^()]*\)\s*\.\s*search\s*\("#
         case .privateGate:
-            return #"GlobalSearch\s*\.\s*TextGate\s*\(|\bknownSecretValues\s*\("#
+            // Ruling G-R (a): a gate made from raw values in a model file is a private gate too.
+            return #"GlobalSearch\s*\.\s*TextGate\s*\(|\bknownSecretValues\s*\(|(?<![\w.])DisplayGate\s*(?:\.\s*init\s*)?\(\s*knownValues"#
         case .modelStrings:
             return #"(?m)^[ \t]*public(?:\s+(?:internal|private)\(set\))?(?:\s+(?:static|nonisolated))*\s+(?:var|let)\s+\w+\s*:\s*(?:String\??|\[String\])\s*(?:[={]|$)"#
         case .escape:
-            return #"//\s*engine-text:"#
+            // G fix round 1: a `// not drawn` exemption of `modelStrings` is an escape too, under the same cap.
+            return #"//\s*(?:engine-text:|not drawn)"#
+        case .gateInit:
+            return #"(?<![\w.])DisplayGate\s*(?:\.\s*init\s*)?\("#
+        case .themeString:
+            return #"(?:(?<![\w.])|(?<=ThemeText))\.\s*(?:raw|engine)\s*\(\s*+(?!let\b|var\b)(?!"# + literalArg + ")"
+        case .spriteText:
+            // Re-review minor: no exemption by variable name; the few sites that draw a `Shown`'s text are listed one by one
+            // (`spriteTextSites`).
+            return #"SKLabelNode\s*\(|\.\s*(?:text|attributedText|toolTip|attributedTitle)\s*=(?!=)|(?:NSAttributedString\s*\(\s*string|super\s*\.\s*init\s*\(\s*title|NSMenuItem\s*\(\s*title)\s*:|(?<![\w.])AttributedString\s*\("#
+        case .deprecatedOverload:
+            return #"@available\s*\(\s*\*\s*,\s*deprecated\s*,\s*message\s*:\s*"draw company text as Shown"#
         }
     }
 
@@ -168,7 +193,13 @@ enum DisplayLint {
                     if rule == .privateGate, path.hasPrefix("Sources/BrahmaAppModel/Display/") || writePathAllowlist.contains(path) {
                         continue
                     }
-                    let lines = hits(rule, in: text)
+                    var lines = hits(rule, in: text)
+                    if rule == .spriteText, let sites = spriteTextSites[path] {
+                        let raw = text.split(separator: "\n", omittingEmptySubsequences: false)
+                        lines.removeAll { n in
+                            n - 1 < raw.count && sites.contains { $0.line == raw[n - 1].trimmingCharacters(in: .whitespaces) }
+                        }
+                    }
                     if !lines.isEmpty { files[path] = lines }
                 }
             }
@@ -176,6 +207,24 @@ enum DisplayLint {
         }
         return out
     }
+
+    /// Re-review minor (G7b): the `spriteText` sites allowed by name, each a draw of a parameter typed `Shown` in a function
+    /// that takes nothing else to draw: file → the exact line (trimmed) and why. Anything else that draws in BrahmaMapKit is a
+    /// hit; a listed line that is gone or changed fails `spriteTextSitesAreCurrent`.
+    static let spriteTextSites: [String: [(line: String, why: String)]] = [
+        "Sources/BrahmaMapKit/LabelTextures.swift": [
+            ("let line = CTLineCreateWithAttributedString(NSAttributedString(string: shown.text, attributes: attributes))",
+             "LabelTextures.draw(_ shown: Shown, …), private: the only texture maker, reached through text(_: Shown, …)"),
+        ],
+        "Sources/BrahmaMapKit/Org/OrgCards.swift": [
+            ("func measure(_ shown: Shown) -> CGFloat { NSAttributedString(string: shown.text, attributes: [.font: font]).size().width }",
+             "OrgCardNode.fit's measure(_ shown: Shown): measures a Shown, draws nothing"),
+        ],
+        "Sources/BrahmaMapKit/Views/MapSKView.swift": [
+            ("super.init(title: title.text, action: #selector(fire), keyEquivalent: \"\")",
+             "ActionMenuItem.init(title: Shown, …): a MapMenu.Entry's Shown title"),
+        ],
+    ]
 
     /// Rule → file → count.
     static func scan(root: URL = packageRoot) throws -> [Rule: [String: Int]] {
@@ -214,6 +263,43 @@ enum DisplayLint {
             }
         }
         #expect(over.isEmpty, Comment(rawValue: over.joined(separator: "\n")))
+    }
+
+    /// Plan G9 (D7, D8): every pasteboard write goes through `Pasteboard.copy`, every notification text through a
+    /// `GatedNotice` (both in `Theme/Gated.swift`).
+    /// G7b: the SpriteKit chart draws only `Shown` (zero baseline, never raised).
+    @Test func mapKitDrawsOnlyShown() throws {
+        let counts = try DisplayLint.scanLines()
+        #expect(counts[.spriteText]?.isEmpty ?? true, "\(counts[.spriteText] ?? [:])")
+        func hit(_ s: String) -> Bool { !DisplayLint.hits(.spriteText, in: s).isEmpty }
+        #expect(hit("let l = SKLabelNode(text: agent.handle)"))
+        #expect(hit("node.text = agent.handle"))
+        #expect(hit("NSAttributedString(string: agent.role, attributes: [:])"))
+        #expect(hit("super.init(title: entry, action: nil, keyEquivalent: \"\")"))
+        // No exemption by name: `shown.text` or `title.text` outside the listed sites is a hit too.
+        #expect(hit("NSAttributedString(string: shown.text, attributes: [:])"))
+        #expect(hit("super.init(title: title.text, action: #selector(fire), keyEquivalent: \"\")"))
+        #expect(hit("AttributedString(title.text)"))
+        #expect(!hit("if a.text == b.text {}"))
+    }
+
+    /// Each listed `spriteText` site is still there, once, as written (a stale entry would exempt nothing, or a moved draw
+    /// would go unlisted).
+    @Test func spriteTextSitesAreCurrent() throws {
+        for (path, sites) in DisplayLint.spriteTextSites {
+            let text = try String(contentsOf: DisplayLint.packageRoot.appending(path: path), encoding: .utf8)
+            let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+            for site in sites {
+                #expect(lines.filter { $0 == site.line }.count == 1, "\(path): \(site.line)")
+                #expect(!DisplayLint.hits(.spriteText, in: site.line).isEmpty, "a listed line the rule doesn't flag needs no listing")
+            }
+        }
+    }
+
+    @Test func pasteboardAndNotificationRulesAreZero() throws {
+        let counts = try DisplayLint.scan()
+        #expect(counts[.pasteboard, default: [:]].isEmpty, "\(counts[.pasteboard, default: [:]])")
+        #expect(counts[.notification, default: [:]].isEmpty, "\(counts[.notification, default: [:]])")
     }
 
     @Test func baselineHasNoSlack() throws {
@@ -267,25 +353,56 @@ enum DisplayLint {
         #expect(hit(.notification, "content.body = notice.body"))
         #expect(hit(.privateGate, "GlobalSearch .TextGate(knownValues: k)"))
         #expect(hit(.privateGate, "try store.knownSecretValues(companyId: c, vault: v)"))
+        #expect(hit(.privateGate, "let g = DisplayGate(knownValues: known)"))
         #expect(hit(.modelStrings, "    public var title: String"))
         #expect(hit(.modelStrings, "    public internal(set) var error: String?"))
         #expect(hit(.modelStrings, "    public let flags: [String] = []"))
         #expect(!hit(.modelStrings, "    public var id: String // not drawn"))
         #expect(!hit(.modelStrings, "    var title: String"))
         #expect(hit(.escape, "Text(verbatim: x) // engine-text: a count"))
+        #expect(hit(.escape, "    public var id: String // not drawn"))
+        #expect(hit(.gateInit, "let g = DisplayGate(knownValues: v)"))
+        #expect(hit(.gateInit, "DisplayGate .init(textGate: t)"))
+        #expect(!hit(.gateInit, "let g: DisplayGate = .unread"))
+        #expect(hit(.themeString, "self.init(themeTitle: .raw(title))"))
+        #expect(hit(.themeString, "title.map { .raw($0) }"))
+        #expect(hit(.themeString, "CapsLabel(themeText: .engine(state.rawValue))"))
+        #expect(hit(.themeString, "ThemeText.raw(name)"))
+        #expect(!hit(.themeString, "case .engine(let s), .raw(let s): s"))
+        #expect(!hit(.themeString, #"MonoEmptyState(themeTitle: .engine("NO OUTPUT"))"#))
+        #expect(!hit(.themeString, #"Shown.engine("LABEL")"#))
+        #expect(hit(.deprecatedOverload, #"@_disfavoredOverload @available(*, deprecated, message: "draw company text as Shown (Plan G)")"#))
     }
 
     /// The live scan still sees the sites the spec names (spec §7).
     @Test func scanFindsKnownSites() throws {
         let counts = try DisplayLint.scan()
         #expect(counts[.verbatim]?["Sources/BrahmaApp/Views/Preview/PreviewPane.swift"] ?? 0 > 0)
-        #expect(counts[.verbatim]?["Sources/BrahmaApp/Views/BacklogView.swift"] ?? 0 > 0)
+        // Plan G6: BacklogView's verbatim sites are gone; InboxView's are G-later work.
+        #expect(counts[.verbatim]?["Sources/BrahmaApp/Views/InboxView.swift"] ?? 0 > 0)
         #expect(counts[.modifier]?["Sources/BrahmaApp/Views/BacklogView.swift"] ?? 0 > 0)
-        #expect(counts[.pasteboard]?["Sources/BrahmaApp/Views/HumanTaskCardView.swift"] ?? 0 > 0)
-        #expect(counts[.privateGate]?["Sources/BrahmaAppModel/Search/SearchModel.swift"] ?? 0 > 0)
+        // Plan G9: the Copy link button goes through `Pasteboard.copy`.
+        #expect(counts[.pasteboard]?["Sources/BrahmaApp/Views/HumanTaskCardView.swift"] == nil)
+        // Ruling G-R (a): search, renders, cards, titles, the file request card and the sharing rows gate through the
+        // company's display gate; none reads the values itself.
+        #expect(counts[.privateGate]?["Sources/BrahmaAppModel/Search/SearchModel.swift"] == nil)
+        #expect(counts[.privateGate]?["Sources/BrahmaAppModel/Refs/RefBodies.swift"] == nil)
+        #expect(counts[.privateGate]?["Sources/BrahmaAppModel/Refs/AppModel+RefViews.swift"] == nil)
+        #expect(counts[.privateGate]?["Sources/BrahmaAppModel/Presentation/SharingRows.swift"] == nil)
+        #expect(counts[.privateGate]?["Sources/BrahmaAppModel/Chat/AttachmentModel.swift"] == nil)
         // G2: the Handbook and the digest draw through the app's gate; neither builds one of its own.
         #expect(counts[.privateGate]?["Sources/BrahmaAppModel/Handbook/HandbookModel.swift"] == nil)
         #expect(counts[.privateGate]?["Sources/BrahmaAppModel/Owner/DigestModel.swift"] == nil)
         #expect(DisplayLint.escapeCap == 25)
+        // G fix round 1: the theme's `String` cases and the deprecated overloads are counted; no app file makes a gate.
+        #expect(counts[.themeString]?["Sources/BrahmaApp/Theme/Components.swift"] ?? 0 > 0)
+        #expect(counts[.deprecatedOverload]?["Sources/BrahmaApp/Theme/Components.swift"] ?? 0 > 0)
+        #expect(counts[.gateInit]?.isEmpty ?? true)
+    }
+
+    /// Owner decision 8, G fix round 1: every escape (`// engine-text:` and `// not drawn`) counts toward the cap of 25, now.
+    @Test func escapesStayUnderTheCap() throws {
+        let total = try DisplayLint.scan()[.escape]?.values.reduce(0, +) ?? 0
+        #expect(total <= DisplayLint.escapeCap)
     }
 }

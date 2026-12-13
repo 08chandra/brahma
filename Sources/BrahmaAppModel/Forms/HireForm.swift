@@ -13,6 +13,25 @@ public enum AgentModelChoice: String, CaseIterable, Sendable {
         case .haiku: "Haiku"
         }
     }
+
+    /// Plan G7: the choice as drawn (engine text), and its uppercased control label.
+    public var shownTitle: Shown {
+        switch self {
+        case .auto: .engine("Auto")
+        case .opus: .engine("Opus")
+        case .sonnet: .engine("Sonnet")
+        case .haiku: .engine("Haiku")
+        }
+    }
+
+    public var shownCaps: Shown {
+        switch self {
+        case .auto: .engine("AUTO")
+        case .opus: .engine("OPUS")
+        case .sonnet: .engine("SONNET")
+        case .haiku: .engine("HAIKU")
+        }
+    }
 }
 
 public struct HireForm: Equatable, Sendable {

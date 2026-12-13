@@ -29,16 +29,49 @@ extension AppModel {
         return ids
     }
 
+    /// G fix round 1: while a company's values can't be read, the vault is read again after this long, doubling per failed
+    /// read up to `displayGateRetryMax` (a locked keychain is not asked on every poll). A forced read (Load secrets), a value
+    /// change or a company set change reads at once.
+    public nonisolated static let displayGateRetryMin: TimeInterval = 2
+    public nonisolated static let displayGateRetryMax: TimeInterval = 60
+    /// Re-review minor 3: reads of the values per refresh while the store's version moves under them.
+    nonisolated static let displayGateReadAttempts = 3
+
     /// Rebuilds the gates when needed (see the type comment); `force` always reads.
     public func refreshDisplayGates(force: Bool = false) async {
         displayGateGeneration += 1
         let gen = displayGateGeneration
         let ids = displayGateCompanyIds
-        let version = await DisplayGateReader.version(store: store)
+        var version = await DisplayGateReader.version(store: store)
         let unread = ids.contains { displayGates[$0]?.isRead != true }
-        guard force || version == nil || version != displayGateVersion || Set(ids) != Set(displayGates.keys) || unread else { return }
-        let read = await DisplayGateReader.read(store: store, companyIds: ids, vault: secretVault)
-        guard gen == displayGateGeneration else { return }   // a newer rebuild started: it publishes
+        let changed = version == nil || version != displayGateVersion || Set(ids) != Set(displayGates.keys)
+        let retryDue = unread && displayGateRetryAt.map { clock() >= $0 } ?? true
+        guard force || changed || retryDue else { return }
+        var read = await DisplayGateReader.read(store: store, companyIds: ids, vault: secretVault)
+        // Re-review minor 3: the generation orders calls, not vault reads. A read is published as of a version only when the
+        // store's version is the same after it as before it; a value stored during the read is read again (at most
+        // `displayGateReadAttempts` times; still moving, the version is left unknown, so the next poll reads again).
+        var attempts = 1
+        while true {
+            let after = await DisplayGateReader.version(store: store)
+            if after == version { break }
+            version = after
+            guard attempts < Self.displayGateReadAttempts else { version = nil; break }
+            attempts += 1
+            read = await DisplayGateReader.read(store: store, companyIds: ids, vault: secretVault)
+        }
+        // A read older than one already published is dropped. G fix round 1 (G-R (a)): an older read that lands before the
+        // newer one publishes is published (the newer one replaces it), so a caller asking for a fresh gate (a render, a
+        // title) never finds nothing published because its read was overtaken.
+        guard gen > displayGatePublishedGeneration else { return }
+        displayGatePublishedGeneration = gen
+        if ids.contains(where: { read[$0]?.isRead != true }) {
+            displayGateRetryDelay = min(Self.displayGateRetryMax, max(Self.displayGateRetryMin, displayGateRetryDelay * 2))
+            displayGateRetryAt = clock().addingTimeInterval(displayGateRetryDelay)
+        } else {
+            displayGateRetryDelay = 0
+            displayGateRetryAt = nil
+        }
         var next: [String: DisplayGate] = [:]
         for id in ids {
             let new = read[id] ?? .unread
@@ -46,6 +79,7 @@ extension AppModel {
             if let old = displayGates[id], old == new { next[id] = old } else { next[id] = new }
         }
         if next != displayGates || next.mapValues(\.fingerprint) != displayGates.mapValues(\.fingerprint) { displayGates = next }
+        displayGateBox.set(displayGates)
         displayGateVersion = version
         refreshSecrets()
     }

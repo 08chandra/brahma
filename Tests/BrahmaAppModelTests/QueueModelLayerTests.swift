@@ -35,7 +35,7 @@ import GRDB
         #expect(w.model.previewTabs.isEmpty && w.model.snapshot.preview.artifacts.isEmpty)
         #expect(w.model.snapshot.merge.settings == MergeSettings() && w.model.snapshot.merge.hold == nil)
         #expect(w.model.snapshot.merge.mainCommit == (try w.store.company(id: w.company.id))?.mainCommit)
-        #expect(w.model.mergeRows.isEmpty && w.model.mergeHeader.title == "QUEUE IDLE")
+        #expect(w.model.mergeRequestRows.isEmpty && w.model.mergeQueueHeader.title == "QUEUE IDLE")
 
         let a = try Self.publish(w)
         await w.refresh()
@@ -88,15 +88,15 @@ import GRDB
         let failed = try Self.request(w, item, number: 1, status: .failed, failure: .engineError)
         try w.store.setMergeHold(companyId: w.company.id, reason: "main is red")
         await w.refresh()
-        #expect(w.model.mergeRows.map(\.ref) == ["M-1"] && w.model.mergeRows[0].canRetry)
+        #expect(w.model.mergeRequestRows.map(\.ref) == ["M-1"] && w.model.mergeRequestRows[0].canRetry)
         // Held: the reason, then `main` (Task 10; 8b review Minor 10).
-        #expect(w.model.mergeHeader.title == "QUEUE HELD" && w.model.mergeHeader.detail.hasPrefix("main is red · main at "))
-        #expect(w.model.mergeHeader.held == "HELD: main is red")
+        #expect(w.model.mergeQueueHeader.title == "QUEUE HELD" && w.model.mergeQueueHeader.detail.hasPrefix("main is red · main at "))
+        #expect(w.model.mergeQueueHeader.held == "HELD: main is red")
 
         await w.model.retryMerge(requestId: failed.id)
         #expect(w.model.errorMessage == nil)
         #expect(w.model.snapshot.merge.open.map(\.number) == [2] && w.model.snapshot.merge.recent.map(\.number) == [1])
-        #expect(w.model.mergeRows.map(\.ref) == ["M-2", "M-1"])
+        #expect(w.model.mergeRequestRows.map(\.ref) == ["M-2", "M-1"])
         // A second retry of the same request is refused in the store's words.
         await w.model.retryMerge(requestId: failed.id)
         #expect(w.model.errorMessage == "\(item.key) already has a merge in the queue")
@@ -104,7 +104,7 @@ import GRDB
         await w.model.resumeMergeQueue()
         #expect(w.model.snapshot.merge.hold == nil)
         #expect(try w.store.company(id: w.company.id)?.mergeHold == nil)
-        #expect(w.model.mergeHeader.title == "1 IN QUEUE")
+        #expect(w.model.mergeQueueHeader.title == "1 IN QUEUE")
     }
 
     @Test func itemMergeLoads() async throws {
@@ -183,8 +183,8 @@ import GRDB
         #expect(w.model.snapshot.merge.open.map(\.number) == [1])
         #expect(w.model.snapshot.merge.recent.map(\.number) == Array((6...25).reversed()))
         #expect(w.model.snapshot.merge.recent.count == MergeSnapshot.recentShown)
-        #expect(w.model.openMergeCount == 1 && w.model.mergeHeader.title == "1 IN QUEUE")
-        let rows = w.model.mergeRows
+        #expect(w.model.openMergeCount == 1 && w.model.mergeQueueHeader.title == "1 IN QUEUE")
+        let rows = w.model.mergeRequestRows
         #expect(rows.count == 21 && rows.first?.id == old.id && rows.first?.position == 1)
         #expect(rows.dropFirst().map(\.ref) == (6...25).reversed().map { "M-\($0)" })
     }

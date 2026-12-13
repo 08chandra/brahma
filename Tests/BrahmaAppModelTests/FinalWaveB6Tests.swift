@@ -55,7 +55,7 @@ import Observation
         #expect(footer.readBy.first?.text.hasPrefix("owner · tab · ") == true, "\(footer.readBy)")
         // A stored value in a line (the sharer's handle here) withholds that line, never part of it.
         var ctx = try w.renderContext()
-        ctx.knownValues = [(name: "PELICAN", value: "zq8-pelican-77")]
+        ctx = try ctx.with(knownValues: [(name: "PELICAN", value: "zq8-pelican-77")])
         let gated = try await RefBodies.body(for: try w.resolve(w.item.key), store: w.store, companyId: w.company.id, context: ctx, via: nil)
         #expect(gated.footer?.shared.map(\.text) == [RefBodies.withheldLine], "\(String(describing: gated.footer))")
         #expect(gated.footer?.mentioned.first?.text.hasPrefix("#general · @eng-1") == true)
@@ -131,13 +131,14 @@ import Observation
         let item = try #require(try w.store.workItem(companyId: w.company.id, key: w.item.key))
         let row = ItemRows.row(item, handles: [:], run: nil)
         let gate = GlobalSearch.TextGate(knownValues: [(name: "V", value: value)])
-        let card = AppModel.gatedItemCard(item: item, row: row, detail: nil, merge: nil, gate: gate)
-        #expect(card.row.title == RefBodies.withheldLine && card.row.blockedReason == RefBodies.withheldLine && card.status == .blocked)
-        let plain = AppModel.gatedItemCard(item: item, row: row, detail: nil, merge: nil, gate: Self.gate)
-        #expect(plain.row.title == "Checkout \(value)")
+        // Plan G6: re-pointed to the `Shown` card (`.text`), same strings.
+        let card = AppModel.gatedItemCard(item: item, row: row, detail: nil, merge: nil, gate: DisplayGate(textGate: gate))
+        #expect(card.row.title.text == RefBodies.withheldLine && card.row.blockedReason?.text == RefBodies.withheldLine && card.status == .blocked)
+        let plain = AppModel.gatedItemCard(item: item, row: row, detail: nil, merge: nil, gate: DisplayGate(textGate: Self.gate))
+        #expect(plain.row.title.text == "Checkout \(value)")
         // Through the app (owner principal, vault): the item's own card.
         let app = await w.app()
-        #expect(await app.refItemCard(itemId: w.item.id)?.row.key == w.item.key)
+        #expect(await app.refItemCard(itemId: w.item.id)?.actionKey == w.item.key)
     }
 
     @Test func inboxAndReleaseRowsAreGatedAndLinkless() throws {
@@ -159,8 +160,8 @@ import Observation
         snap.releases = [try ReleaseFixtures.release(3, .deployed) { $0.productionURL = "https://acme.pages.dev"; $0.deployURL = "https://0a1b2c3d.acme.pages.dev" }]
         let release = try #require(ReleaseRows.make(snap, handles: ["a1": "devops-1"]).first)
         #expect(release.openURL != nil)
-        let shown = AppModel.gatedReleaseRow(release, gate: GlobalSearch.TextGate(knownValues: [(name: "H", value: "acme.pages.dev")]))
-        #expect(shown.openURL == nil && shown.openText == nil && shown.urlHost == RefBodies.withheldLine && shown.proposer == "@devops-1")
+        let shown = AppModel.gatedReleaseRow(release, gate: DisplayGate(textGate: GlobalSearch.TextGate(knownValues: [(name: "H", value: "acme.pages.dev")])))
+        #expect(shown.openURL == nil && shown.openText == nil && shown.urlHost.text == RefBodies.withheldLine && shown.proposer.text == "@devops-1")
     }
 
     // MARK: Fix round 1 (I-1): the live cards of an ask ref are gated, and no agent link is clickable
@@ -1137,7 +1138,10 @@ import Observation
         let app = AppModel(store: w.store, paths: w.paths, secretVault: vault)
         await app.load()
         await app.selectCompany(w.company.id)
+        // Ruling G-R (a): search gates through the company's display gate, so a locked period starts when that gate is read
+        // and fails (Load secrets forces the read; a poll retries after the backoff).
         vault.locked = true
+        await app.refreshDisplayGates(force: true)
         app.search.query = "zebra"
         await app.runSearch()
         #expect(app.errorMessage == SearchModel.memoryNeedsValues)
@@ -1146,9 +1150,11 @@ import Observation
         await app.runSearch()
         #expect(app.errorMessage == nil, "not raised again while still locked")
         vault.locked = false
+        await app.refreshDisplayGates(force: true)
         await app.runSearch()
         #expect(app.errorMessage == nil)
         vault.locked = true
+        await app.refreshDisplayGates(force: true)
         await app.runSearch()
         #expect(app.errorMessage == SearchModel.memoryNeedsValues, "a new locked period raises it again")
     }

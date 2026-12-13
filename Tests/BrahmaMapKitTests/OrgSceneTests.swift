@@ -58,13 +58,16 @@ import AppKit
         return byte(c.redComponent) << 16 | byte(c.greenComponent) << 8 | byte(c.blueComponent)
     }
 
+    /// G7b: a gate with no stored values (text draws as the model cleaned it).
+    static let openGate = DisplayGate(knownValues: [])
+
     static func controller(_ agents: Int, seed: UInt64 = 7) -> MapController {
         MapController(source: .synthetic(agents: agents, rate: 0, seed: seed), defaults: TestDefaults.make("orgscene"))
     }
 
     static func scene(_ model: MapModel, collapsed: Set<String> = []) -> OrgScene {
         let scene = OrgScene(size: CGSize(width: 1600, height: 900))
-        scene.rebuild(model: model, collapsed: collapsed)
+        scene.rebuild(model: model, collapsed: collapsed, gate: Self.openGate)
         return scene
     }
 
@@ -116,7 +119,7 @@ import AppKit
         #expect(scene.stubIds.isEmpty)
         // Rebuilding the same model reuses every node.
         let before = scene.cardIds.compactMap { scene.cardNode($0) }
-        scene.rebuild(model: c.model, collapsed: c.collapsed)
+        scene.rebuild(model: c.model, collapsed: c.collapsed, gate: Self.openGate)
         let after = scene.cardIds.compactMap { scene.cardNode($0) }
         #expect(Set(before.map(ObjectIdentifier.init)) == Set(after.map(ObjectIdentifier.init)))
     }
@@ -294,7 +297,7 @@ import AppKit
 
         let oldRect = try #require(scene.cardRect(leaf))
         let node = try #require(scene.cardNode(leaf))
-        scene.rebuild(model: after, collapsed: [])
+        scene.rebuild(model: after, collapsed: [], gate: Self.openGate)
         let newRect = try #require(scene.cardRect(leaf))
         #expect(newRect != oldRect)
         #expect(node === scene.cardNode(leaf), "the node is reused")
@@ -328,7 +331,7 @@ import AppKit
 
         let node = try #require(scene.cardNode(leaf))
         let oldRect = try #require(scene.cardRect(leaf))
-        scene.rebuild(model: model(agents), collapsed: [])
+        scene.rebuild(model: model(agents), collapsed: [], gate: Self.openGate)
         let newRect = try #require(scene.cardRect(leaf))
         _ = try #require(MapSnapshotter.render(scene: scene, size: scene.size, steps: 10))
         let mid = node.position
@@ -337,7 +340,7 @@ import AppKit
 
         // The same card gets a current item mid-glide: same layout, new content.
         let contentBefore = node.content
-        scene.rebuild(model: model(agents, items: [leaf: "BRH-9 A fresh item"]), collapsed: [])
+        scene.rebuild(model: model(agents, items: [leaf: "BRH-9 A fresh item"]), collapsed: [], gate: Self.openGate)
         #expect(node.content != contentBefore, "the card was reconfigured")
         #expect(node === scene.cardNode(leaf))
         _ = try #require(MapSnapshotter.render(scene: scene, size: scene.size, steps: 36))
@@ -360,7 +363,7 @@ import AppKit
         let card = try #require(scene.cardNode(ids[1]))
         let bar = card.statusBar
         #expect(bar.action(forKey: OrgCardNode.pulseKey) != nil)
-        scene.rebuild(model: model(item: "BRH-1 something"), collapsed: [])
+        scene.rebuild(model: model(item: "BRH-1 something"), collapsed: [], gate: Self.openGate)
         #expect(card.content != nil)
         #expect(card.statusBar === bar, "the running bar and its pulse carry over")
         #expect(bar.action(forKey: OrgCardNode.pulseKey) != nil)
@@ -511,8 +514,8 @@ import AppKit
             let card = try #require(scene.cardRect(id))
             #expect(hull.rect.contains(card), "\(id) inside the hull")
         }
-        #expect(hull.title == MapText.clean(title, max: 40))
-        #expect(!hull.title.contains("\u{202E}"))
+        #expect(hull.title.text == MapText.clean(title, max: 40))
+        #expect(!hull.title.text.contains("\u{202E}"))
         // The hull goes away with the meeting.
         Self.reapply(c, now: 0.3) { $0.meetings = [] }
         Self.run(scene, c, from: 0.3, to: 0.5)
@@ -539,19 +542,19 @@ import AppKit
         // Pure mapping: titles come from the actions, writes are dropped during a replay, handles are cleaned.
         let all: [MapAction] = [.message(handle: "cto"), .follow(agentId: "a-1"), .addVacancy(managerHandle: "cto"),
                                 .fill(handle: "eng-1"), .removeVacancy(handle: "eng-1")]
-        #expect(MapMenu.entries(for: all, replaying: false).map(\.title)
+        #expect(MapMenu.entries(for: all, replaying: false, gate: Self.openGate).map(\.title.text)
                 == ["Message @cto", "Follow", "Add vacancy under @cto", "Fill…", "Remove vacancy"])
-        #expect(MapMenu.entries(for: all, replaying: true).map(\.title) == ["Message @cto", "Follow"])
-        #expect(MapMenu.entries(for: [.addVacancy(managerHandle: nil)], replaying: false).map(\.title) == ["Add vacancy"])
+        #expect(MapMenu.entries(for: all, replaying: true, gate: Self.openGate).map(\.title.text) == ["Message @cto", "Follow"])
+        #expect(MapMenu.entries(for: [.addVacancy(managerHandle: nil)], replaying: false, gate: Self.openGate).map(\.title.text) == ["Add vacancy"])
         #expect(MapMenu.entries(for: [.fill(handle: "x"), .removeVacancy(handle: "x"), .addVacancy(managerHandle: nil)],
-                                replaying: true).isEmpty)
+                                replaying: true, gate: Self.openGate).isEmpty)
         let evil = "cto\u{202E}\n\u{7}" + String(repeating: "x", count: 80)
-        for entry in MapMenu.entries(for: [.message(handle: evil), .addVacancy(managerHandle: evil)], replaying: false) {
-            #expect(!entry.title.contains("\u{202E}") && !entry.title.contains("\n") && !entry.title.contains("\u{7}"), "\(entry.title)")
-            #expect(entry.title.count <= 60)
+        for entry in MapMenu.entries(for: [.message(handle: evil), .addVacancy(managerHandle: evil)], replaying: false, gate: Self.openGate) {
+            #expect(!entry.title.text.contains("\u{202E}") && !entry.title.text.contains("\n") && !entry.title.text.contains("\u{7}"), "\(entry.title.text)")
+            #expect(entry.title.text.count <= 60)
         }
-        #expect(MapMenu.entries(for: [.message(handle: evil)], replaying: false).first?.title
-                == "Message @" + MapText.clean(evil, max: 32))
+        #expect(MapMenu.entries(for: [.message(handle: evil)], replaying: false, gate: Self.openGate).first?.title.text
+                == ("Message @" + MapText.clean(evil, max: 32)).precomposedStringWithCompatibilityMapping, "gated: the display form (NFKC)")
 
         // From a live company: an org vacancy offers Fill… and Remove vacancy; a provider's seat and any hit on the demo offer nothing.
         let dir = try tempDir()
@@ -571,7 +574,7 @@ import AppKit
         await live.poll()
         #expect(live.model.vacancies.contains { $0.id == "x-1" && $0.source == .provider })
         func titles(_ c: MapController, _ hit: MapHit) -> [String] {
-            MapMenu.entries(for: c.actions(for: hit), replaying: c.replay != nil).map(\.title)
+            MapMenu.entries(for: c.actions(for: hit), replaying: c.replay != nil, gate: Self.openGate).map(\.title.text)
         }
         #expect(titles(live, .vacancy(row.handle)) == ["Fill…", "Remove vacancy"])
         #expect(titles(live, .vacancy("x-1")).isEmpty)
@@ -966,7 +969,7 @@ import AppKit
         #expect(Set(scene.dottedSpriteNames) == ["dotted-reviewer", "dotted-navigator", "dotted-other"])
         // Collapsing every manager moves link ends onto the collapsed card; links inside one subtree vanish.
         let collapsed = Set(model.tree.nodes.values.filter { $0.tier == .manager && !$0.childIds.isEmpty }.map(\.id))
-        scene.rebuild(model: model, collapsed: collapsed)
+        scene.rebuild(model: model, collapsed: collapsed, gate: Self.openGate)
         #expect(scene.dottedSpriteNames.count <= 3)
         let none = Self.scene(Self.model(agents: 40))
         #expect(none.dottedSpriteNames.isEmpty)
@@ -981,7 +984,7 @@ import AppKit
         for n in [40, 300] {
             let model = Self.model(agents: n, links: true)
             let scene = OrgScene(size: size)
-            scene.rebuild(model: model, collapsed: Self.defaultCollapsed(model))
+            scene.rebuild(model: model, collapsed: Self.defaultCollapsed(model), gate: Self.openGate)
             scene.zoomToFit()
             let image = try #require(MapSnapshotter.render(scene: scene, size: size, steps: 60))
             #expect(image.width == 1600 && image.height == 900)
@@ -1006,6 +1009,105 @@ import AppKit
                 MapSnapshotter.writeIfRequested(detail, name: "org-40-detail")
             }
         }
+    }
+}
+
+/// G7b (Ruling G-R7b): the SpriteKit chart draws only gated text.
+@MainActor
+@Suite(.scratch) struct OrgSceneGateTests {
+    static let value = "Zq7Kp2" + "Lm9Xw4Rt8B"
+
+    /// Every field a card, band, hull or menu draws holds the value: no texture string (and so no snapshot) carries it, or
+    /// any 8 characters of it; the fields are withheld.
+    @Test func sceneAndSnapshotNeverDrawAStoredValue() throws {
+        let made = SyntheticCompany.make(agents: 40)
+        var agents = made.agents
+        let i = try #require(agents.firstIndex { $0.state != .killed && $0.managerId != nil })
+        agents[i].name = "ops-" + Self.value
+        agents[i].role = "lead " + Self.value
+        let target = agents[i].id
+        var items = made.currentItems
+        items[target] = "BRH-7 rotate " + Self.value
+        var vacancies = made.vacancies
+        if !vacancies.isEmpty { vacancies[0].roleTitle = "seat " + Self.value.lowercased(); vacancies[0].note = "note " + Self.value }
+        var meetings = made.meetings
+        if !meetings.isEmpty { meetings[0].title = "sync on " + Self.value }
+        let people = MapPeople(trust: [target: MapTrust(label: Self.value, title: "t", tier: 1)], perks: [target: [Self.value]])
+        var model = MapModel()
+        model.apply(MapInputs(agents: agents, pack: made.pack, currentItems: items, blockers: made.blockers, vacancies: vacancies,
+                              dotted: [], meetings: meetings, people: people), now: 0)
+        let gate = DisplayGate(knownValues: [("K", Self.value)])
+
+        let card = try #require(model.shownAgent(target, gate: gate))
+        #expect(card.handle.isWithheld && card.role.isWithheld && card.item?.isWithheld == true)
+        #expect(card.trust?.label.isWithheld == true && card.perks.allSatisfy { $0.isWithheld })
+        if let v = model.vacancies.first {
+            let seat = model.shownVacancy(v, gate: gate)
+            #expect(seat.title.isWithheld && seat.note?.isWithheld == true, "the title is checked uppercased too")
+        }
+        if let m = model.meetings.first { #expect(model.shownMeetingTitle(m, gate: gate).isWithheld) }
+        let menu = MapMenu.entries(for: [.message(handle: agents[i].name), .addVacancy(managerHandle: agents[i].name)],
+                                   replaying: false, gate: gate)
+        #expect(menu.allSatisfy { $0.title.isWithheld })
+
+        let scene = OrgScene(size: CGSize(width: 1600, height: 900))
+        scene.rebuild(model: model, collapsed: [], gate: gate)
+        scene.zoom = 1.5
+        if MTLCreateSystemDefaultDevice() != nil {
+            _ = try #require(MapSnapshotter.render(scene: scene, size: scene.size, steps: 4))
+        }
+        let pieces = (0...(Self.value.count - 8)).map { String(Array(Self.value)[$0..<($0 + 8)]) }
+        for s in LabelTextures.shared.drawnStrings {
+            #expect(!pieces.contains { s.localizedCaseInsensitiveContains($0) }, "\(s)")
+        }
+        guard case .agent(let drawn, _)? = scene.cardNode(target)?.content else { Issue.record("no card"); return }
+        #expect(drawn.handle.isWithheld)
+    }
+
+    /// A value stored later: the next frame under the new gate token rebuilds the cards withheld, with no structure change.
+    @Test func gateTokenChangeRebuildsCards() throws {
+        let c = MapController(source: .synthetic(agents: 40, rate: 0, seed: 7), defaults: TestDefaults.make("orgscene-gate"))
+        let (id, item) = try #require(c.model.agents.values.filter { $0.state != .killed }.sorted { $0.id < $1.id }
+            .compactMap { a in a.item.map { (a.id, $0) } }.first { $0.1.count >= 8 })
+        var gate = DisplayGate(knownValues: [])
+        c.gateLookup = { gate }
+        let scene = OrgScene(size: CGSize(width: 1600, height: 900))
+        scene.update(controller: c, events: [], now: 0.01)
+        guard case .agent(let before, _)? = scene.cardNode(id)?.content else { Issue.record("no card"); return }
+        #expect(before.item?.isWithheld == false)
+        gate = DisplayGate(knownValues: [("ITEM", item)])
+        scene.update(controller: c, events: [], now: 0.02)
+        guard case .agent(let after, _)? = scene.cardNode(id)?.content else { Issue.record("no card"); return }
+        #expect(after.item?.isWithheld == true)
+        #expect(scene.builtGate.fingerprint == gate.fingerprint)
+        // Values that can't be read withhold every agent's text.
+        c.gateLookup = { .unread }
+        scene.update(controller: c, events: [], now: 0.03)
+        guard case .agent(let unread, _)? = scene.cardNode(id)?.content else { Issue.record("no card"); return }
+        #expect(unread.handle.isWithheld && unread.role.isWithheld)
+    }
+
+    /// Re-review minor: a card fading out still draws the old gate's text; a new token takes it away at once (no waiting
+    /// for the fade).
+    @Test func gateTokenChangeEndsLeavingFadesAtOnce() throws {
+        let c = MapController(source: .synthetic(agents: 40, rate: 0, seed: 7), defaults: TestDefaults.make("orgscene-gate-leave"))
+        var gate = DisplayGate(knownValues: [])
+        c.gateLookup = { gate }
+        let scene = OrgScene(size: CGSize(width: 1600, height: 900))
+        scene.update(controller: c, events: c.frame(now: 0), now: 0)
+        let victim = try #require(c.synthetic!.agents.first { a in
+            a.state != .killed && c.model.tree.nodes[a.id]?.childIds.isEmpty == true && a.managerId != nil
+        })
+        let index = try #require(c.synthetic!.agents.firstIndex { $0.id == victim.id })
+        c.synthetic!.agents[index].state = .killed
+        OrgSceneTests.reapply(c)
+        OrgSceneTests.run(scene, c, from: 0.1, to: 0.5)
+        #expect(scene.leavingIds == [victim.id], "fading")
+        gate = DisplayGate(knownValues: [("V", "Zq7Kp2Lm9Xw4Rt8B")])
+        scene.update(controller: c, events: [], now: 0.52)
+        #expect(scene.leavingIds.isEmpty)
+        #expect(scene.cardNode(victim.id) == nil, "gone at the token change, not after the 1.5 s fade")
+        #expect(scene.builtGate.fingerprint == gate.fingerprint)
     }
 }
 

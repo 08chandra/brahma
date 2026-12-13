@@ -34,8 +34,8 @@ struct BoardView: View {
     private var sprintPicker: some View {
         Picker("Sprint", selection: $model.boardSprintId) {
             Text(verbatim: "All items").tag(String?.none)
-            ForEach(model.work.openSprints, id: \.id) { sprint in
-                Text(verbatim: sprint.name).tag(String?.some(sprint.id))
+            ForEach(model.sprintChoices, id: \.id) { sprint in
+                GatedText(sprint.name).tag(String?.some(sprint.id))
             }
         }
         .labelsHidden()
@@ -47,7 +47,7 @@ struct BoardView: View {
 
 private struct BoardColumnView: View {
     let model: AppModel
-    let column: BoardColumn
+    let column: ShownBoardColumn
     @State private var targeted = false
 
     var body: some View {
@@ -56,7 +56,7 @@ private struct BoardColumnView: View {
                 Circle().fill(column.status.chipColor).frame(width: 6, height: 6)
                 CapsLabel(column.title, color: BrahmaTheme.text1)
                 Spacer()
-                MonoChip(text: "\(column.rows.count)", color: BrahmaTheme.text1)
+                MonoChip(text: Shown.engine("\(column.rows.count)"), color: BrahmaTheme.text1)
             }
             .padding(.horizontal, BrahmaTheme.spaceS)
             .frame(height: BrahmaTheme.rowHeight)
@@ -81,8 +81,8 @@ private struct BoardColumnView: View {
             guard let key = keys.first, let item = model.item(key: key) else { return false }
             guard OwnerMoves.allows(from: item.status, to: column.status) else {
                 model.errorMessage = column.status == .inReview || column.status == .done
-                    ? "Only the engine moves an item into \(column.title): it runs the check and the review."
-                    : "\(key) can't move from \(item.status.title) to \(column.title) by hand."
+                    ? "Only the engine moves an item into \(column.status.title): it runs the check and the review."
+                    : "\(key) can't move from \(item.status.title) to \(column.status.title) by hand."
                 return false
             }
             Task { _ = await model.moveItem(key: key, to: column.status) }
@@ -93,7 +93,7 @@ private struct BoardColumnView: View {
 
 private struct BoardCard: View {
     let model: AppModel
-    let row: ItemRow
+    let row: ShownItemRow
     @State private var hovered = false
 
     var body: some View {
@@ -102,27 +102,27 @@ private struct BoardCard: View {
                 if !row.reviewFlags.isEmpty {
                     Image(systemName: "flag.fill").font(.system(size: 9)).foregroundStyle(BrahmaTheme.warning)
                 }
-                Text(verbatim: row.key).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
+                GatedText(row.key).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
                 Spacer(minLength: 2)
-                Text(verbatim: row.priorityLabel).font(BrahmaTheme.monoTiny)
+                GatedText(row.priorityLabel).font(BrahmaTheme.monoTiny)
                     .foregroundStyle(row.priority < 2 ? BrahmaTheme.warning : BrahmaTheme.text2)
-                Text(verbatim: row.tier).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
+                GatedText(row.tier).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
             }
-            Text(verbatim: row.title).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0).lineLimit(3)
+            GatedText(row.title).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0).lineLimit(3)
                 .multilineTextAlignment(.leading)
             HStack(spacing: 5) {
-                Text(verbatim: row.assignee.map { "@" + $0 } ?? "unassigned").font(BrahmaTheme.monoTiny)
+                GatedText(row.assignee ?? .engine("unassigned")).font(BrahmaTheme.monoTiny)
                     .foregroundStyle(BrahmaTheme.text1).lineLimit(1)
                 Spacer(minLength: 2)
                 if let chip = row.intensityChip {
-                    if chip.contains("unconfirmed") { WarningChip(label: chip) } else { StatusChip(label: chip, color: BrahmaTheme.accent) }
+                    if row.intensityUnconfirmed { WarningChip(label: chip) } else { StatusChip(label: chip, color: BrahmaTheme.accent) }
                 }
             }
-            if row.checkLabel != "No check" {
-                Text(verbatim: row.checkLabel).font(BrahmaTheme.monoTiny).foregroundStyle(checkColor(row.checkLabel)).lineLimit(1)
+            if row.hasCheck {
+                GatedText(row.checkLabel).font(BrahmaTheme.monoTiny).foregroundStyle(checkColor(row.checkTone)).lineLimit(1)
             }
             if row.status == .blocked, let reason = row.blockedReason {
-                Text(verbatim: reason).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.danger).lineLimit(2)
+                GatedText(reason).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.danger).lineLimit(2)
             }
         }
         .padding(BrahmaTheme.spaceS)
@@ -132,11 +132,12 @@ private struct BoardCard: View {
         .overlay(alignment: .leading) { Rectangle().fill(row.status.chipColor).frame(width: 2) }
         .contentShape(Rectangle())
         .onHover { inside in withAnimation(BrahmaTheme.fast) { hovered = inside } }
-        .onTapGesture { model.apply(.item(key: row.key)) }
-        .draggable(row.key)
+        .onTapGesture { model.apply(.item(key: row.actionKey)) }
+        // G9: a drag carries the item's key only (an action value the drop resolves; no text is dragged out).
+        .draggable(row.actionKey)
         .contextMenu {
             ForEach(OwnerMoves.targets(from: row.status), id: \.self) { target in
-                Button("Move to \(target.title)") { Task { _ = await model.moveItem(key: row.key, to: target) } }
+                Button { Task { _ = await model.moveItem(key: row.actionKey, to: target) } } label: { Text(shown: target.shownMoveTitle) }
             }
         }
         .accessibilityElement(children: .combine)

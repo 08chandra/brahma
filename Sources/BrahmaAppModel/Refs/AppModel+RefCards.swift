@@ -29,17 +29,20 @@ public struct GatedDocument: Sendable {
     public var withheld: Bool
 }
 
-public struct RefItemCard: Equatable, Sendable {
-    /// The backlog row (title, blocked reason, review flags, people, team and sprint gated).
-    public var row: ItemRow
-    /// The item's status (the chip).
-    public var status: WorkItemStatus
-    /// `$ <command>` of its check, gated; nil without one.
-    public var checkCommand: String?
-    /// Events, dependencies and the check tail, gated (nil when the detail could not be read).
-    public var detail: ItemDetail?
-    /// The MERGE section's lines, gated.
-    public var merge: ItemMergeLines
+/// An item ref's card, raw (Plan G6): what `ItemReadView` draws once projected through the company's gate at render
+/// (`shown(gate:timeZone:)`), so a value stored after it was loaded redraws it withheld (spec §8 D2).
+public struct RefItemCard: Sendable {
+    let item: WorkItem
+    let row: ItemRow
+    let detail: ItemDetail?
+    let merge: ItemMergeDetail?
+    /// The item's key (an action value: Open in backlog), never drawn.
+    public var actionKey: String { item.key }
+
+    /// The card as drawn through `gate`.
+    public func shown(gate: DisplayGate, timeZone: TimeZone) -> ShownItemCard {
+        ShownRows.itemCard(item: item, row: row, detail: detail, merge: merge, gate: gate, timeZone: timeZone)
+    }
 }
 
 extension AppModel {
@@ -50,35 +53,20 @@ extension AppModel {
         return await freshDisplayGate(for: companyId).textGate
     }
 
-    /// The 3a item sheet's read view of item `itemId` (`ItemReadView`), gated.
+    /// The 3a item sheet's read view of item `itemId` (`ItemReadView`), raw: the view projects it through the observed gate
+    /// (`RefItemCard.shown`). Nil without an owner principal, or while the values can't be read (fail closed).
     public func refItemCard(itemId: String) async -> RefItemCard? {
-        guard let item = work.items.first(where: { $0.id == itemId }), let gate = await cardGate() else { return nil }
+        guard let item = work.items.first(where: { $0.id == itemId }), await cardGate() != nil else { return nil }
         let row = ItemRows.row(item, handles: handles, run: work.latestRuns[item.id])
         let detail = await itemDetail(key: item.key)
         let merge = await itemMergeDetail(itemKey: item.key)
-        return Self.gatedItemCard(item: item, row: row, detail: detail, merge: merge, gate: gate)
+        return RefItemCard(item: item, row: row, detail: detail, merge: merge)
     }
 
+    /// Plan G6: the item card through `gate` (`ShownRows.itemCard`: the same lines `gatedItemCard` drew before G6).
     nonisolated static func gatedItemCard(item: WorkItem, row: ItemRow, detail: ItemDetail?, merge: ItemMergeDetail?,
-                                          gate: GlobalSearch.TextGate) -> RefItemCard {
-        func one(_ s: String) -> String { gate.final(s, max: 400) ?? RefBodies.withheldLine }
-        func block(_ s: String) -> String { gate.holdsSecret(s) ? RefBodies.withheldText : s }
-        var r = row
-        r.title = gate.final(row.title, max: SafeTitle.max) ?? RefBodies.withheldLine
-        r.assignee = row.assignee.map(one); r.reviewer = row.reviewer.map(one)
-        r.team = row.team.map(one); r.sprintName = row.sprintName.map(one)
-        r.blockedReason = row.blockedReason.map(one)
-        r.reviewFlags = row.reviewFlags.map(one)
-        var d = detail
-        if var dd = d {
-            dd.events = dd.events.map { e in var e = e; e.text = one(e.text); e.actor = one(e.actor); return e }
-            dd.dependencies = dd.dependencies.map { dep in var dep = dep; dep.title = one(dep.title); return dep }
-            dd.checkTail = dd.checkTail.map(block)
-            dd.branch = dd.branch.map(one); dd.worktree = dd.worktree.map(one)
-            d = dd
-        }
-        return RefItemCard(row: r, status: item.status, checkCommand: item.checkSpec.map { one("$ " + $0.command) }, detail: d,
-                           merge: (merge?.lines ?? ItemMergeLines()).gated(gate))
+                                          gate: DisplayGate, timeZone: TimeZone = .current) -> ShownItemCard {
+        ShownRows.itemCard(item: item, row: row, detail: detail, merge: merge, gate: gate, timeZone: timeZone)
     }
 
     /// The Inbox card of ask `askId` (`InboxRowCard`), its row gated: summary, question, details, options, recommendation,
@@ -236,31 +224,24 @@ extension AppModel {
         return (r, withheld)
     }
 
-    /// L's release inspector for release `ref` (`R-<n>`), its row gated (version, URL host, proposer, rollback plan); no Open (a
-    /// ref body turns nothing agent-written into a link).
-    public func refReleaseRow(ref: String) async -> ReleaseRow? {
-        guard let row = releaseRows.first(where: { $0.ref == ref }), let gate = await cardGate() else { return nil }
-        return Self.gatedReleaseRow(row, gate: gate)
+    /// L's release inspector for release `ref` (`R-<n>`) as drawn through the observed gate (version, URL host, proposer,
+    /// rollback plan gated); no Open (a ref body turns nothing agent-written into a link). Nil without an owner principal.
+    public func refReleaseRow(ref: String) -> ShownReleaseRow? {
+        guard owner != nil, let row = releaseRecordRows.first(where: { $0.ref == ref }) else { return nil }
+        return Self.gatedReleaseRow(row, gate: displayGate(for: selectedCompanyId), timeZone: ownerTimeZone)
     }
 
-    nonisolated static func gatedReleaseRow(_ row: ReleaseRow, gate: GlobalSearch.TextGate) -> ReleaseRow {
-        func one(_ s: String) -> String { gate.final(s, max: 400) ?? RefBodies.withheldLine }
-        var r = row
-        r.version = one(row.version); r.url = one(row.url); r.urlHost = one(row.urlHost); r.proposer = one(row.proposer)
-        r.smoke = one(row.smoke); r.statusTitle = one(row.statusTitle); r.rollbackTitle = row.rollbackTitle.map(one)
-        r.rollbackDisplay = gate.holdsSecret(row.rollbackDisplay) ? RefBodies.withheldText : row.rollbackDisplay
-        r.openURL = nil; r.openText = nil
-        return r
+    nonisolated static func gatedReleaseRow(_ row: ReleaseRow, gate: DisplayGate, timeZone: TimeZone = .current) -> ShownReleaseRow {
+        ShownRows.release(row, gate: gate, timeZone: timeZone, linkless: true)
     }
 
     /// The Handbook revision picker: revision `number` of page `path` in the OPENED tab, as the current one is shown
     /// (`RefBodies.kbRevision`); nil when it can't be read (no principal, the vault, or a revision the owner may not see).
     public func refKBRevision(path: String, section: String?, number: Int) async -> RefKBRevision? {
-        guard let companyId = selectedCompanyId, owner != nil else { return nil }
-        let store = self.store, vault = self.secretVault
+        guard let companyId = selectedCompanyId, let gate = await cardGate() else { return nil }
+        let store = self.store
         return try? await Task.detached {
-            let known = try store.knownSecretValues(companyId: companyId, vault: vault)
-            return try RefBodies.kbRevision(path: path, section: section, revision: number, store: store, companyId: companyId, knownValues: known)
+            try RefBodies.kbRevision(path: path, section: section, revision: number, store: store, companyId: companyId, gate: gate)
         }.value
     }
 }

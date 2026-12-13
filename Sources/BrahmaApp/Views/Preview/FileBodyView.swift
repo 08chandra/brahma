@@ -30,10 +30,19 @@ struct FileBodyView: View {
     /// (a value stored after the copy was made withholds it), and its cells and lines are drawn through it. The default
     /// withholds both (fail closed).
     var gate: DisplayGate = .unread
+    /// Plan G9 (owner decision 6): "Open in…" checks the file first (`AppModel.handoffCheck`); the default refuses
+    /// (fail closed).
+    var handoffCheck: @MainActor (URL) async -> HandoffCheck = { _ in HandoffCheck(verdict: .refused(.engine("Not opened: this file can't be checked"))) }
+    /// Removes a check's copy that was not handed over (`AppModel.discardHandoffCopy`).
+    var discardCopy: @MainActor (HandoffCheck?) -> Void = { _ in }
 
     init(body: FileBody, provenance: Provenance, builtBy: String = "", publishedBy: String = "",
          phoneFrameOverride: Bool? = nil, onPhoneFrame: ((Bool) -> Void)? = nil, scripts: Bool = false,
-         renderMarkdown: @escaping @MainActor (String) async -> AttributedString? = { _ in nil }, gate: DisplayGate = .unread) {
+         renderMarkdown: @escaping @MainActor (String) async -> AttributedString? = { _ in nil }, gate: DisplayGate = .unread,
+         handoffCheck: @escaping @MainActor (URL) async -> HandoffCheck = { _ in HandoffCheck(verdict: .refused(.engine("Not opened: this file can't be checked"))) },
+         discardCopy: @escaping @MainActor (HandoffCheck?) -> Void = { _ in }) {
+        self.handoffCheck = handoffCheck
+        self.discardCopy = discardCopy
         self.renderMarkdown = renderMarkdown
         self.gate = gate
         self.file = body
@@ -53,7 +62,8 @@ struct FileBodyView: View {
     }
 
     private var card: FileCardView {
-        FileCardView(name: file.url.lastPathComponent, kind: file.kind, bytes: file.bytes, publishedBy: publishedBy, url: file.url)
+        FileCardView(name: file.url.lastPathComponent, kind: file.kind, bytes: file.bytes, publishedBy: publishedBy, url: file.url,
+                     gate: gate, handoffCheck: handoffCheck, discardCopy: discardCopy)
     }
 
     var body: some View {

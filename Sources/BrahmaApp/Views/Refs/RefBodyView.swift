@@ -55,7 +55,9 @@ struct RefBodyView: View {
             LiveDiffBody(model: model, key: key, compare: compare, shownAt: opened?.ref.params["at"])
         case .file(let file, let provenance):
             FileBodyView(body: file, provenance: provenance, builtBy: Self.builtBy(provenance, handles: model.handles),
-                         renderMarkdown: { await model.renderGatedMarkdown($0) }, gate: model.displayGate(for: model.selectedCompanyId))
+                         renderMarkdown: { await model.renderGatedMarkdown($0) }, gate: model.displayGate(for: model.selectedCompanyId),
+                         handoffCheck: { [canonical = opened?.ref.canonical ?? ""] in await model.handoffCheck(url: $0, canonical: canonical) },
+                         discardCopy: { model.discardHandoffCopy($0) })
         case .item(let itemId):
             ItemRefBody(model: model, itemId: itemId)
         case .ask(let askId):
@@ -285,18 +287,19 @@ private struct ItemRefBody: View {
 
     var body: some View {
         Group {
-            if let card {
+            if let raw = card {
+                // Plan G6: projected through the observed gate at every render, so a value stored later redraws it withheld.
+                let card = raw.shown(gate: model.displayGate(for: model.selectedCompanyId), timeZone: model.ownerTimeZone)
                 ScrollView {
                     VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
-                        ItemReadView(row: card.row, reviewFlags: ShownRows.item(card.row, gate: model.displayGate(for: model.selectedCompanyId)).reviewFlags,
-                                     status: card.status, checkCommand: card.checkCommand, detail: card.detail, merge: card.merge)
+                        ItemReadView(card: card)
                         if let events = card.detail?.events, !events.isEmpty {
                             Hairline()
-                            ItemEventsView(events: events, timeZone: model.ownerTimeZone)
+                            ItemEventsView(events: events)
                         }
                         HStack {
                             Spacer()
-                            Button("Open in backlog") { model.apply(.item(key: card.row.key)) }.buttonStyle(.brahma)
+                            Button("Open in backlog") { model.apply(.item(key: raw.actionKey)) }.buttonStyle(.brahma)
                         }
                     }
                     .padding(BrahmaTheme.spaceM)
@@ -465,18 +468,15 @@ private struct RunRefBody: View {
 private struct ReleaseRefBody: View {
     let model: AppModel
     let release: Release
-    @State private var row: ReleaseRow?
-    @State private var loaded = false
 
     var body: some View {
         let ref = "R-\(release.number)"
         VStack(spacing: 0) {
-            if let row {
+            // Plan G6: the gated row is computed at render through the observed gate (no Open).
+            if let row = model.refReleaseRow(ref: ref) {
                 ReleaseInspector(model: model, row: row)
-            } else if loaded {
-                RefUnavailableView(text: RefBodies.unavailableText)
             } else {
-                ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+                RefUnavailableView(text: RefBodies.unavailableText)
             }
             Hairline()
             HStack {
@@ -486,10 +486,6 @@ private struct ReleaseRefBody: View {
             .padding(.horizontal, BrahmaTheme.spaceS)
             .frame(height: BrahmaTheme.denseRowHeight + 6)
             .background(BrahmaTheme.bg2)
-        }
-        .task(id: "\(ref)|\(model.releaseRows.first { $0.ref == ref }.map { $0.statusTitle + ($0.rollbackTitle ?? "") } ?? "-")") {
-            row = await model.refReleaseRow(ref: ref)
-            loaded = true
         }
     }
 }
