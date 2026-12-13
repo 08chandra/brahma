@@ -374,6 +374,8 @@ public actor Orchestrator {
             let paths = self.paths
             let workspaces = try store.companies().map(\.workspacePath)
             try await blocking.tryRun { try DataHomeGuard.validate(paths: paths, workspacePaths: workspaces) }
+            // Plan S step 0: neither the workspaces folder nor the data home is (in, or holds) a source tree it does not manage.
+            try await blocking.tryRun { try SourceTreeGuard.validate(paths: paths, workspacePaths: workspaces) }
             // One that cannot be made private (a link, a file) is logged, never followed; the owner sees it in the log.
             if let problem = await blocking.run({ () -> String? in
                 do { try DataHomeGuard.lockDown(paths: paths); return nil } catch { return "\(error)" }

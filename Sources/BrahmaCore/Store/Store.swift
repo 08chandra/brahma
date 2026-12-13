@@ -223,6 +223,8 @@ public final class Store: Sendable {
     public func createCompany(name: String, goal: String, workspacesRoot: URL, packId: String = "software",
                               packVersion: Int? = nil, importing staged: RepoImport.Staged? = nil) throws -> Company {
         guard let pack = catalog.pack(packId) else { throw OrgError.unknownPack }
+        // Plan S step 0: a workspaces folder that is (in, or holds) a source tree Brahma does not manage is refused, not created.
+        try SourceTreeGuard.validateWorkspacesRoot(workspacesRoot, managed: try companies().map(\.workspacePath))
         let base = Store.slug(for: name).isEmpty ? "company" : Store.slug(for: name)
         let createdAt = Store.now()
         return try writer.write { db in
