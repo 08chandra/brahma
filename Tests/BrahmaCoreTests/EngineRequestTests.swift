@@ -425,6 +425,41 @@ import Testing
         #expect(try status(t, "q1") == EngineProof.answered && (try status(t, "jump")) == "pending")
     }
 
+    /// S10a re-review (after the recovery): a row written later with a lower rowid does not jump the queue inside a
+    /// company's per-tick cap either: the cap is applied in the engine's own order, never the table's.
+    @Test func lowerRowidDoesNotJumpInsideTheCompanyCap() throws {
+        let t = try Turns(edits: false)
+        for i in 0..<12 { try Self.insertProven(t, id: "q\(i)") }
+        #expect(try t.store.serveEngineRequests(now: Store.now()) == Store.engineRequestsPerCompany)
+        try Self.insertProven(t, id: "jump")
+        try t.store.writer.write { db in try db.execute(sql: "UPDATE engineRequest SET rowid = -100 WHERE id = 'jump'") }
+        #expect(try t.store.serveEngineRequests(now: Store.now()) == Store.engineRequestsPerCompany)
+        #expect(try (5..<10).allSatisfy { try status(t, "q\($0)") == EngineProof.answered })
+        #expect(try status(t, "jump") == "pending")
+    }
+
+    /// S10a re-review: the per-company cap counts rows by the company the engine issued the turn's credential for, never the
+    /// row's word. Rows of a turn this engine never issued (or naming another company than it was issued for) are refused at
+    /// once and take no one's slots.
+    @Test func companyCapKeyedOnTheIssuedCompany() throws {
+        let t = try Turns(edits: false)
+        for i in 0..<8 { try Self.insertProven(t, id: "forged\(i)", turnId: "no-such-turn", token: "x") }
+        try t.store.writer.write { db in try db.execute(sql: "UPDATE engineRequest SET rowid = -rowid WHERE id LIKE 'forged%'") }
+        try Self.insertProven(t, id: "real")
+        #expect(try t.store.serveEngineRequests(now: Store.now()) == 1)
+        #expect(try status(t, "real") == EngineProof.answered)
+        #expect(try (0..<8).allSatisfy { try status(t, "forged\($0)") == "refused" })
+    }
+
+    /// The overall cap holds across companies and the per-company cap within one.
+    @Test func overallAndCompanyCaps() throws {
+        let t = try Turns(edits: false)
+        for i in 0..<30 { try Self.insertProven(t, id: "q\(i)") }
+        #expect(try t.store.serveEngineRequests(now: Store.now(), limit: 3) == 3)
+        #expect(try t.store.serveEngineRequests(now: Store.now(), limit: 100) == Store.engineRequestsPerCompany)
+        #expect(Store.engineRequestsPerTick >= Store.engineRequestsPerCompany)
+    }
+
     /// S10a re-review: the pump's tick deletes future-dated rows and sweeps stale work even when nothing is pending.
     @Test func tickMaintainsWithNothingPending() throws {
         let t = try Turns(edits: false)

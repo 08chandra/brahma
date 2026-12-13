@@ -59,7 +59,10 @@ extension Store {
 
     /// The most requests of one company served in one tick (S10a fix round 1): one company cannot starve the others.
     static let engineRequestsPerCompany = 5
-
+    /// The most requests served in one tick, all companies together.
+    public static let engineRequestsPerTick = 20
+    /// The most pending rows one tick looks at (a flood of rows is refused a scan at a time, never read whole).
+    static let engineRequestScanLimit = 2000
 
     /// The engine's side of the route (its request pump): every pending request, oldest first, at most `limit`, served at most
     /// `HelperPool.capacity` at a time. Each is taken (`working`), then proven: its turn's token is held by this engine
@@ -68,8 +71,15 @@ extension Store {
     /// An unproven request gets a bare `refused` and nothing is done. A proven one is dispatched (`engineServe`), and its
     /// outcome sealed under the token into `result`, status `answered`. Fire-and-forget ops' rows are deleted once served.
     /// Returns how many were served.
+    ///
+    /// The order and the caps (S10a re-review, after the recovery): the pending rows are put in the order this engine first
+    /// saw them (`engineTokens.sequence`, its own counter: neither a row's `createdAt` nor its rowid, which a writer can
+    /// choose), and only then capped, `engineRequestsPerCompany` per company and `limit` in all. The company a row counts
+    /// against is the one the engine issued its turn's credential for: a row of a turn this engine never issued, or naming
+    /// another company or agent than it was issued for, is refused at once and takes no slot. Denial of service only: the
+    /// proof (`serveOne`) still decides what is done.
     @discardableResult
-    public func serveEngineRequests(now: Date, limit: Int = 20) throws -> Int {
+    public func serveEngineRequests(now: Date, limit: Int = Store.engineRequestsPerTick) throws -> Int {
         try writer.write { db in
             // Old rows go; so do rows dated in the future (no MCP server writes those: never served, never kept).
             try db.execute(sql: "DELETE FROM engineRequest WHERE createdAt < ? OR createdAt > ?",
@@ -77,26 +87,44 @@ extension Store {
         }
         try sweepStaleWorkingEngineRequests(now: now)
         pruneEngineTokens()
-        // S10a re-review: in the order this engine first saw them (`engineTokens.sequence`, its own counter: neither a row's
-        // `createdAt` nor its rowid, which a writer can choose), at most `engineRequestsPerCompany` of each company's oldest
-        // and `limit` in all. Denial of service only: the proof decides what is done.
+        struct Candidate { var id: String; var companyId: String; var agentId: String; var turnId: String }
         let candidates = try writer.read { db in
-            try Row.fetchAll(db, sql: """
-                SELECT * FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY companyId ORDER BY rowid) AS n
-                               FROM engineRequest WHERE status = 'pending')
-                WHERE n <= ? ORDER BY rowid
-                """, arguments: [Self.engineRequestsPerCompany]).map { PendingEngineRequest(row: $0) }
-        }
-        let order = engineTokens.sequence(candidates.map(\.id))
-        let pending = Array(candidates.sorted { order[$0.id, default: .max] < order[$1.id, default: .max] }.prefix(max(0, limit)))
-        var taken: [PendingEngineRequest] = []
-        for request in pending {
-            let ok = try writer.write { db -> Bool in
-                try db.execute(sql: "UPDATE engineRequest SET status = 'working', takenAt = ? WHERE id = ? AND status = 'pending'",
-                               arguments: [now, request.id])
-                return db.changesCount > 0
+            try Row.fetchAll(db, sql: "SELECT id, companyId, agentId, turnId FROM engineRequest WHERE status = 'pending' ORDER BY rowid LIMIT ?",
+                             arguments: [Self.engineRequestScanLimit]).map {
+                Candidate(id: $0["id"], companyId: $0["companyId"], agentId: $0["agentId"], turnId: $0["turnId"])
             }
-            if ok { taken.append(request); Self.engineRequestAfterTake?(request.id) }
+        }
+        // Rows first seen in the same tick are numbered in insert order; a row seen before keeps its number, so a row added
+        // later under a lower rowid never goes ahead of one already waiting.
+        let order = engineTokens.sequence(candidates.map(\.id))
+        var perCompany: [String: Int] = [:]
+        var chosen: [String] = [], unproven: [String] = []
+        for c in candidates.sorted(by: { order[$0.id, default: .max] < order[$1.id, default: .max] }) {
+            guard let issued = engineTokens.issued(turnId: c.turnId), issued.companyId == c.companyId, issued.agentId == c.agentId else {
+                unproven.append(c.id)
+                continue
+            }
+            guard chosen.count < max(0, limit), perCompany[issued.companyId, default: 0] < Self.engineRequestsPerCompany else { continue }
+            perCompany[issued.companyId, default: 0] += 1
+            chosen.append(c.id)
+        }
+        if !unproven.isEmpty {
+            try writer.write { db in
+                for id in unproven {
+                    try db.execute(sql: "UPDATE engineRequest SET status = 'refused', finishedAt = ? WHERE id = ? AND status = 'pending'",
+                                   arguments: [now, id])
+                }
+            }
+        }
+        var taken: [PendingEngineRequest] = []
+        for id in chosen {
+            let request = try writer.write { db -> PendingEngineRequest? in
+                try db.execute(sql: "UPDATE engineRequest SET status = 'working', takenAt = ? WHERE id = ? AND status = 'pending'",
+                               arguments: [now, id])
+                guard db.changesCount > 0 else { return nil }
+                return try Row.fetchOne(db, sql: "SELECT * FROM engineRequest WHERE id = ?", arguments: [id]).map { PendingEngineRequest(row: $0) }
+            }
+            if let request { taken.append(request); Self.engineRequestAfterTake?(request.id) }
         }
         let gate = DispatchSemaphore(value: HelperPool.capacity)
         let served = taken
