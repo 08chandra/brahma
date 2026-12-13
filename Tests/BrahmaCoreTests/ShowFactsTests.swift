@@ -152,7 +152,7 @@ struct ShowFactsFixture {
 
     func tool(_ a: Agent, _ q: String, vault: (any SecretVault)? = nil) throws -> String {
         try CompanyTools(store: store, companyId: c.id, agentId: a.id, paths: cf.paths, vault: vault)
-            .call(name: "search", arguments: ["query": .string(q)])
+            .call(name: "search", arguments: ["query": .string(q)]).text
     }
 }
 

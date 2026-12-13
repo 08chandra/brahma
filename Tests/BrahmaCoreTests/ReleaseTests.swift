@@ -133,7 +133,7 @@ import GRDB
         for agent in [ceo.id, fx.devops.id] {
             #expect(throws: (any Error).self) { try fx.store.internalDecide(askId: ask.id, by: .agent(agent), approve: true, note: "ok") }
             let tools = CompanyTools(store: fx.store, companyId: fx.company.id, agentId: agent)
-            #expect(throws: (any Error).self) { try tools.call(name: "decide", arguments: ["ask": .string(ask.ref), "approve": .bool(true), "note": .string("ok")]) }
+            #expect(throws: (any Error).self) { try tools.call(name: "decide", arguments: ["ask": .string(ask.ref), "approve": .bool(true), "note": .string("ok")]).text }
         }
         #expect(try fx.store.release(companyId: fx.company.id, ref: r.ref)?.status == .proposed)
         // Only the owner's decision approves it.
@@ -253,7 +253,7 @@ import GRDB
         let tools = CompanyTools(store: fx.store, companyId: fx.company.id, agentId: fx.devops.id)
         do {
             _ = try tools.call(name: "propose_decision", arguments: ["kind": .string("Release"), "title": .string("Ship 0.1.0"),
-                                                                    "summary": .string("ready")])
+                                                                    "summary": .string("ready")]).text
             Issue.record("release kind accepted")
         } catch let e as ToolError {
             #expect(e.message == "propose releases with propose_deploy so they carry the exact deploy and rollback commands")
@@ -263,7 +263,7 @@ import GRDB
         let card = SoftwarePack.pack.roles.first { $0.id == "devops" }?.prompt ?? ""
         #expect(card.contains("propose_deploy")); #expect(!card.contains("raise the release ask with propose_decision"))
         // The tool proposes through the store; its refusals reach the agent verbatim.
-        do { _ = try tools.call(name: "propose_deploy", arguments: ["version": .string("no way")]); Issue.record("bad version accepted") }
+        do { _ = try tools.call(name: "propose_deploy", arguments: ["version": .string("no way")]).text; Issue.record("bad version accepted") }
         catch let e as ToolError { #expect(e.message == "release versions are 1–32 letters, digits, '.', '+' or '-'") }
     }
 
@@ -316,7 +316,7 @@ import GRDB
         #expect(try fx.store.release(companyId: fx.company.id, ref: "R-1")?.id == r.id)
         // Globex's tool resolves its own company only: it has no deploy config, so nothing of Acme's is touched.
         let tools = CompanyTools(store: fx.store, companyId: globex.id, agentId: theirs.id)
-        do { _ = try tools.call(name: "propose_deploy", arguments: ["version": .string("0.2.0")]); Issue.record("proposed") }
+        do { _ = try tools.call(name: "propose_deploy", arguments: ["version": .string("0.2.0")]).text; Issue.record("proposed") }
         catch let e as ToolError { #expect(e.message == "set_deploy_config first (output_dir is missing)") }
         #expect(try fx.store.releases(companyId: fx.company.id).count == 1)
     }

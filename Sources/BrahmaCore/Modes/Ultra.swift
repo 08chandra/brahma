@@ -82,7 +82,7 @@ public struct UltraWorkflow: Equatable, Sendable {
 }
 
 /// Who approved the run: named in the digest line, never claimed falsely.
-public enum UltraApprover: String, Codable, Sendable, Equatable {
+public enum UltraApprover: String, Codable, CaseIterable, Sendable, Equatable {
     case owner, policy
 
     /// `owner` or `Brahma policy`, as the digest line names it.
@@ -170,10 +170,15 @@ public struct UltraGateInputs: Equatable, Sendable {
     public var pace: PaceState? = nil
     public var sevenDayUtil: Double? = nil
     public var allowedWeek: Double? = nil
+    /// Plan X1 Task 15: what is left of today's daily share of the week under the pacing preset (nil: no daily share applies).
+    public var dailyShareLeft: Double? = nil
     // 6. Five hours: the fresh `get_usage` reading (nil: none could be taken).
     public var freshFiveHourUtil: Double? = nil
     /// Unspent cap of every open Ultra reservation, engine-wide.
     public var openReservationLE: Double = 0
+    /// Plan X1 Task 15: the pacing preset's five-hour threshold (`PacingPreset.fiveHourThreshold`; nil: gate 6's own limits).
+    /// It lowers both of gate 6's limits, never raises them.
+    public var pacedFiveHour: Double? = nil
     // 7. Allowance.
     public var allowanceLeftLE: Double? = nil
     // 8. Caps.
@@ -255,14 +260,20 @@ public enum UltraGate {
             fail(5, "the run would pass the weekly pace (\(pct(used + (i.openReservationLE + cap) * per)) of \(pct(allowed)) allowed)")
         } else if i.sevenDayUtil == nil || i.allowedWeek == nil {
             fail(5, "no weekly usage reading")
+        } else if let left = i.dailyShareLeft, left <= 1e-9 {
+            fail(5, "today's share of the weekly limit is used")
+        } else if let left = i.dailyShareLeft, let per = i.pctPerDollar, (i.openReservationLE + cap) * per > left + 1e-9 {
+            fail(5, "the run would pass today's share of the weekly limit (\(pct((i.openReservationLE + cap) * per)) of \(pct(left)) left)")
         }
         // 6. Five hours, from a fresh reading.
         if !skipFresh {
+            // The pacing preset's threshold lowers both limits (Plan X1 Task 15); none: the gate's own.
+            let nowLimit = min(fiveHourNow, i.pacedFiveHour ?? 1), projectedLimit = min(fiveHourProjected, i.pacedFiveHour ?? 1)
             if let now = i.freshFiveHourUtil {
-                if now > fiveHourNow + 1e-9 {
-                    fail(6, "5-hour use \(pct(now)) is above \(pct(fiveHourNow))")
-                } else if let per = i.pctPerDollar5h, now + (i.openReservationLE + cap) * per > fiveHourProjected + 1e-9 {
-                    fail(6, "5-hour projection \(pct(now + (i.openReservationLE + cap) * per)) would pass \(pct(fiveHourProjected))")
+                if now > nowLimit + 1e-9 {
+                    fail(6, "5-hour use \(pct(now)) is above \(pct(nowLimit))")
+                } else if let per = i.pctPerDollar5h, now + (i.openReservationLE + cap) * per > projectedLimit + 1e-9 {
+                    fail(6, "5-hour projection \(pct(now + (i.openReservationLE + cap) * per)) would pass \(pct(projectedLimit))")
                 }
             } else {
                 fail(6, "no fresh 5-hour reading (get_usage)")
@@ -361,10 +372,14 @@ public enum UltraApproval {
 public enum UltraDigest {
     /// The engine's line in the Ultra turn's digest: the Workflow tool's description wants an explicit opt-in, and this names
     /// the real approver (never the owner when policy approved).
-    public static func line(_ w: UltraWorkflow) -> String {
-        "This turn is opted into multi-agent orchestration (approved by: \(w.approver.digestName)): you may use the Workflow tool "
-            + "with an inline script. Hard cap $\(TurnProfileCompiler.money(w.variant.capLE)) LE; at most \(w.variant.agentKill) "
-            + "agents, or the turn is stopped."
+    public static func line(_ w: UltraWorkflow) -> String { PromptBuilder.literal(text(w)).text }
+
+    /// Plan S Task S13: the line as engine text (the orchestrator appends it with `PromptBuilder.include`).
+    public static func text(_ w: UltraWorkflow) -> Trusted {
+        let approver = EnumSpelling(w.approver) { $0.digestName }
+        let cap = EnumSpelling(w.variant) { TurnProfileCompiler.money($0.capLE) }
+        return "This turn is opted into multi-agent orchestration (approved by: \(approver)): you may use the Workflow tool "
+            + "with an inline script. Hard cap $\(cap) LE; at most \(w.variant.agentKill) agents, or the turn is stopped."
     }
 }
 

@@ -46,11 +46,11 @@ private func makeAgent(_ s: Store) throws -> Agent {
 
 @Test(.scratch) func recoverInterruptedTurns() throws {
     let dir = try tempDir(); let path = dir.appending(path: "t.sqlite").path
-    let s = try Store(path: path); let a = try makeAgent(s)
+    let s = try Store(path: path, migrations: .apply); let a = try makeAgent(s)
     _ = try s.transition(agentId: a.id, to: .ready)
     _ = try s.transition(agentId: a.id, to: .running)
     let turn = try s.startTurn(agentId: a.id)
-    let s2 = try Store(path: path)
+    let s2 = try Store(path: path, migrations: .apply)
     #expect(try s2.recoverInterruptedTurns() == 1)
     #expect(try s2.agent(id: a.id)?.state == .ready)
     #expect(try s2.agent(id: a.id)?.readySince != nil)

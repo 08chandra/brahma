@@ -11,7 +11,7 @@ import BrahmaCore
         let vault = MemoryVault()
         try owner.setSecret(companyId: acme.id, name: "API_KEY", value: "app-secret-value-1", isTest: false, vault: vault)
         // A new app process: the database has a secret and nothing is loaded yet.
-        let store = try Store(path: paths.database.path)
+        let store = try Store(path: paths.database.path, migrations: .apply)
         let model = AppModel(store: store, paths: paths)
         model.refreshSecrets()
         #expect(model.secretsBanner?.contains("can't read 1 secret(s)") == true, "\(model.secretsBanner ?? "nil")")

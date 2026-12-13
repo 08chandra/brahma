@@ -220,7 +220,7 @@ import BrahmaCore
         let chat = try #require(model.chat)
         await chat.refresh()
         let before = chat.messages.count
-        let other = try Store(path: w.paths.database.path)
+        let other = try Store(path: w.paths.database.path, migrations: .apply)
         _ = try MessageRouter(store: other).post(companyId: w.acme.id, channel: "general", from: .agent(w.ceo.id), text: "live")
         await model.tick()
         #expect(chat.messages.count == before + 1)

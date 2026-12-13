@@ -122,7 +122,7 @@ private let subagentGates = ["L-2", "V-2", "V-3", "V-5"]
         let item = try g.store.createWorkItem(companyId: g.company.id, by: .owner, draft: WorkItemDraft(
             type: .task, title: "T", acceptanceCriteria: "ok", checkSpec: CheckSpec(command: "true", paths: ["src/a"]), status: .ready),
             now: g.world.clock.now)
-        _ = try CompanyTools(store: g.store, companyId: g.company.id, agentId: g.eng.id).call(name: "claim_lease", arguments: ["key": .string(item.key)])
+        _ = try CompanyTools(store: g.store, companyId: g.company.id, agentId: g.eng.id).call(name: "claim_lease", arguments: ["key": .string(item.key)]).text
         // A plain turn first: its key passes (the agent waits for that one, as every sandboxed turn does).
         try await g.runUntilTurn()
         #expect(!(TurnProfileCompiler.profile(for: try #require(g.requests().last)).tools ?? []).contains("Task"))
@@ -132,7 +132,8 @@ private let subagentGates = ["L-2", "V-2", "V-3", "V-5"]
         try await g.runUntilTurn()
         let fallback = try #require(g.requests().last)
         #expect(!(TurnProfileCompiler.profile(for: fallback).tools ?? []).contains("Task"))
-        #expect(try g.store.events(afterId: 0, companyId: g.company.id).contains { $0.text.hasPrefix("sandbox not verified for the task shape") })
+        // B14 (Plan S Task S7c): the fan-out shape's wait is in the engine log only, never an activity line.
+        #expect(!(try g.store.events(afterId: 0, companyId: g.company.id)).contains { $0.text.hasPrefix("sandbox not verified") })
         try await g.world.orchestrator.waitUntilIdle(timeout: .seconds(300))
         let fp = try g.fingerprint(), os = ProcessInfo.processInfo.operatingSystemVersionString
         // Now the Task shape is verified: the next turn has Task and no web tools.
@@ -142,8 +143,9 @@ private let subagentGates = ["L-2", "V-2", "V-3", "V-5"]
         #expect(tools.contains("Task")); #expect(!tools.contains("WebFetch")); #expect(!tools.contains("WebSearch"))
         #expect(!second.taskWebTools)
         let settings = TurnProfileCompiler.profile(for: second).settings
-        let keyed = CanaryProbes.keyFingerprint(cli: fp, probes: CanaryProbes.digest(paths: g.world.paths))
-        #expect(try g.store.sandboxVerified(SandboxCanaryKey(fingerprint: keyed, shape: CanaryShape.key(settings, launch: "task"), osVersion: os)))
+        let keyed = CanaryProbes.keyFingerprint(cli: fp, probes: SandboxCanary.keyDigest(paths: g.world.paths, baseline: nil))
+        #expect(try g.store.sandboxVerified(SandboxCanaryKey(fingerprint: keyed, shape: CanaryShape.key(settings, launch: "task"), osVersion: os,
+                                                             macOSBuild: MacOSBuild.current())))
         // Pre-tainted at launch: V-1 has not passed for this build.
         #expect(try g.store.agent(id: g.eng.id)?.taintSources.contains(TaintPolicy.preTaintSource) == true)
         // Once F7-agents passed, a Task turn keeps its web tools.

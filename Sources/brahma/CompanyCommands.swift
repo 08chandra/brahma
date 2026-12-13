@@ -6,7 +6,7 @@ struct CompanyGroup: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "company", abstract: "Create and manage companies.",
         subcommands: [Create.self, List.self, Pause.self, Resume.self, Mode.self, Weight.self, Reserve.self, Autonomy.self, Auto.self,
-                      SetSetting.self, CompanyProfile.self, TrustImport.self])
+                      SetSetting.self, CompanyProfile.self, TrustImport.self, Landing.self, Models.self])
 
     struct Create: ParsableCommand {
         @Argument(help: "Company name.") var name: String
@@ -19,11 +19,21 @@ struct CompanyGroup: ParsableCommand {
         @Option(name: .customLong("from-repo"),
                 help: "Start from an existing repo: a local folder or an https:// URL. Brahma clones it into the company workspace; the original is never changed or pushed to.")
         var fromRepo: String?
+        @Option(name: .customLong("api-key-provider"),
+                help: ArgumentHelp("Bill this company on a provider key: the provider whose caps --monthly-cap sets (see brahma providers).",
+                                   valueName: "provider"))
+        var apiKeyProvider: String?
+        @Option(name: .customLong("monthly-cap"), help: ArgumentHelp("With --api-key-provider: the monthly cap in USD (daily: a twentieth).",
+                                                                  valueName: "usd"))
+        var monthlyCap: Double?
 
         enum Demo: String, ExpressibleByArgument { case live }
 
         func run() throws {
             let owner = try requireOwnerShell()
+            guard (apiKeyProvider == nil) == (monthlyCap == nil) else { throw fail("--api-key-provider and --monthly-cap go together") }
+            if let monthlyCap, !(monthlyCap.isFinite && monthlyCap >= 0) { throw fail("caps must be zero or more dollars") }
+            if apiKeyProvider != nil, demo != nil || dryRun { throw fail("--api-key-provider can't be combined with --demo or --dry-run") }
             if let demo {
                 guard fromRepo == nil else { throw fail("--demo \(demo.rawValue) can't be combined with --from-repo") }
                 // The demo builds its own org; a dry run of it would still create a company and post the kickoff.
@@ -71,6 +81,15 @@ struct CompanyGroup: ParsableCommand {
                 return
             }
             let (store, paths2) = try openStore()
+            // Plan X1 Task 14: the provider is checked before the company exists; its key name comes from its record.
+            var keyProvider: Provider?
+            if let apiKeyProvider {
+                guard let p = try store.provider(id: apiKeyProvider) else {
+                    throw fail("no such provider: \(apiKeyProvider) (see brahma providers)")
+                }
+                guard let keyName = p.keySecret, Provider.isKeyName(keyName) else { throw fail("provider \(p.id) has no key secret") }
+                keyProvider = p
+            }
             // The engine's own fetch (never an agent turn), refused before the company exists: size, file count, Git LFS.
             let staged: RepoImport.Staged?
             do { staged = try source.map { try RepoImport.stage($0, paths: paths2) } } catch { throw fail(safe(error.localizedDescription)) }
@@ -86,6 +105,23 @@ struct CompanyGroup: ParsableCommand {
                 FileHandle.standardError.write(Data("brahma: could not write the built-in extensions: \(safe("\(error)"))\n".utf8))
             }
             print("\(c.id)  \(c.workspacePath)")
+            if let p = keyProvider, let cap = monthlyCap, let keyName = p.keySecret {
+                try store.setProviderCaps(ProviderCaps(monthlyUSD: cap), companyId: c.id, provider: p.id)
+                // Secrets are per company, so a new company has no key yet: it starts in personal mode (Ruling 72) unless its key is
+                // already there (and, for api-key billing, the caps are the anthropic ones it needs).
+                let keySet = try store.secrets(companyId: c.id).contains { $0.name == keyName && !$0.isTest }
+                if keySet, p.id == LaunchAuth.anthropic {
+                    try store.setBillingMode(.apiKey, companyId: c.id)
+                    print(safe("billing api-key on the \(p.id) provider key; caps \(BillingCommand.money(cap))/month"))
+                } else {
+                    // Task 15 fix-in (T14 minor): billing api-key needs the anthropic caps; another provider's key is used by
+                    // routing a model class to it.
+                    let then = p.id == LaunchAuth.anthropic ? "brahma billing \(c.slug) api-key"
+                        : "route a model class to it with brahma company models \(c.slug) <class>=\(p.id)/<model>"
+                    print(safe("caps for \(p.id): \(BillingCommand.money(cap))/month. Next: set the key with brahma secret set \(c.slug) "
+                               + "\(keyName), then \(then)"))
+                }
+            }
             if let staffed {
                 let hired = try store.applyOrg(companyId: c.id, plan: staffed.seated, pack: industry, vacancies: staffed.vacancies)
                 print("hired \(hired.count) of \(agents); \(staffed.vacancies.count) seats vacant")
@@ -215,15 +251,35 @@ struct CompanyGroup: ParsableCommand {
     enum OnOff: String, ExpressibleByArgument { case on, off }
 
     struct SetSetting: ParsableCommand {
+        /// Ruling 91 (CLI freeze): the abstract, the argument help and the usage line are main's, byte for byte; `auth` and
+        /// `--unattended` (Plan X1) are documented in the discussion only, and the flag is hidden from the usage line.
         static let configuration = CommandConfiguration(
             commandName: "set",
             abstract: "Change a company setting. auto-merge-small: small, lead-configured tier S changes whose allowlisted check "
                 + "passes land without a review turn and are audited after (off until you switch it on; 'brahma settings "
-                + "auto-merge' must be on too).")
-        enum Setting: String, ExpressibleByArgument { case autoMergeSmall = "auto-merge-small" }
+                + "auto-merge' must be on too).",
+            discussion: "auth subscription [--unattended]: run the company on your Claude subscription; --unattended records your "
+                + "opt-in to unattended runs on it (owner away, scheduled or overnight; otherwise those need an API key). For "
+                + "api-key or fallback billing use brahma billing.")
+        enum Setting: String, ExpressibleByArgument { case autoMergeSmall = "auto-merge-small", auth }
         @Argument var company: String
         @Argument(help: "auto-merge-small.") var setting: Setting
-        @Argument(help: "on or off.") var value: OnOff
+        @Argument(help: "on or off.") var value: String
+        @Flag(help: ArgumentHelp("With auth subscription: let the company run unattended on your subscription.", visibility: .hidden))
+        var unattended = false
+
+        /// Ruling 91: an on/off key's invalid value is refused at parse time with main's exact message (exit 64), as when
+        /// `value` was parsed as `OnOff`.
+        func validate() throws {
+            if setting == .autoMergeSmall, OnOff(rawValue: value) == nil {
+                throw ValidationError(Self.invalidOnOff(value))
+            }
+        }
+
+        /// main's ArgumentParser text for a value `OnOff` cannot parse (its `Help:` line included).
+        static func invalidOnOff(_ value: String) -> String {
+            "The value '\(value)' is invalid for '<value>'\nHelp:  <value>  on or off."
+        }
 
         func run() throws {
             try requireOwnerShell()
@@ -231,8 +287,19 @@ struct CompanyGroup: ParsableCommand {
             let c = try resolveCompany(store, company)
             switch setting {
             case .autoMergeSmall:
-                try store.setAutoMergeSmall(companyId: c.id, value == .on)
-                print(safe("\(c.name): auto-merge-small \(value.rawValue) (owner-wide auto-merge: \(store.autoMergeEnabled() ? "on" : "off"))"))
+                guard let on = OnOff(rawValue: value) else { throw ValidationError(Self.invalidOnOff(value)) }   // `validate` refused it
+                guard !unattended else { throw fail("--unattended goes with auth subscription") }
+                try store.setAutoMergeSmall(companyId: c.id, on == .on)
+                print(safe("\(c.name): auto-merge-small \(on.rawValue) (owner-wide auto-merge: \(store.autoMergeEnabled() ? "on" : "off"))"))
+            case .auth:
+                // Plan X1 Ruling 7′: the opt-in is recorded with its time; without --unattended it is cleared.
+                guard value == BillingMode.subscription.rawValue else {
+                    throw fail("auth sets the subscription only; for api-key or fallback use brahma billing \(c.slug) <mode> --monthly-cap <usd>")
+                }
+                try store.setBillingMode(.subscription, companyId: c.id)
+                try store.setUnattendedSubscription(unattended, companyId: c.id)
+                print(safe("\(c.name): auth subscription (\(BillingCommand.personalMode)); unattended runs on it: "
+                           + (unattended ? "on (recorded)" : "off (they need an API key)")))
             }
         }
     }

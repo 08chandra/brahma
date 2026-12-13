@@ -6,7 +6,7 @@ private struct RouterWorld {
     let store: Store; let router: MessageRouter; let company: Company
     let ceo: Agent, cto: Agent, eng: Agent
     init(path: String? = nil) throws {
-        store = try path.map { try Store(path: $0) } ?? Store.inMemory()
+        store = try path.map { try Store(path: $0, migrations: .apply) } ?? Store.inMemory()
         router = MessageRouter(store: store)
         company = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: try tempDir())
         ceo = try store.hire(companyId: company.id, name: "ceo", role: "r", model: "m")
@@ -193,7 +193,7 @@ private struct RouterWorld {
 @Test(.scratch) func concurrentWritersDoNotLock() async throws {
     let path = try tempDir().appending(path: "c.sqlite").path
     let w = try RouterWorld(path: path)
-    let stores = try (0..<8).map { _ in try Store(path: path) }
+    let stores = try (0..<8).map { _ in try Store(path: path, migrations: .apply) }
     let companyId = w.company.id
     try await withThrowingTaskGroup(of: Void.self) { group in
         for (i, s) in stores.enumerated() {

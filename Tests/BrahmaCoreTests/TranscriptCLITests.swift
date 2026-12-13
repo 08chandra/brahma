@@ -22,7 +22,7 @@ import GRDB
     private func seed() throws -> Seeded {
         let home = try OwnerTestHome()
         let paths = ownerPaths(home.url)
-        let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir)
+        let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir, migrations: .apply)
         let company = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: paths.workspaces)
         let agent = try store.hire(companyId: company.id, name: "ceo", role: "CEO", model: "sonnet")
         let source = TranscriptSource(configDir: home.url.appending(path: "claude", directoryHint: .isDirectory))
@@ -88,7 +88,7 @@ import GRDB
         let home = try OwnerTestHome()
         let paths = ownerPaths(home.url)
         let start = Date(timeIntervalSince1970: 1_781_107_200)
-        let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir)
+        let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir, migrations: .apply)
         _ = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: paths.workspaces)
         var service = BackupService(paths: paths, writer: store.writer)
         let clock = StepClock(start)
@@ -121,7 +121,7 @@ import GRDB
         let home = try OwnerTestHome()
         let paths = ownerPaths(home.url)
         let start = Date(timeIntervalSince1970: 1_781_107_200)
-        let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir)
+        let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir, migrations: .apply)
         _ = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: paths.workspaces)
         var service = BackupService(paths: paths, writer: store.writer)
         service.now = { start }

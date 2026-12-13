@@ -25,6 +25,17 @@ public struct PreviewDraft: Equatable, Sendable {
 }
 
 extension Store {
+    /// S14 fix round 1 (S14-R13 item 7): the taint source of the session that set one of `surfaces`, as of when it set it
+    /// (`TaintHistory`); nil when every setter was clean then, the owner or the engine.
+    public func previewSettersTaint(_ surfaces: [PreviewSurface]) throws -> String? {
+        try writer.read { db in
+            for s in surfaces where s.setById != "owner" && s.setById != "system" {
+                if let source = try TaintHistory.load(db: db, agentId: s.setById).taint(at: s.updatedAt) { return source }
+            }
+            return nil
+        }
+    }
+
     static let previewCapMessage = "a company can have at most \(PreviewSurface.maxPerCompany) previews"
     static let previewRestartForbidden = "only the owner or the agent who set a preview may restart it"
     static let noSuchPreview = "no such preview"
@@ -45,7 +56,7 @@ extension Store {
     static func previewActor(_ db: Database, companyId: String, by: Sender) throws -> String {
         switch by {
         case .owner: return "owner"
-        case .system: throw WorkError.forbidden("not in your company")
+        case .system, .ownerClient: throw WorkError.forbidden("not in your company")
         case .agent(let id):
             guard let agent = try Agent.fetchOne(db, key: id), agent.companyId == companyId, agent.state != .killed else {
                 throw WorkError.forbidden("not in your company")
@@ -262,7 +273,7 @@ extension Store {
     /// iOS surface of the same company as that surface's ask. An agent's look-alike ask is never one.
     static func simulatorSurface(_ db: Database, ask: Ask) throws -> PreviewSurface? {
         guard ask.kind == .other, ask.requesterId == "system", ask.category == SimulatorApproval.category,
-              ask.subjectId?.hasPrefix(SimulatorApproval.subjectPrefix) == true,
+              ask.subjectId.map({ PathBytes.hasPrefix($0, SimulatorApproval.subjectPrefix) }) == true,
               let surface = try PreviewSurface.filter(Column("companyId") == ask.companyId && Column("outsideSandboxAskId") == ask.id).fetchOne(db),
               surface.previewKind == .ios else { return nil }
         return surface

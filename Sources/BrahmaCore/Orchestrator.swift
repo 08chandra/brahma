@@ -52,6 +52,31 @@ public actor Orchestrator {
     /// settings shape and the macOS version. Nil: no gate (a fake runner has no CLI to verify; `Orchestrator.init` sets one for
     /// the real runner unless the host passes its own).
     nonisolated let sandboxCanary: SandboxCanaryGate?
+    /// Plan X1 Task 13: the capability probe's seam (gateway, runner, clock, CLI fingerprint). Nil: no probing (no gateway).
+    nonisolated let modelProbe: ModelProbeGate?
+    /// Plan X1 Task 14: the engine's model gateway (started by the host after the doctor), nil without one: every gateway turn
+    /// is then refused (`the model gateway is not running`); subscription turns are unchanged.
+    nonisolated let engineGateway: EngineGateway?
+    /// Plan X1 Task 17: why the host started no gateway (its start's error), for the doctor's `gateway` item; nil with a gateway.
+    nonisolated let gatewayProblem: String?
+    /// The Workspace/Full gateway turns' shell-prefix area, established once in `start` (X1-42).
+    public nonisolated let gatewayPrefix = GatewayPrefixArea()
+    /// Whether the owner is away (Ruling 7′: an unattended subscription turn needs the company's opt-in).
+    nonisolated let ownerPresence: OwnerPresence
+    /// Company id → whether its subscription gate was open at the last tick (the launch's `subscriptionOpen`).
+    var subscriptionOpenByCompany: [String: Bool] = [:]
+    /// Companies whose provider-policy closure was logged (cleared when the subscription is allowed again).
+    var loggedPolicyClosed = Set<String>()
+    /// Plan X1 Task 15 fix round 4 (Ruling 80): companies whose unattended hold was logged, and the last presence recorded.
+    var loggedUnattended = Set<String>()
+    var recordedOwnerAway: Bool?
+    /// Whether this engine has put `running` probe requests of an earlier engine back in the queue (its first probe pass).
+    var modelProbeRecovered = false
+    /// The canary key the last smoke turn's shape waited for (Ruling 70, Important 1): no probe is claimed until it passed, so
+    /// a requeued probe does not spend steps 1–3 again on every tick while the canary runs or backs off.
+    var modelProbeCanaryWait: SandboxCanaryKey?
+    /// Ruling 82: the reason last logged for not running the smoke's canary (logged once per reason).
+    var modelProbeCanaryBlockLogged: String?
     /// Agent id → the canary key its last turn waited for: not launched again until that key passed.
     var canaryWaiting: [String: SandboxCanaryKey] = [:]
     /// Keys whose wait was logged (once per key), and when each key's last canary failed (awake seconds).
@@ -62,10 +87,38 @@ public actor Orchestrator {
     var canaryFailures: [String: Int] = [:]
     /// Key text → the compiled settings of the first turn that waited for it: what that key's canary run is given (I3).
     var canarySettings: [String: ClaudeSettings] = [:]
+    /// Plan X1 Task 16: the route a waiting `+gateway` key's canary turn runs through (the triggering agent's), by key text.
+    var canaryGatewayRoutes: [String: CanaryGatewayRoute] = [:]
     /// The CLI fingerprint, re-read at most every `SandboxCanaryGate.fingerprintCacheSeconds`.
     var fingerprintCache: (value: CLIFingerprint, at: Double)?
     /// The canary probe file's digest (`CanaryProbes.digest`), re-read as often as the fingerprint.
     var probesDigestCache: (value: String, at: Double)?
+    /// Plan S Task S7c (addendum §6): key text → a key the engine wants verified with no agent asking (engine start and the
+    /// watch), and the standard work turn its run is built for (`canarySpecs`; a key an agent asked for runs with that turn's
+    /// settings instead).
+    var canaryWanted: [String: SandboxCanaryKey] = [:]
+    var canarySpecs: [String: SandboxCanary.TurnSpec] = [:]
+    /// The canary turn's settings shape per standard work turn (`SandboxCanary.compiledShape`), compiled once per process.
+    var canarySpecShapes: [String: String] = [:]
+    /// Key text → the CLI build alone (`CLIFingerprint.key`) the key was computed from: what a pass records as tested.
+    var canaryCliKeys: [String: String] = [:]
+    /// Agent id → the CLI build a Workspace or Full turn waits on under the hold on claude updates (S7c, addendum §7); the agent
+    /// is in `canaryWaiting` too, with the standard-shape key scheduled for that build.
+    var buildWaiting: [String: String] = [:]
+    /// When the canary keys were last watched (awake seconds). Nil until the engine's start ran the prewarm (S7c fix round 1,
+    /// M6): `canaryWatch()` does nothing before it.
+    var canaryWatchedAt: Double?
+    /// S7c fix round 2 (I-new): spec cache key (`specShapeCacheKey`) → the key whose run verified another shape (M5). Its
+    /// failure state (`canaryFailedAt`, `canaryFailures`) is kept while the record lives, so a recompile to the same shape (the
+    /// same key text) keeps its back-off. Dropped on a pass, when the spec's key changes, or when no turn uses the spec any more.
+    var canaryStaleSpecKeys: [String: SandboxCanaryKey] = [:]
+    /// How many refreshes of the engine's canary wants (`refreshCanaryWants`: the prewarm and each watch) have finished, and
+    /// what kept the last one from computing a key (S7c fix round 2, m4).
+    var canaryWatches = 0
+    var canaryWatchProblem: String?
+    /// The claude build the concierge waits on under the hold with no canary wanted for it, and the watch count when that was
+    /// first seen (S7c fix round 2, m4).
+    var conciergeUncheckedBuild: (cliKey: String, since: Int)?
 
     /// In-memory: turns this orchestrator has in flight, per company. The DB `running` state is the durable record.
     var runningByCompany: [String: Int] = [:]
@@ -119,6 +172,8 @@ public actor Orchestrator {
     var infraCooldown: [String: Date] = [:]
     /// Companies whose weekly-pace closure has been logged (cleared when it reopens).
     var loggedPaceClosed = Set<String>()
+    /// Plan X6a Task 5: `measure`'s recorders (idle-while-actionable seconds, reserve breaches), run last in the tick.
+    var measureRecorder = MeasureRecorder()
     /// Timer jobs in flight, by timer id (a job never overlaps itself).
     var timerTasks: [String: Task<Void, Never>] = [:] { didSet { resumeIdleWaitersIfIdle() } }
     /// Plan C Task C4c: the owner lane's concierge runs in flight (by request id), and the lane that admits them.
@@ -128,6 +183,10 @@ public actor Orchestrator {
     var secretsTask: Task<Void, Never>? { didSet { resumeIdleWaitersIfIdle() } }
     /// C3b Ruling 48: the pass answering turns' gate requests (`Store.serveGateRequests`), off the actor; never overlaps itself.
     var gateTask: Task<Void, Never>? { didSet { resumeIdleWaitersIfIdle() } }
+    /// Plan S Task S10a: the pump answering turns' engine requests (`Store.serveEngineRequests`) every
+    /// `engineRequestInterval`, from the engine's start to its shutdown (not counted as in-flight work).
+    var requestPump: Task<Void, Never>?
+    static let engineRequestInterval: Duration = .milliseconds(50)
     /// When the tick last swept what failed shares left (`gateTick`).
     var lastShareSweep: Date?
     /// Final wave B1, controller Ruling 23: turns whose end could not record their taint, by turn id (`TaintHold`), and whether
@@ -154,6 +213,9 @@ public actor Orchestrator {
     nonisolated let stopPollSleep: @Sendable (Duration) async throws -> Void
     /// Whether the last tick saw the stop, and the stop (its `since`) whose observers already ran: once per stop.
     var engineStoppedNow = false
+    /// A copy of every engine log line (the log itself is stderr, which `brahma run` and the app's host send to the engine
+    /// log). Set by a test before `start` only (Plan X1 Task 16: the key-leak scan reads the engine log).
+    nonisolated(unsafe) var logSink: (@Sendable (String) -> Void)?
     var stopObserved: Date?
     var stopObserverTask: Task<Void, Never>? { didSet { resumeIdleWaitersIfIdle() } }
     /// Plan L previews: the runner (one for the engine's life) and its reconcile pass in flight (`previewTick`).
@@ -173,6 +235,21 @@ public actor Orchestrator {
     public nonisolated let releaseExecutor: ReleaseExecutor
     var releaseTasks: [String: Task<Void, Never>] = [:] { didSet { resumeIdleWaitersIfIdle() } }
 
+    /// The engine's tools (B9), resolved once at init (`ToolPaths.installForEngine`); `start` logs them.
+    public nonisolated let tools: Result<ToolPaths, ToolPathsError>
+    /// Plan S Task S8 (spec §6.4): `brahma-helper` beside `mcpExecutable`, verified once at init (`HelperBinary.verify`;
+    /// the doctor's `helper` item), and the one client every helper-assigned operation goes through (no in-process
+    /// fallback). An unverified helper makes every call `.unavailable`; the owner's emergency stop lets only the read-only
+    /// ops through (`HelperGate`).
+    public nonisolated let helperBinary: Decision<URL>
+    public nonisolated let helper: HelperClient
+    /// The engine's git, handed to every turn's `brahma mcp` as `--git` (Ruling S5-4); nil when the engine has none (the
+    /// server's git then refuses too).
+    nonisolated var engineGit: String? {
+        if case .success(let resolved) = tools { return resolved.git }
+        return nil
+    }
+
     static let usageRetry: TimeInterval = 15 * 60
     static let hour: TimeInterval = 3600
 
@@ -181,7 +258,7 @@ public actor Orchestrator {
                 clock: @escaping @Sendable () -> Date = { .now },
                 memory: any MemoryPressureSource = DispatchMemoryPressureSource(),
                 connectivity: any ConnectivityProbe = HTTPSProbe(), disk: any DiskSpace = SystemDiskSpace(),
-                exec: @escaping Doctor.Exec = Doctor.defaultExec, claudePath: String = "claude",
+                exec: Doctor.Exec? = nil, claudePath: String = "claude",
                 checkRunner: (any CheckRunning)? = nil,
                 checkBaseEnvironment: [String: String] = ProcessInfo.processInfo.environment,
                 planSelector: (@Sendable (Agent, WorkItem, Company) -> Bool)? = nil,
@@ -200,8 +277,39 @@ public actor Orchestrator {
                 previewDeps: PreviewDependencies? = nil,
                 smokeChecks: SmokeChecks? = nil,
                 releaseDeps: ReleaseDependencies? = nil,
-                mcpEnvironment: [String: String] = ProcessInfo.processInfo.environment) {
+                mcpEnvironment: [String: String] = ProcessInfo.processInfo.environment,
+                modelProbe: ModelProbeGate? = nil, gateway: EngineGateway? = nil, gatewayProblem: String? = nil,
+                ownerPresence: OwnerPresence = .present) {
         self.stopPollSleep = stopPollSleep
+        self.modelProbe = modelProbe
+        self.engineGateway = gateway
+        self.gatewayProblem = gatewayProblem
+        self.ownerPresence = ownerPresence
+        // B9 (spec §6.5): the engine's tools by absolute path, resolved once here from the safe PATH directories outside
+        // every company workspace and the data home, and installed for every child the engine starts (git, claude, tar …).
+        // A store that cannot list its companies installs nothing (Ruling S-c1: never without the real forbidden roots); the
+        // engine then has what an earlier install of this process set (the CLI's `openStore`), else `notInstalled`.
+        var companyWorkspaces: [String]?
+        do {
+            let workspaces = try store.companies().map(\.workspacePath)
+            companyWorkspaces = workspaces
+            self.tools = ToolPaths.installForEngine(paths: paths, workspacePaths: workspaces)
+        } catch {
+            self.tools = ToolPaths.engine()
+        }
+        // Plan S Task S8 (spec §6.4.2): the helper is the sibling of the engine's own executable, checked against the same
+        // forbidden roots as the tools (the data home, the workspaces directory, every company workspace); without the
+        // company list nothing can be checked, so it is unavailable (fail closed).
+        let helperTools: ToolPaths?
+        if case .success(let resolved) = tools { helperTools = resolved } else { helperTools = nil }
+        let (helperBinary, helperClient) = Orchestrator.liveHelper(store: store, paths: paths, executable: mcpExecutable,
+                                                                   companyWorkspaces: companyWorkspaces, tools: helperTools,
+                                                                   log: { FileHandle.standardError.write(Data("brahma orchestrator: \($0)\n".utf8)) })
+        self.helperBinary = helperBinary
+        self.helper = helperClient
+        // Plan S Task S10: the store's worktree diffs and status checks go through this helper (a test process keeps its
+        // in-process default).
+        if Store.testDefaultHelper == nil { store.useHelper(helperClient) }
         let engineBlocking = Blocking()
         self.blocking = engineBlocking
         let engineId = UUID().uuidString
@@ -210,22 +318,25 @@ public actor Orchestrator {
         self.smokeSlots = slots
         // Releases (Plan L): the executor runs its release smoke through the same entry as `runSmoke` (this engine's slot,
         // Blocking and clock), its steps through the platform sandbox by default (`defaultReleaseDependencies`).
-        let smokes = smokeChecks ?? Orchestrator.defaultSmokeChecks(store: store, paths: paths, environment: checkBaseEnvironment)
+        // The engine's ceiling (`profile`) reaches every main smoke, release build and preview as it reaches checks (B2),
+        // whichever runners the host injected.
+        var smokes = smokeChecks ?? Orchestrator.defaultSmokeChecks(store: store, paths: paths, environment: checkBaseEnvironment)
+        smokes.ceiling = profile
         self.smokeChecks = smokes
         let releaseDeps = releaseDeps ?? Orchestrator.defaultReleaseDependencies(store: store, paths: paths)
         let executor = ReleaseExecutor(
-            store: store, paths: paths, sandbox: releaseDeps.sandbox, unsandboxed: releaseDeps.unsandboxed, vault: vault, http: releaseDeps.http,
+            store: store, paths: paths, sandbox: releaseDeps.sandbox, unsandboxed: releaseDeps.unsandboxed, vault: vault, helper: releaseDeps.helper ?? helperClient,
             smoke: Orchestrator.smokeEntry(store: store, checks: smokes, slots: slots, blocking: engineBlocking, clock: clock,
                                            engineId: engineId),
             adapters: releaseDeps.adapters, sleep: releaseDeps.sleep, clock: clock, blocking: engineBlocking,
-            environment: releaseDeps.environment ?? checkBaseEnvironment)
+            environment: releaseDeps.environment ?? checkBaseEnvironment, ceiling: profile, smokeBudget: releaseDeps.smokeBudget)
         self.releaseExecutor = executor
         // Previews (Plan L): the platform sandbox with the checks' baseline by default (`defaultPreviewDependencies`).
-        let previewDeps = previewDeps ?? Orchestrator.defaultPreviewDependencies(store: store, paths: paths)
+        let previewDeps = previewDeps ?? Orchestrator.defaultPreviewDependencies(store: store, paths: paths, helper: helperClient)
         let previews = PreviewRunner(store: store, paths: paths, deps: previewDeps,
                                      sandboxLayout: { SandboxLayout(paths: paths, company: $0, agentHandle: "preview") },
                                      timeouts: PreviewTimeouts(), memory: { memory.current != .normal }, clock: clock,
-                                     blocking: engineBlocking, environment: checkBaseEnvironment, adapters: previewDeps.adapters)
+                                     blocking: engineBlocking, environment: checkBaseEnvironment, ceiling: profile, adapters: previewDeps.adapters)
         self.previewRunner = previews
         // Checks run sandboxed by default (`SandboxedCheckRunner`; Seatbelt on macOS, fail closed elsewhere).
         let checkRunner = checkRunner ?? Orchestrator.defaultCheckRunner(store: store, paths: paths, ceiling: profile)
@@ -236,7 +347,8 @@ public actor Orchestrator {
                                clock: clock, blocking: engineBlocking, baseEnvironment: checkBaseEnvironment)
         self.mergeQueue = queue
         // The owner's stop reaches the release executor (its steps and smokes), every preview (L-5lite-A) and the merge queue too.
-        self.stopObservers = stopObservers + [executor, previews, queue]
+        // Plan X1 Task 14: and the model gateway and its token registry (every token revoked, every stream cut at once).
+        self.stopObservers = stopObservers + [executor, previews, queue] + (gateway.map { [$0.gateway, $0.registry] } ?? [])
         self.backupTools = backupTools; self.walSleeper = walSleeper; self.sleepGuard = sleepGuard
         // The engine reads the vault only in the background: never a prompt, whichever vault the host passed.
         let vault = vault.nonInteractive()
@@ -248,14 +360,20 @@ public actor Orchestrator {
         self.mcpExecutable = mcpExecutable; self.profileCeiling = profile; self.clock = clock
         self.mcpEnvironment = mcpEnvironment
         self.sandboxEnvironment = sandboxEnvironment
-        self.memory = memory; self.connectivity = connectivity; self.disk = disk; self.exec = exec
+        self.memory = memory; self.connectivity = connectivity; self.disk = disk
+        // S7c fix round 1 (M1): the engine's own `claude --version` / `--help` (the periodic check, the doctor) carry the owner's
+        // hold, read at each run (a failed read holds).
+        self.exec = exec ?? { [store] executable, arguments in
+            try await Doctor.exec(holdClaudeUpdates: store.holdClaudeUpdatesForSpawn())(executable, arguments)
+        }
         self.claudePath = claudePath
         // The real CLI is always gated; a fake runner only when the host asks for it.
         self.sandboxCanary = sandboxCanary ?? (runner is ClaudeProcessRunner
             ? SandboxCanaryGate(canary: SandboxCanary(environment: sandboxEnvironment,
                                                       sandbox: Orchestrator.ownerSandboxRunner(store: store, paths: paths),
                                                       hookExecutable: mcpExecutable,
-                                                      baseline: Orchestrator.ownerSandboxBaseline(store: store, paths: paths)),
+                                                      baseline: Orchestrator.ownerSandboxBaseline(store: store, paths: paths),
+                                                      cleanup: .live, holdClaudeUpdates: { store.holdClaudeUpdatesForSpawn() }),
                                 runner: runner, claudePath: claudePath)
             : nil)
         self.checkRunner = checkRunner
@@ -280,6 +398,8 @@ public actor Orchestrator {
         try await EngineGitGuard.$engine.withValue(engineId) {
             // Raise the descriptor limit so the egress proxies' pooled sockets cannot starve the engine's own files (A-I2).
             if let raised = FileLimit.raise() { log("file descriptor limit: \(raised)") }
+            log("tools: \(Doctor.toolPathsItem(tools).detail)")
+            log("helper: \(Doctor.helperItem(helperBinary).detail)")
             // The first load of the secrets, in a Blocking body (vault reads may block; never on the actor).
             let (store, vault) = (self.store, self.vault)
             let failure: String? = await blocking.run {
@@ -293,22 +413,42 @@ public actor Orchestrator {
             let paths = self.paths
             let workspaces = try store.companies().map(\.workspacePath)
             try await blocking.tryRun { try DataHomeGuard.validate(paths: paths, workspacePaths: workspaces) }
+            // Plan S step 0: neither the workspaces folder nor the data home is (in, or holds) a source tree it does not manage.
+            try await blocking.tryRun { try SourceTreeGuard.validate(paths: paths, workspacePaths: workspaces) }
+            // Fix round 1: a checkout below the workspaces folder no company uses is reported, never refused or touched.
+            for warning in await blocking.run({ SourceTreeGuard.warnings(workspaces: paths.workspaces, managed: workspaces) }) {
+                log("workspaces: \(warning)")
+            }
             // One that cannot be made private (a link, a file) is logged, never followed; the owner sees it in the log.
             if let problem = await blocking.run({ () -> String? in
                 do { try DataHomeGuard.lockDown(paths: paths); return nil } catch { return "\(error)" }
             }) { log("data home: \(problem)") }
-            // What an interrupted sandbox canary left (a crash mid-run): its throwaway company, tokens and run files (M6). Only
-            // with a gate: without one no canary of this engine ever ran.
-            if sandboxCanary != nil {
+            // Plan S Task S8 (spec §6.4.5 step 10): helper call dirs an earlier engine left (older than an hour), and every
+            // quarantined one, go by descriptor.
+            for problem in await blocking.run({ HelperClient.removeStaleCallDirs(home: paths.home) }) { log("helper call dirs: \(problem)") }
+            // What an interrupted sandbox canary left (a crash mid-run): its throwaway company, tokens and run files, and (S7b
+            // fix round 1, M6) its `dev.brahma.canary.*` jobs, plist and preference through the canary's cleanup transport.
+            // Only with a gate: without one no canary of this engine ever ran.
+            if let sandboxCanary {
                 let userHome = sandboxEnvironment.userHome
-                for removed in await blocking.run({ SandboxCanary.sweepStale(paths: paths, userHome: userHome) }) {
+                // S7b fix round 2 (M-a): the gate's canary is the `SandboxCanary` (the gate itself never is one).
+                let cleanup = (sandboxCanary.canary as? SandboxCanary)?.cleanup
+                for removed in await blocking.run({ SandboxCanary.sweepStale(paths: paths, userHome: userHome, cleanup: cleanup) }) {
                     log("removed a stale sandbox canary leftover: \(removed)")
                 }
+                // Plan S Task S7c (B14): the canary runs by itself for the shapes the running sandboxed companies use, before
+                // any agent asks (nothing under the owner's stop).
+                await canaryPrewarm()
             }
             // The shell prefix's backstop: only an unsandboxed process can read it (the sandbox denies the data home).
             if let sentinel = await blocking.run({ () -> String? in
                 do { try Sentinel.write(paths: paths); return nil } catch { return "\(error)" }
             }) { log("could not write the sandbox sentinel: \(sentinel)") }
+            // Plan X1 X1-42: the gateway shell-prefix area, once, before any turn; never re-established by this engine.
+            if engineGateway != nil {
+                let (area, home) = (gatewayPrefix, sandboxEnvironment.userHome)
+                if let problem = await blocking.run({ area.establish(userHome: home) }) { log("gateway: \(problem)") }
+            }
             // What an earlier engine's turns left behind (it crashed or was killed mid-turn): every recorded leader's session
             // and group, and every sandboxed process carrying a recorded turn's marker (B-I1).
             let records = self.turnRecordDirectory
@@ -323,6 +463,10 @@ public actor Orchestrator {
                 log("an earlier engine's turn of agent \(agentId) left processes: killed \(left.killed), still running \(left.survivors)")
             }
             let now = clock()
+            // T15 follow-up (Ruling 81): an earlier engine's presence reading (it died before its shutdown) is not this one's.
+            clearOwnerPresence()
+            clearModelProbeBlock()   // Ruling 85: likewise the model probes' smoke-canary hold
+            recordGatewayStatus()    // Plan X1 Task 17: this engine's gateway, for the doctor
             _ = try store.recoverInterruptedTurns(now: now)
             try await recoverChecks(now: now)
             // Main smokes an earlier engine left running: merge runs at main queued again, the rest `error` (fix I1).
@@ -344,6 +488,12 @@ public actor Orchestrator {
                     } catch { return "\(company.name): \(error)" }
                 }
             }) { log("could not install the pre-commit hook: \(failure)") }
+            // DB1-R11: a post-tool hook's pending taint a crash left (its turn never reached turn end) is recorded now.
+            // The temporary files a killed hook left are swept first (DB1-R16 wave).
+            if let failure = await blocking.run({ () -> String? in
+                PendingTaint.sweepTemporaries(home: paths.home)
+                do { try store.absorbPendingTaint(home: paths.home, now: now); return nil } catch { return "\(error)" }
+            }) { log("could not record a leftover pending taint: \(failure)") }
             // A taint flag file a crash left marks its agent's lab (Task 10b, I2).
             if let failure = await blocking.run({ () -> String? in
                 do { try store.markLabsForTaintFlags(home: paths.home, now: now); return nil } catch { return "\(error)" }
@@ -357,6 +507,31 @@ public actor Orchestrator {
             try SystemTimers.ensure(store: store, now: now, digestTime: store.ownerPrefs().digestHourMinute)
             ensuredTimerCompanies = Set(try store.companies().map(\.id))
             startWALShipping()
+            // Plan S Task S10a: requests an earlier engine left are answered `unavailable`, then the pump starts.
+            attempt { _ = try store.sweepStaleEngineRequests(now: now) }
+            startRequestPump()
+        }
+    }
+
+    /// Plan S Task S10a: starts the engine-request pump (once). Each pass that finds a pending request serves the waiting ones
+    /// in a Blocking body (the store's helper; outside every turn's sandbox), at most `HelperPool.capacity` at a time.
+    /// One tick of the request pump: `serveEngineRequests` (its deletes and sweep run whether or not a request waits).
+    /// The failure's text, or nil.
+    nonisolated static func engineRequestTick(_ store: Store, now: Date = Store.now()) -> String? {
+        do { try store.serveEngineRequests(now: now); return nil } catch { return "\(error)" }
+    }
+
+    func startRequestPump() {
+        guard requestPump == nil else { return }
+        let (store, blocking) = (self.store, self.blocking)
+        requestPump = Task.detached { [self] in   // scope-escape: the engine's request pump, cancelled at shutdown
+            while !Task.isCancelled {
+                // Every tick (S10a re-review): the old and future-dated rows go and stale work is swept even with nothing
+                // pending; then whatever is pending is served.
+                let failure: String? = await blocking.run { Self.engineRequestTick(store) }
+                if let failure { log("engine requests failed: \(failure)") }
+                do { try await Task.sleep(for: Self.engineRequestInterval) } catch { break }
+            }
         }
     }
 
@@ -533,9 +708,16 @@ public actor Orchestrator {
         add("push", pushTask)
         add("stop observers", stopObserverTask)
         add("preview pass", previewTask)
+        add("engine requests", requestPump)
         steps.append(EngineShutdown.Step(name: "previews") { [previewRunner] in await previewRunner.stopAll() })
         steps.append(EngineShutdown.Step(name: "turn children") { [runner] in await runner.waitForChildren() })
+        if let gateway = engineGateway { steps.append(EngineShutdown.Step(name: "model gateway") { await gateway.stop() }) }
         let left = await EngineShutdown.run(steps, bound: bound)
+        // T15 follow-up (Ruling 81): the presence reading is the running engine's; a stopped engine reads nobody, so `brahma
+        // why`/status name no unattended hold once it is gone (the next engine reads the owner again on its first tick).
+        clearOwnerPresence()
+        clearModelProbeBlock()
+        attempt { try store.setGatewayStatus(nil) }   // Plan X1 Task 17: no engine, no gateway status
         if !left.isEmpty {
             let killed = EngineShutdown.killEngineProcesses(store: store, paths: paths)
             log("shutdown bound of \(EngineShutdown.seconds(bound)) passed; still running: \(left.sorted().joined(separator: ", ")); "
@@ -574,6 +756,12 @@ public actor Orchestrator {
         var cfg = config
         cfg.planTier = store.planTier()
         cfg.ownerReserve = 1 - store.weeklyShare()
+        // Plan X1 Task 15: the owner-wide pacing preset caps model turns (every company and both auth routes together; checks,
+        // merges, smoke runs and releases keep the engine's own caps: fix round 1) and, below, narrows the subscription's usage
+        // gate; read every tick like the tier and the share.
+        let preset = pacingPreset()
+        cfg.turnCeiling = preset.concurrency
+        let ownerZone = store.ownerTimeZone()
         let companies = try store.companies()
         // Ruling 23 + controller Ruling FW-1: the taint holds first, before any step below starts work. `taintHeld` is every
         // company a hold holds (memory and a fresh read of the store); when the store's holds can't be read, nothing that
@@ -613,9 +801,11 @@ public actor Orchestrator {
         // Plan C Task C4c: open show requests past an active hour expire.
         for c in companies { attempt { _ = try store.sweepShowRequests(companyId: c.id, now: now) } }
 
-        // Sprints (company-active time): timeboxes, then engine standups (system posts, no LLM turns, nobody wakes).
+        // Sprints (company-active time): timeboxes, then engine standups (system posts, no LLM turns, nobody wakes). Under
+        // `conservative` pacing, a company with no landing since the owner's midnight gets no standup and no audit (Task 15).
+        let idleRituals = idleRitualCompanies(preset, companies: companies, timeZone: ownerZone, now: now)
         attempt { _ = try store.enforceTimeboxes(now: now) }
-        attempt { _ = try store.postStandups(now: now) }
+        attempt { _ = try store.postStandups(now: now, skipping: idleRituals) }
 
         // Deadlocks and item aging, every `Liveness.scanInterval` company-active seconds (a frozen clock never rescans).
         for c in companies {
@@ -658,7 +848,9 @@ public actor Orchestrator {
         }
 
         // Audits of auto-merges (9c): every waiting sample is routed to an auditor (a cheap read when there is nothing to do).
-        for c in companies where c.status == .running { attempt { try store.scheduleAudit(companyId: c.id, now: now) } }
+        for c in companies where c.status == .running && !idleRituals.contains(c.id) {
+            attempt { try store.scheduleAudit(companyId: c.id, now: now) }
+        }
 
         // 1. Timed blockers that have expired.
         for a in try store.agents(states: [.blocked]) {
@@ -691,38 +883,99 @@ public actor Orchestrator {
         //    `select`, so raising the share, a company reserve or the plan tier reopens work at once and an agent that
         //    becomes critical-path is admitted without waiting for a stored blocker to expire.
         let info = try store.latestRateLimit()
+        let dayStart = dayStartForTick()
         var decisions: [String: UsageDecision] = [:]
         var paceClosed = Set<String>()
         var paceStrict = Set<String>()
+        // Plan X1 Task 14 (the plan's `UsageStep`): billing modes. `subscriptionDecisions` is the subscription's own gate (the
+        // concierge's lane runs on it); `gatewayAgents` run on a provider key and are never held by the subscription's gate.
+        var subscriptionDecisions: [String: UsageDecision] = [:]
+        var gatewayAgents = Set<String>()
+        let subscriptionAllowed = providerPolicyAllowsSubscription()
+        // Ruling 80: the owner's presence, read once per tick (and recorded for `brahma why`/status when it changes).
+        let ownerAway = readOwnerPresence(now: now)
         for c in companies {
-            let reserve = cfg.reserve(for: c)
+            // Task 15: the preset's reserve (a floor under conservative and full), five-hour threshold and weekly burst.
+            let reserve = preset.reserve(today: cfg.reserve(for: c))
             let parts = UsageGate.evaluateParts(info, mode: c.usageMode, now: now, reserve: reserve,
-                                                openReservationLE: reservedLE, pctPerDollar5h: calibration.pctPerDollar5h)
+                                                openReservationLE: reservedLE, pctPerDollar5h: calibration.pctPerDollar5h,
+                                                threshold: preset.fiveHourThreshold(c.usageMode), burst: preset.weeklyBurst)
+            let readyHere = try store.agents(companyId: c.id, states: [.ready])
+            let gatewayHere = gatewayAgentIds(company: c, agents: readyHere)
+            gatewayAgents.formUnion(gatewayHere)
+            subscriptionOpenByCompany[c.id] = subscriptionAllowed && parts.fiveHour == .open
+            let policyClosure: UsageDecision = .closed(until: now.addingTimeInterval(Self.usageRetry))
+            subscriptionDecisions[c.id] = subscriptionAllowed ? parts.fiveHour : policyClosure
+            switch billingStep(company: c, fiveHour: parts.fiveHour, subscriptionAllowed: subscriptionAllowed, ownerAway: ownerAway,
+                               now: now) {
+            case .gatewayOpen:
+                // api-key, or fallback on its key while the subscription is closed: open, no blocker, no pace (Ruling 20). A
+                // subscription limit (or an earlier cap) holding its agents no longer does: they run on the key.
+                // Only a fallback company's holds are the subscription's (an api-key company's are its caps', which keep to their reset).
+                if c.billingMode == .fallback { releaseUsageHolds(companyId: c.id, now: now) }
+                loggedPaceClosed.remove(c.id)
+                // Task 15: the daily share never applies to a company on its key; its stored closure stays (fix round 3) and holds
+                // again if the subscription reopens the same day.
+                continue
+            case .capReached(let until, let text):
+                // A reached cap is the company's usage closure (`brahma why` and the activity line say which).
+                decisions[c.id] = .closed(until: until)
+                blockForUsage(company: c, agents: readyHere, skipping: gatewayHere, until: until, now: now, text: { _ in text })
+                loggedPaceClosed.remove(c.id)
+                continue
+            case .policyOff:
+                // Ruling 7b: no subscription turn anywhere. Not a usage limit (nothing is persisted): re-read every tick.
+                decisions[c.id] = policyClosure
+                if loggedPolicyClosed.insert(c.id).inserted {
+                    attempt {
+                        try store.appendEvent(ActivityEvent(companyId: c.id, agentId: nil, turnId: nil, kind: .usage,
+                                                            text: "subscription turns are off by provider policy (brahma settings provider-policy)",
+                                                            createdAt: now))
+                    }
+                }
+                continue
+            case .subscription:
+                loggedPolicyClosed.remove(c.id)
+                // Ruling 80: an unattended subscription company (owner away, no `--unattended` opt-in) is held at admission —
+                // no agent is marked running, no turn row is written; the launch's `decideAuth` stays the backstop. Not a usage
+                // limit (nothing is persisted on the agents). A fallback company whose key is open goes to its key
+                // (`billingStep`); one whose key is capped or unusable reaches here and is held too (Ruling 81). Api-key companies
+                // and the owner's concierge are unaffected.
+                if Store.heldUnattended(c, ownerAway: ownerAway) {
+                    decisions[c.id] = .closed(until: now.addingTimeInterval(Self.usageRetry))
+                    if loggedUnattended.insert(c.id).inserted {
+                        attempt {
+                            try store.appendEvent(ActivityEvent(companyId: c.id, agentId: nil, turnId: nil, kind: .usage,
+                                                                text: "paused: the owner is away; " + LaunchAuth.unattendedNudge(slug: c.slug),
+                                                                createdAt: now))
+                        }
+                    }
+                    continue
+                }
+                loggedUnattended.remove(c.id)
+            }
             if case .closed(let gateUntil) = parts.fiveHour {
                 decisions[c.id] = parts.fiveHour
                 let until = Self.usageUntil(gateUntil, now: now)
-                var stopped = 0
-                for a in try store.agents(companyId: c.id, states: [.ready]) {
-                    attempt {
-                        if try store.transition(agentId: a.id, to: .blocked, blocker: .usageLimit(until: until), now: now,
-                                                if: { $0.state == .ready }) != nil { stopped += 1 }
-                    }
+                blockForUsage(company: c, agents: readyHere, skipping: gatewayHere, until: until, now: now) { stopped in
+                    "usage gate closed (\(c.usageMode.rawValue) mode) until \(until.ISO8601Format()); \(stopped) agent(s) waiting"
                 }
-                if stopped > 0 {
-                    attempt {
-                        try store.appendEvent(ActivityEvent(
-                            companyId: c.id, agentId: nil, turnId: nil, kind: .usage,
-                            text: "usage gate closed (\(c.usageMode.rawValue) mode) until \(until.ISO8601Format()); \(stopped) agent(s) waiting",
-                            createdAt: now))
-                    }
-                }
+            }
+            // Task 15: the daily share (conservative), the short-window guard: it closes every subscription turn of the company,
+            // the critical path included, until the owner's midnight. Persisted (`dailyShareClosure`, Ruling 77): the one state
+            // every reader shows, kept across restarts.
+            if case .closed(let dayEnd) = dailyShareStep(company: c, preset: preset, info: info, reserve: reserve, dayStart: dayStart,
+                                                         timeZone: ownerZone, now: now) {
+                if case .closed(let earlier)? = decisions[c.id] { decisions[c.id] = .closed(until: max(earlier, dayEnd)) } else { decisions[c.id] = .closed(until: dayEnd) }
             }
             if case .closed(let paceUntil) = parts.pace {
                 paceClosed.insert(c.id)
                 // Past the owner's reserve nothing runs, not even the critical path.
-                if let pace = UsageGate.pace(info, reserve: reserve, now: now), !pace.criticalPathExempt { paceStrict.insert(c.id) }
+                if let pace = UsageGate.pace(info, reserve: reserve, now: now, burst: preset.weeklyBurst), !pace.criticalPathExempt {
+                    paceStrict.insert(c.id)
+                }
                 if loggedPaceClosed.insert(c.id).inserted {
-                    let text = UsageGate.pace(info, reserve: reserve, now: now)?.text ?? "ahead"
+                    let text = UsageGate.pace(info, reserve: reserve, now: now, burst: preset.weeklyBurst)?.text ?? "ahead"
                     attempt {
                         try store.appendEvent(ActivityEvent(
                             companyId: c.id, agentId: nil, turnId: nil, kind: .usage,
@@ -769,7 +1022,11 @@ public actor Orchestrator {
         let mergingHolders = (try? store.agentsLockedOutByMerges()) ?? []
         // Agents waiting for a sandbox canary get no slot (I1): otherwise they would win fair share every tick and be dropped
         // at launch, starving the Workspace and Full companies. From memory, no I/O.
+        // Plan S Task S7c: every `canaryWatchSeconds` the canary keys are computed again; a changed key runs before anyone asks.
+        canaryWatch()
         let canaryHeldIds = canaryTick(ready: ready, companies: byId)
+        // Plan X1 Task 13 (Rulings 15, 68): the capability probe pass, right after the canary pass and before the candidates.
+        modelProbeTick(now: now, held: held, taintUnknown: taintUnknown, taintHeld: taintHeld)
         let candidates = ready.compactMap { a -> Candidate? in
             guard !a.paused, tasks[a.id] == nil, !dispatching.contains(a.id), infraCooldown[a.id] == nil, !mergingHolders.contains(a.id),
                   !canaryHeldIds.contains(a.id), !taintUnknown, !taintHeld.contains(a.companyId), let c = byId[a.companyId] else { return nil }
@@ -779,19 +1036,21 @@ public actor Orchestrator {
                                         usage: { decisions[$0.id] ?? .open }, otherChildren: otherChildren,
                                         safetyOnly: previewChildren + conciergeTasks.count, pressure: pressure,
                                         held: held, paceClosed: paceClosed, paceStrict: paceStrict,
-                                        ownerRequestAgentIds: (try? store.ownerRequestAgentIds()) ?? [])
+                                        ownerRequestAgentIds: (try? store.ownerRequestAgentIds()) ?? [], gatewayAgents: gatewayAgents)
         for agent in selected { launch(agent, now: now) }
 
         // 5e. Plan C Task C4c: the owner lane (the concierge), outside mode concurrency, under the gate, the hold, the stop and
         //     the safety cap.
-        conciergeTick(cfg: cfg, decisions: decisions, paceStrict: paceStrict, held: held, pressure: pressure)
+        conciergeTick(cfg: cfg, decisions: subscriptionDecisions, paceStrict: paceStrict, held: held, pressure: pressure)
 
         // 6. Engine dispatch, after admission: only into the slots admission left over, and only for companies whose gate,
         //    pace and concurrency cap would let a new agent run. Leases are never reserved for agents admission would refuse.
         if !held, !taintUnknown {
-            let free = Scheduler.freeSlots(config: cfg, running: runningCount(), otherChildren: otherChildren,
-                                           safetyOnly: previewChildren + conciergeTasks.count,
-                                           pressure: pressure, held: held)
+            // Task 15: and only into the room the pacing preset's turn ceiling leaves.
+            let free = min(Scheduler.freeSlots(config: cfg, running: runningCount(), otherChildren: otherChildren,
+                                               safetyOnly: previewChildren + conciergeTasks.count,
+                                               pressure: pressure, held: held),
+                           Scheduler.turnRoom(config: cfg, runningTurns: runningCount()))
             var companyFree: [String: Int] = [:]
             for c in companies where c.status == .running && (decisions[c.id] ?? .open) == .open && !paceClosed.contains(c.id)
                 && !taintHeld.contains(c.id) {
@@ -799,6 +1058,12 @@ public actor Orchestrator {
             }
             dispatchTick(now: now, companies: companies, skipping: Set(reaped.map(\.itemId)), freeSlots: free, companyFree: companyFree)
         }
+        // 7. Plan X6a Task 5: measure's recorders, last: they read what this tick decided and change none of it. Under a stop
+        //    too (a stopped company accrues nothing).
+        measureTick(now: now, companies: companies, decisions: decisions, paceClosed: paceClosed, info: info,
+                    reserve: preset.reserve(today: cfg.ownerReserve))
+        // DB-1: planner statistics, at the engine's first tick and then every 6 hours of wall time.
+        attempt { try store.optimizeIfDue(now: now) }
     }
 
     /// Starts the background redactor reload when one is due (never more than one at a time). Returns whether the redactor
@@ -868,7 +1133,7 @@ public actor Orchestrator {
         let vault = Vault(paths: paths, companyId: companyId, content: ContentVault(paths: paths))
         let executable = Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])
         return SandboxedUnzipReader(runner: Orchestrator.ownerSandboxRunner(store: store, paths: paths), scratch: { try vault.makeTempDir() },
-                                    pdfHelper: SandboxedPDFReader.locate(executable: executable))
+                                    pdfHelper: SandboxedPDFReader.locate(executable: executable), helper: store.helper)   // S12: Office text
     }
 
     private func logPressure(_ level: MemoryPressure, now: Date) {
@@ -986,6 +1251,13 @@ public actor Orchestrator {
         var showCapped = false
         var agentCapped = false
         var leaderPid: Int32?
+        // Plan X1 Task 14: the turn's auth, its gateway token and prefix (ended after the run whatever happened), a refusal of
+        // its auth at launch, and the last turn of the session it would resume (whose auth route it must share).
+        var decided: DecidedAuth?
+        var gatewayTurn: GatewayTurn?
+        var authRefused: LaunchAuthRefused?
+        var sessionLastTurnId: String?
+        var gatewayTaintSeen = false
         do {
             guard let company = try store.company(id: agent.companyId) else { throw StoreError.notFound }
             labWorkspace = URL(fileURLWithPath: company.workspacePath, isDirectory: true)
@@ -1003,13 +1275,25 @@ public actor Orchestrator {
             let audit = review == nil && !showTurn
                 ? try await blocking.tryRun { try Self.prepareAudit(store: store, agent: agent, company: company) } : nil
             isReview = review != nil || audit != nil
-            var turnPrompt = ""
+            var turnPrompt = RenderedPrompt.empty
             var sent = agent
             // The company's profile for this role, under the engine's ceiling.
             let profile = turnProfile(agent: agent, company: company)
+            // Plan S Task S7c (B17): the owner's hold on claude updates, read once for this turn's `claude` (its build gate and
+            // its Ultra probe use this value too, M4). A hold that cannot be read refuses the turn (S7c fix round 1, M2).
+            let holdClaudeUpdates: Bool
+            do { holdClaudeUpdates = try store.holdClaudeUpdates() } catch {
+                throw SandboxRefusal(reason: "the owner's hold on claude updates could not be read (\(error)); the turn did not start")
+            }
+            // Plan S Task S7c (B17), before anything of the turn is consumed or created and before any `claude` of it starts
+            // (S7c fix round 2, m2: Ultra's control probe below): under the owner's hold on claude updates a Workspace or Full
+            // turn never runs on a CLI build without a canary pass (a sandboxed turn's key carries the build already).
+            if profile != .sandboxed, let buildGate = sandboxCanary {
+                try await requireBuildTested(gate: buildGate, agent: agent, company: company, held: holdClaudeUpdates)
+            }
             var sandboxed: SandboxedTurn?
             // The system prompt is byte-stable per agent and role: the roster, items and times ride in the orientation.
-            var systemPrompt = RolePrompt.render(agent: agent, company: company, template: template, sandboxed: profile == .sandboxed)
+            var systemPrompt = RolePrompt.prompt(agent: agent, company: company, template: template, sandboxed: profile == .sandboxed)
             // `ModePolicy.select` decides each turn's mode, model and effort from the role, the item's effective spec, the company's
             // usage mode and the pressure on the plan (design §3.2).
             let deciding = (try? store.askModelContext(agentId: agent.id)) ?? ModelContext()
@@ -1027,11 +1311,12 @@ public actor Orchestrator {
             // A session change this turn needs, decided here and written only once the turn passed the sandbox gate (I2): a
             // turn that does not launch keeps the agent's session.
             var sessionChange: SessionChange?
+            var freshReason = "mounts changed"
 
             if let review {
                 sent.sessionId = UUID().uuidString
                 sent.sessionStarted = false
-                systemPrompt += "\n\n" + ReviewDigest.instructions(worktree: review.worktree.path)
+                systemPrompt = PromptBuilder.joined([systemPrompt, ReviewDigest.instructionsPrompt(worktree: review.worktree.path)], separator: "\n\n")
                 turnPrompt = review.digest
                 workingDirectory = review.worktree.path
                 addDirs = [review.worktree.path]
@@ -1046,7 +1331,7 @@ public actor Orchestrator {
             } else if let audit {
                 sent.sessionId = UUID().uuidString
                 sent.sessionStarted = false
-                systemPrompt += "\n\n" + AuditDigest.instructions
+                systemPrompt = PromptBuilder.joined([systemPrompt, AuditDigest.instructionsPrompt], separator: "\n\n")
                 turnPrompt = audit.digest
                 toolsKey = "audit"
                 if profile == .sandboxed {
@@ -1186,6 +1471,7 @@ public actor Orchestrator {
                 // Warm-only resume: a cold or large session starts over with the role card, the orientation and Continuity.
                 slotModel = slot.model
                 slotTools = slot.tools
+                sessionLastTurnId = slot.lastTurnId
                 let transcript = store.sessionTranscriptTokens(turnId: slot.lastTurnId)
                 let decision = SessionPolicy.decide(
                     started: slot.started, storedCwd: slot.cwd, cwd: workingDirectory, endedAt: slot.endedAt,
@@ -1209,9 +1495,9 @@ public actor Orchestrator {
                     // The request's text is gated against the stored values (fail closed: an unreadable vault fails the turn).
                     let (companyId, vault) = (company.id, self.vault)
                     let known = try await blocking.tryRun { try store.allKnownSecretValues(companyId: companyId, vault: vault) }
-                    turnPrompt = TurnDigest.renderShow(c, requests: showRequests, gate: GlobalSearch.TextGate(knownValues: known))
+                    turnPrompt = TurnDigest.showPrompt(c, requests: showRequests, gate: GlobalSearch.TextGate(knownValues: known))
                 } else {
-                    turnPrompt = TurnDigest.render(c, agent: agent, company: company)
+                    turnPrompt = TurnDigest.prompt(c, agent: agent, company: company)
                 }
                 ctx = c
             }
@@ -1224,7 +1510,7 @@ public actor Orchestrator {
             // Task 14u: the item's approved Ultra run is admitted (eligible, every hard gate, a fresh get_usage) or refused.
             let ultra = await ultraPreflight(kind: review != nil ? .review : audit != nil ? .audit : kind, itemBudget: review == nil && itemBudget,
                                              facts: facts, inputs: inputs, agent: agent, company: company, profile: profile,
-                                             relayedTaint: ctx?.relayedTaint != nil)
+                                             relayedTaint: ctx?.relayedTaint != nil, holdClaudeUpdates: holdClaudeUpdates)
             if showTurn { inputs.showDirectRefsOnly = showRequests.allSatisfy { store.showCandidatesAreDirect($0, company: company) } }
             inputs.ultraTrigger = ultra.trigger
             inputs.ultra = ultra.plan?.admission
@@ -1239,6 +1525,9 @@ public actor Orchestrator {
                 throw ModeNotLaunched(reason: mode.reason, overBudgetItem: scope.itemId)
             }
             var model = mode.model
+            // The model the mode policy picked (its class is the auth decision's); an explicit Anthropic route may replace the
+            // turn's model with its own (Plan X1 Task 14, fix round 1).
+            var selectedModel = mode.model
             sent.model = model
             usedModel = model
             modeDecision = mode
@@ -1257,10 +1546,30 @@ public actor Orchestrator {
                 mode = ModePolicy.select(inputs)
                 if !mode.launch, review == nil { throw ModeNotLaunched(reason: mode.reason, overBudgetItem: scope.itemId) }
                 model = mode.model
+                selectedModel = mode.model
                 sent.model = model
                 usedModel = model
                 modeDecision = mode
                 keepModel = scope.itemId != nil && agent.model == "auto" && !mode.cacheBreak
+                applyRoutedModel()
+            }
+            /// The turn runs `m` (a re-decided auth's model, `Orchestrator.turnModel`).
+            func useModel(_ m: String) {
+                mode.model = m
+                model = m
+                sent.model = m
+                usedModel = m
+                modeDecision = mode
+            }
+            /// Plan X1 Task 14 (fix round 1): the subscription turn of an explicit `anthropic/<model>` route runs that model
+            /// (`LaunchAuth` checked it against the allowlist): `--model <model>`.
+            func applyRoutedModel() {
+                guard let routed = decided?.auth.subscriptionModel, mode.model != routed else { return }
+                mode.model = routed
+                model = routed
+                sent.model = routed
+                usedModel = routed
+                modeDecision = mode
             }
             func dropUltra(_ why: String) throws {
                 ultraPlan = nil
@@ -1280,6 +1589,7 @@ public actor Orchestrator {
                     environment: ["BRAHMA_AGENT_ID": agent.id, "BRAHMA_HOME": paths.home.path,
                                   "BRAHMA_WORKSPACES": paths.workspaces.path])
                 request.kind = review != nil ? .review : audit != nil ? .audit : kind
+                request.holdClaudeUpdates = holdClaudeUpdates
                 request.mounts = mounts.map(\.url)
                 request.planDirectory = planDirectory
                 request.mode = mode
@@ -1304,8 +1614,24 @@ public actor Orchestrator {
                 }
                 return request
             }
+            // Plan X1 Task 14: the turn's auth (`LaunchAuth.decide`), before anything of it is consumed or created. A refusal
+            // throws (the canary's wait, a probe queued, or `LaunchAuthRefused`).
+            func decide() async throws {
+                decided = try await decideAuth(agent: agent, company: company, model: selectedModel,
+                                               request: try turnRequest(mcpConfigPath: Self.gateMCPPlaceholder),
+                                               gate: profile == .sandboxed ? sandboxCanary : nil)
+            }
+            try await decide()
+            // Ultra is the subscription's (its reservation counts in the five-hour window): a gateway turn runs the computed rung.
+            if decided?.auth.route == .gateway, ultraPlan != nil {
+                try dropUltra("Ultra runs on the subscription only")
+                try await decide()
+            }
+            applyRoutedModel()
+            let authRoute = decided?.auth.route ?? .subscription
             // The per-launch sandbox gate (Task 3, I2), before anything of the turn is consumed or created: no one-use grant
-            // spent, no session reset, no credential, no MCP file. The shape is the one this turn would run with.
+            // spent, no session reset, no credential, no MCP file. The shape is the one this turn would run with (a gateway
+            // turn's is its own, `+gateway`).
             let gate = profile == .sandboxed ? sandboxCanary : nil
             // Task 14u: a fan-out shape (Task, Ultra) runs only once its own canary key passed. Until then this turn falls back
             // to the computed rung without it (the shape's canary is asked for in the background); the agent never waits on it.
@@ -1324,8 +1650,9 @@ public actor Orchestrator {
             var gatedShape: String?
             if let gate {
                 let settings = TurnProfileCompiler.profile(for: try turnRequest(mcpConfigPath: Self.gateMCPPlaceholder)).settings
-                try await requireSandboxVerified(gate: gate, settings: settings, agent: agent, company: company, launch: CanaryShape.launch(mode))
-                gatedShape = CanaryShape.key(settings, launch: CanaryShape.launch(mode))
+                try await requireSandboxVerified(gate: gate, settings: settings, agent: agent, company: company, launch: CanaryShape.launch(mode),
+                                                 auth: authRoute)
+                gatedShape = Self.canaryShapeKey(settings, launch: CanaryShape.launch(mode), auth: authRoute)
             }
             // The turn launches: its one-use grants are spent now, never by a turn that does not run. A turn that does not
             // launch after all gives them back (`spentGrants`, below).
@@ -1339,8 +1666,8 @@ public actor Orchestrator {
                 if prepared.grants.count != asked, let gate {
                     let settings = TurnProfileCompiler.profile(for: try turnRequest(mcpConfigPath: Self.gateMCPPlaceholder)).settings
                     try await requireSandboxVerified(gate: gate, settings: settings, agent: agent, company: company,
-                                                     launch: CanaryShape.launch(mode))
-                    gatedShape = CanaryShape.key(settings, launch: CanaryShape.launch(mode))
+                                                     launch: CanaryShape.launch(mode), auth: authRoute)
+                    gatedShape = Self.canaryShapeKey(settings, launch: CanaryShape.launch(mode), auth: authRoute)
                 }
             }
             // Task 14u: the admitted Ultra run is reserved now (its approval consumed, the item's budget raised by its cap once,
@@ -1351,7 +1678,14 @@ public actor Orchestrator {
                 do {
                     try await reserveUltraRun(plan, turnId: turn.id, company: company, itemId: itemId)
                     ultraReserved = true
-                    if let w = mode.workflow { turnPrompt += "\n\n" + UltraDigest.line(w) }
+                    if let w = mode.workflow {
+                        // Plan S Task S13: the Ultra line is engine text appended to the built digest.
+                        var b = PromptBuilder()
+                        b.include(turnPrompt)
+                        b.blank()
+                        b.line(UltraDigest.text(w))
+                        turnPrompt = b.build()
+                    }
                 } catch let refusal as UltraRefusal {
                     try dropUltra(refusal.reason)
                     try await settleFanOut()
@@ -1378,10 +1712,53 @@ public actor Orchestrator {
                     try await settleFanOut()
                 }
             }
+            // Plan X1 Task 14: a re-selection since the decision (Ultra dropped, fan-out left out) that changed the model's class
+            // is decided again; an auth other than the one gated does not launch (retried shortly). Task 15 fix-in: a subscription
+            // decision that stays on the subscription is adopted, with the new class's routed model (or the policy's own).
+            if let d = decided, ModelClass.of(family: ModelAllowlist.family(selectedModel)) != d.decisionClass {
+                let retry = LaunchAuthRefused(reason: "the turn's model changed after its auth was decided; it is retried",
+                                              until: clock().addingTimeInterval(EngineHealth.infraCooldown))
+                guard let c = ModelClass.of(family: ModelAllowlist.family(selectedModel)), let again = Self.redecided(d, class: c) else {
+                    throw retry
+                }
+                decided = again
+                if again.auth != d.auth { useModel(Self.turnModel(policy: selectedModel, auth: again.auth)) }
+            }
+            // A gateway turn's isolated config dir, checked before every gateway turn (Ruling 63): a link or a planted file refuses
+            // the turn or quarantines the dir (a new one has no session).
+            var gatewayConfig: GatewayConfigDir.Prepared?
+            if authRoute == .gateway { gatewayConfig = try GatewayConfigDir.prepare(paths: paths, agent: agent, store: store, now: clock()) }
+            // Rulings 62, 63: a session never crosses auth routes, and a new or quarantined gateway config dir holds none: such a
+            // turn starts a fresh session with the hand-off note (Continuity), never --resume.
+            if wasResume, review == nil, audit == nil {
+                let last = try sessionLastTurnId.flatMap { try store.turn(id: $0) }
+                let lastRoute = last?.authRoute.flatMap(AuthRoute.init(rawValue:)) ?? .subscription
+                let why: String? = gatewayConfig?.needsFreshSession == true ? "new gateway config dir"
+                    : lastRoute != authRoute ? "auth route changed (\(lastRoute.rawValue) to \(authRoute.rawValue))" : nil
+                if let why {
+                    sessionChange = .forceFresh
+                    freshReason = why
+                    wasResume = false
+                    sent.sessionStarted = false
+                    cacheBreak = nil
+                    if var c = ctx, !showTurn {
+                        c.fresh = true
+                        ctx = c
+                        turnPrompt = TurnDigest.prompt(c, agent: agent, company: company)
+                        if ultraReserved, let w = mode.workflow {
+                            var b = PromptBuilder()
+                            b.include(turnPrompt)
+                            b.blank()
+                            b.line(UltraDigest.text(w))
+                            turnPrompt = b.build()
+                        }
+                    }
+                }
+            }
             // The session change decided above, now that the turn launches.
             switch sessionChange {
             case .forceFresh?:
-                try store.forceFreshSession(agentId: agent.id, itemId: scope.itemId, reason: "mounts changed", now: clock())
+                try store.forceFreshSession(agentId: agent.id, itemId: scope.itemId, reason: freshReason, now: clock())
                 try store.applyPendingSessionReset(agentId: agent.id, turnId: turn.id, scope: scope)
                 sent.sessionId = try store.sessionSlot(agent: try store.agent(id: agent.id) ?? agent, scope: scope).sessionId
             case .reset?:
@@ -1415,7 +1792,7 @@ public actor Orchestrator {
             try store.setTurnMode(turnId: turn.id, decision: mode)
             var request = try turnRequest(
                 mcpConfigPath: try MCPConfig.write(paths: paths, executable: mcpExecutable, agent: agent, turnToken: turnToken,
-                                                   reviewItem: review?.item.key, audit: audit != nil,
+                                                   git: engineGit, reviewItem: review?.item.key, audit: audit != nil,
                                                    environment: mcpEnvironment))
             // The test keys the holder took with `use_secret` (Task 4-wire): only a work turn on the leased item, applied by the
             // runner after `ChildEnvironment`'s drop step; a plan, review, audit or notice turn gets none. Read after the sandbox
@@ -1424,11 +1801,27 @@ public actor Orchestrator {
             if kind == .work, mode.workflow == nil, let leased = leaseHead?.item {
                 request.secrets = try store.injectableSecrets(agentId: agent.id, itemId: leased.id)
             }
-            let compiled = TurnProfileCompiler.profile(for: request)
+            // Plan X1 Task 14: a gateway turn's token (its grant), shell prefix (Workspace/Full), claude proxy and launch. The token
+            // is the turn's second credential; it ends with the turn (`endGatewayTurn`, below, whatever happened).
+            if let d = decided, d.auth.route == .gateway, let dir = gatewayConfig?.url {
+                try beginGatewayTurn(d, request: &request, turnId: turn.id, itemId: review?.item.id ?? scope.itemId, configDir: dir,
+                                     made: &gatewayTurn)
+            }
+            // Ruling 74: a gateway decision never launches without its gateway launch (never on the owner's login).
+            guard authRoute != .gateway || request.gateway != nil else {
+                throw LaunchAuthRefused(reason: "the gateway turn could not be prepared", until: clock().addingTimeInterval(EngineHealth.infraCooldown))
+            }
+            var compiled = TurnProfileCompiler.profile(for: request)
+            if let g = request.gateway {
+                // The settings the runtime compiles for the gateway (aliases, the config dir's and prefix area's deny rules, no
+                // WebFetch preflight): strings only, so the shape is the one gated.
+                ClaudeGatewayCompile.settings(&compiled.settings, g,
+                                              prefixArea: request.profile != .sandboxed ? gatewayPrefix.established?.area.path : nil)
+            }
             // Backstop: the shape that runs is the shape that was gated (they differ only if a string-free field changed).
-            if let gate, CanaryShape.key(compiled.settings, launch: CanaryShape.launch(mode)) != gatedShape {
+            if let gate, Self.canaryShapeKey(compiled.settings, launch: CanaryShape.launch(mode), auth: authRoute) != gatedShape {
                 try await requireSandboxVerified(gate: gate, settings: compiled.settings, agent: agent, company: company,
-                                                 launch: CanaryShape.launch(mode))
+                                                 launch: CanaryShape.launch(mode), auth: authRoute)
             }
             // Plan L Task 14 (fix round 1, S1): every turn of an imported company the owner has not trusted (work, plan, review,
             // audit) reads the imported tree, so it is tainted at launch with the import's source, wherever it was scheduled from.
@@ -1461,6 +1854,8 @@ public actor Orchestrator {
                 try markTaintedOrFlag(agent: agent, source: TaintPolicy.auditRelaySource)
                 taintMarked = true
             }
+            // Ruling 45: a tainted turn's grant loses every provider-side tool for good.
+            if let g = gatewayTurn, taintMarked || agent.sessionTainted { engineGateway?.registry.markTainted(g.token) }
             let settingsText = try TurnProfileCompiler.settingsJSON(compiled)
             try await blocking.tryRun { try SettingsFile.write(settingsText, to: settingsFile) }
             // A review session is never recorded as the agent's own.
@@ -1485,6 +1880,13 @@ public actor Orchestrator {
                 events: for try await event in runner.run(request) {
                     launched = true
                     state.apply(event)
+                    // Ruling 45 (fix round 1): the sync PostToolUse hook's taint flag (the real taint event) takes every provider-side
+                    // tool from the turn's grant for good, as soon as the stream moves after it.
+                    if let g = gatewayTurn, !gatewayTaintSeen,
+                       TaintFlag.url(home: paths.home, agentId: agent.id).map(TaintFlag.exists) ?? true {
+                        engineGateway?.registry.markTainted(g.token)
+                        gatewayTaintSeen = true
+                    }
                     switch event {
                     case .initialized(_, let reported):
                         sawInit = true
@@ -1500,8 +1902,9 @@ public actor Orchestrator {
                             break events
                         }
                     case .rateLimit(let info):
-                        // A garbled event parses as "unknown"; saving it would close the gate for everyone.
-                        guard info.status != "unknown" else { continue }
+                        // A garbled event parses as "unknown"; saving it would close the gate for everyone. A gateway turn's is
+                        // never the subscription's (Plan X1 Task 14): ignored.
+                        guard info.status != "unknown", gatewayTurn == nil else { continue }
                         lastInfo = info
                         try store.saveRateLimit(info)
                     case .spawned(let pid):
@@ -1534,6 +1937,7 @@ public actor Orchestrator {
                         }), recordedSources.insert(source).inserted {
                             try markTaintedOrFlag(agent: agent, source: source)
                             taintMarked = true
+                            if let g = gatewayTurn { engineGateway?.registry.markTainted(g.token) }
                         }
                     case .toolUse(let name, _):
                         // Company tools log their own event from the MCP server.
@@ -1551,9 +1955,13 @@ public actor Orchestrator {
             notLaunched = e
         } catch is SandboxNotVerified {
             sandboxUnverified = true
+        } catch let e as LaunchAuthRefused {
+            authRefused = e
         } catch {
             failure = String(describing: error)
         }
+        // Plan X1 Task 14: the gateway turn is over: its token ends and its shell prefix goes.
+        if let g = gatewayTurn { endGatewayTurn(g) }
         // The runner stopped the child it had just spawned because no exact record could name it (its start time unreadable,
         // or its leader record unwritable). Its `.spawned` event made it look launched, but the turn never ran (Task 9c fix
         // round 4): for every account it was not launched. Its one-use grants are given back, an Ultra turn gets no charge
@@ -1584,7 +1992,8 @@ public actor Orchestrator {
         // every company.
         func noteUsageLimit() -> Date {
             let until = Self.usageUntil(limited ? lastInfo?.resetsAt : nil, now: now)
-            if !limited {
+            // A gateway turn's 429 (the gateway busy, a provider's own limit) is never the subscription's (Plan X1 Task 14).
+            if !limited, gatewayTurn == nil {
                 attempt {
                     try store.saveRateLimit(RateLimitInfo(status: "rejected", resetsAt: until, rateLimitType: nil,
                                                           isUsingOverage: false, fiveHourUtilization: nil,
@@ -1596,6 +2005,10 @@ public actor Orchestrator {
         if sandboxUnverified {
             // Nothing was started: the agent is ready again with no penalty and waits for the canary (`canaryHeld`).
             end = .interrupted()
+        } else if authRefused != nil {
+            // Plan X1 Task 14: the turn's auth was refused at launch (nothing started, no penalty): the agent waits for the reason
+            // to pass (below, after the turn is recorded).
+            end = .interrupted()
         } else if let notLaunched {
             // Nothing was started. The no-launch rule blocks the item over budget (its lease goes back, the manager is told) and
             // the agent is ready again with no penalty; a model outside the allowlist is the owner's to fix.
@@ -1606,7 +2019,8 @@ public actor Orchestrator {
                 if agent.consecutiveFailures == 0 {
                     attempt {
                         try EngineAlerts.raise(store: store, text: "@\(agent.name)'s turns do not start: \(notLaunched.reason). Set an "
-                                               + "allowed model (haiku, sonnet, opus or auto).", now: now, reason: "model-pin")
+                                               + "allowed model (haiku, sonnet, opus or auto).", now: now, reason: "model-pin",
+                                               scope: .company(agent.companyId))
                     }
                 }
                 end = .failed(notLaunched.reason)
@@ -1676,7 +2090,7 @@ public actor Orchestrator {
             // The engine's own wall clock killed it (even after an early result, with background work still pending): never a
             // success. Under an active usage limit it is held until the reset (not the agent's fault); otherwise it failed like
             // any other timeout (normal backoff) and its usage is still booked and budgeted.
-            if limited || result?.apiErrorStatus == 429 {
+            if limited || (result?.apiErrorStatus == 429 && gatewayTurn == nil) {
                 end = .usageLimited(until: noteUsageLimit(), summary: result?.text)
             } else {
                 end = .failed(failure ?? "timed out", nil, partial: result)
@@ -1688,6 +2102,10 @@ public actor Orchestrator {
             // A controlled stop (`--max-turns`, `--max-budget-usd`) is the engine's own cap, decided before the infrastructure
             // classifier ever sees the text: not infra, no backoff, counted in the item's usage and judged normally.
             end = .capped(r, usageHold: limited ? Self.usageUntil(lastInfo?.resetsAt, now: now) : nil)
+        } else if gatewayTurn != nil, result?.apiErrorStatus == 429 {
+            // Plan X1 Task 14 (fix round 1): a gateway turn's 429 (the gateway busy, a provider's own limit) is never a usage limit:
+            // the turn failed and the agent backs off as after any failure.
+            end = .failed("the model gateway answered 429 (busy or the provider's rate limit): \(result?.text ?? "")", nil, partial: result)
         } else if result?.apiErrorStatus == 429 || limited {
             end = .usageLimited(until: noteUsageLimit(), summary: result?.text)
         } else if let failure {
@@ -1724,6 +2142,17 @@ public actor Orchestrator {
         // nothing itself still counts; unreadable: tainted), read before any fresh-session reset below. Git, off the
         // cooperative pool.
         // Ruling 23 (final wave B1): a record that could not be written holds the company (`holdForTaint`, below).
+        // DB1-R11: what the post-tool hook could not record (the database's schema was not its build's) becomes the session's
+        // taint first, so everything below reads it. A failure falls back to the flag file (fail closed).
+        if launched {
+            let (store, paths, ended) = (self.store, self.paths, now)
+            if let failure = await blocking.run({ () -> String? in
+                do { try store.absorbPendingTaint(home: paths.home, agentId: agent.id, now: ended); return nil } catch {
+                    TaintFlag.write(home: paths.home, agentId: agent.id, source: TaintPolicy.hookErrorSource)
+                    return "\(error)"
+                }
+            }) { log("@\(agent.name)'s pending taint could not be recorded (\(failure)); its session is flagged tainted") }
+        }
         var taintSource: String?
         var taintRecorded = true
         if launched {
@@ -1771,7 +2200,7 @@ public actor Orchestrator {
         let use = !isReview && (wasResume || sawInit)
             ? SessionUse(scope: scope, model: keepModel ? nil : usedModel, tools: toolsKey, cwd: workingDirectory) : nil
         var infra = InfraClass.none
-        let telemetry = TurnTelemetry(
+        var telemetry = TurnTelemetry(
             toolSignature: state.toolSignature, workflowAgents: state.workflowAgentIds.count,
             subagentsSpawned: state.subagentsSpawned,
             modeNote: state.effortCapRequested.map { "effort '\($0)' exceeded the org cap and was lowered" },
@@ -1781,11 +2210,31 @@ public actor Orchestrator {
             chargeAtLeastLE: ultraReserved && ran
                 ? Self.ultraChargeFloor(ultraPlan, end: end, runnerError: runnerError, agentCapped: agentCapped) : nil,
             releasesUltra: ultraReserved && ran)
+        // Plan X1 Task 14: the turn's auth route, and on a gateway turn the provider and model that served its decision class.
+        if let sentRequest {
+            telemetry.auth = sentRequest.gateway == nil ? .subscription : .gateway
+            if sentRequest.gateway != nil, let d = decided, let served = Self.routedModel(d) {
+                telemetry.gatewayProvider = served.provider
+                telemetry.routedModel = served.model
+            }
+            if sentRequest.gateway != nil { telemetry.initModel = initModel }
+        }
         attempt {
             infra = try store.endTurn(agentId: agent.id, turn: turn, end: end,
                                       deliveredItemIds: (ctx?.inboxItemIds ?? []) + (ctx?.quietItemIds ?? []),
                                       deliveredNoticeIds: ctx?.noticeIds ?? [], sessionReset: sessionLost, sessionUse: use,
                                       telemetry: telemetry, taintHome: paths.home, now: now)
+        }
+        // Plan X1 Task 14: a refused launch holds the agent until its reason may have passed (a cap's reset, a probe, a retry),
+        // with the reason on the activity line; never released by the company's usage step (a retry, not a usage limit).
+        if let authRefused {
+            attempt {
+                try store.transition(agentId: agent.id, to: .blocked,
+                                     blocker: .retry(until: authRefused.until, failures: agent.consecutiveFailures), now: now,
+                                     if: { $0.state == .ready })
+                try store.appendEvent(ActivityEvent(companyId: agent.companyId, agentId: agent.id, turnId: turn.id, kind: .usage,
+                                                    text: "@\(agent.name)'s turn did not start: \(authRefused.reason)", createdAt: now))
+            }
         }
         // Plan C Task C4c: the show turn's cost lands on its requests; one it left open is answered by its DM to the owner, or
         // expires (a soft-cap stop says so).
@@ -1843,13 +2292,16 @@ public actor Orchestrator {
         // Task 13a: the turn's slice of the Claude session transcript, redacted and stored. Never fails the turn.
         if let transcripts, let sessionId = state.result?.sessionId ?? state.inits.last?.sessionId ?? (sawInit ? sentRequest?.agent.sessionId : nil) {
             let (store, turn, ended) = (self.store, turn, now)
-            _ = await blocking.run { transcripts.capture(turn: turn, sessionId: sessionId, store: store, now: ended) }
+            // A gateway turn's session lives in the agent's own config dir (Plan X1 Ruling 62).
+            let capture = transcripts.reading(configDir: sentRequest?.gateway?.configDir)
+            _ = await blocking.run { capture.capture(turn: turn, sessionId: sessionId, store: store, now: ended) }
         }
         if let why = abortReason {
+            // The hold first, on its own (S4 fix round 1, M9): an alert that throws never skips it.
+            attempt { try store.holdForDoctor(agentId: agent.id, reason: why, now: now) }
             attempt {
                 try EngineAlerts.raise(store: store, text: "A turn of @\(agent.name) was stopped at start: \(why). Its next turn "
-                                       + "waits until `brahma doctor` passes again.", now: now, reason: "init")
-                try store.holdForDoctor(agentId: agent.id, reason: why, now: now)
+                                       + "waits until `brahma doctor` passes again.", now: now, reason: "init", scope: .allCompanies(.cli))
             }
         } else if let r = result, let sentRequest {
             auditResult(r, request: sentRequest, initModel: initModel, agent: agent, turn: turn, now: now)
@@ -1874,7 +2326,7 @@ public actor Orchestrator {
                     text: "@\(agent.name)'s last \(Self.maxUnrecordedTurns) turns were stopped before they ran: the engine could not "
                         + "record their process (its start time could not be read, or the record could not be written). It keeps "
                         + "retrying every \(Int(EngineHealth.infraCooldown)) s. If this goes on, relaunch Brahma.",
-                    now: now, reason: Self.unrecordedTurnReason, companyId: agent.companyId)
+                    now: now, reason: Self.unrecordedTurnReason, scope: .company(agent.companyId))
             }
         }
         let outcome = end.outcome
@@ -1932,7 +2384,8 @@ public actor Orchestrator {
 
     /// The newest plan file: only regular, non-symlink, single-link `.md` files of this user (`EngineFiles.copyProblem`, S7)
     /// that really sit in `directory`, at most `maxPlanBytes` of it. The file is opened without following a link and must
-    /// still be the file that was checked.
+    /// still be the file that was checked. (S15 ruling S15-R2: no re-check after the open is needed here: the `lstat` that
+    /// chose the file saw one link, and the descriptor must be that inode; an owner file linked in always shows two.)
     nonisolated static func readPlan(in directory: URL, limit: Int = maxPlanBytes) -> String? {
         let fm = FileManager.default
         guard (try? fm.attributesOfItem(atPath: directory.path))?[.type] as? FileAttributeType == .typeDirectory else { return nil }
@@ -1994,7 +2447,7 @@ public actor Orchestrator {
     func alertUnwrittenHold(_ hold: TaintHold, now: Date) -> Bool {
         do {
             try EngineAlerts.raise(store: store, text: Store.taintHoldText + " " + Self.taintHoldUnwrittenNote, now: now,
-                                   reason: Store.taintHoldReason(hold.companyId), companyId: hold.companyId)
+                                   reason: Store.taintHoldReason(hold.companyId), scope: .company(hold.companyId))
             return true
         } catch {
             log("the alert for the taint hold of turn \(hold.turnId) could not be raised either (\(error)); retried next tick")
@@ -2032,7 +2485,8 @@ public actor Orchestrator {
             log("the taint holds could not be read (\(error)); no turn, merge or release starts this tick")
             // M-1: one alert per outage (its DMs and activity lines once), not one per tick.
             if !taintHoldsUnreadableAlerted,
-               (try? EngineAlerts.raise(store: store, text: Self.taintHoldsUnreadableText, now: now, reason: Self.taintHoldsUnreadableReason)) != nil {
+               (try? EngineAlerts.raise(store: store, text: Self.taintHoldsUnreadableText, now: now, reason: Self.taintHoldsUnreadableReason,
+                                        scope: .allCompanies(.taintHolds))) != nil {
                 taintHoldsUnreadableAlerted = true
             }
         }
@@ -2077,7 +2531,9 @@ public actor Orchestrator {
     }
 
     nonisolated func log(_ message: String) {
-        FileHandle.standardError.write(Data("brahma orchestrator: \(message)\n".utf8))
+        let line = "brahma orchestrator: \(message)\n"
+        FileHandle.standardError.write(Data(line.utf8))
+        logSink?(line)
     }
 }
 
@@ -2213,9 +2669,10 @@ extension Store {
             case .usageLimited(_, let text): summary = try redact(text)
             case .interrupted: summary = "interrupted"
             }
-            // The result's total is cumulative over `--resume`: the turn's own cost is the difference (Task 14a, L-4).
+            // The result's total is cumulative over `--resume`: the turn's own cost is the difference (Task 14a, L-4). A gateway
+            // turn's is the gateway's (`meteredUSD`, `writeAccounting`): no `costUSD`, nothing for the subscription's calibration.
             let accounting = try Store.accounting(db: db, turnId: turn.id, end: end)
-            cost = accounting.cost
+            cost = telemetry.isGateway ? nil : accounting.cost
             var completed = false
             switch end {
             case .succeeded, .capped: completed = true
@@ -2359,5 +2816,26 @@ extension Store {
             }
             return infraClass
         }
+    }
+}
+
+extension Orchestrator {
+    /// Plan S Task S8 (spec §6.4.2): the helper is the sibling of `executable` (the engine's own), checked against the same
+    /// forbidden roots as the tools (the data home, the workspaces directory, every company workspace); without the company
+    /// list nothing can be checked, so it is unavailable (fail closed). S10: also the owner CLI's (`openStore`), so its
+    /// worktree status checks and diffs run in the helper too.
+    public static func liveHelper(store: Store, paths: BrahmaPaths, executable: String, companyWorkspaces: [String]?, tools: ToolPaths?,
+                                  log: @escaping @Sendable (String) -> Void) -> (Decision<URL>, HelperClient) {
+        let helperBinary: Decision<URL> = companyWorkspaces.map { workspaces in
+            HelperBinary.verifySibling(of: executable, forbiddenRoots: [paths.home, paths.workspaces]
+                                       + workspaces.map { URL(fileURLWithPath: $0, isDirectory: true) },
+                                       protected: Orchestrator.ownerSandboxBaseline(store: store, paths: paths)().protected)
+        } ?? .deny("the company list could not be read, so the helper's place cannot be checked")
+        let client = HelperClient.live(binary: helperBinary, tools: tools, home: paths.home,
+                                       baseline: Orchestrator.ownerSandboxBaseline(store: store, paths: paths),
+                                       groups: ChildGroups(dir: ChildGroups.directory(runDir: paths.runDir), kind: "helper"),
+                                       gate: { [store] op in HelperGate.decide(op, stopped: Result { try store.engineStopped() != nil }) },
+                                       log: log)
+        return (helperBinary, client)
     }
 }

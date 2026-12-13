@@ -17,7 +17,7 @@ import Glibc
     static func onDisk() throws -> (W, URL) {
         let dir = try tempDir()
         let db = dir.appending(path: "brahma.sqlite")
-        return (try W(store: try Store(path: db.path)), db)
+        return (try W(store: try Store(path: db.path, migrations: .apply)), db)
     }
 
     /// A folder drop: `<name>/` with the given files.
@@ -592,7 +592,7 @@ import Glibc
         let leaked = drops.appending(path: "keys.md")
         try Data("aws AKIAIOSFODNN7EXAMPLE\n".utf8).write(to: leaked)
         do {
-            let store = try Store(path: paths.database.path)
+            let store = try Store(path: paths.database.path, migrations: .apply)
             let c = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: paths.workspaces)
             _ = try store.hire(companyId: c.id, name: "eng-1", role: "engineer", model: "sonnet")
         }
@@ -624,7 +624,7 @@ import Glibc
         #expect(try resourceCLI(["resource", "Acme", "scope", "F-2", "nowhere"], home: owner.url).status != 0)
         #expect(try resourceCLI(["resource", "Acme", "frobnicate"], home: owner.url).status != 0)
 
-        let store = try Store(path: paths.database.path)
+        let store = try Store(path: paths.database.path, migrations: .apply)
         let c = try #require(try store.companies().first)
         let rows = try store.resources(companyId: c.id, reader: .owner, includePurged: true)
         #expect(rows.map(\.ref) == ["F-1", "F-2", "F-3"])

@@ -50,6 +50,7 @@ import Foundation
         p.arguments = ["git", "-C", f.git.root.path, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "-m", "leak"]
         var env = ProcessInfo.processInfo.environment
         env["GIT_CONFIG_GLOBAL"] = "/dev/null"
+        env["GIT_CEILING_DIRECTORIES"] = Scratch.gitCeilings   // never a repository above the scratch root
         p.environment = env
         let err = Pipe()
         p.standardError = err; p.standardOutput = FileHandle.nullDevice; p.standardInput = FileHandle.nullDevice

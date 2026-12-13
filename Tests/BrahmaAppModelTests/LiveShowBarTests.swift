@@ -29,7 +29,7 @@ struct LiveShowBarTests {
             let paths = BrahmaPaths(home: root.appending(path: "home"), workspaces: root.appending(path: "ws"))
             try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
             try FileManager.default.createDirectory(at: paths.workspaces, withIntermediateDirectories: true)
-            let store = try Store(path: paths.database.path)
+            let store = try Store(path: paths.database.path, migrations: .apply)
             try store.setPlanTier(.max5x)
             var c = try store.createCompany(name: "Eng", goal: "Build a habit tracker", workspacesRoot: paths.workspaces)
             c.usageMode = .balanced
@@ -258,7 +258,7 @@ struct LiveShowBarTests {
         let item = try w.store.createWorkItem(companyId: w.company.id, by: .owner, draft: WorkItemDraft(
             type: "task", title: "Mobile footer", description: "Add a footer to src/index.html", ownerId: w.devops.id, status: .ready))
         _ = try CompanyTools(store: w.store, companyId: w.company.id, agentId: w.devops.id)
-            .call(name: "claim_lease", arguments: ["key": .string(item.key)])
+            .call(name: "claim_lease", arguments: ["key": .string(item.key)]).text
         let wtFile = URL(fileURLWithPath: w.company.workspacePath).appending(path: ".brahma/wt/\(item.key)/src/index.html")
         try #require(FileManager.default.fileExists(atPath: wtFile.path), "no worktree for \(item.key)")
         w.model.select(.missionControl)

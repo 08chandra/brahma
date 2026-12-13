@@ -552,9 +552,9 @@ extension PushTests {
         let dir = try tempDir()
         let path = dir.appending(path: "b.sqlite").path
         do {
-            let s = try Store(path: path)
+            let s = try Store(path: path, migrations: .apply)
             try s.setOwnerTimeZone("America/New_York")
-            let c = try s.createCompany(name: "Acme", goal: "g", workspacesRoot: dir.appending(path: "ws"))
+            let c = try s.createCompany(name: "Acme", goal: "g", workspacesRoot: try tempDir().appending(path: "ws"))
             let e = try s.hire(companyId: c.id, name: "eng", role: "engineer", model: "sonnet")
             try s.setSecret(companyId: c.id, name: "STRIPE_KEY", value: "sk_live_abcdef123456", isTest: false, vault: MemoryVault())
             try s.setPush(provider: .ntfy, topic: "abc")
@@ -562,7 +562,7 @@ extension PushTests {
             try s.updateOwnerPrefs(p)
             try file(s, c, e, "pay sk_live_abcdef123456 now")
         }
-        let reopened = try Store(path: path)
+        let reopened = try Store(path: path, migrations: .apply)
         #expect(!reopened.redactor.hasLoaded)
         let ch = FakePushChannel()
         await PushDispatcher(store: reopened, vault: MemoryVault(), channel: ch, awake: { 1000 }).tick(now: noon)
@@ -782,8 +782,7 @@ extension PushTests {
         let out = Pipe(), err = Pipe(), inp = Pipe()
         p.standardOutput = out; p.standardError = err; p.standardInput = inp
         try p.run()
-        if let stdin { inp.fileHandleForWriting.write(Data(stdin.utf8)) }
-        try inp.fileHandleForWriting.close()
+        feedChildInput(inp, Data((stdin ?? "").utf8))
         let o = out.fileHandleForReading.readDataToEndOfFile(), e = err.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
         return (p.terminationStatus, String(decoding: o, as: UTF8.self), String(decoding: e, as: UTF8.self))

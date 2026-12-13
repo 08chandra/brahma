@@ -5,6 +5,7 @@ import Darwin
 #else
 import Glibc
 #endif
+import BrahmaSafety
 
 /// An off-machine place the engine's backups are copied to (Task 13b).
 public enum BackupTarget: Codable, Equatable, Sendable {
@@ -26,10 +27,15 @@ public enum BackupTargetError: Error, Equatable, CustomStringConvertible, Sendab
     public var description: String { if case .invalid(let text) = self { return text }; return "" }
 }
 
-/// Where `rclone` and `litestream` are looked for. Neither is bundled: each degrades to "unavailable" when it is missing. Tests inject
-/// a `searchPath` holding fake executables.
+/// Where `rclone` and `litestream` are looked for. Neither is bundled: each degrades to "unavailable" when it is missing. Both are
+/// found through `ToolPaths` under its rules (Ruling S5-7): a safe directory, the owner and mode rule on the file and its
+/// resolved parent, and never inside a company workspace or data home. Nothing is looked up before the process installed its
+/// tools (Ruling S-c1). Tests inject a `searchPath` holding fake executables, searched under the same rules.
 public struct BackupTools: Sendable {
+    /// The `PATH` the tools run with.
     public var searchPath: String
+    /// The `PATH` they are looked for in, when it is not the engine's (`ToolPaths` install): the `searchPath` a caller gave.
+    private var lookupPath: String?
     /// Other variables the tools may need (`HOME` for rclone's config, `RCLONE_CONFIG`...). Everything else is left out.
     public var passthrough: [String: String]
     /// Replica credentials, for litestream only (`litestreamEnvironment`): `AWS_*`, `LITESTREAM_*` and `SSH_AUTH_SOCK`. Brahma
@@ -39,6 +45,7 @@ public struct BackupTools: Sendable {
 
     public init(searchPath: String? = nil, environment: [String: String] = ProcessInfo.processInfo.environment) {
         self.searchPath = searchPath ?? environment["PATH"] ?? "/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin"
+        self.lookupPath = searchPath
         var kept: [String: String] = [:], credentials: [String: String] = [:]
         for (key, value) in environment {
             if Self.passedThrough(key) { kept[key] = value }
@@ -67,18 +74,20 @@ public struct BackupTools: Sendable {
         return env
     }
 
-    public func find(_ name: String) -> String? {
-        for dir in searchPath.split(separator: ":") {
-            let candidate = String(dir) + "/" + name
-            var isDir: ObjCBool = false
-            if FileManager.default.isExecutableFile(atPath: candidate),
-               FileManager.default.fileExists(atPath: candidate, isDirectory: &isDir), !isDir.boolValue { return candidate }
-        }
-        return nil
+    /// The tool `name` by absolute path (`ToolPaths.engineTool`), nil when there is none. Throws `ToolPathsError.notInstalled`
+    /// before the process installed its tools: nothing is looked up without the real forbidden roots.
+    public func find(_ name: String) throws -> String? {
+        try ToolPaths.engineTool(named: name, path: lookupPath, preferring: [])
     }
 
-    public var rclone: String? { find("rclone") }
-    public var litestream: String? { find("litestream") }
+    /// Nil when there is none, and also before the process installed its tools (then nothing was looked up): each caller says
+    /// the tool is unavailable, as it does when the tool is missing.
+    public var rclone: String? { available("rclone") }
+    public var litestream: String? { available("litestream") }
+
+    private func available(_ name: String) -> String? {
+        do { return try find(name) } catch { return nil }
+    }
 }
 
 /// A finished external command.
@@ -132,7 +141,7 @@ public enum BackupTargets {
         switch target {
         case .folder(let raw):
             let path = (raw as NSString).expandingTildeInPath
-            guard path.hasPrefix("/") else { throw BackupTargetError.invalid("\(raw) is not an absolute path") }
+            guard PathBytes.isAbsolute(path) else { throw BackupTargetError.invalid("\(raw) is not an absolute path") }
             var isDir: ObjCBool = false
             guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else {
                 throw BackupTargetError.invalid("\(path) is not a folder that exists (is the drive connected?)")
@@ -189,9 +198,12 @@ public enum BackupTargets {
     /// Symlinks resolved and the path standardized, as the sandbox compares paths.
     static func resolve(_ url: URL) -> URL { url.resolvingSymlinksInPath().standardizedFileURL }
 
+    /// `child` is `parent` or lies inside it (`SandboxPath.isInside`: by bytes, so `<home>/\u{301}x` is inside `<home>`, and
+    /// by Characters, so an NFC and an NFD spelling overlap; case-folded on Darwin).
+    /// Case-insensitive (Plan S step 0): on the default case-insensitive volume `~/Brahma` and `~/brahma` are one
+    /// folder, so a target spelled with other case must still be found inside (or holding) Brahma's own data.
     static func contains(_ parent: URL, _ child: URL) -> Bool {
-        let p = parent.path.hasSuffix("/") ? parent.path : parent.path + "/"
-        return child.path == parent.path || child.path.hasPrefix(p)
+        SandboxPath.isInside(child.path, parent.path)
     }
 
     // MARK: Protection
@@ -219,9 +231,9 @@ public enum BackupTargets {
         }
         if let walReplica {
             var path: String?
-            if walReplica.lowercased().hasPrefix("file://") { path = String(walReplica.dropFirst("file://".count)) }
-            else if !walReplica.contains("://") { path = walReplica }
-            if let path, path.hasPrefix("/") {
+            if let url = PathBytes.splitScheme(walReplica) { path = url.scheme.lowercased() == "file" ? url.rest : nil }
+            else { path = walReplica }
+            if let path, PathBytes.isAbsolute(path) {
                 let url = resolve(URL(fileURLWithPath: path, isDirectory: true))
                 if !folders.contains(url) { folders.append(url) }
             }
@@ -301,7 +313,7 @@ public enum BackupTargets {
 
     /// Nil when the stored folder may receive the mirror now; else the outcome to report instead.
     static func recheck(folder path: String, paths: BrahmaPaths, workspaces: [URL], volumesRoot: URL) -> TargetOutcome? {
-        guard path.hasPrefix("/") else { return .failed("\(path) is not an absolute path; re-add the target") }
+        guard PathBytes.isAbsolute(path) else { return .failed("\(path) is not an absolute path; re-add the target") }
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else {
             return .skipped(notConnectedNotice(path))
@@ -398,6 +410,9 @@ public enum BackupTargets {
             if let first = placed[key], linkWithin(first, to: to, temp) {
                 // Same source inode as a file already mirrored this run: the same mirror inode.
             } else {
+                // No sole-link re-check (S15-R2): `from` is a snapshot tree (hard links by design) under the data home,
+                // which `SandboxScope.forTurn` puts in every turn's denied roots (no sandboxed agent reads or writes it); a
+                // Full agent is unsandboxed and needs no deputy to read what it could read itself.
                 let input = try HomeFiles.openRead(from, name)
                 defer { close(input) }
                 try HomeFiles.copy(from: input, toNew: to, temp)
@@ -415,7 +430,7 @@ public enum BackupTargets {
 
         /// A hard link, inside the mirror, from the earlier copy at `first` to `name` in `to`.
         private func linkWithin(_ first: String, to: HomeFiles.Directory, _ name: String) -> Bool {
-            let parts = first.split(separator: "/").map(String.init)
+            let parts = PathBytes.components(first)
             guard let leaf = parts.last, let dir = try? HomeFiles.walk(host, parts.dropLast(), create: false) else { return false }
             return linkat(dir.fd, leaf, to.fd, name, 0) == 0
         }

@@ -18,6 +18,7 @@ struct MCP: ParsableCommand {
     var audit = false
     @Option(name: .customLong("show-request"), help: "The concierge's show request (only with --agent concierge).")
     var showRequest: String?
+    @Option(help: "The engine's git, by absolute path (re-checked here; never looked up on PATH).") var git: String?
 
     func run() throws {
         signal(SIGPIPE, SIG_IGN)
@@ -51,7 +52,12 @@ struct MCP: ParsableCommand {
             FileHandle.standardError.write(Data("brahma mcp: \(error)\n".utf8))
             throw ExitCode.failure
         }
-        let store = try Store(path: db, catalog: catalog)
+        // Plan S step 0 fix round 1: no server over a workspaces folder or data home that is a source tree.
+        do { try SourceTreeGuard.check(paths: BrahmaPaths.fromEnvironment()) } catch {
+            FileHandle.standardError.write(Data("brahma mcp: \(error)\n".utf8))
+            throw ExitCode.failure
+        }
+        let store = try Store(path: db, catalog: catalog, migrations: .refuseIfPending)
         // Plan C Task C4c: the concierge's server. Its process runs as `BRAHMA_AGENT_ID=concierge` (so no owner command runs from
         // it), its token must name the live run of exactly this request in this company, and it serves only the concierge's
         // four tools, read as `.concierge`. Archives and PDFs in its `open_ref` go through the engine gate (final wave B1 item 11:
@@ -78,7 +84,7 @@ struct MCP: ParsableCommand {
             }
             try? check()
             MCPServer(tools: CompanyTools(store: store, companyId: company, agentId: ConciergeCaps.agentId, paths: secretPaths, vault: vault,
-                                          archives: EngineGateArchives(broker: QueuedRefGate(store: store, conciergeRequestId: request)),
+                                          archives: EngineGateArchives(broker: QueuedRefGate(store: store, conciergeRequestId: request, token: token)),
                                           conciergeRequestId: request), beforeCall: check)
                 .serve(input: .standardInput, output: .standardOutput)
             return
@@ -137,6 +143,15 @@ struct MCP: ParsableCommand {
         // tool call, not the next turn, and every call is refused while any secret is not loaded (fail closed).
         let secretPaths = BrahmaPaths(home: URL(fileURLWithPath: db).deletingLastPathComponent(),
                                       workspaces: BrahmaPaths.fromEnvironment().workspaces)
+        // Ruling S5-4: before any git, this server's git is the engine's (`--git`), re-checked with the engine's rules against
+        // the data homes, the workspaces directory and this company's workspace. None given, or one refused: every git of this
+        // server refuses (`gitMissing`); nothing is ever looked up on PATH.
+        let companyWorkspace: String?
+        do { companyWorkspace = try store.company(id: company)?.workspacePath } catch { companyWorkspace = nil }
+        if case .failure(let problem) = ToolPaths.installForMCPServer(git: git, paths: BrahmaPaths.fromEnvironment(),
+                                                                       databaseHome: secretPaths.home, companyWorkspace: companyWorkspace) {
+            FileHandle.standardError.write(Data("brahma mcp: the engine's git is unavailable here, so its git tools refuse: \(problem)\n".utf8))
+        }
         let vault: any SecretVault
         do {
             let selection = try PlatformSecretVault.resolve(paths: secretPaths)   // non-interactive: never prompts
@@ -150,6 +165,9 @@ struct MCP: ParsableCommand {
             try store.prepareForToolCall(vault: vault) { FileHandle.standardError.write(Data("brahma mcp: \($0)\n".utf8)) }
         }
         try? check()
+        // Plan S Task S10a: no helper runs in this process (it is inside the turn's sandbox); worktree diffs and status checks,
+        // commits, publishes and worktree removals go to the engine, proven with this turn's token (S10-R2, S10b-R4).
+        store.useEngineRoute(QueuedEngineRoute(store: store, companyId: company, agentId: me.id, turnId: context.turnId, token: token))
         let server = MCPServer(tools: CompanyTools(store: store, companyId: company, agentId: me.id, reviewItemId: reviewItemId,
                                                    auditTurnId: auditTurnId, quotas: quotas, quotaTurnId: context.turnId,
                                                    planTurn: planTurn,
@@ -159,7 +177,7 @@ struct MCP: ParsableCommand {
                                                    vault: vault,
                                                    // C3b (Ruling 48): archives and PDFs in `share`, `open_ref` and attachments
                                                    // are gated by the engine, outside the turn's sandbox; no helper runs here.
-                                                   archives: EngineGateArchives(broker: QueuedRefGate(store: store, turnId: context.turnId))),
+                                                   archives: EngineGateArchives(broker: QueuedRefGate(store: store, turnId: context.turnId, token: token))),
                                beforeCall: check)
         server.serve(input: .standardInput, output: .standardOutput)
     }

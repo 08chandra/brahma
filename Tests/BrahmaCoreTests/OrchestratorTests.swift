@@ -138,7 +138,7 @@ import GRDB
         let ceo = try w.hire(c, "ceo"); let cto = try w.hire(c, "cto")
         let tools = CompanyTools(store: w.store, companyId: c.id, agentId: ceo.id, diagnostics: { _ in })
         w.fake.script("ceo", .init(sideEffect: { _ in
-            _ = try tools.call(name: "set_blocked", arguments: ["on": .string("@cto"), "reason": .string("need spec")])
+            _ = try tools.call(name: "set_blocked", arguments: ["on": .string("@cto"), "reason": .string("need spec")]).text
         }))
         try w.dm(c, ceo)
         try await w.cycle()
@@ -156,7 +156,7 @@ import GRDB
         let tools = CompanyTools(store: w.store, companyId: c.id, agentId: ceo.id, diagnostics: { _ in })
         let router = w.router; let now = w.clock.now
         w.fake.script("ceo", .init(sideEffect: { _ in
-            _ = try tools.call(name: "set_blocked", arguments: ["on": .string("@cto"), "reason": .string("need spec")])
+            _ = try tools.call(name: "set_blocked", arguments: ["on": .string("@cto"), "reason": .string("need spec")]).text
             _ = try router.sendDM(companyId: c.id, from: .agent(cto.id), to: "ceo", text: "spec attached", now: now)
         }))
         try w.dm(c, ceo)
@@ -615,7 +615,7 @@ import GRDB
         let ceo = try w.hire(c, "ceo"); let cto = try w.hire(c, "cto")
         let tools = CompanyTools(store: w.store, companyId: c.id, agentId: ceo.id, diagnostics: { _ in })
         w.fake.script("ceo", .init(sideEffect: { _ in
-            _ = try tools.call(name: "set_blocked", arguments: ["on": .string("@cto"), "reason": .string("need spec")])
+            _ = try tools.call(name: "set_blocked", arguments: ["on": .string("@cto"), "reason": .string("need spec")]).text
         }))
         try w.dm(c, ceo)
         try await w.cycle()
@@ -633,7 +633,7 @@ import GRDB
         let tools = CompanyTools(store: w.store, companyId: c.id, agentId: ceo.id, diagnostics: { _ in })
         let store = w.store
         w.fake.script("ceo", .init(sideEffect: { _ in
-            _ = try tools.call(name: "set_blocked", arguments: ["on": .string("@cto"), "reason": .string("need spec")])
+            _ = try tools.call(name: "set_blocked", arguments: ["on": .string("@cto"), "reason": .string("need spec")]).text
             _ = try store.transition(agentId: cto.id, to: .killed)
         }))
         try w.dm(c, ceo)
@@ -666,13 +666,13 @@ import GRDB
 
     @Test func crashRecoveryRequeues() async throws {
         let dir = try tempDir(); let path = dir.appending(path: "brahma.sqlite").path
-        let first = try World(store: Store(path: path))
+        let first = try World(store: Store(path: path, migrations: .apply))
         let c = try first.company("Acme"); let ceo = try first.hire(c, "ceo")
         try first.dm(c, ceo)
         _ = try first.store.transition(agentId: ceo.id, to: .running)
         let stale = try first.store.startTurn(agentId: ceo.id, now: first.clock.now.addingTimeInterval(-60))
 
-        let w = try World(store: Store(path: path))
+        let w = try World(store: Store(path: path, migrations: .apply))
         try await w.orchestrator.start()
         #expect(try w.agent(ceo).state == .ready)
         #expect(try w.pending(ceo) == 1)

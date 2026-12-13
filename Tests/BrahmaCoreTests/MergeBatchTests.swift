@@ -35,9 +35,9 @@ import GRDB
         var items: [WorkItem] = []
         for (n, name) in ["A", "B", "C"].prefix(files.count).enumerated() {
             let i = try item(m, name)
-            _ = try m.tools(authors[n]).call(name: "claim_lease", arguments: ["key": .string(i.key)])
+            _ = try m.tools(authors[n]).call(name: "claim_lease", arguments: ["key": .string(i.key)]).text
             for (path, body) in files[n] { try m.write(path, body, in: m.ws.worktreePath(key: i.key)) }
-            _ = try m.tools(authors[n]).call(name: "submit_for_review", arguments: ["key": .string(i.key), "summary": .string("did \(name)")])
+            _ = try m.tools(authors[n]).call(name: "submit_for_review", arguments: ["key": .string(i.key), "summary": .string("did \(name)")]).text
             items.append(i)
         }
         // The engine checks at most a few submissions per tick: tick until every item passed its check.

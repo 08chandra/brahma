@@ -1,6 +1,11 @@
 import Foundation
 import BrahmaCore
 
+/// A panel of Company › Settings that can be scrolled to (Plan X1 Task 18: MODELS links to SECRETS; `settings:<section>`).
+public enum SettingsSection: String, Equatable, Sendable, CaseIterable {
+    case secrets, billing, models
+}
+
 public enum SelectTarget: Equatable, Sendable {
     case missionControl, activity, agents
     case backlog, board, inbox
@@ -8,6 +13,8 @@ public enum SelectTarget: Equatable, Sendable {
     case backups
     /// Inbox › Grants, Inbox › Digest, Company › Settings.
     case grants, digest, companySettings
+    /// `settings:<section>` (Plan X1 Task 18): Company › Settings scrolled to that panel (`SettingsSection`).
+    case settingsSection(SettingsSection)
     /// Work › Releases.
     case releases
     /// Work › Merge queue (Plan 4a; `merge`). `merge-settings` opens its sheet.
@@ -85,6 +92,9 @@ public enum SelectTarget: Equatable, Sendable {
             guard !value.isEmpty else { return nil }
             switch key {
             case "agent": self = .agent(handle: value.lowercased())
+            case "settings":
+                guard let section = SettingsSection(rawValue: value.lowercased()) else { return nil }
+                self = .settingsSection(section)
             case "item": self = .item(key: value.uppercased())
             case "release": self = .release(ref: value.uppercased())
             case "ask": self = .ask(id: value)
@@ -100,8 +110,8 @@ public enum SelectTarget: Equatable, Sendable {
                 guard let number = Artifact.parseRef(value) else { return nil }
                 self = .artifact(number: number)
             case "ref":
-                guard let slash = value.firstIndex(of: "/") else { return nil }
-                let companyId = String(value[..<slash]), canonical = String(value[value.index(after: slash)...])
+                guard let split = PathBytes.splitAtFirstSlash(value) else { return nil }
+                let companyId = split.head, canonical = split.tail
                 guard !companyId.isEmpty, !canonical.isEmpty else { return nil }
                 self = .ref(companyId: companyId, canonical: canonical)
             case "find": self = .find(value)
@@ -118,7 +128,7 @@ extension SelectTarget {
     /// `@<handle>[/yyyy-MM-dd]` or `<KEY>`.
     static func replay(_ value: String) -> SelectTarget? {
         guard value.hasPrefix("@") else { return .replayItem(key: value.uppercased()) }
-        let parts = value.dropFirst().split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+        let parts = PathBytes.components(value.dropFirst(), maxSplits: 1, omittingEmpty: false)
         guard let handle = parts.first, !handle.isEmpty else { return nil }
         guard parts.count == 2 else { return .replayAgent(handle: handle.lowercased(), day: nil) }
         // The day is checked as a calendar date (any zone will do for the form).
@@ -158,25 +168,25 @@ public struct LaunchOptions: Equatable, Sendable {
         while i < args.count {
             // `--smoke-hold=8` is the form the scripts use: a bare value argument ("8") makes AppKit treat the
             // launch as an open-file request, and SwiftUI then skips the main window.
-            if args[i].hasPrefix("--smoke-hold="), let v = Double(args[i].dropFirst("--smoke-hold=".count)) {
+            if let v = PathBytes.dropping(args[i], prefix: "--smoke-hold=").flatMap({ Double($0) }) {
                 o.smokeHold = v
                 i += 1
                 continue
             }
             if args[i].hasPrefix("--map-demo-agents=") {
-                if let n = Int(args[i].dropFirst("--map-demo-agents=".count)) {
+                if let n = PathBytes.dropping(args[i], prefix: "--map-demo-agents=").flatMap({ Int($0) }) {
                     o.mapDemoAgents = min(OrgGenerator.range.upperBound, max(OrgGenerator.range.lowerBound, n))
                 }
                 i += 1
                 continue
             }
             if args[i].hasPrefix("--map-bench=") {
-                if let v = Double(args[i].dropFirst("--map-bench=".count)), v.isFinite, v > 0 { o.mapBench = v }
+                if let v = PathBytes.dropping(args[i], prefix: "--map-bench=").flatMap({ Double($0) }), v.isFinite, v > 0 { o.mapBench = v }
                 i += 1
                 continue
             }
             if args[i].hasPrefix("--smoke-release=") {
-                let path = String(args[i].dropFirst("--smoke-release=".count))
+                let path = PathBytes.dropping(args[i], prefix: "--smoke-release=") ?? ""
                 if !path.isEmpty { o.smokeRelease = path }
                 i += 1
                 continue

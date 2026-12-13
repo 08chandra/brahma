@@ -48,9 +48,9 @@ struct MergeSafety: Sendable {
         try store.writer.write { db in
             guard var current = try WorkItem.fetchOne(db, key: item.id), current.status == .inProgress || current.status == .inReview,
                   current.mergeState == .none else { return }
-            let old = current.reviewFlags.first { $0.hasPrefix(Self.conflictFlagPrefix) }
+            let old = current.reviewFlags.first { PathBytes.hasPrefix($0, Self.conflictFlagPrefix) }
             guard old != flag else { return }
-            current.reviewFlags.removeAll { $0.hasPrefix(Self.conflictFlagPrefix) }
+            current.reviewFlags.removeAll { PathBytes.hasPrefix($0, Self.conflictFlagPrefix) }
             if let flag { current.reviewFlags.append(flag) }
             current.updatedAt = now
             try current.update(db)

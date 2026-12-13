@@ -5,7 +5,7 @@ import GRDB
 struct ReviewTurnContext {
     var item: WorkItem
     var worktree: URL
-    var digest: String
+    var digest: RenderedPrompt
     /// Tier L or flagged: the strongest model.
     var deep: Bool
     /// The item is marked, or its submission came from a tainted session (S19: the review turn is tainted at launch).
@@ -42,15 +42,15 @@ extension Orchestrator {
         let run = try store.passingVerification(itemId: item.id, commit: commit)
         // A marked item, or a submission a tainted session wrote, is framed as untrusted; the review turn is not tainted by it.
         let submitted = try store.itemEvents(itemId: item.id, limit: 200).last(where: { $0.kind == .submitted })
-        let digest = ReviewDigest.render(item: item, run: run, nameStatus: names, diff: diff,
+        let digest = ReviewDigest.prompt(item: item, run: run, nameStatus: names, diff: diff,
                                          dependencies: try store.dependencies(itemId: item.id),
                                          worktree: git.worktreePath(key: item.key).path, timeZone: store.ownerTimeZone(),
-                                         untrusted: item.taintedOrigin || submitted?.taintedOrigin == true,
+                                         untrusted: item.carriesTaint || submitted?.taintedOrigin == true,
                                          // C3b: the diff holds commits a tainted session made (fail closed: unreadable is tainted).
                                          taintedCommits: store.reviewDiffTaint(companyId: company.id, itemKey: item.key, commit: commit))
         var context = ReviewTurnContext(item: item, worktree: git.worktreePath(key: item.key), digest: digest,
                                         deep: item.tier == .l || !item.reviewFlags.isEmpty)
-        context.untrusted = item.taintedOrigin || submitted?.taintedOrigin == true
+        context.untrusted = item.carriesTaint || submitted?.taintedOrigin == true
         return context
     }
 }
@@ -69,7 +69,7 @@ extension Store {
 /// What a batched audit turn is built from: the samples batched to the agent and the digest of their merged diffs.
 struct AuditTurnContext {
     var itemIds: [String]
-    var digest: String
+    var digest: RenderedPrompt
     /// One of the audited items is marked (S19).
     var untrusted = false
 }
@@ -96,7 +96,7 @@ extension Orchestrator {
         }
         try store.deferAudits(itemIds: deferred, agentId: agent.id)
         guard !entries.isEmpty else { return nil }
-        return AuditTurnContext(itemIds: entries.map(\.item.id), digest: AuditDigest.render(entries: entries),
-                                untrusted: entries.contains { $0.item.taintedOrigin })
+        return AuditTurnContext(itemIds: entries.map(\.item.id), digest: AuditDigest.prompt(entries: entries),
+                                untrusted: entries.contains { $0.item.carriesTaint })
     }
 }

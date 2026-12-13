@@ -46,7 +46,7 @@ if [ -n "$SELECT" ]; then ARGS+=(--select "$SELECT"); fi
 # The work screens, the Handbook, memory and search are seeded in Initech; everything else keeps the first company.
 # BRAHMA_SNAPSHOT_COMPANY overrides.
 COMPANY="${BRAHMA_SNAPSHOT_COMPANY:-}"
-case "$SELECT" in backlog|board|inbox|grants|digest|settings|resources|handbook|memory|budget|merge|merge-settings|item:*|kb:*|search:*|replay:*|preview:*|artifact:*) [ -n "$COMPANY" ] || COMPANY=Initech ;; esac
+case "$SELECT" in backlog|board|inbox|grants|digest|settings|settings:*|resources|handbook|memory|budget|merge|merge-settings|item:*|kb:*|search:*|replay:*|preview:*|artifact:*) [ -n "$COMPANY" ] || COMPANY=Initech ;; esac
 if [ -n "$COMPANY" ]; then ARGS+=(--company "$COMPANY"); fi
 # Plan G13: BRAHMA_SNAPSHOT_TEXT_DUMP=<file> also writes the window's accessibility text, the notices and the copy-all
 # pasteboard there (`--ui-text-dump`).

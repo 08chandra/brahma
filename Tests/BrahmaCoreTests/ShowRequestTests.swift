@@ -12,7 +12,7 @@ import GRDB
     static func show(_ cf: CollabFixture, _ a: Agent, _ args: [String: JSONValue]) -> String {
         do {
             return try CompanyTools(store: cf.store, companyId: cf.c.id, agentId: a.id, paths: cf.paths, vault: MemoryVault())
-                .call(name: "show", arguments: args)
+                .call(name: "show", arguments: args).text
         } catch let e as ToolError { return e.message } catch { return "\(error)" }
     }
 

@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 /// What a preview surface shows. Plan L has `web`; 4a adds `backend`, `cli`, `ios`, `macos` and `artifact` (artifacts are
 /// published, never set as a surface: `PreviewSurface.validate` refuses that kind).
@@ -72,7 +73,7 @@ public struct SmokeRequest: Codable, Equatable, Sendable {
         if let last = rest.split(separator: " ").last, last.allSatisfy(\.isASCII), last.allSatisfy(\.isNumber), last.count <= 3 {
             guard let code = Int(last), (100...599).contains(code) else { throw parseError }
             status = code
-            rest = String(rest.dropLast(last.count)).trimmingCharacters(in: .whitespaces)
+            rest = (PathBytes.dropping(rest, suffix: String(last)) ?? rest).trimmingCharacters(in: .whitespaces)
         }
         let request = SmokeRequest(method: words[0].uppercased(), path: path, body: rest.isEmpty ? nil : rest, expectStatus: status)
         guard request.isValid else { throw parseError }
@@ -80,16 +81,18 @@ public struct SmokeRequest: Codable, Equatable, Sendable {
     }
 
     /// The one per-request rule set, whether the request was parsed from text or decoded from a tool call or the database:
-    /// an allowed method, a path that starts with exactly one `/`, a body of at most `bodyKept` characters, an expected
-    /// status 100–599, and no control character anywhere.
+    /// an allowed method, a path that starts with exactly one `/`, a body of at most `bodyKept` characters (none on a
+    /// `HEAD`: S9b fix round 2, curl refuses `--head` with a body), an expected status 100–599, and no control character
+    /// anywhere.
     public var isValid: Bool {
         guard Self.methods.contains(method), Self.isSmokePath(path), (body ?? "").count <= Self.bodyKept else { return false }
+        if method == "HEAD", body != nil { return false }
         if let expectStatus, !(100...599).contains(expectStatus) { return false }
         return ![method, path, body ?? ""].contains { $0.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) }
     }
 
     /// Starts with exactly one `/`.
-    static func isSmokePath(_ path: String) -> Bool { path.hasPrefix("/") && !path.hasPrefix("//") }
+    static func isSmokePath(_ path: String) -> Bool { PathBytes.isAbsolute(path) && !PathBytes.hasPrefix(path, "//") }
 }
 
 /// What one smoke request saw. `bodyPrefix` and `error` are agent-controlled text (HTTP bodies).
@@ -244,7 +247,7 @@ public enum LoopbackURL {
         if occurrences == 1 {
             guard let range = s.range(of: ":" + placeholder) else { throw urlRefusal }
             let after = s[range.upperBound...]
-            guard after.isEmpty || after.hasPrefix("/") || after.hasPrefix("?") || after.hasPrefix("#") else { throw urlRefusal }
+            guard after.isEmpty || PathBytes.isAbsolute(after) || after.hasPrefix("?") || after.hasPrefix("#") else { throw urlRefusal }
             text = s.replacingCharacters(in: range, with: ":47100")
             placeholderPort = true
         }
@@ -280,18 +283,19 @@ public enum LoopbackURL {
     public static func withPath(_ base: URL, path: String, port: Int) throws -> URL {
         guard (1...65535).contains(port), base.scheme == "http", let baseHost = base.host, isLoopback(host: baseHost),
               base.port == nil || base.port == port else { throw pathRefusal }
-        guard path.count <= 2048, path.hasPrefix("/"), !path.hasPrefix("//"), !path.contains("//"), !path.contains("\\"),
+        guard path.count <= 2048, PathBytes.isAbsolute(path), !PathBytes.hasPrefix(path, "//"), !PathBytes.contains(path, "//"), !path.contains("\\"),
               !path.contains("@"), !path.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f || (0x80...0x9f).contains($0.value) }) else {
             throw pathRefusal
         }
         let lowered = path.lowercased()
         guard !lowered.contains("%0d"), !lowered.contains("%0a") else { throw pathRefusal }
-        if let colon = path.firstIndex(of: ":"), let slash = path.firstIndex(of: "/"), colon < slash { throw pathRefusal }
+        let bytes = Array(path.utf8)
+        if let colon = bytes.firstIndex(of: UInt8(ascii: ":")), let slash = bytes.firstIndex(of: PathBytes.slash), colon < slash { throw pathRefusal }
         let (rawPath, rawQuery): (Substring, Substring?) = {
             guard let q = path.firstIndex(of: "?") else { return (path[...], nil) }
             return (path[..<q], path[path.index(after: q)...])
         }()
-        let encodedPath = rawPath.split(separator: "/", omittingEmptySubsequences: false).map { encode($0, extra: ":") }
+        let encodedPath = PathBytes.components(rawPath, omittingEmpty: false).map { encode($0[...], extra: ":") }
             .joined(separator: "/")
         var text = "http://127.0.0.1:\(port)" + encodedPath
         if let rawQuery { text += "?" + encode(rawQuery, extra: ":/?=&") }
@@ -327,10 +331,27 @@ public enum PreviewPolicy {
     /// in no writable list and a server cannot swap it for a link (F1); reads only `run`; listens on and connects to only its own loopback `port`, and reaches the
     /// company's allowed domains (registries, owner-added, `grantDomains`) only through the egress proxy. No writable shared
     /// cache (PR-19): nothing one build plants can run in a later one. Every path is resolved (`SandboxPolicyCheck`).
-    public static func server(_ l: EngineLayout, run: URL, company: Company, port: Int, grantDomains: [String] = []) -> SandboxPolicy {
-        let allow = CompanyNetwork.scope(company: company, grantDomains: grantDomains, grantWebDomains: []).allowedDomains
-        let ports = UInt16(exactly: port).map { [$0] } ?? []
-        return SandboxPolicy(writable: [run.resolvedForSandbox], readable: [run.resolvedForSandbox],
-                             network: .loopbackListen(allow: allow, ports: ports), toolchain: true)
+    /// Plan S Task S7: the factory's `.previewServer` rule (`SandboxPolicyFactory.decide`), over the run as a verified
+    /// `Place`; the grants are the principal set's common grants (B3; none with an unknown member), the Full opt-out the
+    /// owner's (`principals`).
+    public static func server(_ l: EngineLayout, run: URL, company: Company, port: Int, principals: PrincipalSet,
+                              baseline: SandboxBaseline) -> PolicyDecision {
+        decide(.previewServer(port: LoopbackPort(port)), run: run, company: company, principals: principals, baseline: baseline) {
+            .previewServer(run: $0)
+        }
+    }
+
+    /// `run` as a verified place (its resolved path, a real directory reached from its parent without a link), then the
+    /// factory's decision for `purpose` over the places `places` builds from it.
+    static func decide(_ purpose: Purpose, run: URL, company: Company, principals: PrincipalSet, baseline: SandboxBaseline,
+                       _ places: (Place) throws -> PurposePlaces) -> PolicyDecision {
+        let resolved = run.resolvedForSandbox
+        let chosen: PurposePlaces
+        do { chosen = try places(try Place.verify(resolved, kind: .directory, under: resolved.deletingLastPathComponent())) } catch {
+            return .refused("the preview's place is not safe to use (\(error))")
+        }
+        return SandboxPolicyFactory.decide(purpose, principals: principals, places: chosen,
+                                           network: CompanyNetwork.scope(company: company, grantDomains: [], grantWebDomains: []),
+                                           baseline: baseline)
     }
 }

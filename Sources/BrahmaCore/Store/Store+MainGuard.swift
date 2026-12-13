@@ -59,7 +59,7 @@ extension Store {
         if open == 0 {
             try EngineAlerts.raise(store: self, text: "The main branch of \(company.name) changed outside Brahma (it was moved, rewritten or reset). "
                 + "Brahma starts no new work and merges nothing there until you have reviewed main and accepted it.", now: Store.now(), reason: reason,
-                companyId: company.id)
+                scope: .company(company.id))
         }
         throw WorkError.conflict(Self.mainChangedMessage)
     }
@@ -78,9 +78,9 @@ extension Store {
     /// FW-B1 re-review I-1: the owner's adoption takes the owner principal (never from an agent process); the engine's own
     /// re-affirmation is `adoptMainAsEngine` (internal, the orchestrator's alone).
     @discardableResult
-    public func adoptMain(companyId: String, commit: String? = nil, now: Date = Store.now(), owner: OwnerPrincipal) throws -> String {
+    public func adoptMain(companyId: String, commit: String? = nil, expecting: String? = nil, now: Date = Store.now(), owner: OwnerPrincipal) throws -> String {
         try ProcessRole.refuseInAgentProcess()
-        return try adoptMain(companyId: companyId, by: .owner, commit: commit, now: now, command: "adopt")
+        return try adoptMain(companyId: companyId, by: .owner, commit: commit, expecting: expecting, now: now, command: "adopt")
     }
 
     /// The engine's re-affirmation of the live head (`by: .system`: never a move; see `adoptMain`). Internal: the orchestrator's
@@ -93,7 +93,9 @@ extension Store {
 
     /// `adoptMain`, its refusals worded for the command the owner ran (`adopt` for `brahma merge adopt-main`, `accept` for
     /// `brahma main accept`): the rules are the same, only the verb differs (N5).
-    func adoptMain(companyId: String, by sender: Sender, commit: String?, now: Date, command: String) throws -> String {
+    /// `expecting` (Ruling X8-42, fix round 1): the head `main` must still have under the lock for the move to happen — the
+    /// check and the swap are one compare-and-set; another head is `conflict`.
+    func adoptMain(companyId: String, by sender: Sender, commit: String?, expecting: String? = nil, now: Date, command: String) throws -> String {
         if case .agent = sender { throw WorkError.forbidden("only the owner can adopt main") }
         guard let company = try company(id: companyId) else { throw WorkError.notFound("no such company") }
         let git = gitWorkspace(root: URL(fileURLWithPath: company.workspacePath, isDirectory: true), companyId: company.id)
@@ -101,6 +103,9 @@ extension Store {
         do {
             return try git.withMainLock { () throws -> String in
                 let head = try adoptableMainHead(companyId: companyId, name: name, git: git, command: command)
+                if let expecting, head != expecting {
+                    throw WorkError.conflict("main of \(name) is at \(head.prefix(12)), not \(expecting.prefix(12)); it moved since")
+                }
                 var target = head
                 if case .system = sender {
                     guard try self.company(id: companyId)?.mainCommit == head, commit == nil || commit == head else {
@@ -122,6 +127,8 @@ extension Store {
                     try resolveEngineAlerts(db, reasons: [Self.mainAlertReason(companyId)], now: now)
                     try ActivityEvent(companyId: companyId, agentId: nil, turnId: nil, kind: .merge,
                                       text: "main adopted at \(target.prefix(7)) by \(who)", createdAt: now).insert(db)
+                    try Self.recordMainAcceptance(db, companyId: companyId, commit: target, kind: "adopted",
+                                                  actor: sender == .owner ? "owner" : "engine", now: now)
                 }
                 return target
             }
@@ -174,7 +181,7 @@ extension Store {
         let name = Self.flat(company.name, max: 100)
         try EngineAlerts.raise(store: self, text: "The main branch of \(name) has no recorded head: Brahma adopts nothing by itself. "
             + "It starts no new work and merges nothing there until you have reviewed main and accepted it: brahma merge adopt-main \(name)",
-            now: now, reason: reason, companyId: company.id)
+            now: now, reason: reason, scope: .company(company.id))
     }
 
     /// The main guard put `main` back (`MainGuard.check`): the company's feed, one owner notice, and, with the root checkout off
@@ -218,7 +225,7 @@ extension Store {
             return MainAcceptance(head: try adoptMain(companyId: companyId, by: .owner, commit: nil, now: Store.now(), command: "accept"), ask: nil, alreadyMerged: false)
         }
         let raw = ref.trimmingCharacters(in: .whitespacesAndNewlines)
-        let full = raw.hasPrefix(GitWorkspace.quarantinePrefix) ? raw : GitWorkspace.quarantinePrefix + raw
+        let full = PathBytes.hasPrefix(raw, GitWorkspace.quarantinePrefix) ? raw : GitWorkspace.quarantinePrefix + raw
         guard GitWorkspace.isQuarantineRef(full) else {
             throw WorkError.invalid("\(Self.flat(raw, max: 80)) is not a quarantine ref (refs/brahma/quarantine/<yyyyMMdd-HHmmss>)")
         }
@@ -227,8 +234,7 @@ extension Store {
         // The engine's own ask for this ref, and the commit it recorded there (subject and payload must agree).
         let asks = try writer.read { db in try engineQuarantineAsks(db, companyId: companyId, ref: full) }
         func recorded(_ ask: Ask) -> String? {
-            guard let subject = ask.subjectId, subject.hasPrefix("quarantine:\(full)@") else { return nil }
-            let sha = String(subject.dropFirst("quarantine:\(full)@".count))
+            guard let sha = ask.subjectId.flatMap({ PathBytes.dropping($0, prefix: "quarantine:\(full)@") }) else { return nil }
             guard sha.range(of: "^[0-9a-f]{40}([0-9a-f]{24})?$", options: .regularExpression) != nil,
                   ask.payload?.proposal?.contains(sha) == true else { return nil }
             return sha
@@ -255,6 +261,7 @@ extension Store {
                 try ActivityEvent(companyId: companyId, agentId: nil, turnId: nil, kind: .work,
                                   text: "the owner accepted \(full) (\(commit.prefix(12))) into main at \(head.prefix(7))\(earlier)",
                                   createdAt: now).insert(db)
+                try Self.recordMainAcceptance(db, companyId: companyId, commit: head, kind: "accepted", actor: "owner", now: now)
                 guard var current = try Ask.fetchOne(db, key: ask.id), Self.openAskStatuses.contains(current.status.rawValue) else { return }
                 current.ownerNote = note.map { Self.flat($0, max: Self.maxAskField) }
                     ?? "accepted with brahma main accept; \(commit.prefix(12)) merged into main at \(head.prefix(7))"
@@ -282,7 +289,8 @@ extension Store {
             let text = "\(company.name): \(full) moved after Brahma asked you about it (\(now7); Brahma recorded \(commit)). "
                 + "Nothing was merged. Review the recorded commit with: git --no-replace-objects diff \(expected) \(commit)"
             try writer.write { db in
-                try EngineAlerts.raise(store: self, db: db, text: text, now: now, reason: Self.quarantineMovedAlertReason(companyId))
+                try EngineAlerts.raise(store: self, db: db, text: text, now: now, reason: Self.quarantineMovedAlertReason(companyId),
+                                       scope: .company(companyId))
             }
             throw WorkError.conflict("\(full) moved since Brahma recorded it (\(now7); recorded \(commit.prefix(12))); nothing was merged")
         case .merged(let head):

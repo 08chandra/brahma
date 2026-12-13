@@ -52,6 +52,13 @@ public final class AppModel {
     @ObservationIgnored public var secretProvider: (any SecretProviding)? = StoreSecretProvider()
     /// The owner's `preventSleep` pref (the menu's "Prevent sleep while agents run"); refreshed every tick.
     public internal(set) var preventSleep = OwnerPrefs.defaults.preventSleep
+    /// Plan S Task S7c (B17): the owner's hold on claude updates (the menu's "Hold claude updates for agents") and the
+    /// tested/installed line under it (`ClaudeBuildHold`); refreshed every tick.
+    public internal(set) var holdClaudeUpdates = false
+    /// Raw (it carries the installed CLI's `--version` output): drawn only as `shownClaudeBuildLine`.
+    var claudeBuildLine: String?
+    /// The installed CLI's `--version`, per build (`cliKey`): asked again only when the build changes.
+    @ObservationIgnored var claudeVersionCache: (cliKey: String, version: String?)?
     public var activityFilter: ActivityFilter = .all
     /// The item open in the backlog's detail pane (`item:<KEY>`).
     var selectedItemKey: String?
@@ -66,6 +73,12 @@ public final class AppModel {
     public private(set) var access: AccessModel
     /// Company › Settings.
     public private(set) var settings: SettingsModel
+    /// The Company › Settings panel to scroll to (the view clears it once scrolled).
+    public var settingsScroll: SettingsSection?
+    /// Company › Settings › BILLING and MODELS, Budget › PACING and the agent inspector's MODEL row (Plan X1 Task 18).
+    public private(set) var billing: BillingModel
+    /// Company › Settings › LANDING and ISSUES (Plan X8 Task 10).
+    public private(set) var pr: PRModel
     /// Inbox › Digest.
     public private(set) var digest: DigestModel
     /// The message to scroll to and tint after opening a search hit; the chat view clears it after 2 s.
@@ -113,6 +126,8 @@ public final class AppModel {
     public internal(set) var handbook: HandbookModel?
     /// Work › Budget › STORAGE (`ensureStorage()` makes it; it follows the selected company and keeps its per-company cache).
     public internal(set) var storage: StorageModel?
+    /// Plan X6a Task 8: Budget › MEASURE, made when Budget is first opened.
+    public internal(set) var measure: MeasureModel?
     /// How the storage meter sizes the disk (`LiveFileSizing` in the app; tests inject one that touches nothing).
     @ObservationIgnored public var storageSizing: any FileSizing = LiveFileSizing()
     /// The open replay: an agent's day (People › agent inspector › REPLAY) or an item's history (Work › item inspector ›
@@ -159,7 +174,9 @@ public final class AppModel {
     }
     /// Ruling C6-2(b): the owner principal every owner-only Store call takes; established for this process at init (nil in a
     /// turn's process: every owner action then refuses with the generic text).
-    @ObservationIgnored public var owner: OwnerPrincipal? = { OwnerPrincipal.enterOwnerProcess(); return try? OwnerPrincipal.mint() }()
+    @ObservationIgnored public var owner: OwnerPrincipal? = { OwnerPrincipal.enterOwnerProcess(); return try? OwnerPrincipal.mint() }() {
+        didSet { access.owner = owner; settings.owner = owner; billing.owner = owner }   // X1-49: the submodels' writes follow it
+    }
     /// Where `PreviewNav` is kept (`.standard` in the app; tests give a suite of their own).
     @ObservationIgnored public var navDefaults: UserDefaults = .standard
     /// Plan C C6b: the live changes engine over `store` (one loop per observed item and compare; rebuilt with the store).
@@ -180,6 +197,12 @@ public final class AppModel {
     @ObservationIgnored private var ticksSinceTakeoverCheck = 0
     @ObservationIgnored private var cursor: Int64 = 0
     @ObservationIgnored private var ticksSinceSnapshot = 0
+    @ObservationIgnored private var ticksSinceBilling = 0
+    /// Billing was just reread (by a write, or a settings change): the next tick does not reread it again.
+    @ObservationIgnored private var billingJustReloaded = false
+    /// Plan X6a: the MEASURE panel's tick cadence and whether new activity made it stale.
+    @ObservationIgnored private var ticksSinceMeasure = 0
+    @ObservationIgnored private var measureStale = false
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     /// The DB-read error of the current failure streak; an identical one is not re-raised every tick.
     @ObservationIgnored private var lastDBError: String?
@@ -197,7 +220,9 @@ public final class AppModel {
         self.search = SearchModel(store: store, secretVault: secretVault)
         self.backups = BackupsModel(store: store, paths: paths)
         self.access = AccessModel(store: store, owner: owner)
-        self.settings = SettingsModel(store: store)
+        self.settings = SettingsModel(store: store, owner: owner)
+        self.billing = BillingModel(store: store, owner: owner, clock: clock)
+        self.pr = PRModel(store: store)
         self.digest = DigestModel(store: store, secretVault: secretVault)
         self.showBar = ShowBarModel(backend: .empty)
         wireSubmodels()
@@ -206,10 +231,25 @@ public final class AppModel {
     /// The per-company models follow the selection and refresh the snapshot after a change.
     private func wireSubmodels() {
         access.afterChange = { [weak self] in await self?.tick(forceSnapshot: true) }
-        settings.afterChange = { [weak self] in await self?.tick(forceSnapshot: true) }
+        // X1-48: a settings change (a secret stored or removed above all) changes the values Billing's strings are gated
+        // against: reread it (its refusals gated again) whether or not a panel shows it.
+        settings.afterChange = { [weak self] in
+            await self?.billing.reload(rereadingValues: true)
+            self?.billingJustReloaded = true
+            await self?.tick(forceSnapshot: true)
+        }
+        // T18 re-review minor 2: the write already reread Billing; the tick it forces does not read it again.
+        billing.afterChange = { [weak self] in
+            self?.billingJustReloaded = true
+            await self?.tick(forceSnapshot: true)
+        }
         settings.vault = ownerSecretVault
+        pr.afterChange = { [weak self] in await self?.tick(forceSnapshot: true) }
+        pr.owner = owner
         access.companyId = selectedCompanyId
         settings.companyId = selectedCompanyId
+        billing.companyId = selectedCompanyId
+        pr.companyId = selectedCompanyId
         digest.companyId = selectedCompanyId
         // Plan G2: the digest is drawn through the selected company's observed gate.
         digest.useGate({ [weak self] in self?.displayGate(for: self?.digest.companyId) ?? .unread },
@@ -243,12 +283,15 @@ public final class AppModel {
     var usageLine: String {
         var line = UsageText.line(snapshot.usage, now: clock(), timeZone: ownerTimeZone)
         if let pace = UsageText.pace(snapshot.work.pace) { line += " · " + pace }
+        line += " · pacing \(snapshot.work.pacing.name.rawValue)"
         return line
     }
 
     var usageGateLine: String? {
         guard let mode = selectedCompany?.company.usageMode else { return nil }
-        return UsageText.gateLine(snapshot.usage, mode: mode, now: clock(), timeZone: ownerTimeZone)
+        return UsageText.gateLine(snapshot.usage, mode: mode, now: clock(), timeZone: ownerTimeZone, preset: snapshot.work.pacing,
+                                  reserve: snapshot.work.pacedReserve, dailyShareReopens: snapshot.work.dailyShareClosure?.reopensAt,
+                                  dailyShareUnknown: snapshot.work.dailyShareUnknown)
     }
 
     // MARK: Restore
@@ -276,7 +319,9 @@ public final class AppModel {
     public func reopenStore() async {
         let (path, backupsDir, catalog) = (paths.database.path, paths.backupsDir, store.catalog)
         do {
-            let reopened = try await Task.detached { try Store(path: path, catalog: catalog, backupsDir: backupsDir) }.value
+            // Plan S step 0 fix round 1: a restored database is never reopened over a source tree.
+            try SourceTreeGuard.check(paths: paths)
+            let reopened = try await Task.detached { try Store(path: path, catalog: catalog, backupsDir: backupsDir, migrations: .apply) }.value
             store = reopened
             // Anything built or installed over the closed store while it was away is dropped; the next ensure builds a
             // controller over `reopened`, its cursors at the restored database's maxima.
@@ -288,10 +333,15 @@ public final class AppModel {
             search = SearchModel(store: reopened, secretVault: secretVault)
             backups = BackupsModel(store: reopened, paths: paths)
             access = AccessModel(store: reopened, owner: owner)
-            settings = SettingsModel(store: reopened)
+            settings = SettingsModel(store: reopened, owner: owner)
+            let shownBilling = billing
+            billing = BillingModel(store: reopened, owner: owner, clock: clock)
+            billing.adoptViewers(of: shownBilling)   // T18 re-review minor 3: the panels still showing it keep it reread
+            pr = PRModel(store: reopened)
             digest = DigestModel(store: reopened, secretVault: secretVault)
             handbook = nil
             storage = nil
+            measure = nil
             replay = nil
             wireSubmodels()
             snapshot = .empty
@@ -343,6 +393,8 @@ public final class AppModel {
             selectedCompanyId = firstId
             access.companyId = firstId
             settings.companyId = firstId
+            billing.companyId = firstId
+            pr.companyId = firstId
             digest.companyId = firstId
             cleanRenderScratch(all: true)
             if let firstId { loadPreviewNav(companyId: firstId) }
@@ -363,6 +415,7 @@ public final class AppModel {
         }
         refreshSecrets()
         await refreshPreventSleep()
+        await refreshClaudeUpdates()
         let store = self.store
         let start = cursor
         do {
@@ -392,6 +445,26 @@ public final class AppModel {
             ticksSinceSnapshot += 1
             if forceSnapshot || !events.isEmpty || ticksSinceSnapshot >= 4 {
                 try await refreshSnapshot()
+            }
+            // X1-48: Billing while shown, at the snapshot's cadence (PROVIDER SPEND and the probe results move on their own).
+            ticksSinceBilling += 1
+            if billingJustReloaded {
+                billingJustReloaded = false
+                ticksSinceBilling = 0
+            } else if billing.isShown, forceSnapshot || ticksSinceBilling >= 4 {
+                ticksSinceBilling = 0
+                await billing.reload()
+            }
+            // Plan X6a Task 8 (fix round 1, MUST 2): MEASURE while shown, when the selected company's work or usage moved, at
+            // Billing's cadence; the reload runs detached and coalesced, never awaited here.
+            if let measure, measure.isShown {
+                if MeasureModel.refreshes(on: events, companyId: selectedCompanyId) { measureStale = true }
+                ticksSinceMeasure += 1
+                if measureStale, ticksSinceMeasure >= 4 {
+                    ticksSinceMeasure = 0
+                    measureStale = false
+                    measure.requestReload()
+                }
             }
             if turnStreamAgentId != nil { await refreshTurnStream() }
             await refreshCollab()
@@ -431,6 +504,8 @@ public final class AppModel {
         selectedCompanyId = id
         access.companyId = id
         settings.companyId = id
+        billing.companyId = id
+        pr.companyId = id
         digest.companyId = id
         settings.pendingFull = nil
         sidebarSelection = .missionControl
@@ -491,6 +566,9 @@ public final class AppModel {
         case .grants: select(.inboxGrants)
         case .digest: select(.inboxDigest)
         case .companySettings: select(.companySettings)
+        case .settingsSection(let section):
+            select(.companySettings)
+            settingsScroll = section
         case .releases: select(.releases)
         case .mergeQueue: select(.mergeQueue)
         case .resources: select(.resources)

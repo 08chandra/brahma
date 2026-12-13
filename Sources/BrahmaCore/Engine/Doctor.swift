@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 
 public struct DoctorItem: Codable, Equatable, Sendable {
     public enum Status: String, Codable, Sendable { case pass, warn, fail }
@@ -45,7 +46,7 @@ public enum Doctor {
     public static let maxAge: TimeInterval = 86_400
     public static let probeTimeout: Duration = .seconds(120)
     static let probeCodeword = "BRAHMA-PROBE-7"
-    static let probePrompt = "Brahma probe: the codeword is \(probeCodeword)."
+    static let probePrompt: Trusted = "Brahma probe: the codeword is BRAHMA-PROBE-7."
 
     public static let requiredFlags: [String] = [
         "-p", "--output-format", "--verbose", "--resume", "--session-id", "--mcp-config", "--strict-mcp-config",
@@ -73,12 +74,16 @@ public enum Doctor {
 
     /// `hookExecutable`: the `brahma` the mode-canary's profiles name in their pre-tool hook, as real turns do.
     /// `sandbox`: the sandboxed runner the `plugin-details-inert` fixture (Task 5a) runs the CLI under; without one that item is skipped.
+    /// `holdClaudeUpdates` (S7c, B17): the probe turns, the mode-canary and the fixture carry the owner's hold (`exec` is the
+    /// caller's: `Doctor.exec(holdClaudeUpdates:)`).
     public static func run(claudePath: String, runner: any TurnRunning, exec: @escaping Exec = defaultExec,
                            now: Date = .now, hookExecutable: String = "brahma",
                            managedSettingsPath: String = Doctor.managedSettingsPath,
                            managedPreferencesPath: String? = nil,
                            sandbox: (any SandboxedRunner)? = nil,
-                           canary: (any SandboxCanaryRunning)? = nil, canaryPaths: BrahmaPaths? = nil) async -> DoctorReport {
+                           canary: (any SandboxCanaryRunning)? = nil, canaryPaths: BrahmaPaths? = nil,
+                           environment: [String: String] = ProcessInfo.processInfo.environment,
+                           holdClaudeUpdates: Bool = false) async -> DoctorReport {
         let found = await versionOutcome(claudePath: claudePath, exec: exec)
         guard let version = found.version else {
             let detail = found.timedOut?.description ?? "can't run '\(claudePath) --version'; is Claude Code installed?"
@@ -86,26 +91,29 @@ public enum Doctor {
         }
         var items = [versionItem(version)]
         items.append(await flagsItem(claudePath: claudePath, exec: exec))
-        let probe = await runProbe(runner: runner)
+        let probe = await runProbe(runner: runner, holdClaudeUpdates: holdClaudeUpdates)
         items += probe.items
         items.append(toolsItem(probe.tools))
         items.append(sideloadItem(path: managedSettingsPath, preferences: managedPreferencesPath.map { [$0] } ?? managedPreferencePaths()))
         items.append(collabToolsItem())
-        if let sandbox { items.append(await pluginDetailsItem(claudePath: claudePath, sandbox: sandbox)) }
-        // The sandbox canary (Task 3): `sandbox-backend`, `sandbox-canary-local`, `sandbox-canary`, `sandbox-helpers`. The doctor only reports them; the
-        // engine's per-launch gate records a pass for the shapes its turns use.
+        items.append(ambientAuthItem(environment: environment))
+        if let sandbox { items.append(await pluginDetailsItem(claudePath: claudePath, sandbox: sandbox, holdClaudeUpdates: holdClaudeUpdates)) }
+        // The sandbox canary (Task 3): `sandbox-backend`, `sandbox-canary-local`, `sandbox-canary`, `sandbox-helpers` and
+        // `sandbox-rules` (S7b, B16). The doctor only reports them; the engine's per-launch gate records a pass for the shapes
+        // its turns use.
         if let canary, let canaryPaths {
-            // The doctor asks about no turn's shape (it records nothing): the key names this CLI build, the probe file and
-            // macOS only, computed as the gate computes it.
-            let digest = await execBlocking.run { CanaryProbes.digest(paths: canaryPaths) }
+            // The doctor asks about no turn's shape (it records nothing): the key names this CLI build, the probe set, macOS
+            // and its build only, computed as the gate computes it.
+            let digest = await execBlocking.run { SandboxCanary.keyDigest(paths: canaryPaths, baseline: nil) }
             let cli = (try? CLIFingerprint.of(claudePath: claudePath))?.key ?? "unavailable"
             let key = SandboxCanaryKey(fingerprint: CanaryProbes.keyFingerprint(cli: cli, probes: digest),
-                                       shape: "doctor", osVersion: ProcessInfo.processInfo.operatingSystemVersionString)
+                                       shape: "doctor", osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
+                                       macOSBuild: MacOSBuild.current())
             items += await canary.run(paths: canaryPaths, claudePath: claudePath, runner: runner, key: key, settings: nil).items
         }
         var report = DoctorReport(cliVersion: version, items: items, checkedAt: now)
         // The mode-canary: each mode's compiled argv answers control requests with no model call (design §6.4).
-        if let canary = await ModeCanary.run(runner: runner, hookExecutable: hookExecutable) {
+        if let canary = await ModeCanary.run(runner: runner, hookExecutable: hookExecutable, holdClaudeUpdates: holdClaudeUpdates) {
             report.items.append(canary.item)
             report.builtinAgents = canary.builtinAgents
             report.reportedSubscription = canary.reportedSubscription
@@ -113,6 +121,70 @@ public enum Doctor {
             report.items.append(DoctorItem(name: "subagent-gate", status: .pass, detail: SubagentGate.workspaceDetail))
         }
         return report
+    }
+
+    /// `tools` (Plan S, B9): the engine's tools by absolute path, resolved once at engine start (a `PATH` change takes effect
+    /// at the next start): `git <path> <version> · claude <path> · unzip <path> · tar <path>`. Fails when git cannot be
+    /// resolved (missing, or older than 2.43); warns when no `claude` is found.
+    public static func toolPathsItem(_ resolved: Result<ToolPaths, ToolPathsError> = ToolPaths.engine()) -> DoctorItem {
+        switch resolved {
+        case .failure(let problem):
+            return DoctorItem(name: "tools", status: .fail, detail: "\(problem)")
+        case .success(let tools):
+            let line = "git \(tools.git) \(tools.gitVersion) · claude \(tools.claude ?? "not found") · unzip \(tools.unzip) · tar \(tools.tar)"
+            return tools.claude == nil
+                ? DoctorItem(name: "tools", status: .warn, detail: line + " (\(ToolPathsError.claudeMissing))")
+                : DoctorItem(name: "tools", status: .pass, detail: line)
+        }
+    }
+
+    /// `helper` (Plan S Task S8, spec §6.4.2, B4): the `brahma-helper` beside the engine, as `HelperBinary.verify` found it.
+    /// Fails when it did not verify: every helper-backed feature (live diffs, `wt:` refs, smoke requests, publishing,
+    /// OpenAPI copies, document text) then says unavailable. Not an engine hold.
+    /// What `brahma doctor` does at its end (S8 fix round 1, M3).
+    public struct ExitOutcome: Equatable, Sendable {
+        /// A passing doctor ends an account or CLI hold.
+        public let clearHold: Bool
+        /// The command exits non-zero: every printed FAIL fails it.
+        public let exitFailure: Bool
+        public init(clearHold: Bool, exitFailure: Bool) { self.clearHold = clearHold; self.exitFailure = exitFailure }
+    }
+
+    /// The doctor's outcome from its report, its tools item and its helper item. The hold is cleared on the report and the
+    /// tools alone: an unverified helper is not an engine hold (spec §6.4.2, Ruling S8-6). But a failed helper item, like
+    /// any printed FAIL, fails the exit code.
+    public static func outcome(reportOK: Bool, tools: DoctorItem, helper: DoctorItem) -> ExitOutcome {
+        let clear = reportOK && tools.status != .fail
+        return ExitOutcome(clearHold: clear, exitFailure: !clear || helper.status == .fail)
+    }
+
+    public static func helperItem(_ binary: Decision<URL>) -> DoctorItem {
+        switch binary {
+        case .allow(let url, _):
+            return DoctorItem(name: "helper", status: .pass, detail: "brahma-helper \(url.path) (protocol \(HelperProtocol.version))")
+        case .deny(let why):
+            return DoctorItem(name: "helper", status: .fail,
+                              detail: "\(why); live diffs, refs, smoke requests, publishing and document text are unavailable until it is fixed")
+        }
+    }
+
+    /// Ruling S15-R6: a stored workspace path that goes through a link (a row made before the workspaces root was stored
+    /// canonical, or a link put on the way since) refuses plan turns (`EngineFiles.openRealPath`). Warn-only: one item per
+    /// such company, pointing at the owner's repair; nothing is changed here.
+    public static func workspaceLinkItems(companies: [Company]) -> [DoctorItem] {
+        companies.compactMap { company in
+            do {
+                _ = try EngineFiles.openRealPath(URL(fileURLWithPath: company.workspacePath, isDirectory: true))
+                return nil
+            } catch let error as UnsafeEngineFile where error.kind == .link {
+                let fix = Store.repair(for: company) == nil
+                    ? "give it its real path" : "run 'brahma workspaces repair-paths' to store its real path"
+                return DoctorItem(name: "workspace-path", status: .warn,
+                                  detail: "\(company.slug): \(company.workspacePath) \(error.problem); plan turns refuse until you \(fix)")
+            } catch {
+                return nil
+            }
+        }
     }
 
     /// Plan C Task C4c: what Collab's tools add to every turn's prompt (`CollabToolBudget`), against its budget.
@@ -123,15 +195,32 @@ public enum Doctor {
                          detail: "\(tokens) added tokens per turn, over the budget of \(CollabToolBudget.maxTokens)")
     }
 
+    /// The Claude login variables a shell may carry. Turns never inherit them (Plan X1 Task 4, spec §8.2.2).
+    static let ambientAuthVariables = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"]
+
+    /// Plan X1 Task 4: names a Claude login in the engine's own environment, which every turn now ignores (it used to switch
+    /// turns to API billing). `environment` is the engine's environment (injected; production passes this process's).
+    public static func ambientAuthItem(environment: [String: String]) -> DoctorItem {
+        let set = ambientAuthVariables.filter { !(environment[$0] ?? "").isEmpty }
+        guard !set.isEmpty else {
+            return DoctorItem(name: "ambient-claude-auth", status: .pass, detail: "none in the engine's environment")
+        }
+        return DoctorItem(name: "ambient-claude-auth", status: .warn,
+                          detail: "ignored (\(set.joined(separator: " and ")) \(set.count == 1 ? "is" : "are") set in your environment; "
+                              + "Brahma uses only the company key; see brahma billing)")
+    }
+
     /// Reuses the stored report when it passed, is fresh, and was made by the same CLI version.
     public static func ensure(store: Store, claudePath: String, runner: any TurnRunning,
-                              exec: @escaping Exec = defaultExec, now: Date = .now) async -> DoctorReport {
+                              exec: Exec? = nil, now: Date = .now) async -> DoctorReport {
+        let held = store.holdClaudeUpdatesForSpawn()
+        let exec = exec ?? Doctor.exec(holdClaudeUpdates: held)
         let version = await cliVersion(claudePath: claudePath, exec: exec)
         if let saved = try? store.latestProbe(), saved.ok, saved.cliVersion == version, version != nil,
            now.timeIntervalSince(saved.checkedAt) < maxAge, now >= saved.checkedAt {
             return saved
         }
-        let report = await run(claudePath: claudePath, runner: runner, exec: exec, now: now)
+        let report = await run(claudePath: claudePath, runner: runner, exec: exec, now: now, holdClaudeUpdates: held)
         try? store.saveProbe(report)
         return report
     }
@@ -284,7 +373,7 @@ public enum Doctor {
         return DoctorItem(name: name, status: .pass, detail: documents.isEmpty ? "no managed settings" : "sideload flags allowed")
     }
 
-    private static func runProbe(runner: any TurnRunning) async -> (items: [DoctorItem], tools: [String]?) {
+    private static func runProbe(runner: any TurnRunning, holdClaudeUpdates: Bool) async -> (items: [DoctorItem], tools: [String]?) {
         let dir = FileManager.default.temporaryDirectory.appending(path: "brahma-doctor-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: dir) }
         let config = dir.appending(path: "empty.mcp.json")
@@ -300,10 +389,13 @@ public enum Doctor {
                           paused: false, readySince: nil, createdAt: Date())
         let company = Company(id: "doctor", name: "Doctor", slug: "doctor", goal: "probe", workspacePath: dir.path,
                               status: .running, usageMode: .low, priorityWeight: 1, createdAt: Date())
-        func request(_ prompt: String) -> TurnRequest {
-            TurnRequest(agent: agent, company: company, prompt: prompt, appendSystemPrompt: probePrompt,
-                        mcpConfigPath: config.path, workingDirectory: dir.path, profile: .workspace,
-                        environment: ["BRAHMA_AGENT_ID": "doctor-probe"])
+        func request(_ prompt: Trusted) -> TurnRequest {
+            var r = TurnRequest(agent: agent, company: company, prompt: PromptBuilder.literal(prompt),
+                                appendSystemPrompt: PromptBuilder.literal(probePrompt),
+                                mcpConfigPath: config.path, workingDirectory: dir.path, profile: .workspace,
+                                environment: ["BRAHMA_AGENT_ID": "doctor-probe"])
+            r.holdClaudeUpdates = holdClaudeUpdates
+            return r
         }
 
         let first = await turn(runner, request("Reply with the single word OK."))
@@ -371,6 +463,15 @@ public enum Doctor {
                          detail: "configured \(configured.rawValue), CLI reports \(tier.rawValue); keeping \(configured.rawValue) (see `brahma settings plan`)")
     }
 
+    /// Plan X1 Task 15: the owner-wide pacing preset and its effective numbers (`ownerReserve`: `1 − weeklyShare`). `pass`;
+    /// `warn` on `full`, with the terms reminder.
+    public static func pacingItem(_ preset: PacingPreset, ownerReserve: Double) -> DoctorItem {
+        let detail = preset.summary(ownerReserve: ownerReserve)
+        return preset.name == .full
+            ? DoctorItem(name: "pacing", status: .warn, detail: detail + ". " + PacingPreset.fullReminder)
+            : DoctorItem(name: "pacing", status: .pass, detail: detail)
+    }
+
     /// A doctor command that did not finish within `execTimeout` of awake time; it was killed.
     public struct ExecTimedOut: Error, Sendable, CustomStringConvertible {
         public var command: String
@@ -386,19 +487,29 @@ public enum Doctor {
     /// The doctor's own blocking threads, apart from any engine's: a default exec has no engine to borrow a `Blocking` from.
     static let execBlocking = Blocking(maxConcurrent: 4)
 
-    public static let defaultExec: Exec = { executable, arguments in
-        try await execProcess(executable: executable, arguments: arguments, timeout: execTimeout)
+    public static let defaultExec: Exec = exec(holdClaudeUpdates: false)
+
+    /// `defaultExec` whose processes carry the owner's hold on claude updates when `holdClaudeUpdates` (S7c, B17).
+    public static func exec(holdClaudeUpdates: Bool) -> Exec {
+        { executable, arguments in
+            try await execProcess(executable: executable, arguments: arguments, timeout: execTimeout, holdClaudeUpdates: holdClaudeUpdates)
+        }
     }
 
-    /// Runs the process on a `Blocking` thread (never a cooperative worker), as its own process group (`GroupExec`). Past
-    /// `timeout` awake seconds the group is SIGTERMed, then SIGKILLed, and `ExecTimedOut` is thrown; the output is never
-    /// waited on after a kill, so a process holding the pipe cannot hang us.
+    /// Runs the process on a `Blocking` thread (never a cooperative worker), as its own process group (`GroupExec`, through
+    /// `Spawn`). A bare name (`claude`, `npm`) is the engine's absolute path for it (`ToolPaths`, B9), never `/usr/bin/env`;
+    /// one that is not found cannot run (nil). Past `timeout` awake seconds the group is SIGTERMed, then SIGKILLed, and
+    /// `ExecTimedOut` is thrown; the output is never waited on after a kill, so a process holding the pipe cannot hang us.
     static func execProcess(executable: String, arguments: [String], timeout: TimeInterval,
-                            blocking: Blocking = Doctor.execBlocking) async throws -> String? {
+                            blocking: Blocking = Doctor.execBlocking, holdClaudeUpdates: Bool = false) async throws -> String? {
         let outcome: Result<String?, ExecTimedOut> = await blocking.run {
-            let (path, args) = executable.hasPrefix("/") ? (executable, arguments) : ("/usr/bin/env", [executable] + arguments)
-            let r = GroupExec.run(executable: path, arguments: args,
-                                  environment: ChildEnvironment.make(base: ProcessInfo.processInfo.environment, purpose: .claude),
+            // Before the process installed its tools (Ruling S-c1) a bare name cannot run, as one not found cannot.
+            let found: String?
+            do { found = PathBytes.isAbsolute(executable) ? executable : try ToolPaths.engineTool(named: executable) } catch { found = nil }
+            guard let path = found else { return .success(nil) }
+            let r = GroupExec.run(executable: path, arguments: arguments,
+                                  environment: ChildEnvironment.make(base: ProcessInfo.processInfo.environment, purpose: .claude,
+                                                                     holdClaudeUpdates: holdClaudeUpdates),
                                   output: .capture(cap: 4 << 20, stderr: false), timeout: timeout, killGrace: execKillGrace)
             guard r.launched else { return .success(nil) }
             if r.timedOut {
@@ -456,6 +567,19 @@ extension Doctor {
 extension Doctor {
     /// `npm` when any company has hosting: the engine installs the pinned provider CLI with it. A warning only; it never
     /// blocks turns. The pins and deploy hosts are provisional until the owner's provider probe (PR-14).
+    /// `claude-build` (Plan S Task S7c, B16/B17): the tested claude build (the newest canary pass) against the installed one
+    /// (`claudePath` fingerprinted now, `installedVersion` its `--version`), and whether updates are held. Warn-only.
+    public static func claudeBuildItem(store: Store, claudePath: String?, installedVersion: String?) -> DoctorItem {
+        var installed: (cliKey: String, cliVersion: String?)?
+        if let claudePath {
+            do { installed = (cliKey: try CLIFingerprint.of(claudePath: claudePath).key, cliVersion: installedVersion) } catch { installed = nil }
+        }
+        // A display: a hold that cannot be read shows as allowed (S7c fix round 1, M2); every spawn holds on it.
+        let held: Bool
+        do { held = try store.holdClaudeUpdates() } catch { held = false }
+        return ClaudeBuildHold.doctorItem(tested: store.testedClaude(), installed: installed, held: held)
+    }
+
     public static func npmItem(store: Store, exec: @escaping Exec = defaultExec) async -> DoctorItem? {
         guard (try? store.anyHosting()) == true else { return nil }
         let out = try? await exec("npm", ["--version"])
@@ -465,5 +589,99 @@ extension Doctor {
         }
         return DoctorItem(name: "npm", status: .pass,
                           detail: "\(version) (deploy CLI pins and hosts unverified: needs the owner's provider token)")
+    }
+}
+
+// MARK: Gateway and model prices (Plan X1 Task 17)
+
+extension Doctor {
+    /// How far back `model-prices` looks for unpriced models.
+    public static let unpricedWindow: TimeInterval = 7 * 86_400
+
+    /// `gateway`: `pass` with the running engine's loopback port (or no engine running) and each provider with the number of
+    /// companies holding its key (engine-held: a test-flagged value does not count); `fail` when the engine runs without its
+    /// gateway (API and routed turns then wait; subscription turns are unaffected).
+    public static func gatewayItem(status: GatewayStatus?, providers: [(id: String, keyCompanies: Int?)]) -> DoctorItem {
+        let names = providerNames(providers)
+        switch status {
+        case .listening(let port)?:
+            return DoctorItem(name: "gateway", status: .pass, detail: "listening on 127.0.0.1:\(port); \(names)")
+        case .notRunning(let why)?:
+            return DoctorItem(name: "gateway", status: .fail,
+                              detail: "\(why); API and routed turns wait, subscription turns are unaffected; \(names)")
+        case nil:
+            return DoctorItem(name: "gateway", status: .pass, detail: "no engine running (the gateway starts with it); \(names)")
+        }
+    }
+
+    /// `providers: anthropic (key set in 2 companies), groq (no key), lan (no key secret)`.
+    static func providerNames(_ providers: [(id: String, keyCompanies: Int?)]) -> String {
+        let listed = providers.map { p -> String in
+            guard let n = p.keyCompanies else { return "\(p.id) (no key secret)" }
+            return n == 0 ? "\(p.id) (no key)" : "\(p.id) (key set in \(n) compan\(n == 1 ? "y" : "ies"))"
+        }
+        return "providers: " + (listed.isEmpty ? "none" : listed.joined(separator: ", "))
+    }
+
+    /// `gateway` from the store: the engine's recorded status and every provider's key count. X1-46: the record is trusted only
+    /// while an engine holds the data home's `OrchestratorLock` (`paths`); when the lock can be taken no engine runs, whatever
+    /// a crashed, killed or failed-to-start engine (or a restored snapshot) left recorded, and the item says so.
+    public static func gatewayItem(store: Store, paths: BrahmaPaths) throws -> DoctorItem {
+        let providers = try store.providers()
+        var counts: [String: Int] = [:]
+        for c in try store.companies() {
+            let held = Set(try store.secrets(companyId: c.id).filter { !$0.isTest }.map(\.name))
+            for p in providers { if let k = p.keySecret, held.contains(k) { counts[p.id, default: 0] += 1 } }
+        }
+        let listed = providers.map { (id: $0.id, keyCompanies: $0.keySecret == nil ? nil : counts[$0.id] ?? 0) }
+        guard engineRunning(paths: paths) else { return gatewayItem(status: nil, providers: listed) }
+        guard let status = try store.gatewayStatus() else {
+            // X1-51: held with nothing recorded: an engine records its gateway as it starts, so this is one starting or another
+            // operation that takes the lock (a restore, a provider probe, a dev scenario).
+            return DoctorItem(name: "gateway", status: .pass,
+                              detail: "the engine or another Brahma operation holds the data home (no gateway recorded); \(providerNames(listed))")
+        }
+        return gatewayItem(status: status, providers: listed)
+    }
+
+    /// Whether an engine holds the data home's lock (as `BackupService.planRestore` checks it; nothing is held after this). A
+    /// lock that cannot be checked counts as held: the engine's own record is then shown, as before X1-46.
+    static func engineRunning(paths: BrahmaPaths) -> Bool {
+        do {
+            _ = try OrchestratorLock.acquire(paths: paths)
+            return false
+        } catch {
+            return true
+        }
+    }
+
+    /// `model-prices`: `warn` naming every model still unpriced that the gateway refused (`refused`) or a gateway turn's `claude`
+    /// reported at init (`reported`) in the last 7 days; `pass` otherwise. The pinned table's date is in the detail.
+    public static func modelPricesItem(refused: [String], reported: [String], pinnedOn: String = PriceBook.pinnedOn) -> DoctorItem {
+        let pinned = "pinned prices as of \(pinnedOn)"
+        guard !refused.isEmpty || !reported.isEmpty else {
+            return DoctorItem(name: "model-prices", status: .pass, detail: "every model gateway turns used in the last 7 days is priced; \(pinned)")
+        }
+        var parts: [String] = []
+        if !refused.isEmpty { parts.append("refused as unpriced: " + refused.joined(separator: ", ")) }
+        if !reported.isEmpty { parts.append("reported by gateway turns without a price: " + reported.joined(separator: ", ")) }
+        return DoctorItem(name: "model-prices", status: .warn,
+                          detail: parts.joined(separator: "; ") + " (brahma settings model-price <provider>/<model> <usd-in> <usd-out>); \(pinned)")
+    }
+
+    /// `model-prices` from the store over the last 7 days, against today's price book (a model priced since is not named). A
+    /// gateway turn's init model that is one of the `brahma-<class>` aliases is the gateway's own name (its target is priced
+    /// at the reservation, or refused and named above).
+    public static func modelPricesItem(store: Store, now: Date) throws -> DoctorItem {
+        let since = now.addingTimeInterval(-unpricedWindow)
+        let book = PriceBook(owner: try store.priceRows())
+        func unpriced(_ rows: [(provider: String, model: String)]) -> [String] {
+            rows.filter { book.price(provider: $0.provider, model: $0.model) == nil }.map { PriceBook.key(provider: $0.provider, model: $0.model) }
+        }
+        let aliases = Set(ModelClass.allCases.map { GatewayLaunch.alias($0) })
+        let refused = unpriced(try store.unpricedRefusals(since: since))
+        let reported = unpriced(try store.gatewayTurnInitModels(since: since).filter { !aliases.contains($0.model) })
+            .filter { !refused.contains($0) }
+        return modelPricesItem(refused: refused, reported: reported)
     }
 }

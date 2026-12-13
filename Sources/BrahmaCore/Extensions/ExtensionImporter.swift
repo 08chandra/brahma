@@ -4,6 +4,7 @@ import Darwin
 #else
 import Glibc
 #endif
+import BrahmaSafety
 
 // The decomposing importer (Task 5a, skill-only, §3.3): every source is copied into `<home>/extensions/staging/<uuid>/`
 // under the limits (no links, devices or odd names; nothing outside the package root), then decomposed: the plugin parts
@@ -61,10 +62,13 @@ public enum ExtensionImporter {
 
     /// Stages `source` under the limits and decomposes it. `userHome` is the owner's home for the plugin-cache import (the
     /// account's home by default); `environment` is the process environment (an agent turn, `BRAHMA_AGENT_ID`, may never
-    /// import from the owner's Claude Code); `sandbox` runs `unzip` for a zip source.
+    /// import from the owner's Claude Code); `helper` reads a zip source's members (Plan S Task S12b: `extractText`; without one a
+    /// zip source is refused).
+    /// A folder or bare-skill source is the owner's path, opened by `PackageRoot(ownerPath:)` (ruling S15-R5: walked by
+    /// descriptor from `/`, a link on the way refused).
     public static func stage(source: ExtensionSource, paths: BrahmaPaths, userHome: URL? = nil,
                              environment: [String: String] = ProcessInfo.processInfo.environment,
-                             sandbox: any SandboxedRunner,
+                             helper: HelperClient?,
                              labArchive: ((_ agentId: String, _ path: String, _ commit: String, _ into: URL) throws -> Void)? = nil) async throws -> StagedExtension {
         let staging = paths.extensionsDir.staging
         try BrahmaPaths.ensurePrivateDirectory(paths.extensionsDir.root)
@@ -72,7 +76,7 @@ public enum ExtensionImporter {
         let dir = staging.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         do {
-            return try await stage(source: source, into: dir, paths: paths, userHome: userHome, environment: environment, sandbox: sandbox, labArchive: labArchive)
+            return try await stage(source: source, into: dir, paths: paths, userHome: userHome, environment: environment, helper: helper, labArchive: labArchive)
         } catch {
             try? FileManager.default.removeItem(at: dir)
             throw error
@@ -80,7 +84,7 @@ public enum ExtensionImporter {
     }
 
     private static func stage(source: ExtensionSource, into dir: URL, paths: BrahmaPaths, userHome: URL?, environment: [String: String],
-                              sandbox: any SandboxedRunner, labArchive: ((String, String, String, URL) throws -> Void)?) async throws -> StagedExtension {
+                              helper: HelperClient?, labArchive: ((String, String, String, URL) throws -> Void)?) async throws -> StagedExtension {
         var notices: [String] = []
         let facts: ExtensionSourceFacts
         var bare = false
@@ -89,17 +93,17 @@ public enum ExtensionImporter {
         }
         switch source {
         case .folder(let url):
-            noticeSkipped(try copyTree(from: url, to: dir, topLevelFilter: isCopiedTopLevel))
+            noticeSkipped(try copyTree(from: PackageRoot(ownerPath: url), to: dir, topLevelFilter: isCopiedTopLevel))
             facts = ExtensionSourceFacts(publisher: ExtensionPublisher.local, sourceType: "folder", sourceUrl: url.path, sourceSha: nil)
         case .bareSkill(let url):
-            guard FileManager.default.fileExists(atPath: url.appending(path: "SKILL.md").path) else {
-                throw ExtensionError.message("\(url.path) holds no SKILL.md")
-            }
+            // S15-R2 round 4: the folder opened once; SKILL.md looked for and the tree copied through that descriptor.
+            let package = try PackageRoot(ownerPath: url)
+            guard package.exists("SKILL.md") else { throw ExtensionError.message("\(url.path) holds no SKILL.md") }
             bare = true
-            _ = try copyTree(from: url, to: dir.appending(path: ".skill"))
+            _ = try copyTree(from: package, to: dir.appending(path: ".skill"))
             facts = ExtensionSourceFacts(publisher: ExtensionPublisher.local, sourceType: "bareSkill", sourceUrl: url.path, sourceSha: nil)
         case .zip(let url):
-            let unzipped = try await extractZip(url, under: dir, sandbox: sandbox)
+            let unzipped = try await extractZip(url, under: dir, helper: helper)
             // One top-level folder (the package) or the package files themselves.
             let entries = try FileManager.default.contentsOfDirectory(atPath: unzipped.path).filter { $0 != "__MACOSX" }
             let root = entries.count == 1 && SandboxPath.kind(unzipped.appending(path: entries[0]).path) == .directory
@@ -194,17 +198,23 @@ public enum ExtensionImporter {
     /// when `topLevelFilter` says the entry is not copied anyway (it is skipped and returned). Returns the skipped names.
     @discardableResult
     public static func copyTree(from source: URL, to dest: URL, topLevelFilter: ((String) throws -> Bool)? = nil) throws -> [String] {
+        // Opened once (no link at the root, a directory); `PackageRoot` refuses anything else.
+        return try copyTree(from: PackageRoot(source), to: dest, topLevelFilter: topLevelFilter)
+    }
+
+    /// `copyTree` from a package root opened once (S15-R2 round 3): the walk and every read are relative to its descriptor.
+    @discardableResult
+    public static func copyTree(from package: PackageRoot, to dest: URL, topLevelFilter: ((String) throws -> Bool)? = nil) throws -> [String] {
         let fm = FileManager.default
-        guard SandboxPath.kind(source.path) == .directory else { throw ExtensionError.message("\(source.path) is not a directory") }
         try fm.createDirectory(at: dest, withIntermediateDirectories: true)
         var count = 0
         var total: Int64 = 0
         var skipped: [String] = []
-        for f in try PackageWalk.files(root: source, includeDirectories: true) {
+        for f in try package.files(includeDirectories: true) {
             let name = f.url.lastPathComponent
-            let top = String(f.relative.split(separator: "/").first ?? "")
+            let top = String(PathBytes.components(f.relative).first ?? "")
             if skipped.contains(top) { continue }
-            if let topLevelFilter, !f.relative.contains("/") {
+            if let topLevelFilter, !PathBytes.hasSlash(f.relative) {
                 if name == ".DS_Store" { continue }
                 let wanted = try topLevelFilter(name)
                 let isPart = wanted && !noticedTopLevel.contains(name)
@@ -228,19 +238,21 @@ public enum ExtensionImporter {
                 guard count <= ExtensionLimits.maxFiles else { throw ExtensionError.message("more than \(ExtensionLimits.maxFiles) files") }
                 guard total <= Int64(ExtensionLimits.maxBytes) else { throw ExtensionError.message("larger than \(ExtensionLimits.maxBytes) bytes") }
                 try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-                // Opened without following a link (the walk saw a regular file; a swap meanwhile is caught here).
-                let fd = open(f.url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
-                guard fd >= 0 else { throw ExtensionError.message("cannot read \(f.relative)") }
-                let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-                var st = stat()
-                guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG, st.st_nlink == 1 else {
-                    throw ExtensionError.message("\(f.relative) is not a plain file (a hard link or a swap); refused")
+                // S15-R2 round 3: opened relative to the package root's descriptor, opened once before the walk (every
+                // directory on the way `openat` with `O_NOFOLLOW | O_DIRECTORY`, the file `O_NOFOLLOW`), never by its path and
+                // never from the root re-resolved: the walk listed the package first, so the root or a directory on the way
+                // swapped for a link meanwhile must be refused, not followed. The open descriptor must pass every
+                // `copyIssue` (regular, one link, this user's) and the name must still be its only link (a lab can be an
+                // agent's). Its mode is taken from that descriptor, not from the listing.
+                guard let (fd, st) = try package.openFile(f.relative, flags: O_RDONLY) else {
+                    throw ExtensionError.message("cannot read \(f.relative)")
                 }
-                let data = try handle.readToEnd() ?? Data()
+                let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+                let data = try handle.read(upToCount: ExtensionLimits.maxBytes + 1) ?? Data()
                 guard data.count <= ExtensionLimits.maxBytes else { throw ExtensionError.message("cannot read \(f.relative)") }
-                let executable = f.relative.hasPrefix("bin/") || (f.mode & 0o111) != 0
+                let executable = PathBytes.hasPrefix(f.relative, "bin/") || (st.st_mode & 0o111) != 0
                 try data.write(to: target)
-                try fm.setAttributes([.posixPermissions: f.relative.hasPrefix("bin/") && executable ? 0o755 : 0o644], ofItemAtPath: target.path)
+                try fm.setAttributes([.posixPermissions: PathBytes.hasPrefix(f.relative, "bin/") && executable ? 0o755 : 0o644], ofItemAtPath: target.path)
             }
         }
         return skipped.sorted()
@@ -251,12 +263,13 @@ public enum ExtensionImporter {
     /// Inventories the archive (its central directory, never the entry data) and refuses more than `maxFiles` entries, more than
     /// `maxBytes` declared uncompressed, a compression ratio over `ZipLimits.maxRatio`, a symlink entry, an absolute name, a `..`
     /// component, an unsafe name, a duplicate name or zip64. Final wave B1, controller Ruling 39: no shell pipeline ever runs
-    /// over the archive. The members come out of `SandboxedUnzipReader` (unzip itself, no shell, no `head`, confined to unzip
-    /// under the deny-default profile, no network, its output capped at `maxBytes` and checked member by member against the
-    /// central directory's sizes and CRC-32s), at most `ArchiveLimits.maxMembers` per run; the engine writes them under the
+    /// over the archive. The members come out of `SandboxedUnzipReader` (Plan S Task S12b: read in the helper, `extractText`:
+    /// one `unzip -p`, no shell, under the helper's sandbox, no network, at most `maxBytes`, each member checked against the
+    /// central directory's size and CRC-32 there and again in the engine), at most `ArchiveLimits.maxMembers` per call; the
+    /// engine writes them under the
     /// returned directory itself. A file name the reader can't ask for literally (`SandboxedUnzipReader.isPlain`) refuses the
     /// archive. What came out is checked against the limits again by `copyTree`.
-    static func extractZip(_ zip: URL, under dir: URL, sandbox: any SandboxedRunner) async throws -> URL {
+    static func extractZip(_ zip: URL, under dir: URL, helper: HelperClient?) async throws -> URL {
         var st = stat()
         guard stat(zip.path, &st) == 0, st.st_mode & S_IFMT == S_IFREG else { throw ExtensionError.message("\(zip.path) is not a file") }
         guard st.st_size <= ExtensionLimits.maxBytes else { throw ExtensionError.message("the zip is larger than \(ExtensionLimits.maxBytes) bytes") }
@@ -266,11 +279,11 @@ public enum ExtensionImporter {
         var seen: Set<String> = []
         for e in entries {
             if e.isSymlink { throw ExtensionError.message("the zip holds a symbolic link entry (\(Store.flat(e.name, max: 80))); links are refused") }
-            if e.name.hasPrefix("/") || e.name.hasPrefix("\\") || e.name.range(of: "^[A-Za-z]:", options: .regularExpression) != nil {
+            if PathBytes.isAbsolute(e.name) || e.name.hasPrefix("\\") || e.name.range(of: "^[A-Za-z]:", options: .regularExpression) != nil {
                 throw ExtensionError.message("the zip holds an absolute entry name (\(Store.flat(e.name, max: 80)))")
             }
             // m-5: Info-ZIP turns `\` into `/` for entries made on FAT, so both separate components.
-            let parts = e.name.split(whereSeparator: { $0 == "/" || $0 == "\\" }).map(String.init)
+            let parts = PathBytes.components(e.name, separators: [UInt8(ascii: "/"), UInt8(ascii: "\\")])
             if parts.contains("..") { throw ExtensionError.message("the zip holds a '..' component (\(Store.flat(e.name, max: 80)))") }
             for part in parts where !ExtensionLimits.isSafeName(part) {
                 throw ExtensionError.message("'\(Store.flat(e.name, max: 80))' holds a control, hidden or bidi character")
@@ -289,7 +302,7 @@ public enum ExtensionImporter {
         // Every file the reader can ask for literally, each name once (a name twice would make the output ambiguous).
         var wanted: [ZipInventory.Entry] = [], directories: [String] = []
         for e in entries {
-            let key = e.name.hasSuffix("/") ? String(e.name.dropLast()) : e.name
+            let key = PathBytes.hasTrailingSlash(e.name) ? String(decoding: e.name.utf8.dropLast(), as: UTF8.self) : e.name
             guard seen.insert(key).inserted else {
                 throw ExtensionError.message("the zip holds the name '\(Store.flat(e.name, max: 80))' twice; refused")
             }
@@ -304,17 +317,18 @@ public enum ExtensionImporter {
             }
             wanted.append(e)
         }
+        guard let helper else { throw ExtensionError.message("zip archives can't be extracted on this machine (no helper); import the folder instead") }
         let unzipped = dir.appending(path: ".unzip", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: unzipped, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         do {
             let scratchRoot = dir.appending(path: ".zipread", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: scratchRoot, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
             defer { try? FileManager.default.removeItem(at: scratchRoot) }
-            let reader = SandboxedUnzipReader(runner: sandbox, scratch: {
+            let reader = SandboxedUnzipReader(runner: UnavailableSandboxRunner(), scratch: {
                 let d = scratchRoot.appending(path: UUID().uuidString, directoryHint: .isDirectory)
                 try FileManager.default.createDirectory(at: d, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
                 return d
-            })
+            }, helper: helper)
             let limits = ArchiveLimits(bytes: ExtensionLimits.maxBytes, ratio: Double(ZipLimits.maxRatio))
             for d in directories {
                 try FileManager.default.createDirectory(at: unzipped.appending(path: d, directoryHint: .isDirectory), withIntermediateDirectories: true,
@@ -539,9 +553,9 @@ public enum ExtensionImporter {
     /// A manifest-relative path (`./x/y.json`) as a URL inside the package, or nil when it escapes or is unsafe.
     static func insidePackage(_ path: String, root: URL) -> URL? {
         var p = path
-        if p.hasPrefix("./") { p.removeFirst(2) }
-        let parts = p.split(separator: "/").map(String.init)
-        guard !p.hasPrefix("/"), !parts.isEmpty, parts.allSatisfy({ $0 != ".." && ExtensionLimits.isSafeName($0) }) else { return nil }
+        if let rest = PathBytes.dropping(p, prefix: "./") { p = rest }
+        let parts = PathBytes.components(p)
+        guard !PathBytes.isAbsolute(p), !parts.isEmpty, parts.allSatisfy({ $0 != ".." && ExtensionLimits.isSafeName($0) }) else { return nil }
         return root.appending(path: parts.joined(separator: "/"))
     }
 
@@ -554,109 +568,12 @@ public enum ExtensionImporter {
     }
 }
 
-/// A reader of a zip's central directory: the entries' names, sizes and kinds, never their data.
+/// A reader of a zip's central directory (Plan S Task S12: the parser is the kernel's `ZipDirectory`, which the helper's
+/// `extractText` uses too); its refusals as `ExtensionError` texts, as before.
 enum ZipInventory {
-    struct Entry: Equatable, Sendable {
-        var name: String
-        var compressedSize: Int
-        var uncompressedSize: Int
-        var isSymlink: Bool
-        var isDirectory: Bool
-        /// The central directory's compression method and general-purpose flags (bit 0: encrypted), and the local header's
-        /// flags. Read by Plan C's `ArchiveMemberScan`; no other caller uses them.
-        var method: Int = 0
-        var flags: Int = 0
-        var localFlags: Int = 0
-        /// The central directory's CRC-32 of the entry's data (C2b fix round 4: the sandboxed unzip's output is checked
-        /// against it).
-        var crc: UInt32 = 0
-    }
+    typealias Entry = ZipDirectory.Entry
 
     static func entries(of data: Data) throws -> [Entry] {
-        let bytes = [UInt8](data)
-        func u16(_ i: Int) -> Int { Int(bytes[i]) | Int(bytes[i + 1]) << 8 }
-        func u32(_ i: Int) -> Int { u16(i) | u16(i + 2) << 16 }
-        // The end-of-central-directory record: signature 0x06054b50 within the last 64 KB + 22 bytes.
-        guard bytes.count >= 22 else { throw ExtensionError.message("not a zip archive") }
-        var eocd = -1
-        var i = bytes.count - 22
-        let floor = max(0, bytes.count - 22 - 65535)
-        while i >= floor {
-            if bytes[i] == 0x50, bytes[i + 1] == 0x4b, bytes[i + 2] == 0x05, bytes[i + 3] == 0x06 { eocd = i; break }
-            i -= 1
-        }
-        guard eocd >= 0 else { throw ExtensionError.message("not a zip archive (no central directory)") }
-        if eocd >= 20, bytes[eocd - 20] == 0x50, bytes[eocd - 19] == 0x4b, bytes[eocd - 18] == 0x06, bytes[eocd - 17] == 0x07 {
-            throw ExtensionError.message("zip64 archives are refused")
-        }
-        // I-2: the inventory must be self-consistent, exactly as a standard archive is laid out, so no reader can see an entry
-        // it does not: one disk; entries on this disk == total; no data after the EOCD but its comment; the central directory
-        // ends exactly at the EOCD; the walk of exactly `count` headers consumes exactly `cdSize` bytes; every local header
-        // matches its central entry; the local entries tile the archive from byte 0 up to the central directory.
-        func refuse(_ why: String) -> ExtensionError { ExtensionError.message("the zip's directory is not self-consistent (\(why)); refused") }
-        let disk = u16(eocd + 4), cdDisk = u16(eocd + 6), onDisk = u16(eocd + 8)
-        let count = u16(eocd + 10), cdSize = u32(eocd + 12), cdOffset = u32(eocd + 16), commentLength = u16(eocd + 20)
-        guard count != 0xFFFF, cdSize != 0xFFFFFFFF, cdOffset != 0xFFFFFFFF else { throw ExtensionError.message("zip64 archives are refused") }
-        guard disk == 0, cdDisk == 0, onDisk == count else { throw refuse("multi-disk fields") }
-        guard eocd + 22 + commentLength == bytes.count else { throw refuse("data after the end record") }
-        guard cdOffset + cdSize == eocd else { throw refuse("the central directory does not end at the end record") }
-        struct Local { var offset: Int; var end: Int }
-        var locals: [Local] = []
-        var out: [Entry] = []
-        var p = cdOffset
-        for _ in 0..<count {
-            guard p + 46 <= eocd, bytes[p] == 0x50, bytes[p + 1] == 0x4b, bytes[p + 2] == 0x01, bytes[p + 3] == 0x02 else {
-                throw refuse("a central header is missing")
-            }
-            let flags = u16(p + 8), method = u16(p + 10), crc = u32(p + 16)
-            let compressed = u32(p + 20), uncompressed = u32(p + 24)
-            let nameLength = u16(p + 28), extraLength = u16(p + 30), entryComment = u16(p + 32)
-            let entryDisk = u16(p + 34), external = u32(p + 38), localOffset = u32(p + 42)
-            guard compressed != 0xFFFFFFFF, uncompressed != 0xFFFFFFFF, localOffset != 0xFFFFFFFF else { throw ExtensionError.message("zip64 archives are refused") }
-            guard entryDisk == 0 else { throw refuse("an entry on another disk") }
-            let nameStart = p + 46
-            guard nameStart + nameLength + extraLength + entryComment <= eocd else { throw refuse("a central header runs past the directory") }
-            let nameBytes = Array(bytes[nameStart..<nameStart + nameLength])
-            // The local header: same name, method, sizes and CRC (sizes and CRC may be deferred to a data descriptor, bit 3).
-            let l = localOffset
-            guard l + 30 <= cdOffset, bytes[l] == 0x50, bytes[l + 1] == 0x4b, bytes[l + 2] == 0x03, bytes[l + 3] == 0x04 else {
-                throw refuse("an entry's local header is missing")
-            }
-            let localFlags = u16(l + 6), localNameLength = u16(l + 26), localExtra = u16(l + 28)
-            guard l + 30 + localNameLength + localExtra <= cdOffset, Array(bytes[(l + 30)..<(l + 30 + localNameLength)]) == nameBytes,
-                  u16(l + 8) == method, (localFlags & 0x08) == (flags & 0x08) else { throw refuse("a local header differs from its central entry") }
-            if flags & 0x08 == 0 {
-                guard u32(l + 14) == crc, u32(l + 18) == compressed, u32(l + 22) == uncompressed else { throw refuse("a local header's sizes differ") }
-            }
-            var dataEnd = l + 30 + localNameLength + localExtra + compressed
-            if flags & 0x08 != 0 {
-                let signed = dataEnd + 4 <= cdOffset && bytes[dataEnd] == 0x50 && bytes[dataEnd + 1] == 0x4b && bytes[dataEnd + 2] == 0x07 && bytes[dataEnd + 3] == 0x08
-                dataEnd += signed ? 16 : 12
-            }
-            guard dataEnd <= cdOffset else { throw refuse("an entry's data runs into the central directory") }
-            locals.append(Local(offset: l, end: dataEnd))
-            let name = String(decoding: nameBytes, as: UTF8.self)
-            // N-2: Info-ZIP honours Unix mode bits in the high 16 bits for several made-by hosts (Unix, VMS, Atari, BeOS,
-            // AtheOS, …), so they are read whatever the host: a symlink is flagged, and any type that is neither a regular file
-            // nor a directory refuses the archive.
-            let unixMode = (external >> 16) & 0xFFFF
-            let type = unixMode & 0o170000
-            let isSymlink = type == 0o120000
-            guard type == 0 || type == 0o100000 || type == 0o040000 || isSymlink else {
-                throw ExtensionError.message("the zip holds an entry of an unsupported file type (\(Store.flat(name, max: 80)))")
-            }
-            let isDirectory = name.hasSuffix("/") || type == 0o040000 || (external & 0x10) != 0
-            out.append(Entry(name: name, compressedSize: compressed, uncompressedSize: uncompressed, isSymlink: isSymlink, isDirectory: isDirectory,
-                             method: method, flags: flags, localFlags: localFlags, crc: UInt32(truncatingIfNeeded: crc)))
-            p = nameStart + nameLength + extraLength + entryComment
-        }
-        guard p == cdOffset + cdSize else { throw refuse("the central directory holds more or fewer headers than the end record counts") }
-        var at = 0
-        for local in locals.sorted(by: { $0.offset < $1.offset }) {
-            guard local.offset == at else { throw refuse(local.offset < at ? "entries overlap" : "bytes between entries") }
-            at = local.end
-        }
-        guard at == cdOffset else { throw refuse("bytes between the last entry and the central directory") }
-        return out
+        do { return try ZipDirectory.entries(of: data) } catch let e as ZipDirectoryError { throw ExtensionError.message(e.message) }
     }
 }

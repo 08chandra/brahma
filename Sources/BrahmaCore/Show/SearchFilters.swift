@@ -144,8 +144,8 @@ public struct SearchFilters: Equatable, Sendable, Codable {
 
     /// `@x's` (or `@x’s`) → `@x`.
     static func possessive(_ l: String) -> String? {
-        for suffix in ["'s", "\u{2019}s"] where l.hasSuffix(suffix) {
-            return String(l.dropFirst().dropLast(suffix.count))
+        for suffix in ["'s", "\u{2019}s"] {
+            if let rest = PathBytes.dropping(l, suffix: suffix) { return String(rest.dropFirst()) }
         }
         return nil
     }

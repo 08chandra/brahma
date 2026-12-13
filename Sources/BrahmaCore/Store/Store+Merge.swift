@@ -191,7 +191,7 @@ extension Store {
         try? EngineAlerts.raise(
             store: self, text: "\(company.name): Brahma repaired the workspace repository so merges into main could go on (\(names)). "
                 + "These held merges into main and Brahma did not leave them; something with access to the workspace did.",
-            now: now, reason: Self.mergeTamperAlertReason(company.id))
+            now: now, reason: Self.mergeTamperAlertReason(company.id), scope: .company(company.id))
     }
 
     /// A merge check's export worked (A1): the company's merge hold alert, if one is open, is resolved.
@@ -209,7 +209,7 @@ extension Store {
         guard open == 0 else { return }
         try EngineAlerts.raise(
             store: self, text: "\(company.name): main checkout is on \(ref ?? "a detached HEAD"); switch it back to main. "
-                + "Brahma merges nothing there until you do.", now: now, reason: reason, companyId: company.id)
+                + "Brahma merges nothing there until you do.", now: now, reason: reason, scope: .company(company.id))
     }
 
     // MARK: Recording
@@ -261,7 +261,7 @@ extension Store {
                 // A merge request this landing completes (3a's step landing an item the queue has not claimed) is closed with it.
                 try db.execute(sql: """
                     UPDATE mergeRequest SET status = 'merged', mergedCommit = ?, finishedAt = ?
-                    WHERE itemId = ? AND status IN ('queued', 'running', 'landing')
+                    WHERE itemId = ? AND status IN ('queued', 'running', 'landing', 'handedToPR')
                     """, arguments: [head, now, itemId])
                 if triggerAfterLanding { try finalizeMainCommit(db, companyId: company.id, commit: head) }
                 try resolveEngineAlerts(db, reasons: [Self.mergeFailureAlertReason(itemId), Self.mergeHoldAlertReason(company.id)], now: now)
@@ -366,7 +366,7 @@ extension Store {
                 // The next merge must be of work that passed its check again.
                 current.verifiedRevision = nil
                 current.verifiedCommit = nil
-                current.reviewFlags.removeAll { $0.hasPrefix(MergeSafety.conflictFlagPrefix) }
+                current.reviewFlags.removeAll { PathBytes.hasPrefix($0, MergeSafety.conflictFlagPrefix) }
                 current.updatedAt = now
                 try current.update(db)
                 let returned = try engineSetStatus(db: db, itemId: itemId, to: .inProgress, now: now)

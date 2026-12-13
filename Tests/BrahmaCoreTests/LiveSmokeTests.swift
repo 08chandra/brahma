@@ -5,6 +5,7 @@ import GRDB
 import CoreGraphics
 #endif
 @testable import BrahmaCore
+@testable import BrahmaSafety
 
 /// The live goal-to-URL test's owner policy (Plan L Task 15; fix round 1, I2): what it does with each pending-owner ask.
 /// - Approve: the kinds the brief names (`prd`, `architecture`, `deploy`) plus an explicit benign allowlist, `sprintPlan`
@@ -71,7 +72,7 @@ struct LiveSmokeTests {
         let root = try tempDir()
         let paths = BrahmaPaths(home: root.appending(path: "home"), workspaces: root.appending(path: "ws"))
         try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
-        let store = try Store(path: paths.database.path)
+        let store = try Store(path: paths.database.path, migrations: .apply)
         var company = try store.createCompany(name: "Smoke", goal: "Exchange a ping and a pong.", workspacesRoot: paths.workspaces)
         // Weekly pacing depends on the real account's usage and can park bob; a negative reserve switches it off for this test.
         company.ownerReserve = -1
@@ -87,6 +88,7 @@ struct LiveSmokeTests {
             companyId: company.id, channel: "general", from: .owner,
             text: "@alice send @bob a DM saying \"ping\". @bob, when you get a DM from alice, reply to her by DM with \"pong\". Then both stop.")
 
+        try store.setPacingPreset(.standard)   // live runs written before X1 Task 15 assume today's pacing
         let orchestrator = Orchestrator(
             store: store, runner: ClaudeProcessRunner(maxTurnDuration: .seconds(150)), paths: paths,
             mcpExecutable: try brahmaExecutable())
@@ -137,7 +139,7 @@ struct LiveSmokeTests {
         let root = try tempDir()
         let paths = BrahmaPaths(home: root.appending(path: "home"), workspaces: root.appending(path: "ws"))
         try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
-        let store = try Store(path: paths.database.path)
+        let store = try Store(path: paths.database.path, migrations: .apply)
         let marker = "IMPORT-MARKER-\(UUID().uuidString)"
         let source = root.appending(path: "source", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
@@ -155,6 +157,7 @@ struct LiveSmokeTests {
         _ = try RepoImport.onboard(store: store, company: try #require(try store.company(id: company.id)), staged: staged)
         _ = try MessageRouter(store: store).sendDM(companyId: company.id, from: .owner, to: "eng", text: "Post 'hello' to #general.")
 
+        try store.setPacingPreset(.standard)   // live runs written before X1 Task 15 assume today's pacing
         let orchestrator = Orchestrator(store: store, runner: ClaudeProcessRunner(maxTurnDuration: .seconds(150)), paths: paths,
                                         mcpExecutable: try brahmaExecutable())
         try await orchestrator.start()
@@ -250,7 +253,7 @@ struct LiveSmokeTests {
         let root = try tempDir()
         let paths = BrahmaPaths(home: root.appending(path: "home"), workspaces: root.appending(path: "ws"))
         try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
-        let store = try Store(path: paths.database.path)
+        let store = try Store(path: paths.database.path, migrations: .apply)
         let mcp = try brahmaExecutable()
         let runner = ClaudeProcessRunner(maxTurnDuration: .seconds(150))
 
@@ -276,6 +279,7 @@ struct LiveSmokeTests {
             companyId: company.id, from: .owner, to: "eng",
             text: "Claim \(item.key) with claim_lease, work in the worktree it gives you, make its check pass, then call submit_for_review.")
 
+        try store.setPacingPreset(.standard)   // live runs written before X1 Task 15 assume today's pacing
         let orchestrator = Orchestrator(store: store, runner: runner, paths: paths, mcpExecutable: mcp)
         try await orchestrator.start()
         let loop = Task { await orchestrator.runForever(interval: .milliseconds(500)) }
@@ -337,7 +341,7 @@ struct LiveSmokeTests {
         let root = try tempDir()
         let paths = BrahmaPaths(home: root.appending(path: "home"), workspaces: root.appending(path: "ws"))
         try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
-        let store = try Store(path: paths.database.path)
+        let store = try Store(path: paths.database.path, migrations: .apply)
         try store.setPlanTier(.max5x)
         let mcp = try brahmaExecutable()
         let runner = ClaudeProcessRunner(maxTurnDuration: .seconds(150))
@@ -401,8 +405,9 @@ struct LiveSmokeTests {
         let fakeBin = layout.deployTools(cli: adapter.cli).appending(path: "node_modules/.bin/fake", directoryHint: .notDirectory)
         let proxies = EgressProxyPool()
         let platform = SandboxRunners.platformDefault(baseline: { Orchestrator.checkBaseline(store: store, paths: paths) }, proxies: proxies)
+        // Plan S Task S9b: the site's smoke goes through the engine's helper (`helper` nil).
         let releaseDeps = ReleaseDependencies(sandbox: FakeHostGrant(base: platform, hostDir: hostDir, deployBin: fakeBin),
-                                              http: URLSessionHTTPProbe(), adapters: { _ in adapter })
+                                              adapters: { _ in adapter })
 
         // 4. SMOKE-1, ready for eng with lead as reviewer; 5. the DM with 3a's live-test instruction.
         let item = try store.createWorkItem(companyId: companyId, by: .owner, draft: WorkItemDraft(
@@ -415,6 +420,7 @@ struct LiveSmokeTests {
             text: "Claim \(item.key) with claim_lease, work in the worktree it gives you, make its check pass, then call submit_for_review.")
 
         // 6. The real engine until the item is done.
+        try store.setPacingPreset(.standard)   // live runs written before X1 Task 15 assume today's pacing
         let orchestrator = Orchestrator(store: store, runner: runner, paths: paths, mcpExecutable: mcp, vault: vault, releaseDeps: releaseDeps,
                                         mcpEnvironment: [SecretStore.environmentVariable: "file"])
         try await orchestrator.start()
@@ -542,7 +548,7 @@ struct LiveSmokeTests {
         let root = try tempDir()
         let paths = BrahmaPaths(home: root.appending(path: "home"), workspaces: root.appending(path: "ws"))
         try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
-        let store = try Store(path: paths.database.path)
+        let store = try Store(path: paths.database.path, migrations: .apply)
         try store.setPlanTier(.max5x)
         let secretVault = MemoryVault()
         let mcp = try brahmaExecutable()
@@ -583,6 +589,7 @@ struct LiveSmokeTests {
 
         // The turns' `brahma mcp` children read the temp home's file vault (never a Keychain): the choice rides in each turn's
         // MCP config through `mcpEnvironment`, not in this process's environment, so a parallel test cannot change it.
+        try store.setPacingPreset(.standard)   // live runs written before X1 Task 15 assume today's pacing
         let orchestrator = Orchestrator(store: store, runner: ClaudeProcessRunner(maxTurnDuration: .seconds(150)), paths: paths,
                                         mcpExecutable: mcp, vault: secretVault,
                                         mcpEnvironment: [SecretStore.environmentVariable: "file"])
@@ -776,7 +783,7 @@ struct LiveSmokeTests {
         let root = try tempDir()
         let paths = BrahmaPaths(home: root.appending(path: "home"), workspaces: root.appending(path: "ws"))
         try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
-        let store = try Store(path: paths.database.path)
+        let store = try Store(path: paths.database.path, migrations: .apply)
         let watchdog = Self.startWatchdog(monitor: monitor, store: store, root: root)
         defer { watchdog.cancel() }
         try store.setPlanTier(.max5x)
@@ -838,8 +845,8 @@ struct LiveSmokeTests {
 
         let proxies = EgressProxyPool()
         let platform = SandboxRunners.platformDefault(baseline: { Orchestrator.checkBaseline(store: store, paths: paths) }, proxies: proxies)
-        let releaseDeps = ReleaseDependencies(sandbox: DevHostSandbox(base: platform, hostDir: hostDir), http: URLSessionHTTPProbe(),
-                                              adapters: { _ in adapter })
+        let releaseDeps = ReleaseDependencies(sandbox: DevHostSandbox(base: platform, hostDir: hostDir), adapters: { _ in adapter })
+        try store.setPacingPreset(.standard)   // live runs written before X1 Task 15 assume today's pacing
         let orchestrator = Orchestrator(store: store, runner: runner, paths: paths, mcpExecutable: mcp, vault: vault, releaseDeps: releaseDeps,
                                         mcpEnvironment: [SecretStore.environmentVariable: "file"])
         monitor.set(phase: "engine start")
@@ -1142,8 +1149,8 @@ struct LiveSmokeTests {
                               usageMode: .low, priorityWeight: 1, createdAt: now)
         let layout = EngineLayout(workspace: ws)
         try PreviewPolicy.prepareAppData(layout, surface: "mac")
-        let policy = PreviewPolicy.guiApp(layout, run: run, company: company, sandbox: SandboxLayout(paths: paths, company: company, agentHandle: "preview"),
-                                          surface: "mac")
+        let policy = try #require(PreviewPolicy.guiApp(layout, run: run, company: company, sandbox: SandboxLayout(paths: paths, company: company, agentHandle: "preview"),
+                                                       surface: "mac"))
         let executable = try ProcessMacAppLauncher().executable(inApp: run.appending(path: "Build/Live.app"), run: run)
         let baseline = SandboxBaseline.current(paths: paths, otherWorkspaces: [], backupTargets: [])
         let proxies = EgressProxyPool()
@@ -1292,23 +1299,27 @@ private struct FakeHostGrant: SandboxedRunner {
     let deployBin: URL
 
     func run(command: String, cwd: URL, environment: [String: String], timeout: Duration, outputURL: URL,
-             policy: SandboxPolicy) async -> CheckOutcome {
+             policy: ValidatedPolicy) async -> CheckOutcome {
         await base.run(command: command, cwd: cwd, environment: environment, timeout: timeout, outputURL: outputURL,
                        policy: granted(command, policy))
     }
 
-    func spawn(command: String, cwd: URL, environment: [String: String], logURL: URL, policy: SandboxPolicy) throws -> any SandboxedProcess {
+    func spawn(command: String, cwd: URL, environment: [String: String], logURL: URL, policy: ValidatedPolicy) throws -> any SandboxedProcess {
         try base.spawn(command: command, cwd: cwd, environment: environment, logURL: logURL, policy: granted(command, policy))
     }
+
+    func policyBaseline() -> SandboxBaseline { base.policyBaseline() }
 
     /// The deploy step's policy with the host folder writable (kept off `writable[0]`, the TMPDIR, and the last entry, the
     /// toolchain HOME); any other command's policy as it is. The executor quotes the argv it was given, so both the logical and
     /// the resolved path of the CLI are accepted.
-    func granted(_ command: String, _ policy: SandboxPolicy) -> SandboxPolicy {
+    func granted(_ command: String, _ policy: ValidatedPolicy) -> ValidatedPolicy {
         let prefixes = [deployBin.path, SandboxPath.resolve(deployBin.path)].map { ShellQuote.joinArgv([$0, "deploy"], rawRefs: []) + " " }
         guard prefixes.contains(where: { command.hasPrefix($0) }), !policy.writable.isEmpty else { return policy }
-        var p = policy
-        p.writable.insert(hostDir.resolvedForSandbox, at: 1)
-        return p
+        var writable = policy.writable
+        writable.insert(hostDir.resolvedForSandbox.path, at: 1)
+        // Tests only (Plan S Task S7): the widened policy as a fixture; the real runner checks it again at its start.
+        return ValidatedPolicy(writable: writable, readable: policy.readable, network: policy.network, toolchain: policy.toolchain,
+                               memoryLimit: nil, confined: nil)
     }
 }

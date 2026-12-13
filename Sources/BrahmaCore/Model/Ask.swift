@@ -32,8 +32,12 @@ public struct AskKind: RawRepresentable, Hashable, Codable, Sendable, DatabaseVa
     public static let role = AskKind("role")
     /// An extension install, update, removal or binding (Task 5a): reserved, owner-only under every preset.
     public static let `extension` = AskKind("extension")
+    /// A GitHub action of PR mode the gate asked about (Plan X8 Ruling 26: `push-branch`, `open-pr`, later `merge-pr`), filed
+    /// by the engine: reserved, owner-only under every preset; the owner's approval runs exactly that action once.
+    public static let prAction = AskKind("prAction")
 
-    public static let reserved: [AskKind] = [.request, .grant, .deploy, .humanTask, .outbox, .spend, .staffing, .stage, .role, .extension]
+    public static let reserved: [AskKind] = [.request, .grant, .deploy, .humanTask, .outbox, .spend, .staffing, .stage, .role, .extension,
+                                             .prAction]
     public static let gates: [AskKind] = [.prd, .architecture, .sprintPlan, .release]
 
     public var isReservedKind: Bool { Self.reserved.contains(self) }
@@ -62,6 +66,7 @@ public struct AskKind: RawRepresentable, Hashable, Codable, Sendable, DatabaseVa
         case "stage": "Stage"
         case "role": "Role"
         case "extension": "Extension"
+        case "prAction": "GitHub action"
         default: rawValue
         }
     }
@@ -202,6 +207,21 @@ public struct Ask: Codable, Equatable, Sendable, FetchableRecord, PersistableRec
     public var updatedAt: Date
     public var requestId: String? = nil
     public var decisionClass: DecisionClass = .taste
+    /// Plan O (spec §7): the owner client that filed it (`Store.fileClientAsk`), else nil.
+    public var viaClientId: String? = nil
+    /// Plan O review item 3: set when the ask is filed, from the requester's session taint and the ask's item at that moment
+    /// (`Store.askTaintAtFiling`); never recomputed. A client-filed ask is always tainted.
+    public var taintedOrigin: Bool = false
+    /// Plan O second review item 1: when the owner confirmed a client-filed ask (`Store.confirmClientProposal`).
+    public var clientConfirmedAt: Date? = nil
+    /// Plan O second review item 2: filed by a client while the owner allowed clients on Workspace/Full profiles.
+    public var clientUnauthenticated: Bool = false
+    /// Plan O (M13): the client session's taint, the floor taint source of what it filed (nil: the session had read nothing untrusted).
+    public var clientTaintSource: String? = nil
+    /// S14 fix round 1 (S14-R13 item 5): the taint source of the requester's session when it filed the ask (nil: clean, or
+    /// filed by the engine or before the column existed). What the tools echo of the ask is framed with it, never with the
+    /// caller's taint at a later call.
+    public var filedTaint: String? = nil
 
     /// "A-<number>".
     public var ref: String { "A-\(number)" }

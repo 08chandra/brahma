@@ -446,7 +446,7 @@ import GRDB
     @Test func cursorsSurviveVacuumRestore() async throws {
         let dir = try tempDir()
         let db = dir.appending(path: "brahma.db")
-        var store = try Store(path: db.path)
+        var store = try Store(path: db.path, migrations: .apply)
         var w = try W(store: store)
         // A second company on the same database: the restore resets its cursors too.
         let beta = try W(store: store, name: "Beta")
@@ -464,7 +464,7 @@ import GRDB
         try store.close()
         for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: db.path + suffix) }
         try FileManager.default.moveItem(at: snapshot, to: db)
-        store = try Store(path: db.path)
+        store = try Store(path: db.path, migrations: .apply)
         let company = try #require(try store.company(id: w.company.id))
         w = W(reopened: store, from: w)
 
@@ -507,7 +507,7 @@ import GRDB
     /// `BEGIN IMMEDIATE` first) is a write access; the positive controls show the trace sees a source's write.
     @Test func idleSourceOpensNoWriteTransaction() throws {
         let dir = try tempDir()
-        let store = try Store(path: dir.appending(path: "brahma.db").path)
+        let store = try Store(path: dir.appending(path: "brahma.db").path, migrations: .apply)
         defer { try? store.close() }
         let w = try W(store: store)
         let beta = try W(store: store, name: "Beta")

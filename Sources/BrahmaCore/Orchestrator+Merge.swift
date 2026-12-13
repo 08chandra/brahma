@@ -21,7 +21,7 @@ extension Orchestrator {
             mergeTasks[company.id] = Task.detached { [self] in
                 await asEngine {
                     // (A request the owner's stop put back is no fault: it merges right after the resume.)
-                    if let outcome = await queue.runNextBatch(company: company), outcome.merged.isEmpty,
+                    if let outcome = await queue.runNextBatch(company: company), outcome.merged.isEmpty, outcome.handedToPR.isEmpty,
                        !outcome.requeued.isEmpty || outcome.held != nil, (try? store.engineStopped()) == nil {
                         await holdMerges(companyId: company.id, until: clock().addingTimeInterval(Self.mergeRetry))
                     }
@@ -91,7 +91,7 @@ extension Orchestrator {
                     + "\(count) attempts in a row failed for Brahma's own reasons (git \(gitVersion ?? "version unknown")). "
                     + "\(item.key) keeps its approval and its place in the queue; Brahma tries again every minute and the queue moves "
                     + "as soon as the fault clears.",
-                now: now, reason: Store.mergeHoldAlertReason(company.id))
+                now: now, reason: Store.mergeHoldAlertReason(company.id), scope: .company(company.id))
         } catch {
             log("could not raise the merge hold alert: \(error)")
         }

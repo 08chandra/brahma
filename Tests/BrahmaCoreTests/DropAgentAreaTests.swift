@@ -118,7 +118,7 @@ import Foundation
         let paths = ownerPaths(owner.url)
         let workspace: URL
         do {
-            let store = try Store(path: paths.database.path)
+            let store = try Store(path: paths.database.path, migrations: .apply)
             let c = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: paths.workspaces)
             workspace = URL(fileURLWithPath: c.workspacePath, isDirectory: true)
             try store.close()

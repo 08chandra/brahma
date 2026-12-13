@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 /// Refs resolved for one reader (design §1.3, §4.2): the access decision first (`RefAccess`), then the object's
 /// engine-derived title, subtitle and size from its data source (git through `SafeGit`, `.brahma` places through `SafeFS`,
@@ -50,7 +51,7 @@ extension Store {
         switch subject.record {
         case .file(let place) where place != nil:
             throw WorkError.invalid("a private lab or notes file is shared as a snapshot, not pinned")
-        case .file where ref.rev == nil && (ref.isWorktree || (ref.branch == nil && ref.id.hasPrefix(".brahma/"))):
+        case .file where ref.rev == nil && (ref.isWorktree || (ref.branch == nil && PathBytes.hasPrefix(ref.id, ".brahma/"))):
             let fs = try SafeFS(workspace: workspace, ownHandle: nil)
             let file: SafeFile
             do {
@@ -85,7 +86,7 @@ extension Store {
                 case .owner: provenance = .owner
                 case .concierge: provenance = .engine
                 }
-                let fileName = ref.id.split(separator: "/").last.map(String.init) ?? ref.id
+                let fileName = PathBytes.components(ref.id).last ?? ref.id
                 let redacted = try SecretGate.redactedCopy(data, ext: ext, canonical: ref.canonical, archives: archives ?? UnavailableArchiveReader(),
                                                            knownValues: knownValues, store: self)
                 // C5b: a live worktree file is read under the live worktree rule, but its pinned copy (like every pin) keeps the
@@ -112,14 +113,11 @@ extension Store {
             }
         case .diff(let item) where ref.isWorktree && ref.params["snapshot"] == nil:
             guard let paths else { throw WorkError.invalid("an uncommitted diff is kept as a vault snapshot; it needs the data home") }
-            let fs = try SafeFS(workspace: workspace, ownHandle: nil)
-            let temp = try refTempDirectory()
-            defer { try? FileManager.default.removeItem(at: temp) }
-            let worktree = workspace.appending(path: ".brahma/wt/\(item.key)", directoryHint: .isDirectory)
             // C5b: against the compare's base (`main` by default: the merge base with main), resolved from engine records.
+            // Plan S Task S10: the diff is the helper's.
             let git = try refGit(workspace)
             let base = try changesBases(companyId: companyId, item: item, compare: CompareMode(ref: ref) ?? .main, git: git).base
-            let diff = try git.worktreeDiff(key: item.key, worktree: worktree, against: base, tempDir: temp, fs: fs)
+            let diff = try worktreeDiffBlocking(companyId: companyId, key: item.key, against: base, caller: reader)
             pinned.params["base"] = base
             // The gate (a stored value refuses), then only the redacted text is kept.
             let raw = Data(diff.patch.utf8)
@@ -284,7 +282,7 @@ extension Store {
             if try isPurgedPin(ref, companyId: companyId) {
                 details = Details(title: Self.safe(Self.unpinned(ref).canonical), subtitle: "purged by the owner", state: .purged, pinned: ref)
             } else {
-                details = try self.details(ref, found.subject, company: found.company, readerHandle: found.handle)
+                details = try self.details(ref, found.subject, company: found.company, reader: reader, readerHandle: found.handle)
             }
         } catch Outcome.refused {
             return blank(.refused)
@@ -308,13 +306,13 @@ extension Store {
                           readerHandle: found.handle)
     }
 
-    private func details(_ ref: WorkRef, _ subject: RefAccess.Subject, company: Company, readerHandle: String?) throws -> Details {
+    private func details(_ ref: WorkRef, _ subject: RefAccess.Subject, company: Company, reader: Reader, readerHandle: String?) throws -> Details {
         let workspace = URL(fileURLWithPath: company.workspacePath, isDirectory: true)
         switch subject.record {
         case .file(let place):
             return try fileDetails(ref, workspace: workspace, companyId: company.id, ownHandle: place ?? readerHandle)
         case .diff(let item):
-            return try diffDetails(ref, item: item, workspace: workspace)
+            return try diffDetails(ref, item: item, workspace: workspace, reader: reader)
         case .diffRange:
             // C5b: `diff:<sha>..<sha>`, each rev verified reachable from engine records.
             let git = try refGit(workspace)
@@ -338,9 +336,10 @@ extension Store {
         case .item(let item, let owner):
             var pinned = ref
             pinned.params["was"] = item.status.rawValue
-            return Details(title: Self.safe("\(item.key) \(item.title)"),
+            // Ruling 44 (Plan X8 Task 7 fix round 1): a tainted item's title is withheld from every ref listing (`search`, cards).
+            return Details(title: Self.safe("\(item.key) \(item.listedTitle)"),
                            subtitle: item.status.rawValue + (owner.map { " · @\($0)" } ?? ""),
-                           tainted: item.taintedOrigin, taintReason: item.taintedOrigin ? "outside content" : nil, pinned: pinned)
+                           tainted: item.carriesTaint, taintReason: item.carriesTaint ? "outside content" : nil, pinned: pinned)
         case .ask(let ask):
             var pinned = ref
             pinned.params["was"] = ask.status.rawValue
@@ -440,7 +439,7 @@ extension Store {
             return Details(title: title, subtitle: subtitle, bytes: data.count, provenance: provenance, pinned: ref)
         }
         // `.brahma` places (labs, notes, the allowlisted children) and live worktree files: the bytes SafeFS checked.
-        if ref.isWorktree || (ref.branch == nil && ref.rev == nil && ref.id.hasPrefix(".brahma/")) {
+        if ref.isWorktree || (ref.branch == nil && ref.rev == nil && PathBytes.hasPrefix(ref.id, ".brahma/")) {
             let fs = try SafeFS(workspace: workspace, ownHandle: ref.isWorktree ? nil : ownHandle)
             let file: SafeFile
             do {
@@ -489,7 +488,7 @@ extension Store {
         return Details(title: title, subtitle: subtitle, bytes: size, provenance: provenance, newer: newer, state: state, pinned: pinned)
     }
 
-    private func diffDetails(_ ref: WorkRef, item: WorkItem, workspace: URL) throws -> Details {
+    private func diffDetails(_ ref: WorkRef, item: WorkItem, workspace: URL, reader: Reader) throws -> Details {
         let file = ref.params["file"]
         let title = Self.safe("\(item.key) diff" + (file.map { " · \($0)" } ?? ""))
         let provenance = workspaceProvenance(itemKey: item.key, isWorktree: ref.isWorktree && ref.params["snapshot"] == nil, companyId: item.companyId)
@@ -510,11 +509,8 @@ extension Store {
             let compare = CompareMode(ref: ref) ?? .main
             let base: String
             do { base = try changesBases(companyId: item.companyId, item: item, compare: compare, git: git).base } catch is WorkError { throw Outcome.missing }
-            let fs = try SafeFS(workspace: workspace, ownHandle: nil)
-            let temp = try refTempDirectory()
-            defer { try? FileManager.default.removeItem(at: temp) }
-            let worktree = workspace.appending(path: ".brahma/wt/\(item.key)", directoryHint: .isDirectory)
-            let diff = try git.worktreeDiff(key: item.key, worktree: worktree, against: base, tempDir: temp, fs: fs)
+            // Plan S Task S10: the diff is the helper's.
+            let diff = try worktreeDiffBlocking(companyId: item.companyId, key: item.key, against: base, caller: reader)
             let files = diff.files.filter { file == nil || $0.path == file }
             let summary = Self.diffStat(files.map { (path: $0.path, added: $0.added, removed: $0.removed) })
             var pinned = ref
@@ -661,7 +657,7 @@ extension Store {
 
     /// The language a path's extension names, or "Text".
     static func language(of path: String) -> String {
-        let name = path.split(separator: "/").last.map(String.init) ?? path
+        let name = PathBytes.components(path).last ?? path
         guard let dot = name.lastIndex(of: "."), dot != name.startIndex else { return "Text" }
         return languages[name[name.index(after: dot)...].lowercased()] ?? "Text"
     }

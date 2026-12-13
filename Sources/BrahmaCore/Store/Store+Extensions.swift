@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 // The extension tables (migration `v5-extensions`, Task 5a): verified packages by tree hash, what each company has installed,
 // the role and agent bindings (company overrides of the pack's suggestions), and the event log. Plus `forceFreshSession`,
@@ -138,7 +139,7 @@ extension Store {
                            && Column("internalApproverId") == reviewerId)
                 .order(Column("number")).fetchAll(db)
                 .compactMap { $0.payload?.documentPath }
-                .filter { $0.hasPrefix(ExtensionLibrary.reviewDir + "/") && !$0.dropFirst(ExtensionLibrary.reviewDir.count + 1).contains("/") }
+                .filter { PathBytes.directChild($0, of: ExtensionLibrary.reviewDir) != nil }
         }
     }
 

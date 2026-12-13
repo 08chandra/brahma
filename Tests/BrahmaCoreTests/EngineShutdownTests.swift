@@ -66,7 +66,7 @@ struct EngineShutdownTests {
         let root = try tempDir()
         let data = root.appending(path: "data", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
-        let store = try Store(path: data.appending(path: "brahma.sqlite").path)
+        let store = try Store(path: data.appending(path: "brahma.sqlite").path, migrations: .apply)
         let slow = SlowStartAdapter()
         var deps = PreviewDependencies.fake()
         var table = PreviewAdapters.defaults(deps)
@@ -82,7 +82,7 @@ struct EngineShutdownTests {
         try f.git(["commit", "-q", "-m", "change"])
         _ = try store.acceptMainCommit(companyId: company.id, owner: .test)
         let tools = CompanyTools(store: store, companyId: company.id, agentId: devops.id)
-        _ = try tools.call(name: "set_preview_command", arguments: ["name": .string("tool"), "kind": .string("cli"), "demo": .string("./demo.sh")])
+        _ = try tools.call(name: "set_preview_command", arguments: ["name": .string("tool"), "kind": .string("cli"), "demo": .string("./demo.sh")]).text
         // The tool stamps the wall clock; the engine's clock moves past it so the start sees the surface.
         let lag = Date().timeIntervalSince(w.clock.now)
         if lag > -1 { w.clock.advance(lag + 1) }
@@ -147,7 +147,7 @@ struct EngineShutdownTests {
         let root = try tempDir()
         let data = root.appending(path: "data", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
-        let store = try Store(path: data.appending(path: "brahma.sqlite").path)
+        let store = try Store(path: data.appending(path: "brahma.sqlite").path, migrations: .apply)
         let w = try World(store: store)
         let company = try w.company("Acme")
         let agent = try w.hire(company, "eng")
@@ -203,7 +203,7 @@ struct EngineShutdownTests {
         let root = try tempDir()
         let data = root.appending(path: "data", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
-        let store = try Store(path: data.appending(path: "brahma.sqlite").path)
+        let store = try Store(path: data.appending(path: "brahma.sqlite").path, migrations: .apply)
         let w = try World(store: store)
         let company = try w.company("Acme")
         let agent = try w.hire(company, "eng")

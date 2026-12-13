@@ -93,12 +93,13 @@ public struct EpisodeObserver: WorkItemObserver {
             guard let company = try Company.fetchOne(db, key: item.companyId) else { return }
             if catalog.pack(company.packId)?.itemType(item.type.rawValue)?.container ?? false { return }
             guard let owner = try Agent.fetchOne(db, key: ownerId), owner.companyId == item.companyId else { return }
-            var title = Store.flattened(item.title)
+            // Fix round 3: a title that carries taint is never written into an episode (`listedTitle` is `(untrusted)`).
+            var title = Store.flattened(item.listedTitle)
             if title.count > 80 { title = String(title.prefix(79)) + "…" }
             var text = "\(item.key) \(title)"
             if let sha = item.mergedCommit, !sha.isEmpty { text += " (merged \(sha.prefix(7)))" }
             // Engine text about the item; a title written by a session that read outside content keeps that mark.
-            let taint: String? = item.taintedOrigin ? "outside content" : nil
+            let taint: String? = item.carriesTaint ? "outside content" : nil
             try EpisodeRecorder.record(db: db, companyId: item.companyId, agentId: owner.id, prefix: "Finished ", text: text,
                                        subject: item.key, itemId: item.id, turnId: nil, taint: taint, now: now)
         }

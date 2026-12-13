@@ -48,8 +48,8 @@ extension AppModel {
     func cleanRenderScratch(prefix: String = "open-tab", all: Bool = false) {
         let dir = renderScratch
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { return }
-        for name in names where all || name.hasPrefix(prefix + "-") {
-            ContainedRemoval.removeTree(dir.appending(path: name), below: dir)
+        for name in names where all || PathBytes.hasPrefix(name, prefix + "-") {
+            try? BoundedRemoval.remove(dir.appending(path: name), strictlyUnder: dir)
         }
     }
 
@@ -433,6 +433,9 @@ extension AppModel {
             waitingChips = []   // nothing can be checked: no chip text is shown (the banner says why, owner decision 2)
             return
         }
+        // Plan X1 Task 15: the gate as the usage step applies it under the pacing preset.
+        let preset = snapshot.work.pacing, reserve = snapshot.work.pacedReserve
+        let dailyClosed = snapshot.work.dailyShareClosure.map { UsageDecision.closed(until: $0.reopensAt) }
         do {
             let (chips, usageLine) = try await Task.detached { () -> ([WaitingChip], OwnerRequestUsage) in
                 var chips: [WaitingChip] = []
@@ -447,7 +450,11 @@ extension AppModel {
                         let turn = try store.lastTurn(agentId: id)
                         let running = turn.flatMap { $0.outcome == .inProgress && $0.endedAt == nil ? $0 : nil }
                         let eta = ShowETA.text(agent: agent, running: running, recentDurations: try store.recentTurnDurations(agentId: id),
-                                               gate: UsageGate.evaluate(usage, mode: mode, now: now), now: now, tz: tz)
+                                               gate: dailyClosed.flatMap { $0 == .open ? nil : $0 }
+                                                   ?? UsageGate.evaluateParts(usage, mode: mode, now: now, reserve: reserve,
+                                                                              threshold: preset.fiveHourThreshold(mode),
+                                                                              burst: preset.weeklyBurst).combined,
+                                               now: now, tz: tz)
                         chips.append(chip("@\(agent.name) · \(eta): \(r.query)"))
                     }
                 }

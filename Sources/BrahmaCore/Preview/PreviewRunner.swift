@@ -10,13 +10,18 @@ import Glibc
 /// company's engine-accepted `main` (`company.mainCommit`, PR-22) under the data home, keyed by surface, commit and start
 /// (`EngineLayout.previewRunId`, PR-16), never shared and deleted when the run stops; its build and server run through
 /// 5-lite's `SandboxedRunner` with `PreviewPolicy.server` (writes only its run, listens only on its own loopback port), except
-/// that a Full company's preview runs unsandboxed exactly when its checks would (PR-5, `unsandboxed(store:company:surface:)`).
+/// that a Full company's preview runs unsandboxed exactly when its checks would (PR-5: its setter, resolved from the surface
+/// record the start runs with `PrincipalResolver.resolve(holding: .preview(surface))`, and the live company narrow to Full
+/// under the ceiling; S6, S6-c1, S6-c2). The start's policies are built from the live company that resolution read, and a
+/// sprint demo resolves the run's surface again before it runs (`redecided`).
 ///
 /// `reconcile` is one pass over every company (the orchestrator's "preview" tick step runs it as a tracked task, PR-6):
 /// - a paused company's surfaces are stopped (`stopped`);
 /// - under memory pressure no build or start begins (`"waiting: memory pressure"`);
 /// - when `main` has moved and the new head has been seen for `debounce` seconds, running surfaces restart on it;
 /// - a surface changed since its start, or flagged by the owner or its setter (`restartRequestedAt`), restarts alone;
+/// - a flagged run that the live records no longer start the same way (a narrowed sandbox: another Full route, policy or app
+///   policy, or a denial) is stopped at once, before the memory and build gates; its restart then waits for them (`stopIfNarrowed`);
 /// - a dead server is restarted after `backoff[exits - 1]`; the `crashLimit`-th exit within `crashWindow` is `failed`;
 /// - a removed surface's process is stopped;
 /// - starts run one at a time engine-wide (`maxConcurrentBuilds`), in company then `position` order, each a tracked task that
@@ -67,6 +72,9 @@ public actor PreviewRunner: EmergencyStopObserver {
     let clock: @Sendable () -> Date
     let blocking: Blocking
     let baseEnvironment: [String: String]
+    /// The engine's ceiling on every profile (`brahma run --profile`, `Orchestrator.profileCeiling`): narrows the Full-mode
+    /// route of every preview (B2); nil is no ceiling.
+    let ceiling: PermissionProfile?
     /// The adapter of each kind (Plan 4a fix 5: injected).
     nonisolated let adapters: [PreviewKind: any PreviewAdapter]
     /// Each kind's `availability()`, asked once per runner.
@@ -100,6 +108,13 @@ public actor PreviewRunner: EmergencyStopObserver {
 
     func failDemoRecords(with error: (any Error)?) { demoRecordFailure = error }
 
+    #if DEBUG
+    /// Tests only (S6-c1): runs just before a start resolves its surface's principals, after the surface was read for the start,
+    /// so a test can change the stored surface in between. Not in a release build (M-b).
+    var beforeResolve: (@Sendable (PreviewSurface) -> Void)?
+    func setBeforeResolve(_ probe: (@Sendable (PreviewSurface) -> Void)?) { beforeResolve = probe }
+    #endif
+
     struct Run: Sendable {
         var company: Company
         var runId: String
@@ -110,19 +125,19 @@ public actor PreviewRunner: EmergencyStopObserver {
         var simulatorId: String? = nil
     }
 
-    /// `adapters` nil: `PreviewAdapters.defaults(deps)`.
+    /// `adapters` nil: `PreviewAdapters.defaults(deps)`. `ceiling` nil: no engine ceiling (a host without `brahma run --profile`).
     public init(store: Store, paths: BrahmaPaths, deps: PreviewDependencies, sandboxLayout: @escaping @Sendable (Company) -> SandboxLayout,
                 timeouts: PreviewTimeouts = .init(), memory: @escaping @Sendable () -> Bool, clock: @escaping @Sendable () -> Date = Store.now,
-                adapters: [PreviewKind: any PreviewAdapter]? = nil) {
+                adapters: [PreviewKind: any PreviewAdapter]? = nil, ceiling: PermissionProfile? = nil) {
         self.init(store: store, paths: paths, deps: deps, sandboxLayout: sandboxLayout, timeouts: timeouts, memory: memory, clock: clock,
-                  blocking: Blocking(), environment: ProcessInfo.processInfo.environment, adapters: adapters)
+                  blocking: Blocking(), environment: ProcessInfo.processInfo.environment, ceiling: ceiling, adapters: adapters)
     }
 
     init(store: Store, paths: BrahmaPaths, deps: PreviewDependencies, sandboxLayout: @escaping @Sendable (Company) -> SandboxLayout,
          timeouts: PreviewTimeouts, memory: @escaping @Sendable () -> Bool, clock: @escaping @Sendable () -> Date, blocking: Blocking,
-         environment: [String: String], adapters: [PreviewKind: any PreviewAdapter]? = nil) {
+         environment: [String: String], ceiling: PermissionProfile?, adapters: [PreviewKind: any PreviewAdapter]? = nil) {
         self.store = store; self.paths = paths; self.deps = deps; self.sandboxLayout = sandboxLayout; self.timeouts = timeouts
-        self.memory = memory; self.clock = clock; self.blocking = blocking; self.baseEnvironment = environment
+        self.memory = memory; self.clock = clock; self.blocking = blocking; self.baseEnvironment = environment; self.ceiling = ceiling
         self.adapters = adapters ?? PreviewAdapters.defaults(deps)
     }
 
@@ -167,7 +182,7 @@ public actor PreviewRunner: EmergencyStopObserver {
             let mainSettled = settledCompany == company.id || now.timeIntervalSince(mainSeen[company.id]?.at ?? now) >= Self.debounce
             for surface in surfaces {
                 guard let kind = surface.previewKind, kind != .artifact else { continue }
-                let state = states[surface.id] ?? PreviewState(surfaceId: surface.id, companyId: company.id, updatedAt: now)
+                var state = states[surface.id] ?? PreviewState(surfaceId: surface.id, companyId: company.id, updatedAt: now)
                 // The iOS gate (fix 4): no Simulator preview runs, or keeps running, without the owner's approval.
                 if kind == .ios, surface.outsideSandboxApprovedAt == nil {
                     await holdForOwner(surface: surface, state: state, now: now)
@@ -178,6 +193,10 @@ public actor PreviewRunner: EmergencyStopObserver {
                 if await noticeExit(surface: surface, company: company, state: state, epoch: epoch, now: now) {
                     guard epoch == stopEpoch else { return }
                     continue
+                }
+                if state.restartRequestedAt != nil, let held = await stopIfNarrowed(surface.id, epoch: epoch, now: now) {
+                    guard epoch == stopEpoch else { return }
+                    state = held
                 }
                 guard let fresh = wantsStart(surface: surface, state: state, main: main, mainSettled: mainSettled, now: now) else { continue }
                 if pressured {
@@ -200,6 +219,36 @@ public actor PreviewRunner: EmergencyStopObserver {
     /// Whether the owner's stop holds now; a database error reads as stopped (nothing starts by mistake).
     var ownerStopHolds: Bool {
         do { return try store.engineStopped() != nil } catch { return true }
+    }
+
+    /// S6 fix 3 (I-1): a flagged run whose route or policy the live records no longer give is stopped now, before the memory
+    /// and build gates, which never stop the old process. The run's start is decided again (`redecided`, against the live
+    /// records); when that is denied, or its Full route, policy or app policy is not the running one's, the run is stopped
+    /// and the surface recorded `idle` with its restart still requested, and the restart itself waits for the gates as any
+    /// other. A flagged run whose decision is unchanged (an ordinary restart) keeps running until its restart begins.
+    /// Returns the recorded state when it stopped the run (an idle stand-in when that write failed, or when a `stopAll`
+    /// overtook the pass, whose record it then leaves as the stop wrote it); nil when it left the run running.
+    private func stopIfNarrowed(_ id: String, epoch: Int, now: Date) async -> PreviewState? {
+        guard let run = runs[id], let context = run.context else { return nil }
+        if let again = redecided(context, kind: run.kind), again.optOut == context.optOut, again.policy == context.policy,
+           again.appPolicy == context.appPolicy {
+            return nil
+        }
+        await stopRun(id)
+        restartAt[id] = nil
+        let standIn = PreviewState(surfaceId: id, companyId: run.company.id, status: .idle, restartRequestedAt: now, updatedAt: now)
+        guard epoch == stopEpoch else { return standIn }
+        do {
+            if let held = try store.updatePreviewState(surfaceId: id, now: clock(), {
+                $0.status = .idle; $0.message = nil; $0.pid = nil; $0.resolvedURL = nil; $0.simulatorId = nil
+                $0.restartRequestedAt = $0.restartRequestedAt ?? now
+            }) {
+                return held
+            }
+        } catch {
+            FileHandle.standardError.write(Data("brahma preview: could not record the stop of a narrowed preview (\(error))\n".utf8))
+        }
+        return standIn
     }
 
     /// Nil: leave it. Otherwise start it; `true` when the start is a new one (main moved, changed or flagged, never started),
@@ -422,15 +471,58 @@ public actor PreviewRunner: EmergencyStopObserver {
                 return
             }
         }
-        let policies = PreviewPolicy.forKind(kind, layout: layout, run: run, company: company, sandbox: sandbox, port: port,
-                                             surface: surface.name)
+        // The surface's subject principals, resolved once for this start (S6), from the surface record whose commands this
+        // start runs (S6-c1): its own setter, and only while the stored surface still has that setter and those commands.
+        // Unsandboxed only when the setter and the company narrow to Full under the ceiling; in a Full company an unconfirmed
+        // setter runs sandboxed with the B1 line. A surface changed or removed since it was read: nothing runs on the stale
+        // record; the start goes back to idle with a restart requested (no failure, no notice, no B1 line), and the next pass
+        // starts the current surface under its own setter.
+        // S6-c2: the surface supplies only the commands and who set them. The profiles (the company's, the setter's role) and
+        // every policy input (domains, local binding, read paths) are the live company's, read at the resolution (`live`);
+        // a live company that cannot be read, or whose sandbox layout (workspace, slug) is not the one this start exported
+        // into, takes the same abort.
+        #if DEBUG
+        beforeResolve?(surface)
+        #endif
+        let principals: PrincipalSet
+        let live: Company
+        switch PrincipalResolver(store: engineStore, ceiling: ceiling).resolve(holding: .preview(surface)) {
+        case .allow(let resolved, _) where resolved.company.id == company.id && sandboxLayout(resolved.company) == sandbox:
+            (principals, live) = (resolved.principals, resolved.company)
+        case .allow, .deny:
+            await stopRun(id)
+            do {
+                _ = try store.updatePreviewState(surfaceId: id, now: clock()) {
+                    $0.status = .idle; $0.message = nil; $0.pid = nil; $0.resolvedURL = nil; $0.restartRequestedAt = now
+                }
+            } catch {
+                FileHandle.standardError.write(Data("brahma preview: could not request a restart of a changed surface (\(error))\n".utf8))
+            }
+            return
+        }
+        PrincipalResolver.noteSandboxed(principals, store: engineStore, subject: "Preview \(surface.name)", kind: .preview, now: clock())
+        // Plan S Task S7: the start's policies (or the owner's Full opt-out) are the factory's, over the run (and a macOS
+        // app's data place) as verified places, validated against the preview sandbox's baseline. A refused policy fails
+        // the start, as a policy the sandbox refused at its spawn did.
+        let policy: ValidatedPolicy?, appPolicy: ValidatedPolicy?, optOut: FullOptOut?
+        switch PreviewPolicy.forKind(kind, layout: layout, run: run, company: live, port: port, surface: surface.name,
+                                     principals: principals, baseline: deps.sandbox.policyBaseline()) {
+        case .sandboxed(let p, let app): (policy, appPolicy, optOut) = (p, app, nil)
+        case .fullOptOut(let full): (policy, appPolicy, optOut) = (nil, nil, full)
+        case .refused(let why):
+            await stopRun(id)
+            finish(.failed, "could not start: \(Store.flat(why, max: 200))")
+            return
+        }
         var environment = PreviewContext.environment(base: baseEnvironment, port: port)
+        let helperSubjects = Self.helperSubjects(principals, store: engineStore, surface: surface.name)
         if kind == .ios || kind == .macos { environment["BRAHMA_DERIVED_DATA"] = PreviewPolicy.derivedData(run: run).path }
-        let context = PreviewContext(surface: surface, company: company, layout: layout, run: run, commit: commit, port: port,
-                                     policy: policies.policy, environment: environment, logURL: logURL, timeouts: timeouts,
-                                     outputURL: layout.previewOutput(name: surface.name), appPolicy: policies.appPolicy,
-                                     unsandboxed: Self.unsandboxed(store: engineStore, company: company, surface: surface),
+        var context = PreviewContext(surface: surface, company: live, layout: layout, run: run, commit: commit, port: port,
+                                     policy: policy, environment: environment, logURL: logURL, timeouts: timeouts,
+                                     outputURL: layout.previewOutput(name: surface.name), appPolicy: appPolicy,
+                                     optOut: optOut,
                                      onSpawn: { pid, start in await self.spawned(id, pid: pid, start: start) }, redactor: engineStore.redactor)
+        context.helperSubjects = helperSubjects
         runs[id]?.context = context
         let update = await adapter.start(context)
         if Task.isCancelled || epoch != stopEpoch || update.status == .stopped {
@@ -471,6 +563,42 @@ public actor PreviewRunner: EmergencyStopObserver {
     }
 
     struct ExportFailure: Error, Sendable { var message: String }
+
+    /// C7 (S6-c2): a sprint demo runs a new command in a run started earlier, so it never reuses the start's decision. The
+    /// run's surface is resolved again (`resolve(holding:)`, against the live records), and the demo's context takes the
+    /// Full route, the policies and the company from that resolution. Nil (the demo is skipped) when the stored surface no
+    /// longer matches the run's, the live company cannot be read, or its sandbox layout is not the run's. No B1 line: the
+    /// start wrote the surface's.
+    func redecided(_ context: PreviewContext, kind: PreviewKind) -> PreviewContext? {
+        let resolved: PrincipalResolver.Resolved
+        switch PrincipalResolver(store: store, ceiling: ceiling).resolve(holding: .preview(context.surface)) {
+        case .allow(let r, _) where r.company.id == context.company.id: resolved = r
+        case .allow, .deny: return nil
+        }
+        let sandbox = sandboxLayout(resolved.company)
+        guard sandbox == sandboxLayout(context.company) else { return nil }
+        var c = context
+        c.company = resolved.company
+        // Plan S Task S7: decided by the factory again, against the live records; a refused policy skips the demo (nil).
+        switch PreviewPolicy.forKind(kind, layout: context.layout, run: context.run, company: resolved.company, port: context.port,
+                                     surface: context.surface.name, principals: resolved.principals, baseline: deps.sandbox.policyBaseline()) {
+        case .sandboxed(let policy, let app): (c.policy, c.appPolicy, c.optOut) = (policy, app, nil)
+        case .fullOptOut(let optOut): (c.policy, c.appPolicy, c.optOut) = (nil, nil, optOut)
+        case .refused: return nil
+        }
+        c.helperSubjects = Self.helperSubjects(resolved.principals, store: store, surface: context.surface.name)
+        return c
+    }
+
+    /// Plan S Task S9: the subjects of a start's (or demo's) loopback requests through the helper, with the reach built for
+    /// them in their company's workspace (`HelperSubjects.forPlacelessCall`). Nil when they cannot be placed (logged): each
+    /// such request then says "unavailable (helper: …)".
+    static func helperSubjects(_ principals: PrincipalSet, store: Store, surface: String) -> HelperSubjects? {
+        do { return try HelperSubjects.forPlacelessCall(principals, store: store) } catch {
+            FileHandle.standardError.write(Data("brahma preview: the subjects of \(surface)'s requests could not be placed (\(error))\n".utf8))
+            return nil
+        }
+    }
 
     /// The adapter spawned the server (or app): its pid and its exact start time, read while it was unreaped (final review I2).
     private func spawned(_ id: String, pid: Int32, start: Double) {
@@ -621,22 +749,6 @@ public actor PreviewRunner: EmergencyStopObserver {
         return false
         #endif
     }
-
-    // MARK: Routing (PR-5)
-
-    /// A Full company's preview runs unsandboxed exactly when its checks would (`Orchestrator.checkRoute`): the company runs
-    /// Full and so does the role of the agent who set the surface (an owner-set surface follows the company).
-    static func unsandboxed(store: Store, company: Company, surface: PreviewSurface) -> Bool {
-        unsandboxed(store: store, company: company, setById: surface.setById)
-    }
-
-    /// The shared rule (previews, main smokes): the company runs Full and so does the role of `setById` (the owner, or nil,
-    /// follows the company). One copy for every agent-written command the engine runs outside a check (PR-5).
-    static func unsandboxed(store: Store, company: Company, setById: String?) -> Bool {
-        guard company.permissionProfile == .full else { return false }
-        let role = setById.flatMap { $0 == "owner" ? nil : (try? store.agent(id: $0))?.role }
-        return role.map { company.profile(forRole: $0) == .full } ?? true
-    }
 }
 
 /// The surfaces whose start is in flight and not spawned yet. Lock-protected (read by the orchestrator synchronously).
@@ -646,91 +758,4 @@ final class PendingStarts: @unchecked Sendable {
     func insert(_ id: String) { lock.withLock { _ = ids.insert(id) } }
     func remove(_ id: String) { lock.withLock { _ = ids.remove(id) } }
     var count: Int { lock.withLock { ids.count } }
-}
-
-/// The runner a Full company's previews use (PR-5: as its checks run unsandboxed): `/bin/sh -c` in its own process group
-/// through 3a's helpers (`GroupRun`, `ProcessGroupChild`, `OutputCapture`), the policy unenforced.
-public struct UnsandboxedPreviewRunner: SandboxedRunner {
-    public init() {}
-
-    public func run(command: String, cwd: URL, environment: [String: String], timeout: Duration, outputURL: URL,
-                    policy: SandboxPolicy) async -> CheckOutcome {
-        let seconds = Double(timeout.components.seconds) + Double(timeout.components.attoseconds) / 1e18
-        let cancel = GroupRun.CancelFlag()
-        return await withTaskCancellationHandler {
-            await withCheckedContinuation { (continuation: CheckedContinuation<CheckOutcome, Never>) in
-                let thread = Thread {
-                    continuation.resume(returning: GroupRun.run(
-                        executable: "/bin/sh", arguments: ["/bin/sh", "-c", command], workingDirectory: cwd, timeout: seconds,
-                        outputURL: outputURL, environment: environment, termGrace: 5, clock: { AwakeTime.uptime() }, cancel: cancel))
-                }
-                thread.name = "brahma-preview-build"
-                thread.start()
-            }
-        } onCancel: { cancel.set() }
-    }
-
-    public func spawn(command: String, cwd: URL, environment: [String: String], logURL: URL, policy: SandboxPolicy) throws -> any SandboxedProcess {
-        try FileManager.default.createDirectory(at: logURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let file = open(logURL.path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        guard file >= 0 else { throw SandboxError.invalidPath("cannot open the log \(logURL.path)") }
-        var fds: [Int32] = [0, 0]
-        guard pipe(&fds) == 0 else { close(file); throw SandboxError.invalidPath("no pipe for the log") }
-        _ = fcntl(fds[0], F_SETFD, FD_CLOEXEC); _ = fcntl(fds[1], F_SETFD, FD_CLOEXEC)
-        let child: ProcessGroupChild
-        do {
-            child = try ProcessGroupChild.spawn(executable: "/bin/sh", arguments: ["/bin/sh", "-c", command], environment: environment,
-                                                workingDirectory: cwd, output: fds[1])
-        } catch {
-            close(fds[0]); close(fds[1]); close(file)
-            throw error
-        }
-        close(fds[1])
-        return PlainGroupProcess(child: child, capture: OutputCapture(readEnd: fds[0], file: file, cap: ProcessCheckRunner.outputCap,
-                                                                      tailBytes: 4096, marker: ProcessCheckRunner.truncationMarker))
-    }
-}
-
-/// A process `UnsandboxedPreviewRunner.spawn` started: a reaper thread waits for the leader without reaping it, ends the
-/// output capture, then reaps it (`ProcessGroupChild.finish`), so no signal is sent after the reap.
-final class PlainGroupProcess: SandboxedProcess, @unchecked Sendable {
-    let child: ProcessGroupChild
-    private let reaped = DispatchSemaphore(value: 0)
-
-    init(child: ProcessGroupChild, capture: OutputCapture) {
-        self.child = child
-        let thread = Thread { [child, capture, reaped] in
-            child.finish()
-            _ = capture.finish(drain: 2)
-            reaped.signal()
-        }
-        thread.name = "brahma-preview-reaper"
-        thread.start()
-    }
-
-    var pid: Int32 { child.pid }
-    var leaderStart: Double? { child.leaderStart }
-    func isAlive() -> Bool { !child.hasExited() }
-
-    func exitStatus() -> Int32? {
-        guard child.hasExited() else { return nil }
-        return ProcessGroupChild.exitCode(child.finish())
-    }
-
-    func terminate(grace: Duration) async {
-        if !child.hasExited() {
-            child.signalGroup(SIGTERM)
-            let deadline = AwakeTime.deadline(after: grace)
-            while !child.hasExited(), AwakeTime.now < deadline { try? await AwakeTime.sleep(for: .milliseconds(20)) }
-            if !child.hasExited() { child.signalGroup(SIGKILL) }
-        }
-        let reaped = self.reaped
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            Thread.detachNewThread {
-                reaped.wait()
-                reaped.signal()
-                continuation.resume()
-            }
-        }
-    }
 }

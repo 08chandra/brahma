@@ -178,7 +178,14 @@ public struct ModeCaps: Equatable, Sendable {
 
 /// The models a Brahma turn may name, owner pins included (design §4.1).
 public enum ModelAllowlist {
-    public static let models: Set<String> = ["haiku", "sonnet", "opus", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"]
+    /// The Anthropic aliases and ids, plus the gateway's `brahma-<class>` aliases (Plan X1 Ruling 62): a gateway turn names its
+    /// routed class by alias, and nothing else ever does (`isGatewayAlias` refuses one as an agent's pin).
+    public static let models: Set<String> = Set(["haiku", "sonnet", "opus", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"])
+        .union(gatewayAliases)
+    /// `brahma-deep`, `brahma-standard`, `brahma-fast` (`GatewayLaunch.alias`).
+    public static let gatewayAliases: Set<String> = Set(ModelClass.allCases.map(GatewayLaunch.alias))
+
+    public static func isGatewayAlias(_ model: String) -> Bool { gatewayAliases.contains(model) }
 
     public static func allows(_ model: String) -> Bool { models.contains(model) }
 
@@ -282,6 +289,9 @@ public struct ModeInputs: Equatable, Sendable {
     public var planTier: PlanTier = .max5x
     public var pace: PaceState = .onPace
     public var fiveHourUtil: Double? = nil
+    /// The five-hour use at which `Task` is off and effort drops a step: `ModePolicy.fiveHourHigh`, lowered by the pacing preset
+    /// to ten points under its threshold (Plan X1 Task 15, `ModePolicy.fiveHourHigh(_:)`).
+    public var fiveHourHigh: Double = ModePolicy.fiveHourHigh
     /// `overageStatus == "allowed"` or `isUsingOverage`.
     public var overageAllowed = false
     public var subagentGate = false
@@ -377,6 +387,12 @@ public enum ModePolicy {
     public static let reviewSpendShare = 0.25
     /// Five-hour utilization at which `Task` is off and effort drops a step.
     public static let fiveHourHigh = 0.85
+
+    /// Plan X1 Task 15: `fiveHourHigh` under a pacing preset — ten points under the preset's five-hour threshold when that is
+    /// lower (conservative: 50%); without one (standard), today's 85%.
+    public static func fiveHourHigh(_ preset: PacingPreset) -> Double {
+        min(fiveHourHigh, (preset.fiveHourThreshold ?? 1) - 0.10)
+    }
     public static let replanRejections = 2
     public static let escalationFailures = 2
 
@@ -387,7 +403,8 @@ public enum ModePolicy {
     public static func select(_ i: ModeInputs) -> ModeDecision {
         var reasons: [String] = []
         let pin = i.agentModel == "auto" ? nil : i.agentModel
-        if let pin, !ModelAllowlist.allows(pin) {
+        // A gateway alias is the route's to choose (Plan X1 Task 12), never a pin: pinned, it would reach Anthropic as is.
+        if let pin, !ModelAllowlist.allows(pin) || ModelAllowlist.isGatewayAlias(pin) {
             var d = decision(.quick, rung: .r0, model: pin, effort: .low, i: i, reasons: [ModelAllowlist.refusal(pin)])
             d.launch = false
             d.refusal = ModelAllowlist.refusal(pin)
@@ -537,7 +554,7 @@ public enum ModePolicy {
         default:
             break
         }
-        if let u = i.fiveHourUtil, u >= fiveHourHigh {
+        if let u = i.fiveHourUtil, u >= i.fiveHourHigh {
             subagentsAllowed = false
             effortSteps += 1
             reasons.append("5-hour use \(Int((u * 100).rounded()))%: effort −1")

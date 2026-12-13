@@ -28,7 +28,7 @@ extension Store {
     /// "Sprint 3", "sprint-3", "S3", "s-3" or "3", within one company.
     public func sprint(companyId: String, ref: String) throws -> Sprint? {
         var text = ref.trimmingCharacters(in: .whitespaces).lowercased()
-        for prefix in ["sprint", "s"] where text.hasPrefix(prefix) {
+        for prefix in ["sprint", "s"] where PathBytes.hasPrefix(text, prefix) {
             text.removeFirst(prefix.count)
             break
         }
@@ -132,7 +132,8 @@ extension Store {
                            + (milestone.map { " · milestone: \($0)" } ?? "")
                            + " · timebox: \(sprint.timeboxDays) active days or \(sprint.timeboxTurns) team turns")
             summary.append("Items (\(items.count)):")
-            summary += items.map { "- \($0.key) \(Store.flat($0.title, max: 120))" }
+            // Ruling 44 (Plan X8 Task 7 fix round 1): an item that carries taint is listed as `(untrusted)`, never by title.
+            summary += items.map { "- \($0.key) \(Store.flat($0.listedTitle, max: 120))" }
             let ask = try propose(db: db, companyId: companyId, by: sender, kind: .sprintPlan, risk: nil, category: nil,
                                   title: "\(sprint.name): \(Store.flat(cleanGoal, max: 180))", summary: summary.joined(separator: "\n"),
                                   payload: nil, document: nil, itemId: nil, subjectId: sprint.id, supersedes: nil, requestId: nil,
@@ -290,11 +291,14 @@ extension Store {
 
     /// The tick's standup pass: every active sprint whose last standup (or start) is `Sprint.standupInterval` active seconds
     /// ago gets one system post in its team channel (or #general), built from item events. No LLM turn runs and nobody wakes.
+    /// `skipping`: companies whose standups wait (Plan X1 Task 15: nothing landed today under `conservative` pacing); their
+    /// sprints keep their last standup, so the next pass that includes them posts at once.
     @discardableResult
-    public func postStandups(now: Date = Store.now()) throws -> Int {
+    public func postStandups(now: Date = Store.now(), skipping: Set<String> = []) throws -> Int {
         try writer.write { db in
             var posted = 0
-            for var sprint in try Sprint.filter(Column("status") == SprintStatus.active.rawValue).order(Column("companyId"), Column("number")).fetchAll(db) {
+            for var sprint in try Sprint.filter(Column("status") == SprintStatus.active.rawValue).order(Column("companyId"), Column("number")).fetchAll(db)
+            where !skipping.contains(sprint.companyId) {
                 let active = try Store.activeNow(db: db, companyId: sprint.companyId)
                 let since = sprint.lastStandupActive ?? sprint.startedActive ?? active
                 guard active - since >= Sprint.standupInterval else { continue }

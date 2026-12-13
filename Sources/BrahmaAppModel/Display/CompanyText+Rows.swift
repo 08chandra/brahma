@@ -172,7 +172,7 @@ extension BoardRowView {
     /// The CHECK column's chip: `PASSED`, `FAILED`, `RUNNING`, or `NONE` for no check.
     public var gatedCheckChip: CompanyText {
         if check == "NO CHECK" { return CompanyText("NONE") }
-        return CompanyText(check.hasPrefix("CHECK ") ? String(check.dropFirst("CHECK ".count)) : check)
+        return CompanyText(PathBytes.dropping(check, prefix: "CHECK ") ?? check)
     }
 }
 

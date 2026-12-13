@@ -43,7 +43,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
 
         /// (ok, text) of one tool call.
         func call(_ a: Agent, _ name: String, _ args: [String: JSONValue]) -> (ok: Bool, text: String) {
-            do { return (true, try tools(a).call(name: name, arguments: args)) } catch let e as ToolError { return (false, e.message) } catch { return (false, "\(error)") }
+            do { return (true, try tools(a).call(name: name, arguments: args).text) } catch let e as ToolError { return (false, e.message) } catch { return (false, "\(error)") }
         }
 
         func set(_ a: Agent, _ name: String, url: String = "http://127.0.0.1:{port}/", extra: [String: JSONValue] = [:]) -> (ok: Bool, text: String) {
@@ -305,7 +305,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         let t = try T()
         let plan = CompanyTools(store: t.store, companyId: t.acme.id, agentId: t.devops.id, planTurn: true)
         #expect(Set(plan.specs().map(\.name)).isDisjoint(with: CompanyToolNames.ops))
-        do { _ = try plan.call(name: "set_preview_command", arguments: [:]); Issue.record("should be refused") } catch let e as ToolError {
+        do { _ = try plan.call(name: "set_preview_command", arguments: [:]).text; Issue.record("should be refused") } catch let e as ToolError {
             #expect(e.message == "set_preview_command is not available in a plan turn: write the plan; the next turn carries it out")
         }
     }
@@ -355,9 +355,10 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
             (try String.fetchAll(db, sql: "SELECT name FROM pragma_table_info('previewSurface')"),
              try String.fetchAll(db, sql: "SELECT name FROM pragma_table_info('previewState')"))
         }
-        // L's columns, plus Plan 4a's ("v4a-preview-kinds").
+        // L's columns, plus Plan 4a's ("v4a-preview-kinds") and Plan O's `everRan` ("vO-outcomes").
         #expect(Set(columns.0) == ["id", "companyId", "name", "kind", "position", "build", "run", "url", "smoke", "setById", "createdAt", "updatedAt",
-                                   "demo", "openapiPath", "appPath", "bundleId", "device", "outsideSandboxAskId", "outsideSandboxApprovedAt"])
+                                   "demo", "openapiPath", "appPath", "bundleId", "device", "outsideSandboxAskId", "outsideSandboxApprovedAt",
+                                   "everRan"])
         #expect(Set(columns.1) == ["surfaceId", "companyId", "status", "commit", "port", "resolvedURL", "pid", "message", "logPath", "exits",
                                    "restartRequestedAt", "startedAt", "updatedAt", "simulatorId", "outputPath", "smokeResults", "pidStart"])
         // UNIQUE(companyId, name): the same name in two companies is fine; in one it is an upsert, never a second row.

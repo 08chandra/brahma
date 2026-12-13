@@ -9,14 +9,27 @@ import BrahmaCore
 struct MergeGroup: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "merge", abstract: "A company's merge queue: list it, change its settings, retry a failed merge, resume a held queue.",
-        subcommands: [List.self, Settings.self, Retry.self, Resume.self, AdoptMain.self], defaultSubcommand: List.self)
+        subcommands: [List.self, Settings.self, Retry.self, Resume.self, AdoptMain.self, AbandonPR.self], defaultSubcommand: List.self)
 
-    /// `main <sha7> · batch <n> · <strategy title> · main check: <cmd|none>[ · HELD: <reason>]`.
+    /// `main <sha7> · batch <n> · <strategy title> · main check: <cmd|none>[ · HELD: <reason>]`. Frozen output: a later plan
+    /// adds lines (`landingLine`), never fields to this one.
     static func header(_ c: Company) -> String {
         var parts = ["main \(c.mainCommit.map { String($0.prefix(7)) } ?? "-")", "batch \(c.mergeBatchSize)", c.mergeStrategy.title,
                      "main check: \(c.mainCheck?.command ?? "none")"]
         if let hold = c.mergeHold { parts.append("HELD: \(hold)") }
         return safe(parts.joined(separator: " · "))
+    }
+
+    /// Plan X8 (final wave): the additional line printed right after `header` for a PR-mode company,
+    /// `landing pr[ (engine-merge on)]`; nil while landing is local, so a local company's output is unchanged.
+    static func landingLine(_ c: Company) -> String? {
+        c.landing == .local ? nil : "landing \(c.landing.rawValue)\(c.engineMerge ? " (engine-merge on)" : "")"
+    }
+
+    /// `header`, then `landingLine` when there is one.
+    static func printHeader(_ c: Company) {
+        print(header(c))
+        if let line = landingLine(c) { print(line) }
     }
 
     /// `M-<n>  <KEY>  <status>  @<owner>  <detail|sha7>`.
@@ -38,7 +51,7 @@ struct MergeGroup: ParsableCommand {
         func run() throws {
             let (store, _) = try openStore()
             let c = try resolveCompany(store, company)
-            print(MergeGroup.header(c))
+            MergeGroup.printHeader(c)
             let names = Dictionary(try store.agents(companyId: c.id).map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
             let requests = try store.mergeRequests(companyId: c.id)
             // The open ones and the latest few that finished.
@@ -66,7 +79,7 @@ struct MergeGroup: ParsableCommand {
             let (store, _) = try openStore()
             let c = try resolveCompany(store, company)
             guard changing else {
-                print(MergeGroup.header(c))
+                MergeGroup.printHeader(c)
                 print("strategy: \(c.mergeStrategy.rawValue)")
                 if let check = c.mainCheck { print(safe("main check timeout: \(check.timeoutSeconds) s")) }
                 return
@@ -89,7 +102,7 @@ struct MergeGroup: ParsableCommand {
             }
             do { try store.setMergeSettings(companyId: c.id, settings, by: .owner) } catch let e as WorkError { throw fail(e.message) }
             guard let fresh = try store.company(id: c.id) else { return }
-            print(MergeGroup.header(fresh))
+            MergeGroup.printHeader(fresh)
         }
     }
 
@@ -108,6 +121,25 @@ struct MergeGroup: ParsableCommand {
             print(safe("\(r.ref) is back in the queue as \(fresh?.ref ?? "a new request"); the engine merges it next."))
             // `M-2 queued` for scripts: the new request's ref and status on one line.
             if let fresh { print(safe("\(fresh.ref) \(fresh.status.rawValue)")) }
+        }
+    }
+
+    /// `brahma merge abandon-pr <co> <KEY> [--reason]` (Plan X8 Task 4 fix round 1): the owner gives up on an item's PR landing
+    /// (Ruling 21, `Store.abandonPRLanding`); the item goes back to its owner agent. Nothing is closed or deleted on GitHub.
+    struct AbandonPR: ParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "abandon-pr", abstract: "Give up on an item's pull request landing (owner only); the item goes back to its owner agent.")
+        @Argument(help: "Company name or slug.") var company: String
+        @Argument(help: "The item's key (ACME-12).") var item: String
+        @Option(help: "Why, for the record.") var reason: String = ""
+
+        func run() throws {
+            let owner = try requireOwnerShell()
+            let (store, _) = try openStore()
+            let c = try resolveCompany(store, company)
+            guard let i = try store.workItem(companyId: c.id, key: item.uppercased()) else { throw fail("no item \(item)") }
+            do { try store.abandonPRLanding(itemId: i.id, reason: reason, owner: owner) } catch let e as WorkError { throw fail(e.message) }
+            print(safe("\(i.key): PR landing abandoned; nothing was closed on GitHub."))
         }
     }
 

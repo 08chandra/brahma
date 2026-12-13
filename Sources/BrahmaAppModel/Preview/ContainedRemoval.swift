@@ -24,7 +24,7 @@ enum ContainedRemoval {
     static func componentsBelow(_ target: URL, root: URL) -> [String]? {
         let r = root.standardizedFileURL.pathComponents, t = target.standardizedFileURL.pathComponents
         guard r.count >= minimumRootDepth, t.count > r.count, Array(t.prefix(r.count)) == r else { return nil }
-        let rest = Array(t.dropFirst(r.count))
+        let rest = Array(t[r.count...])
         guard rest.allSatisfy(isComponent) else { return nil }
         return rest
     }

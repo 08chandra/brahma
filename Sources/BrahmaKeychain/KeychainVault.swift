@@ -68,6 +68,14 @@ public enum PlatformSecretVault {
     }
 }
 
+/// T18 re-review minor 1: a background read turns the process-wide `SecKeychainSetUserInteractionAllowed` off for its one
+/// call and back after it. Every Security framework call of this module (secret values, the owner key) runs under this one
+/// lock, and the read holds it from the flip to the restore, so an owner action's `set` or owner-key call never runs while
+/// interaction is off for another thread. Recursive: the read's block makes its own `sec` calls under it.
+enum KeychainInteraction {
+    static let lock = NSRecursiveLock()
+}
+
 /// The applications a secret's Keychain item trusts: ONLY the running Brahma binary (the real path of the current
 /// executable: the `brahma` CLI or the Brahma app's executable) and its sibling when it exists, found by the app-bundle
 /// conventions `make-app.sh` and `ToolLocator.mcpHelper` use:
@@ -108,11 +116,11 @@ public enum KeychainTrust {
     public static func trustedApplicationPaths(executable: String,
                                                isExecutable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) },
                                                resolve: (String) -> String = { realPath($0) ?? $0 }) -> [String] {
-        guard executable.hasPrefix("/"), !neverTrusted.contains(executable) else { return [] }
+        guard PathBytes.isAbsolute(executable), !neverTrusted.contains(executable) else { return [] }
         var out: [String] = []
         func add(_ path: String) {
             let real = resolve(path)
-            guard real.hasPrefix("/"), !neverTrusted.contains(real), !neverTrusted.contains(path), !out.contains(real) else { return }
+            guard PathBytes.isAbsolute(real), !neverTrusted.contains(real), !neverTrusted.contains(path), !out.contains(real) else { return }
             out.append(real)
         }
         add(executable)
@@ -167,7 +175,6 @@ public struct KeychainVault: SecretVault {
     public let interactive: Bool
 
     /// Serializes reads, because the user-interaction switch is process-wide.
-    private static let readLock = NSLock()
 
     public init(interactive: Bool = false) {
         self.interactive = interactive
@@ -177,10 +184,10 @@ public struct KeychainVault: SecretVault {
     /// Background readers (the push dispatcher) hold this: the same items, read without ever prompting.
     public func nonInteractive() -> any SecretVault { interactive ? KeychainVault(interactive: false) : self }
 
-    /// Every Security framework call goes through here so `KeychainAccessLog` sees it.
+    /// Every Security framework call goes through here so `KeychainAccessLog` sees it, under `KeychainInteraction.lock`.
     private func sec<T>(_ call: String, _ body: () -> T) -> T {
         KeychainAccessLog.record(call)
-        return body()
+        return KeychainInteraction.lock.withLock { body() }
     }
 
     private func query(_ companyId: String, _ name: String) -> [String: Any] {
@@ -194,7 +201,7 @@ public struct KeychainVault: SecretVault {
         q[kSecMatchLimit as String] = kSecMatchLimitOne
         if !interactive { q[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUIFail }
         var out: CFTypeRef?
-        let status: OSStatus = Self.readLock.withLock {
+        let status: OSStatus = KeychainInteraction.lock.withLock {
             guard !interactive else { return sec("SecItemCopyMatching") { SecItemCopyMatching(q as CFDictionary, &out) } }
             var allowed: DarwinBoolean = true
             _ = sec("SecKeychainGetUserInteractionAllowed") { SecKeychainGetUserInteractionAllowed(&allowed) }

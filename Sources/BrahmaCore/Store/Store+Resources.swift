@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 /// Owner resources (Plan ML Task 6b): files and links the owner drops, stored in the vault and indexed under a scope. Every
 /// operation here is the owner's (the CLI and the app); none is reachable from `CompanyTools`, which only reads (`recall`).
@@ -645,7 +646,7 @@ extension Store {
     private func refuseVaultInWorkspace(company: Company, paths: BrahmaPaths) throws {
         let vault = paths.vaultDir.standardizedFileURL.resolvingSymlinksInPath().path.lowercased()
         let ws = URL(fileURLWithPath: company.workspacePath).standardizedFileURL.resolvingSymlinksInPath().path.lowercased()
-        if vault == ws || vault.hasPrefix(ws + "/") { throw ResourceError.invalid("the vault can't be inside the company workspace") }
+        if vault == ws || PathBytes.hasPrefix(vault, dir: ws) { throw ResourceError.invalid("the vault can't be inside the company workspace") }
     }
 
     /// The access level of a resource row for a reader.

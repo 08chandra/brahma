@@ -288,7 +288,8 @@ import GRDB
         #expect(acked?.acknowledgedAt != nil)
         #expect(w.model.work.fyi.isEmpty)
         // An engine alert is acknowledged the same way and then counts as answered.
-        try EngineAlerts.raise(store: w.store, text: "Claude Code is logged out.", now: Date(), reason: "account")
+        try EngineAlerts.raise(store: w.store, text: "Claude Code is logged out.", now: Date(), reason: "account",
+                               scope: HoldReason.account.alertScope)
         await w.refresh()
         let alert = try #require(w.model.inboxRows.first { $0.kind == .engineAlert })
         #expect(alert.canAcknowledge && !alert.canDecide && alert.requester == "Brahma")
@@ -348,7 +349,7 @@ import GRDB
     @Test func setAutonomyKeepsFreshFields() async throws {
         let w = try await WorkWorld.make()
         // Another process (the CLI) changes the mode after the app's last snapshot.
-        let other = try Store(path: w.paths.database.path)
+        let other = try Store(path: w.paths.database.path, migrations: .apply)
         try other.updateCompany(id: w.company.id) { $0.usageMode = .max; $0.priorityWeight = 7 }
         #expect(w.model.selectedCompany?.company.usageMode == .balanced)
         await w.model.setAutonomy(.auto)

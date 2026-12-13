@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 
 public struct BrahmaPaths: Sendable, Equatable {
     public let home: URL
@@ -74,6 +75,40 @@ public struct BrahmaPaths: Sendable, Equatable {
     public var checksDir: URL { home.appending(path: "checks", directoryHint: .isDirectory) }
     public func companyDir(_ id: String) -> URL { home.appending(path: "companies/\(id)", directoryHint: .isDirectory) }
 
+    /// Ruling S15-R6: the owner's config as the engine reads it at its start (the app's boot, the owner CLI's `openStore`):
+    /// the workspaces root canonical (realpath) when it exists, so a root behind the owner's own link is the real place.
+    /// Never at turn time, never in an agent process, and never the leaf of a company's workspace. Nothing is created here
+    /// (the source-tree guard runs before any folder is made; `Store.createCompany` makes the root): a root missing at boot is
+    /// its nearest existing ancestor canonical with the missing parts appended as spelled, which is the path
+    /// `createCompany`'s realpath gives once it has made it, so `workspaces` matches the stored rows from the first start.
+    public func ownerCanonical() -> BrahmaPaths {
+        BrahmaPaths(home: home, workspaces: Self.ownerCanonical(workspaces))
+    }
+
+    /// `ownerCanonical`'s spelling of one folder that may not exist yet: its deepest existing ancestor canonical (realpath),
+    /// the missing tail appended as given; `folder` itself when an ancestor cannot be judged or resolved.
+    public static func ownerCanonical(_ folder: URL) -> URL {
+        var existing = folder.standardizedFileURL
+        var tail: [String] = []
+        // Only `ENOENT` is missing: a part `lstat` cannot judge (`EACCES` under a directory the owner cannot search) keeps
+        // the configured paths, as an unresolvable ancestor does, never a canonical spelling guessed past it.
+        while !PathBytes.equal(existing.path, "/") {
+            guard let kind = SandboxPath.judgedKind(existing.path) else { return folder }
+            guard kind == .missing else { break }
+            tail.insert(existing.lastPathComponent, at: 0)
+            existing = existing.deletingLastPathComponent()
+        }
+        guard let real = SandboxPath.canonical(existing.path) else { return folder }
+        return tail.reduce(URL(fileURLWithPath: real, isDirectory: true)) { $0.appending(path: $1, directoryHint: .isDirectory) }
+    }
+
+    /// The paths an owner command opens with (the CLI's `openStore`): `ownerCanonical()` unless `environment` carries any
+    /// variable of a turn (`OwnerShellGuard.isTurnEnvironment`), where they stay as configured and nothing is made.
+    public static func forOwnerCommand(environment: [String: String]) -> BrahmaPaths {
+        let configured = from(environment: environment)
+        return OwnerShellGuard.isTurnEnvironment(environment) ? configured : configured.ownerCanonical()
+    }
+
     public static func fromEnvironment() -> BrahmaPaths {
         from(environment: ProcessInfo.processInfo.environment)
     }
@@ -85,5 +120,28 @@ public struct BrahmaPaths: Sendable, Equatable {
         let workspaces = env["BRAHMA_WORKSPACES"].map { URL(fileURLWithPath: $0, isDirectory: true) }
             ?? userHome.appending(path: "Brahma", directoryHint: .isDirectory)
         return BrahmaPaths(home: home, workspaces: workspaces)
+    }
+}
+
+extension ToolPaths {
+    /// The engine's tools (B9, spec §6.5), resolved once from this process's `PATH` with every company workspace and the data
+    /// home (and the default workspaces directory) as forbidden roots, and installed as `ToolPaths.engine()`: the
+    /// orchestrator at its start, the CLI when it opens the store, the app at launch and again once the login shell's `PATH`
+    /// is in. Until one of them ran, nothing is looked up (Ruling S-c1: `ToolPathsError.notInstalled`).
+    @discardableResult
+    public static func installForEngine(paths: BrahmaPaths, workspacePaths: [String],
+                                        path: String = ProcessInfo.processInfo.environment["PATH"] ?? "") -> Result<ToolPaths, ToolPathsError> {
+        install(forbiddenRoots: [paths.home, paths.workspaces] + workspacePaths.map { URL(fileURLWithPath: $0, isDirectory: true) },
+                path: path)
+    }
+
+    /// `brahma mcp`'s tools (Ruling S5-4): only the git the engine passed (`--git`), re-checked against the data home, the
+    /// database's own home, the workspaces directory and the company's workspace (`installFromEngine`). No git given, no
+    /// company workspace known, or a refused one: every git of the server refuses (`gitMissing`); never a `PATH` walk.
+    @discardableResult
+    public static func installForMCPServer(git: String?, paths: BrahmaPaths, databaseHome: URL,
+                                           companyWorkspace: String?) -> Result<ToolPaths, ToolPathsError> {
+        let roots = [paths.home, databaseHome, paths.workspaces] + (companyWorkspace.map { [URL(fileURLWithPath: $0, isDirectory: true)] } ?? [])
+        return installFromEngine(git: companyWorkspace == nil ? nil : git, forbiddenRoots: roots)
     }
 }

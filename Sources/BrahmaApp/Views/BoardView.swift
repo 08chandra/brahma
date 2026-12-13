@@ -108,8 +108,17 @@ private struct BoardCard: View {
                     .foregroundStyle(row.priority < 2 ? BrahmaTheme.warning : BrahmaTheme.text2)
                 GatedText(row.tier).font(BrahmaTheme.monoTiny).foregroundStyle(BrahmaTheme.text2)
             }
-            GatedText(row.title).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0).lineLimit(3)
-                .multilineTextAlignment(.leading)
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                // Plan G over X8 final wave: the title is the row's gated line (`ShownItemRow.title`).
+                GatedText(row.title).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0).lineLimit(3)
+                    .multilineTextAlignment(.leading)
+                // X8-51: outside content is marked on the card itself.
+                if row.external {
+                    Image(systemName: "shield.lefthalf.filled").font(.system(size: 10)).foregroundStyle(BrahmaTheme.warning)
+                        .help(shown: EngineLabels.externalHelp)
+                        .accessibilityLabel(shown: EngineLabels.externalHelp)
+                }
+            }
             HStack(spacing: 5) {
                 GatedText(row.assignee ?? .engine("unassigned")).font(BrahmaTheme.monoTiny)
                     .foregroundStyle(BrahmaTheme.text1).lineLimit(1)

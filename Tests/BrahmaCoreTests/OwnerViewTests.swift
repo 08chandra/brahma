@@ -9,7 +9,7 @@ import Foundation
         let t0 = Date(timeIntervalSince1970: 1_800_000_000)
         func at(_ s: Double) -> Date { t0.addingTimeInterval(s) }
         init() throws {
-            store = try Store(path: try tempDir().appending(path: "db.sqlite").path)
+            store = try Store(path: try tempDir().appending(path: "db.sqlite").path, migrations: .apply)
             router = MessageRouter(store: store)
             company = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: try tempDir())
             ceo = try store.hire(companyId: company.id, name: "ceo", role: "r", model: "m")
@@ -49,7 +49,7 @@ import Foundation
 
     @Test func updateCompanyByIdReadsFresh() throws {
         let path = try tempDir().appending(path: "db.sqlite").path
-        let a = try Store(path: path), b = try Store(path: path)
+        let a = try Store(path: path, migrations: .apply), b = try Store(path: path, migrations: .apply)
         let company = try a.createCompany(name: "Acme", goal: "g", workspacesRoot: try tempDir())
         let stale = try #require(try a.company(id: company.id))
         #expect(stale.priorityWeight != 3)

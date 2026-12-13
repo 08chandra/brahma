@@ -1,0 +1,8 @@
+exit 1
+FAIL  version  can't run 'claude --version'; is Claude Code installed?
+PASS  pacing  conservative: 2 concurrent turns · five-hour 60% · reserve 50% · weekly burst 15% · daily share 12.1% · idle audits and standups skipped
+INFO  ultra  initech: probe gate U-1 failing for claude ?; plan tier not confirmed; not calibrated yet (0/10 windows); no weekly usage reading; allowance unknown until calibrated; needs the Max usage mode
+PASS  wal-shipping  off (optional; see: brahma backup wal enable)
+PASS  backup-targets  none configured (see: brahma backup target add)
+PASS  gateway  no engine running (the gateway starts with it); providers: anthropic (no key), groq (no key), openai (no key), openrouter (no key)
+PASS  model-prices  every model gateway turns used in the last 7 days is priced; pinned prices as of 2026-10-06

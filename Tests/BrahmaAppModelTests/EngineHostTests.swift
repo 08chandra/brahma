@@ -11,7 +11,7 @@ private let passingReport = DoctorReport(cliVersion: "2.1.306", items: [DoctorIt
 
     func host(_ paths: BrahmaPaths, _ store: Store, _ runner: StubRunner = StubRunner(mode: .succeed)) -> EngineHost {
         EngineHost(paths: paths, store: store, makeRunner: { _ in runner }, tickInterval: .milliseconds(10),
-                   probe: { _ in passingReport }, ownerKeyStore: InMemoryOwnerKeyStore())
+                   probe: { _ in passingReport }, ownerKeyStore: InMemoryOwnerKeyStore(), ownerPresence: .present)
     }
 
     /// INT-I3: the engine rebuilt after a restore carries the app's secret vault, never the unavailable default.
@@ -31,7 +31,7 @@ private let passingReport = DoctorReport(cliVersion: "2.1.306", items: [DoctorIt
         ], checkedAt: Date())
         let h = EngineHost(paths: paths, store: store, makeRunner: { _ in StubRunner(mode: .succeed) },
                            tickInterval: .milliseconds(10), probe: { _ in failing },
-                           ownerKeyStore: InMemoryOwnerKeyStore())
+                           ownerKeyStore: InMemoryOwnerKeyStore(), ownerPresence: .present)
         await h.start(tools: tools)
         #expect(h.status == .failed("Claude Code check failed: no result line. Run brahma doctor in Terminal for details."))
         // The lock was never taken: another host can embed at once.
@@ -45,7 +45,7 @@ private let passingReport = DoctorReport(cliVersion: "2.1.306", items: [DoctorIt
         let (store, paths) = try makeHome()
         let keys = InMemoryOwnerKeyStore()
         let h = EngineHost(paths: paths, store: store, makeRunner: { _ in StubRunner(mode: .succeed) },
-                           tickInterval: .milliseconds(10), probe: { _ in passingReport }, ownerKeyStore: keys)
+                           tickInterval: .milliseconds(10), probe: { _ in passingReport }, ownerKeyStore: keys, ownerPresence: .present)
         await h.start(tools: tools)
         #expect(OwnerKey.verify(paths: paths, store: keys))
         let first = try String(contentsOf: OwnerKey.url(paths: paths), encoding: .utf8)
@@ -62,7 +62,7 @@ private let passingReport = DoctorReport(cliVersion: "2.1.306", items: [DoctorIt
         keys.removeHash(for: paths)   // the key file exists but cannot be verified
         let before = try String(contentsOf: OwnerKey.url(paths: paths), encoding: .utf8)
         let h = EngineHost(paths: paths, store: store, makeRunner: { _ in StubRunner(mode: .succeed) },
-                           tickInterval: .milliseconds(10), probe: { _ in passingReport }, ownerKeyStore: keys)
+                           tickInterval: .milliseconds(10), probe: { _ in passingReport }, ownerKeyStore: keys, ownerPresence: .present)
         await h.start(tools: tools)
         await h.stop()
         #expect(try String(contentsOf: OwnerKey.url(paths: paths), encoding: .utf8) == before)
@@ -98,6 +98,35 @@ private let passingReport = DoctorReport(cliVersion: "2.1.306", items: [DoctorIt
         await h2.stop()
         await h1.stop()
         #expect(h1.status == .stopped && h2.status == .stopped)
+    }
+
+    /// X1-51: a lock held only for an instant at the engine's start (the doctor's probe of it, a restore's plan) is asked once
+    /// more after a short wait, so the app's engine still starts; a lock still held after the retry leaves it external.
+    @Test func startRetriesABrieflyHeldLock() async throws {
+        let (store, paths) = try makeHome()
+        final class Held: @unchecked Sendable { var lock: OrchestratorLock? }
+        let probe = Held()
+        probe.lock = try OrchestratorLock.acquire(paths: paths)
+        let release = Task.detached { try? await Task.sleep(for: .milliseconds(80)); probe.lock = nil }   // scope-escape: only releases the lock, no scratch dirs
+        let h = host(paths, store)
+        await h.start(tools: tools)
+        #expect(h.status == .embedded, "\(h.status)")
+        await release.value
+        await h.stop()
+        // The shared helper: a lock held throughout is still refused after the retry.
+        let (_, other) = try makeHome()
+        let holder = try OrchestratorLock.acquire(paths: other)
+        await #expect(throws: OrchestratorLockError.alreadyRunning) {
+            _ = try await OrchestratorLock.acquireForEngine(paths: other, retryAfter: .milliseconds(20))
+        }
+        withExtendedLifetime(holder) {}
+    }
+
+    /// X1 final wave: the gateway's start error is sanitized for the terminal (no escape or newline from its text), one line.
+    @Test func gatewayStartWarningIsSanitized() {
+        struct Odd: Error, CustomStringConvertible { var description: String { "bad\u{1B}[2Jhost\nnext" } }
+        let line = EngineHost.gatewayStartWarning(Odd())
+        #expect(line == "brahma: the model gateway did not start (bad [2Jhost next); gateway turns are refused\n", "\(line)")
     }
 
     @Test func externalTakesOverWhenLockFrees() async throws {
@@ -154,6 +183,40 @@ private let passingReport = DoctorReport(cliVersion: "2.1.306", items: [DoctorIt
         await h.stop(timeout: .milliseconds(300))
         #expect(AwakeTime.now - start < .seconds(60), "hang guard")
         #expect(h.status == .stopped)
+    }
+
+    /// X1 Task 15 fix round 3: the pacing preset never slows a stop. Under conservative (the default) with two turns running at
+    /// its ceiling, a weekly reading and a stored daily-share closure of another company, the stop is bounded and interrupts both.
+    @Test func stopIsBoundedUnderConservativeWithTwoTurnsRunning() async throws {
+        let (store, paths) = try makeHome()
+        #expect(try store.pacingPreset() == .conservative)
+        var (acme, ceo, cto, _) = try seedAcme(store, paths)
+        acme.usageMode = .max
+        try store.updateCompany(acme)
+        let now = Date()
+        try store.saveRateLimit(RateLimitInfo(status: "allowed", resetsAt: nil, rateLimitType: nil, isUsingOverage: false,
+                                              fiveHourUtilization: 0.1, sevenDayUtilization: 0.1, observedAt: now,
+                                              sevenDayResetsAt: now.addingTimeInterval(3 * 86_400)))
+        let globex = try #require(try store.companies().first { $0.name == "Globex" })
+        try store.closeDailyShare(DailyShareClosure(companyId: globex.id, closedAt: now, reopensAt: now.addingTimeInterval(3600),
+                                                    baseline: 0.1, baselineDate: DailyShare.day(now, timeZone: store.ownerTimeZone()),
+                                                    reason: "daily share used"))
+        try dmCeo(store, acme)
+        _ = try MessageRouter(store: store).sendDM(companyId: acme.id, from: .owner, to: "cto", text: "hello")
+        let runner = StubRunner(mode: .hangUntilCancelled, childrenNeverExit: true)
+        let h = host(paths, store, runner)
+        await h.start(tools: tools)
+        try await eventually {
+            try store.agent(id: ceo.id)?.state == .running && store.agent(id: cto.id)?.state == .running
+        }
+        // Fix round 4: both turns reached the runner (the ceiling's two), not just the running state.
+        try await eventually { runner.requestCount >= 2 }
+        let start = AwakeTime.now
+        await h.stop(timeout: .milliseconds(300))
+        #expect(AwakeTime.now - start < .seconds(60), "hang guard")
+        #expect(h.status == .stopped)
+        #expect(try store.lastTurn(agentId: ceo.id)?.outcome == .interrupted)
+        #expect(try store.lastTurn(agentId: cto.id)?.outcome == .interrupted)
     }
 
     @Test func stopReleasesLockForCLI() async throws {

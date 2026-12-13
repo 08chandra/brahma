@@ -41,7 +41,7 @@ import GRDB
         }
 
         func claim(_ i: WorkItem) throws {
-            _ = try tools(eng).call(name: "claim_lease", arguments: ["key": .string(i.key)])
+            _ = try tools(eng).call(name: "claim_lease", arguments: ["key": .string(i.key)]).text
         }
 
         func change(_ i: WorkItem, _ text: String) throws {
@@ -49,7 +49,7 @@ import GRDB
             let url = ws.worktreePath(key: i.key).appending(path: "src/p\(n)/work.txt")
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try text.write(to: url, atomically: true, encoding: .utf8)
-            _ = try tools(eng).call(name: "submit_for_review", arguments: ["key": .string(i.key), "summary": .string("did it")])
+            _ = try tools(eng).call(name: "submit_for_review", arguments: ["key": .string(i.key), "summary": .string("did it")]).text
         }
 
         /// Ticks until the item leaves review undecided by a reviewer (its check finished) or `limit` passes.
@@ -279,7 +279,7 @@ import GRDB
         #expect(empty.status == 0, "\(empty.stderr)"); #expect(empty.stdout == "(no outcome facts yet)\n")
         #expect(try brahma(["items", "add", "Acme", "--title", "Parser", "--check", "true", "--ready"], home: home).status == 0)
         #expect(try brahma(["items", "add", "Acme", "--title", "Lexer", "--check", "true", "--ready"], home: home).status == 0)
-        let store = try Store(path: ownerPaths(home).database.path)
+        let store = try Store(path: ownerPaths(home).database.path, migrations: .apply)
         let company = try #require(try store.companies().first)
         let eng = try #require(try store.agents(companyId: company.id).first { $0.name == "eng-1" })
         try store.writer.write { db in

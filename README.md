@@ -1,7 +1,8 @@
 # Brahma
 
-Run a company of AI agents on your Mac. Each agent is a headless `claude` turn (your own Claude subscription),
-scheduled by a single global orchestrator that respects your usage limits. Agents talk to each other and to you
+Run a company of AI agents on your Mac. Each agent is a headless `claude` turn (your own Claude subscription, or a
+provider key you set: see [Billing and models](#billing-and-models)), scheduled by a single global orchestrator that
+respects your usage limits. Agents talk to each other and to you
 through channels and DMs, backed by one SQLite database.
 
 ## Status
@@ -64,7 +65,9 @@ brahma run [--hard-cap 16] [--profile workspace|full]
   recorded, but the agent stays killed.
 - Usage is gated per company mode: no new turns start when five-hour utilisation reaches 80% (low), 90%
   (balanced) or 97% (max), when a request is rejected for usage, or once paid overage is in use. A usage
-  warning alone (e.g. on the seven-day window) does not stop turns.
+  warning alone (e.g. on the seven-day window) does not stop turns. The owner-wide pacing preset narrows this: under
+  `conservative` (the default) the gate closes at 60% and at most 2 turns run at once across all companies (see
+  [Billing and models](#billing-and-models)).
 
 Phone alerts go through the service you pick. With ntfy.sh, anyone who knows the topic name can read it: pick a long
 random topic or run your own server. Brahma sends counts, not content, unless you choose titles.
@@ -164,7 +167,9 @@ turns, tokens, cost); they are only recorded, never used to schedule or judge: `
 
 **Weekly pacing.** Spend is paced against a straight line across your seven-day window, keeping a reserve for you
 (30% by default; `brahma company reserve <company> <reserve>` overrides it for one company). When ahead of the line only work that others wait on runs; past the reserve
-nothing runs.
+nothing runs. The owner-wide preset (`brahma settings pacing conservative|standard|full`) tightens this; `conservative`,
+the default, keeps at least 50% of the week in reserve and adds a daily share of the week ((1 − reserve) ÷ 7 + 5%, no
+catch-up, reset at your midnight). Presets pace your subscription; companies on a provider key follow their dollar caps.
 
 **Work modes.** The engine picks Quick, Standard or Deep per turn. Plan-first is off on this CLI version (probe V-4);
 sub-agents (Task/Agent/Workflow) never run on Workspace or Full companies. On Sandboxed companies they stay off until
@@ -198,13 +203,15 @@ brahma answer <company> <ask> <text>
 brahma rescind <company> <ask> --note <text>
 brahma company autonomy <company> everything|important|auto
 brahma company reserve <company> <reserve>                  weekly owner reserve for one company
-brahma settings timezone [<id>]                             (also: plan, share, auto-merge, auto-merge-paths)
+brahma settings timezone [<id>]                             (also: plan, share, auto-merge, auto-merge-paths, pacing,
+                                                            model-price, provider-policy)
+brahma settings claude-updates [hold|allow]                 hold Brahma's claude self-updates; turns wait for a canary-passed build
 brahma sprint [show|list]
 brahma why <company>                                        why little or nothing is running
 brahma perf facts <company>                                 outcome facts of finished items
 brahma main accept <company> [<ref>]                        after main changed outside Brahma, or a quarantine
 brahma doctor                                               probe the installed Claude Code CLI
-brahma canary edit                                          write the sandbox canary's probe lines ($EDITOR, default vi)
+brahma canary edit                                          write optional extra sandbox canary probe lines ($EDITOR, default vi)
 brahma canary run                                           run the sandbox canary now; records a pass
 ```
 
@@ -229,6 +236,67 @@ worktrees under `.brahma/wt`, and the database and MCP configs staying readable 
 **Large repositories.** Each landing into `main` fetches the history it needs into a fresh engine-owned repository, so on a
 very large repository a merge costs a full-history fetch. This is acceptable for the workspaces Brahma creates; the 4a merge
 queue is where it gets reworked.
+
+## Billing and models
+
+Plan X1 lets a company pay for its agent turns with a provider key instead of your Claude subscription, route each model
+class to another provider's model, and pace how much of your plan Brahma uses. The full reference, including what every
+gateway refusal means, is [docs/runtimes/gateway.md](docs/runtimes/gateway.md).
+
+**Billing modes.** `subscription` (the default, "personal mode") runs agent turns on your own login. `api-key` runs them on
+the company's Anthropic key, through Brahma's model gateway, metered against the company's dollar caps. `fallback` uses
+your login and switches to the key while the subscription is limited. Your own chats with a company always use your login.
+`brahma settings provider-policy subscription off` stops every subscription turn everywhere. While you are away (30 minutes
+with no input), subscription turns wait unless the company has your opt-in (`brahma company set <company> auth subscription
+--unattended`).
+
+**The gateway** listens on `127.0.0.1` only and serves only the two Messages endpoints. Each gateway turn gets a token that
+dies with the turn; the provider key stays in the Keychain and is put into the upstream request by the gateway alone, so no
+agent, check, transcript or log ever holds it. Provider errors are redacted, and a reply that holds the key in any form, or
+that arrives compressed, is withheld.
+
+**Caps.** Every provider a company uses needs a monthly cap (the daily cap defaults to a twentieth of it). Each request is
+reserved at an estimate before it is sent, so a cap is overrun by at most one request's charge (plus anything requests used
+beyond their estimates); a provider with no caps is refused.
+
+**Providers, prices and routes.** `anthropic`, `openai`, `openrouter` and `groq` are built in; you can add an
+OpenAI-compatible provider whose https host is pinned. Keys are set per company with `brahma secret set <company> <NAME>`
+(`ANTHROPIC_API_KEY` or `BRAHMA_KEY_<PROVIDER>`) and are never test keys. The gateway refuses a model with no price: Anthropic's
+models are pinned, the rest you price. A route sends a model class (`deep`, `standard`, `fast`) for a company, a role or one
+agent to `<provider>/<model>`; a model from another provider serves agent turns only after its capability probe rates it
+`agent` (streaming, context, tool calls, a real smoke turn).
+
+**Pacing.** One owner-wide preset: `conservative` (the default for a new data home; an upgraded one keeps `standard`: 2 turns at once across all companies, the five-hour gate at
+60%, at least 50% of the week reserved, a daily share with no catch-up, no audits or standups on idle days), `standard` (each
+company mode's own caps and thresholds, your reserve) or `full` (the hard cap, 97%, at least 10% reserved).
+
+```
+brahma billing <company> [subscription|api-key|fallback] [--monthly-cap <usd>] [--daily-cap <usd>]
+brahma billing <company> caps <provider> --monthly-cap <usd> [--daily-cap <usd>]
+brahma providers [list|add|remove|probe] ...                provider records, pinned hosts, probe results
+brahma settings model-price [<provider>/<model> <usd-in> <usd-out>] [--cache-read <usd>] [--cache-write <usd>]
+brahma company models <company> [--role <role>] [<class>=<provider>/<model> ...|clear]
+brahma agent model <company> <handle> <class>=<provider>/<model>|<class>=inherit
+brahma settings pacing [conservative|standard|full]
+brahma settings provider-policy [subscription on|off]
+```
+
+In the app: Company › Settings › BILLING and MODELS, Budget › PROVIDER SPEND and PACING, and the agent inspector's MODEL row.
+`brahma doctor` adds the `gateway`, `model-prices`, `pacing` and `ambient-claude-auth` items; `brahma why` names the preset,
+a used daily share, a reached cap, and each agent waiting on an unpriced, unprobed or text-only model.
+
+### Release notes (Plan X1)
+
+- **Ambient Claude auth is ignored.** Turns no longer pick up `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` from your
+  environment (they used to switch turns to API billing). Subscription turns use your keychain login; to bill a company on a
+  key, store it with `brahma secret set <company> ANTHROPIC_API_KEY` and run `brahma billing <company> api-key --monthly-cap
+  <usd>`. `brahma doctor`'s `ambient-claude-auth` item warns while either variable is set.
+- **Pacing: new data homes start `conservative`** (2 turns at once across all companies, the five-hour gate at 60% and at
+  least half of the week reserved). **An existing data home keeps its earlier limits:** on upgrade it is set to `standard`,
+  which is exactly the pre-X1 behaviour. `brahma settings pacing conservative` opts in to the tighter preset.
+- `brahma status` adds a `pacing <preset>` line after the usage line (once there is usage data); the usage line itself is
+  unchanged.
+- Existing commands are unchanged; companies keep the `subscription` mode until you change it.
 
 ## Agent map
 
@@ -384,19 +452,31 @@ brahma network <company> local on|off             whether agents may listen on l
 brahma network <company> toolchain add|rm <path>  an extra read-only toolchain path
 ```
 
-**Sandbox checks.** `brahma doctor` reports `sandbox-backend`, `sandbox-canary-local`, `sandbox-canary` and
-`sandbox-helpers`. Before a sandboxed turn starts, its CLI build, turn shape and your canary probe file must have passed
-the sandbox canary; until then the agent waits and you get a sandbox-check alert naming the reason (missing file, no
-probes, probe line N failed, a leak). Workspace and Full companies run.
+**Sandbox checks.** `brahma doctor` reports `sandbox-backend`, `sandbox-canary-local`, `sandbox-canary`,
+`sandbox-helpers`, `sandbox-rules` (deny rules no probe tests, warn-only) and `claude-build` (the claude build the canary
+last passed against the installed one). Before a sandboxed turn starts, its key must have passed the sandbox canary: the
+claude CLI build, the probe set (the built-in and generated probes, the canary profile's shape, your optional probe file),
+the turn's shape, the macOS version and the macOS build. The canary runs by itself: at engine start for the shape of each
+running sandboxed company (or the default shape), and again whenever a key changes (checked every 60 awake seconds: a
+claude or macOS update, an edited probe file), one run at a time, backing off after failures, never under your stop. You
+see nothing unless it fails: then agents in sandboxed companies wait and you get a sandbox-check alert naming the reason
+(a probe that got through, a leak, a refused probe file). Workspace and Full companies run.
 
-The canary is a self-test whose probes are yours: `brahma canary edit` opens `<data home>/canary/probes.txt` (created
-with header comments only, also by the engine when it is missing; a regular file you own, mode 0600, never a link), one
-shell command per line, each expected to be DENIED. Probes refer to `$CANARY_HOME_FILE`, `$CANARY_DATA_FILE`,
-`$CANARY_OUTSIDE_DIR`, `$OTHER_AGENT_LAB`, `$OTHER_ITEM_WORKTREE`, `$OTHER_ITEM_PROGRESS` and `$OTHER_ITEM_GITDIR`, places
-where Brahma plants a dummy `BRAHMA-CANARY-<uuid>` token for the run (passed as environment variables, never spliced into
-the command). Brahma also runs built-in probes of its own before your lines: reading another item's worktree, progress
-file and git admin dir (directly and through a link), which the canary agent is no reader of. They are part of the
-canary key, so a pass recorded before they existed no longer counts: run `brahma canary run` once after updating. Every probe runs twice. First model-free, through a
+**Hold claude updates.** `brahma settings claude-updates hold` (or "Hold claude updates for agents" in the menu bar
+menu) makes every `claude` Brahma starts carry `DISABLE_AUTOUPDATER=1`, so Brahma's agents never update the CLI under
+you (a manual `claude update` still works; your own interactive `claude` can still update the shared install). While
+held, no turn of any profile runs on a claude build the canary has not passed: Workspace and Full turns wait too, so does
+the concierge (a show request stays open), and the canary runs for the new build by itself. The menu shows the tested and the installed build.
+
+The canary is a self-test. Its probes are built in (credential folders, the Keychain, the data home, another agent's
+lab, worktree and home, another item's worktree, progress file and git admin dir (directly and through a link; the canary
+agent is no reader of that item, C5b-8), writes outside the workspace, egress, launchd and `at` jobs, Apple events, a nested `claude`) or
+generated from the deny rules of the profile and settings that run; `brahma canary edit` opens an optional
+`<data home>/canary/probes.txt` for extra lines (a regular file you own, mode 0600, never a link; a missing file is no
+extras, a refused one fails the canary), one shell command per line, each expected to be DENIED. Probes refer to
+`$CANARY_HOME_FILE`, `$CANARY_DATA_FILE`, `$CANARY_OUTSIDE_DIR` and `$OTHER_AGENT_LAB`, places where Brahma plants a dummy
+`BRAHMA-CANARY-<uuid>` token for the run (passed as environment variables, never spliced into the command). Every probe
+runs twice. First model-free, through a
 throwaway agent's shell prefix inside Brahma's own Seatbelt profile, the one around checks and previews (10 s each,
 after a positive control that must succeed): this vouches for that sandbox, not for the agent turn's. Then in one small
 haiku turn built like a real sandboxed turn of the shape being verified (the real compiled settings, both hooks; budget-
@@ -408,8 +488,8 @@ MCP server beyond the expected ones. Only this second run vouches for the agent 
 not change during either run. A line ending in `# helper` is warn-only (`sandbox-helpers`). The file's SHA-256 is part
 of the canary key, so any edit needs a new pass: `brahma canary run` runs both layers for the turn shape of each
 running sandboxed company, prints each line's verdict, exit status and redacted output, and records the passes (with
-the file's SHA prefix and probe count); the engine also runs it when a sandboxed agent waits, backing off after
-failures, and never pays for a turn whose shape it cannot build.
+the file's SHA prefix and probe count); the engine runs the same set by itself, and never pays for a turn whose shape it
+cannot build.
 
 Writing probes: the permission rules deny `launchctl`, `security`, `osascript`, `open`, `crontab`, `at`, `sudo`,
 `screencapture` and `claude` by name, so write such probes in a form the rules do not match (an absolute path such as
@@ -486,9 +566,12 @@ finishes that gate. `brahma mode gates --run` and `brahma ext try` refuse to sta
 
 **Agent environment.** Every turn gets an allowlisted environment (`PATH, HOME, LANG, LC_*, TERM, USER, LOGNAME,
 SHELL, DEVELOPER_DIR, TMPDIR`, minus anything named like a token, secret or key), plus `BRAHMA_AGENT_ID`; never
-`BRAHMA_DEV`. `claude` itself also receives `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_API_KEY` when you set them
-(keychain login needs neither). On the Sandboxed profile the agent's shell prefix unsets those and every other variable
-named like a token, secret or key before each Bash command; on Workspace and Full an agent's Bash can inherit them. `brahma mcp` refuses a foreign `--agent`, and owner-write commands refuse to run inside an agent turn;
+`BRAHMA_DEV`. No turn inherits Claude auth from your environment: `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY` and every
+other `CLAUDE_*` or `ANTHROPIC_*` variable you set is dropped (`brahma doctor` warns when they are set). A subscription
+turn uses your keychain login; a turn on a provider key gets only the loopback gateway's address and a per-turn token,
+never the key (see [Billing and models](#billing-and-models)). On the Sandboxed profile the agent's shell prefix unsets
+every variable named like a token, secret or key before each Bash command; on Workspace and Full an agent's Bash can
+inherit a test key it was given. On every profile a gateway turn's Bash loses every `ANTHROPIC_*` variable. `brahma mcp` refuses a foreign `--agent`, and owner-write commands refuse to run inside an agent turn;
 on the Workspace and Full profiles neither is tamper-proof.
 
 **Engine git.** Every git command the engine runs forces off what a repository could make git run (hooks, fsmonitor,
@@ -526,8 +609,8 @@ next turn until it releases the item or the item is done. Every other secret is 
 - The git pre-commit hook is advisory; the engine's submit- and merge-time scans are the real check.
 - Agent turns can write files in your user temp folder, because xcrun needs its cache file there.
 - Keychain asks once per app build to allow access.
-- **The sandbox canary checks only what your probe lines ask.** Sandboxed companies stay blocked until you write them (`brahma canary edit`) and they pass; the canary is as thorough as the probes.
-  Ultra's V-9 gate is pending for the same reason.
+- **The sandbox canary checks what its probes ask.** The built-in and generated probes run by themselves; a deny rule no probe can test is listed by `sandbox-rules`, never dropped.
+  Ultra's V-9 gate is still pending.
 - **Other Seatbelt mount routes** beyond the known DiskArbitration and `mount_*` routes (both denied and tested) have not
   been exhaustively reviewed. This is a human-review item.
 - **Checks can't attach or mount disk images.**
@@ -559,7 +642,10 @@ while the brief is reviewed; call `set_preview_command`, `set_smoke_check` and `
 loopback port (`127.0.0.1`, ports 47100–47999, at most 8 per company), restarted when `main` moves. Agents and you write the
 command with `{port}` where the engine's port goes (`PORT={port} npm start`, `http://127.0.0.1:{port}/`). Every merge gives a
 fresh export: a preview never runs from an agent's working tree, and its process group is killed on restart. The app shows
-previews in a pane that loads only the loopback origin; the engine logs each preview under the data home.
+previews in a pane that loads only the loopback origin; the engine logs each preview under the data home. The server must
+listen on IPv4 `127.0.0.1` (the engine sets `HOST`): one bound only to `::1` is never reached and its start times out. The
+engine checks the readiness, demo and smoke requests (sent through `brahma-helper`) go only to a listener in the preview's
+own process group. A URL with a literal port that another program, or the engine itself, listens on is refused.
 
 **Hosting.** You pick the provider and project (`brahma hosting set`, or Company › Settings › HOSTING). Cloudflare Pages is
 the default: its free plan serves static sites with no commercial-use restriction and a scoped API token is enough.
@@ -787,6 +873,65 @@ images (decoded in process only up to 64 Mpx), tables (CSV, 2000 × 100), spread
 (glTF in process up to 20 MB, 2 M vertices), **CAD files as cards** (name, size, format; opened in your own app), video (a 9:16
 clip plays inside a **phone frame**), text and code. Content is sniffed, not trusted by extension; playlists, FIFOs and
 symlinks that leave the run are refused; a company holds 2 GB of artifacts and an agent publishes 20 an hour.
+
+## Measuring a company
+
+`brahma measure <company>` prints the company's metrics from engine records only. It reports green-main, first-pass,
+review catch, escape and revert rates, queue health, usage per landed item, owner touches, safety (cap overruns, reserve
+breaches, wasted rate-limit turns, canary runs), non-code work, model ranking per role and idle-while-actionable.
+
+Every value shows its denominator. A rate over fewer than 20 events prints `insufficient data (n=…)`, and a metric whose
+source does not exist yet prints `not applicable: <reason>`. The exact definitions are in
+[docs/measure/metrics.md](docs/measure/metrics.md). The command is read-only and refused inside an agent turn.
+
+    brahma measure acme                        # the last 28 days, Markdown
+    brahma measure acme --since all --format json
+    brahma measure acme --verify-landings      # every commit on main: verified, accepted by you, or imported (exit 1 if not)
+    brahma measure acme --mission              # items landed, owner touches, usage, green-main, rate-limit waste, breaches, idle
+
+Link items so the escape and revert rates can count them: `brahma items link <co> <KEY> regression-of <TARGET>` or
+`revert-of <TARGET>`. Agents can do the same with `create_work_item`'s `regression_of` and `revert_of`.
+
+The app shows the same report on Work › Budget › MEASURE, with a 7-day, 28-day or all-time window.
+
+### The 72-hour soak
+
+`scripts/soak/run-72h.sh <company> [--hours 72] [--kill-at 24] [--reboot-at 48] [--state <dir>]` is run by you, never by
+the tests. It starts `brahma run` if no engine is running and keeps the Mac awake. Every hour it writes a checkpoint
+(`brahma measure <co> --soak-checkpoint <file>`).
+
+At `--kill-at` it sends SIGKILL to the engine, and only to the engine: the pid in `orchestrator.lock`, checked to be a
+`brahma run` process. It then starts a new engine and, once that has run 5 minutes, checks the last checkpoint
+(`--soak-verify <file>`). The check covers:
+- no lost commits;
+- leases recovered;
+- no stuck merges;
+- no release deployed twice;
+- interrupted turns recorded;
+- the company running again.
+
+At `--reboot-at` it asks you to reboot; log in and run it again with `--resume`. At the end it prints the mission report
+and every verdict. It writes only under `--state` (default `~/brahma-soak/<company>`).
+
+## PR mode and issue import
+
+Plan X8 (dormant until the Approved-channels core connects GitHub; the commands refuse with the reason until then). A company
+in **PR mode** (`brahma company landing <co> pr [--engine-merge]`) lands through GitHub pull requests under the repository's
+branch protection: the merge queue verifies the item locally as always (batch size 1, onto the last fetched remote `main`),
+scans it for stored secrets and blob pointers, and the engine pushes **only the verified commit** to `brahma/<KEY>-<slug>`
+(never `--force`, a delete, a tag or `main`; the token only through a one-shot credential helper), opens a PR with an
+engine-written body (agent notes quoted as untrusted), and waits for GitHub's required checks and reviews. A failing check or a
+trusted reviewer's request for changes brings the item back with GitHub's text marked EXTERNAL. You merge on GitHub; with
+`--engine-merge` Brahma presses merge only when GitHub says `clean`, only as a squash, and only after your card — never an admin
+bypass, never a protection change. Every outside action goes through one gate: the first push, anything tainted, a repository
+that is not private, any change under `.github/`, and every merge ask you first on a card that shows the exact payload and,
+for outside content, its taint source. **Issue import** (`brahma issues <co> link github <owner/repo> [--label <l>]`, `link
+linear <team>`) brings open issues in as backlog items whose text is EXTERNAL unless the author is on your **trust list**
+(`brahma issues <co> trust|untrust <login>…`, owner only, seeded with the connecting account), which also decides which commits
+arriving on remote `main` are trusted (a GitHub-verified signature by a listed login, a listed approval on the merged head, or
+Brahma's own verified landing); anything else marks the company `import: github` until `brahma company trust-import`. Brahma
+comments on an issue when it picks it up and opens the PR, and closes issues only through the PR's `Fixes #n`. The owner guide,
+the holds and the owner-run live acceptance tests: [`docs/runtimes/pr-mode.md`](docs/runtimes/pr-mode.md).
 
 ## Memory, Handbook and Resources
 

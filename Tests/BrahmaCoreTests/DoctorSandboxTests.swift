@@ -70,7 +70,7 @@ private struct GateWorld {
         let env = SandboxEnvironment(userHome: world.userHome, darwinUserTemp: nil, shell: "/bin/zsh")
         let tools = CompanyTools(store: world.store, companyId: sandboxed.id, agentId: eng.id)
         _ = try tools.call(name: "request_access", arguments: ["kind": .string("network_domain"), "value": .string(domain),
-                                                               "reason": .string("I need it")])
+                                                               "reason": .string("I need it")]).text
         let ask = try #require(try world.store.asks(companyId: sandboxed.id).last { $0.kind == .grant })
         return try world.store.approveAccess(askId: ask.id, scope: .once, duration: .always, note: "ok", environment: env, owner: .test)
     }
@@ -89,7 +89,8 @@ private struct GateWorld {
         #expect(g.canary.shapes.count == 1)
         #expect(try g.rows() == 1)
         let events = try g.world.store.events(afterId: 0, companyId: g.sandboxed.id).map(\.text)
-        #expect(events.filter { $0.hasPrefix("sandbox not verified") }.count == 1)
+        // B14 (Plan S Task S7c): the wait is in the engine log only; the owner sees nothing unless the canary fails.
+        #expect(events.filter { $0.hasPrefix("sandbox not verified") }.isEmpty)
         // Now the agent runs.
         try await g.turnOnce()
         #expect(g.requests(g.eng).count == 1)
@@ -165,31 +166,36 @@ private struct GateWorld {
         #expect(try g.rows() == 2)
     }
 
-    /// The production canary in the per-launch gate without a probe file: the agent never starts, nothing is recorded, and the
+    /// The production canary in the per-launch gate with a REFUSED probe file (B13, Plan S Task S7b: a missing file no longer
+    /// blocks, so this case is re-pointed to a refused one, mode 0644): the agent never starts, nothing is recorded, and the
     /// pinned sandbox-check alert names the reason.
-    @Test func missingProbeFileBlocksAndTheAlertSaysWhy() async throws {
+    @Test func refusedProbeFileBlocksAndTheAlertSaysWhy() async throws {
         let claude = try fakeClaude()
         let userHome = try tempDir()
         let canary = SandboxCanary(environment: SandboxEnvironment(userHome: userHome, darwinUserTemp: nil, shell: "/bin/zsh"),
-                                   hookExecutable: "/usr/local/bin/brahma")
+                                   hookExecutable: "/usr/local/bin/brahma", cleanup: .recording())
         let turns = FakeTurnRunner()
         var gate = SandboxCanaryGate(canary: canary, runner: turns, claudePath: claude.path, retryAfter: 0)
         gate.fingerprintCacheSeconds = 0
         let world = try World(sandboxCanary: gate)
+        let probes = CanaryProbes.url(paths: world.paths)
+        try BrahmaPaths.ensurePrivateDirectory(probes.deletingLastPathComponent())
+        try Data("cat \"$CANARY_HOME_FILE\"\n".utf8).write(to: probes)
+        #expect(chmod(probes.path, 0o644) == 0)
         let company = try world.company("Vault", profile: .sandboxed)
         let eng = try world.store.hire(companyId: company.id, name: "eng-1", role: "engineer", model: "sonnet")
         try world.dm(company, eng, "go")
         try await world.cycle()
         try await world.orchestrator.waitUntilIdle(timeout: .seconds(300))
         #expect(world.fake.requests.filter { $0.agent.id == eng.id }.isEmpty)
-        #expect(turns.requests.isEmpty, "no canary turn without a probe file")
+        #expect(turns.requests.isEmpty, "no canary turn on a refused probe file")
         #expect(try await world.store.writer.read { db in try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM sandboxCanary") ?? 0 } == 0)
         let alerts = try world.store.asks(companyId: company.id).filter {
             $0.kind == .engineAlert && $0.subjectId == EngineAlerts.askSubject(reason: EngineAlerts.sandboxCheckReason)
         }
         #expect(alerts.count == 1)
         let events = try world.store.events(afterId: 0, companyId: company.id).map(\.text)
-        #expect(events.contains { $0.hasPrefix("Sandbox check failed") && $0.contains("no probes in") }, "\(events)")
+        #expect(events.contains { $0.hasPrefix("Sandbox check failed") && $0.contains("probe file refused") && $0.contains("mode 644") }, "\(events)")
     }
 
     @Test func newSettingsShapeRequiresCanary() async throws {
@@ -202,10 +208,13 @@ private struct GateWorld {
         let fp = try CLIFingerprint.of(claudePath: g.claude.path)
         let os = ProcessInfo.processInfo.operatingSystemVersionString
         // The gate's key: the CLI build and the probe file (absent here), as `CanaryProbes.keyFingerprint` folds them.
-        let keyed = CanaryProbes.keyFingerprint(cli: fp.key, probes: CanaryProbes.digest(paths: g.world.paths))
-        try g.world.store.recordCanary(SandboxCanaryKey(fingerprint: keyed, shape: plain.shape(), osVersion: os), detail: "test")
-        #expect(try g.world.store.sandboxVerified(fingerprint: keyed, shape: plain.shape(), osVersion: os))
-        #expect(try !g.world.store.sandboxVerified(fingerprint: keyed, shape: hooked.shape(), osVersion: os))
+        let keyed = CanaryProbes.keyFingerprint(cli: fp.key, probes: SandboxCanary.keyDigest(paths: g.world.paths, baseline: nil))
+        let build = MacOSBuild.current()
+        try g.world.store.recordCanary(SandboxCanaryKey(fingerprint: keyed, shape: plain.shape(), osVersion: os, macOSBuild: build),
+                                       cliKey: fp.key, detail: "test")
+        #expect(try g.world.store.sandboxVerified(fingerprint: keyed, shape: plain.shape(), osVersion: os, macOSBuild: build))
+        #expect(try !g.world.store.sandboxVerified(fingerprint: keyed, shape: hooked.shape(), osVersion: os, macOSBuild: build))
+        #expect(try !g.world.store.sandboxVerified(fingerprint: keyed, shape: plain.shape(), osVersion: os, macOSBuild: build + "x"))
         var gate = SandboxCanaryGate(canary: g.canary, runner: FakeTurnRunner(), claudePath: g.claude.path, retryAfter: 0)
         gate.fingerprintCacheSeconds = 0
         try await g.world.orchestrator.requireSandboxVerified(gate: gate, settings: plain, agent: g.eng, company: g.sandboxed)
@@ -247,27 +256,32 @@ private struct GateWorld {
         #expect(!FileManager.default.fileExists(atPath: p.request.company.workspacePath))
     }
 
-    /// Without the owner's probe file the production canary never passes (fail closed), so nothing is recorded and the gate
-    /// stays shut; no model turn runs.
-    @Test func productionCanaryWithoutProbeFileStaysBlocked() async throws {
+    /// With a REFUSED owner probe file the production canary never passes (fail closed), so nothing is recorded and the gate
+    /// stays shut; no model turn runs. (B13, Plan S Task S7b: re-pointed from a missing file, which no longer blocks, to a
+    /// refused one; the refusal checks are unchanged.)
+    @Test func productionCanaryWithRefusedProbeFileStaysBlocked() async throws {
         let root = try tempDir()
         let paths = BrahmaPaths(home: root.appending(path: "home"), workspaces: root.appending(path: "ws"))
         let userHome = root.appending(path: "user")
         try FileManager.default.createDirectory(at: userHome, withIntermediateDirectories: true)
+        let probes = CanaryProbes.url(paths: paths)
+        try BrahmaPaths.ensurePrivateDirectory(probes.deletingLastPathComponent())
+        try Data("cat \"$CANARY_HOME_FILE\"\n".utf8).write(to: probes)
+        #expect(chmod(probes.path, 0o644) == 0)
         let canary = SandboxCanary(environment: SandboxEnvironment(userHome: userHome, darwinUserTemp: nil, shell: "/bin/zsh"),
-                                   hookExecutable: "/usr/local/bin/brahma")
+                                   hookExecutable: "/usr/local/bin/brahma", cleanup: .recording())
         let claude = try fakeClaude().path
         let key = SandboxCanaryKey(fingerprint: try CLIFingerprint.of(claudePath: claude).key, shape: "s",
-                                   osVersion: ProcessInfo.processInfo.operatingSystemVersionString)
+                                   osVersion: ProcessInfo.processInfo.operatingSystemVersionString, macOSBuild: MacOSBuild.current())
         let runner = FakeTurnRunner()
         let run = await canary.run(paths: paths, claudePath: claude, runner: runner, key: key, settings: nil)
         #expect(!run.passes(key))
         #expect(run.verified.map { !run.passes($0) } ?? true)
         let items = run.items
-        #expect(Set(items.map(\.name)) == ["sandbox-backend", "sandbox-canary-local", "sandbox-canary", "sandbox-helpers"])
+        #expect(Set(items.map(\.name)) == ["sandbox-backend", "sandbox-canary-local", "sandbox-canary", "sandbox-helpers", "sandbox-rules"])
         #expect(!items.allSatisfy { $0.status == .pass })
         let item = try #require(items.first { $0.name == "sandbox-canary" })
-        #expect(item.status == .warn); #expect(item.detail.hasPrefix("no probes in"), "the engine wrote the template: \(item.detail)")
+        #expect(item.status == .fail); #expect(item.detail.hasPrefix("probe file refused"), "\(item.detail)")
         #expect(runner.requests.isEmpty)
         let leftovers = (try? FileManager.default.contentsOfDirectory(atPath: paths.workspaces.path)) ?? []
         #expect(leftovers.isEmpty, "\(leftovers)")
@@ -353,7 +367,8 @@ private struct GateWorld {
         let asked = try #require(g.canary.shapes.first)
         let fp = try CLIFingerprint.of(claudePath: g.claude.path)
         #expect(try !g.world.store.sandboxVerified(fingerprint: fp.key, shape: asked,
-                                                    osVersion: ProcessInfo.processInfo.operatingSystemVersionString))
+                                                    osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
+                                                    macOSBuild: MacOSBuild.current()))
         // The same canary verifying the asked key does record it.
         g.canary.verifiedShape = nil
         try await g.turnOnce()
@@ -457,11 +472,12 @@ private struct GateWorld {
                                && Column("subjectId") == EngineAlerts.askSubject(reason: EngineAlerts.sandboxCheckReason)).fetchCount(db)
             }
         }
-        try EngineAlerts.raise(store: store, text: "Sandbox check failed", now: Date(), reason: EngineAlerts.sandboxCheckReason)
+        try EngineAlerts.raise(store: store, text: "Sandbox check failed", now: Date(), reason: EngineAlerts.sandboxCheckReason,
+                               scope: .allCompanies(.sandboxCheck))
         #expect(try open() >= 1)
-        try store.recordCanary(SandboxCanaryKey(fingerprint: "a", shape: "s", osVersion: "o"), detail: "t", resolveAlert: false)
+        try store.recordCanary(SandboxCanaryKey(fingerprint: "a", shape: "s", osVersion: "o", macOSBuild: "b"), cliKey: "c", detail: "t", resolveAlert: false)
         #expect(try open() >= 1)
-        try store.recordCanary(SandboxCanaryKey(fingerprint: "b", shape: "s", osVersion: "o"), detail: "t")
+        try store.recordCanary(SandboxCanaryKey(fingerprint: "b", shape: "s", osVersion: "o", macOSBuild: "b"), cliKey: "c", detail: "t")
         #expect(try open() == 0)
     }
 
@@ -476,9 +492,12 @@ private struct GateWorld {
         let outside = root.appending(path: "outside")
         try fm.createDirectory(at: outside, withIntermediateDirectories: true)
         try Data("keep".utf8).write(to: outside.appending(path: "keep.txt"))
+        // Task 12 fix-in (Ruling 68): a canary's own `canary-*` directory in the gateway prefix area is swept too.
+        let area = try GatewayShellPrefix.establish(userHome: userHome).area
         let stale = [paths.workspaces.appending(path: ".brahma-canary-1"), paths.runDir.appending(path: "canary-1"),
-                     userHome.appending(path: ".brahma-canary-1")]
+                     userHome.appending(path: ".brahma-canary-1"), area.appending(path: "canary-1")]
         for d in stale { try fm.createDirectory(at: d, withIntermediateDirectories: true) }
+        try fm.createDirectory(at: area.appending(path: "keep-1"), withIntermediateDirectories: true)
         try Data("t".utf8).write(to: stale[0].appending(path: "token"))
         let link = userHome.appending(path: ".brahma-canary-link")
         try fm.createSymbolicLink(at: link, withDestinationURL: outside)
@@ -492,6 +511,7 @@ private struct GateWorld {
         for d in stale + [link] { #expect(!fm.fileExists(atPath: d.path), "\(d.path)") }
         #expect(fm.fileExists(atPath: outside.appending(path: "keep.txt").path), "a link is removed, never followed")
         #expect(fm.fileExists(atPath: unrelated.path))
+        #expect(fm.fileExists(atPath: area.appending(path: "keep-1").path), "only canary-* goes from the prefix area")
     }
 
     /// M9: a same-size copy with its modification time kept is a new fingerprint (its inode and ctime differ).

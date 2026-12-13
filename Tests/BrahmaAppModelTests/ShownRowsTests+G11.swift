@@ -20,7 +20,7 @@ extension ShownRowsTests {
         // App-wide text is gated against every company's values.
         #expect(w.model.appWideGate.holds("x \(value) y"))
         let gate = w.model.displayGate(for: w.company.id)
-        let settings = SettingsModel(store: w.store)
+        let settings = SettingsModel(store: w.store, owner: nil)
         settings.error = "Couldn't save \(value)"
         #expect(settings.shownError(gate: gate) == .withheld)
         let backups = BackupsModel(store: w.store, paths: w.paths)

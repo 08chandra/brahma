@@ -21,6 +21,8 @@ public struct MergeSettings: Equatable, Sendable {
     public var strategy: MergeStrategy
     public static let batchRange = 1...8
     public static let defaultBatchSize = 1
+    /// PR mode (Plan X8) takes one request per batch whatever `batchSize` says: each item is its own pull request.
+    public static let prBatchSize = 1
 
     public init(mainCheck: CheckSpec? = nil, batchSize: Int = MergeSettings.defaultBatchSize, strategy: MergeStrategy = .ff) {
         self.mainCheck = mainCheck; self.batchSize = batchSize; self.strategy = strategy
@@ -28,7 +30,9 @@ public struct MergeSettings: Equatable, Sendable {
 }
 
 public enum MergeRequestStatus: String, Codable, CaseIterable, Sendable, DatabaseValueConvertible {
-    case queued, running, landing, merged, bounced, failed, cancelled
+    /// `handedToPR` (Plan X8): checked and handed to the PR landing machine; it becomes `merged` when the fetched remote `main`
+    /// carries it (through `recordLanded`), or goes back to its holder. Still open: the queue never takes it again.
+    case queued, running, landing, merged, bounced, failed, cancelled, handedToPR
 
     public var title: String {
         switch self {
@@ -39,11 +43,12 @@ public enum MergeRequestStatus: String, Codable, CaseIterable, Sendable, Databas
         case .bounced: "Bounced"
         case .failed: "Failed"
         case .cancelled: "Cancelled"
+        case .handedToPR: "In a PR"
         }
     }
 
-    /// Still on its way into `main`: queued, being checked or being landed.
-    public var isOpen: Bool { self == .queued || self == .running || self == .landing }
+    /// Still on its way into `main`: queued, being checked or being landed (locally, or through a pull request).
+    public var isOpen: Bool { self == .queued || self == .running || self == .landing || self == .handedToPR }
 
     /// The statuses `isOpen` holds for, as raw values (SQL).
     static let openRaw: [String] = allCases.filter(\.isOpen).map(\.rawValue)
@@ -167,6 +172,11 @@ public struct MergeOrientation: Equatable, Sendable {
     public var request: MergeRequest
     /// 1 = next; nil unless the request is queued.
     public var position: Int?
+    /// S14 fix round 1 (S14-R13 item 3): the item's author and taint. The request's `detail` can hold agent text (a tampered
+    /// file's name, git's error text) and its check output is the item's code's: both are shown as the author's, framed
+    /// with the item's taint.
+    public var author: Provenance
+    public var taint: TaintState
 
     /// Conflict files shown in the conflict brief of an orientation (3a's brief keeps its own list).
     public static let maxConflictFiles = 20
@@ -176,6 +186,7 @@ public struct MergeOrientation: Equatable, Sendable {
         // A request that landed or was withdrawn is history once the item is not waiting on it any more.
         if request.status == .merged || request.status == .cancelled { return nil }
         let position = request.status == .queued ? try store.mergePosition(of: request) : nil
-        return MergeOrientation(request: request, position: position)
+        return MergeOrientation(request: request, position: position, author: .author(item.authorId),
+                                taint: .marked(item.taintedOrigin, "relayed: \(item.key) (written by a session that read outside content)"))
     }
 }

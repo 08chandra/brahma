@@ -197,7 +197,7 @@ public struct WebPreviewFetcher: Sendable {
                 // WebKit names the gated scheme; the upstream sees its own origin.
                 guard let u = URL(string: value), let mapped = WebPreviewScheme.upstream(u, origin: origin) else { continue }
                 var text = mapped.absoluteString
-                if name.lowercased() == "origin", text.hasSuffix("/") { text.removeLast() }
+                if name.lowercased() == "origin", PathBytes.hasTrailingSlash(text) { text.removeLast() }
                 up.setValue(text, forHTTPHeaderField: name)
             default: up.setValue(value, forHTTPHeaderField: name)
             }

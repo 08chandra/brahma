@@ -108,9 +108,14 @@ public enum SafeMarkdown {
         let trimmed = documentPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !trimmed.contains("\0") else { return .failure(.notFound) }
         let root = URL(fileURLWithPath: workspace).standardizedFileURL.resolvingSymlinksInPath()
-        let candidate = trimmed.hasPrefix("/") ? URL(fileURLWithPath: trimmed) : URL(fileURLWithPath: workspace).appending(path: trimmed)
+        let candidate = PathBytes.isAbsolute(trimmed) ? URL(fileURLWithPath: trimmed) : URL(fileURLWithPath: workspace).appending(path: trimmed)
         let resolved = candidate.standardizedFileURL.resolvingSymlinksInPath()
-        guard resolved.path.hasPrefix(root.path + "/") else { return .failure(.outsideWorkspace) }
+        // Plan S combine (minor): a workspace that is `/` (empty, or a link to `/`) holds nothing; by bytes it would hold
+        // every absolute path.
+        guard !PathBytes.equal(root.path, "/"), PathBytes.hasPrefix(resolved.path, dir: root.path),
+              !PathBytes.equal(resolved.path, root.path) else {
+            return .failure(.outsideWorkspace)
+        }
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: resolved.path, isDirectory: &isDirectory) else { return .failure(.notFound) }
         guard !isDirectory.boolValue else { return .failure(.notText) }

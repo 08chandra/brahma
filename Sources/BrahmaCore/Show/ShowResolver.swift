@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 /// What Enter does in the Show bar.
 public enum ShowIntent: Equatable, Sendable {
@@ -306,7 +307,7 @@ public struct ShowResolver: Sendable {
         var out: [(ref: WorkRef, whole: Bool)] = []
         func parse(_ s: String) -> WorkRef? {
             if let r = WorkRef.parse(s, context: context) { return r }
-            if s.contains("-"), !s.contains("/"), s != s.uppercased(), let r = WorkRef.parse(s.uppercased(), context: context),
+            if s.contains("-"), !PathBytes.hasSlash(s), s != s.uppercased(), let r = WorkRef.parse(s.uppercased(), context: context),
                r.kind == .item || r.kind == .ask || r.kind == .artifact || r.kind == .resource { return r }
             return nil
         }
@@ -323,7 +324,7 @@ public struct ShowResolver: Sendable {
     /// A typed ref as a TOP hit. A committed file on `main` is looked up in the file index (a path that isn't there is no
     /// hit, without a git call per keystroke) and checked like the git sources; everything else is resolved for the reader.
     func directHit(_ ref: WorkRef, git: GlobalSearch.GitState?, companyId: String, reader: Reader) throws -> ShowHit? {
-        if ref.kind == .file, ref.branch == nil, ref.rev == nil, !ref.id.hasPrefix(".brahma/"), let git,
+        if ref.kind == .file, ref.branch == nil, ref.rev == nil, !PathBytes.hasPrefix(ref.id, ".brahma/"), let git,
            let index = try? files.indexNow(companyId: companyId, branch: "main", head: git.main, git: git.git) {
             guard index.sha(of: ref.id) != nil else { return nil }
             let decision = try store.writer.read { db in try RefAccess.canRead(reader, ref, companyId: companyId, db: db, catalog: store.catalog) }
@@ -376,7 +377,7 @@ public struct ShowResolver: Sendable {
             var dirty = false
             if try store.lease(companyId: companyId, key: key) != nil {
                 let git = store.gitWorkspace(root: URL(fileURLWithPath: company.workspacePath, isDirectory: true), companyId: companyId)
-                dirty = (try? git.isDirty(in: git.worktreePath(key: key))) == true
+                dirty = (try? git.isDirty(in: git.worktreePath(key: key))) != false   // S10: a failed check is dirty (the worktree view then says why)
             }
             refs = [dirty ? WorkRef(kind: .diff, id: key, branch: "worktree:\(key)") : WorkRef(kind: .diff, id: key)]
         case .run(let key, let failing):
@@ -452,7 +453,7 @@ public struct ShowResolver: Sendable {
         for surface in surfaces {
             for request in surface.smoke {
                 let path = String(request.path.prefix { $0 != "?" && $0 != "#" })
-                let segments = path.lowercased().split(separator: "/").map(String.init)
+                let segments = PathBytes.components(path.lowercased())
                 if segments.contains(t) || segments.last.map({ $0.hasPrefix(t) }) == true { return ref(surface, path: path) }
             }
         }

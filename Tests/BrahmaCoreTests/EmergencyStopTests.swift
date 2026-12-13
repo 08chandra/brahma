@@ -2,6 +2,7 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaSafety
 
 /// Counts its `stopAll` calls (Task 7c observers).
 private actor CountingObserver: EmergencyStopObserver {
@@ -381,7 +382,7 @@ private final class GroupEvents: @unchecked Sendable {
             let r = try cli(args, home: owner.url, extra: ["BRAHMA_AGENT_ID": a.id])
             #expect(r.status != 0, "\(args) ran from an agent's shell")
         }
-        let db = try Store(path: ownerPaths(owner.url).database.path)
+        let db = try Store(path: ownerPaths(owner.url).database.path, migrations: .apply)
         #expect(try db.engineStopped() == nil)
     }
 
@@ -390,7 +391,7 @@ private final class GroupEvents: @unchecked Sendable {
     @Test func cliStopKillsPidsWithoutEngine() throws {
         let owner = try OwnerTestHome()
         let paths = ownerPaths(owner.url)
-        let store = try Store(path: paths.database.path)
+        let store = try Store(path: paths.database.path, migrations: .apply)
         let c = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: paths.workspaces)
         let a = try store.hire(companyId: c.id, name: "ceo", role: "ceo", model: "sonnet")
         try store.transition(agentId: a.id, to: .ready, now: Date()) { _ in true }
@@ -432,7 +433,7 @@ private final class GroupEvents: @unchecked Sendable {
     @Test func cliStopKillsRecordedCheckAndMergeGroups() throws {
         let owner = try OwnerTestHome()
         let paths = ownerPaths(owner.url)
-        _ = try Store(path: paths.database.path)
+        _ = try Store(path: paths.database.path, migrations: .apply)
         let dir = ChildGroups.directory(runDir: paths.runDir)
         var children: [ProcessGroupChild] = []
         defer { for c in children { _ = c.signalGroup(SIGKILL); c.finish() } }
@@ -451,6 +452,157 @@ private final class GroupEvents: @unchecked Sendable {
         #expect(ChildGroups.liveLeaders(in: dir).isEmpty)
         ChildGroups.removeStale(in: dir)
         #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasSuffix(".group") }.isEmpty)
+    }
+
+    /// DB1-R16 wave (2): `brahma stop` on a database whose schema is a newer build's cannot record the stop, but still signals
+    /// what the engine recorded, says so plainly, and exits non-zero.
+    @Test func cliStopOnNewerSchemaStillSignalsRecordedGroups() throws {
+        let owner = try OwnerTestHome()
+        let paths = ownerPaths(owner.url)
+        let store = try Store(path: paths.database.path, migrations: .apply)
+        try store.writer.writeWithoutTransaction { db in try db.execute(sql: "INSERT INTO grdb_migrations VALUES ('vZZ-future')") }
+        try store.close()
+        let dir = ChildGroups.directory(runDir: paths.runDir)
+        let child = try ProcessGroupChild.spawn(executable: "/bin/sleep", arguments: ["sleep", "300"], environment: [:],
+                                                workingDirectory: try tempDir(), output: -1)
+        defer { _ = child.signalGroup(SIGKILL); child.finish() }
+        #expect(ChildGroups(dir: dir, kind: "check").record(child.pid) != nil)
+        let stop = try cli(["stop"], home: owner.url)
+        #expect(stop.status != 0)
+        #expect(stop.stdout.contains("cannot record the stop"), "\(stop.stdout)")
+        #expect(stop.stdout.contains("newer Brahma"), "\(stop.stdout)")
+        #expect(stop.stdout.contains("signalled 1 turn, check or merge process group(s)"), "\(stop.stdout)")
+        #expect(child.hasExited(), "a recorded group survived brahma stop")
+    }
+
+    /// Plan S final minors (10): the stop without a database reports what it could not read (the child-group records), as
+    /// the stop with one does: an additive stderr line; the stdout lines are exactly as before.
+    @Test func cliStopWithoutDatabaseReportsWhatItCouldNotRead() throws {
+        let owner = try OwnerTestHome()
+        let paths = ownerPaths(owner.url)
+        let store = try Store(path: paths.database.path, migrations: .apply)
+        try store.writer.writeWithoutTransaction { db in try db.execute(sql: "INSERT INTO grdb_migrations VALUES ('vZZ-future')") }
+        try store.close()
+        let children = ChildGroups.directory(runDir: paths.runDir)
+        try FileManager.default.createDirectory(at: children, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: children.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: children.path) }   // exec-bit fixture: a directory mode
+        let out = EmergencyStop.signalWithoutDatabase(paths: paths, grace: 0) { _, _ in -1 }
+        #expect(out.groups.problems.contains { $0.contains(children.path) }, "\(out.groups.problems)")
+        let stop = try cli(["stop"], home: owner.url)
+        #expect(stop.status != 0)
+        let lines = stop.stdout.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        #expect(lines.count == 5 && lines[0].hasPrefix("brahma stop: cannot record the stop: ") && lines[4].isEmpty, "\(stop.stdout)")
+        #expect(Array(lines.dropFirst().prefix(3)) == ["no running engine found", "signalled 0 turn, check or merge process group(s)",
+                                                       "Agents were stopped, but nothing keeps them stopped: open the Brahma build that matches this database to stop for good."],
+                "\(stop.stdout)")
+        #expect(stop.stderr.contains("brahma stop: not checked: could not list the child-group records in \(children.path)"), "\(stop.stderr)")
+    }
+
+    /// X1 final wave (merge of DB-1): an engine's start (`acquireForEngine`) records the holder on its first attempt and on
+    /// its retry, so a `brahma stop` that cannot open the database still finds the engine.
+    @Test func engineStartRecordsHolderOnFirstAttemptAndRetry() async throws {
+        let paths = ownerPaths(try tempDir())
+        do {
+            let lock = try await OrchestratorLock.acquireForEngine(paths: paths, retryAfter: .milliseconds(20))
+            #expect(OrchestratorLock.holder(paths: paths) == getpid(), "first attempt")
+            withExtendedLifetime(lock) {}
+        }
+        #expect(OrchestratorLock.holder(paths: paths) == nil)
+        final class Held: @unchecked Sendable { var lock: OrchestratorLock? }
+        let probe = Held()
+        probe.lock = try OrchestratorLock.acquire(paths: paths)   // a non-engine holder (a probe of the lock) for an instant
+        let release = Task.detached { try? await Task.sleep(for: .milliseconds(60)); probe.lock = nil }   // scope-escape: only releases the lock, no scratch dirs
+        let lock = try await OrchestratorLock.acquireForEngine(paths: paths, retryAfter: .seconds(3))   // ample under a loaded pool
+        await release.value
+        #expect(OrchestratorLock.holder(paths: paths) == getpid(), "the retried acquire records the engine")
+        withExtendedLifetime(lock) {}
+    }
+
+    /// DB1-R16 wave (2): only an engine's lock names its holder, and only while it is held; the stop without a database
+    /// sends that engine SIGTERM, never this process.
+    @Test func engineLockHolderIsRecordedAndSignalledWithoutDatabase() throws {
+        let paths = ownerPaths(try tempDir())
+        #expect(OrchestratorLock.holder(paths: paths) == nil)
+        var sent: [(Int32, Int32)] = []
+        do {
+            let lock = try OrchestratorLock.acquire(paths: paths, engine: true)
+            #expect(OrchestratorLock.holder(paths: paths) == getpid())
+            // This process holds it: never signalled.
+            let out = EmergencyStop.signalWithoutDatabase(paths: paths, grace: 0) { sent.append(($0, $1)); return 0 }
+            #expect(out.engine == nil); #expect(sent.isEmpty)
+            withExtendedLifetime(lock) {}
+        }
+        #expect(OrchestratorLock.holder(paths: paths) == nil, "released: no holder")
+        // A non-engine holder (restore, a lab command) empties the file: no holder to signal.
+        do {
+            let lock = try OrchestratorLock.acquire(paths: paths)
+            #expect(OrchestratorLock.holder(paths: paths) == nil)
+            withExtendedLifetime(lock) {}
+        }
+        // An engine in another process: a child holding the lock, its pid and start time written the engine's way.
+        let lockPath = paths.home.appending(path: "orchestrator.lock").path
+        let child = try ProcessGroupChild.spawn(executable: "/usr/bin/lockf", arguments: ["lockf", "-k", lockPath, "/bin/sleep", "300"],
+                                                environment: [:], workingDirectory: try tempDir(), output: -1)
+        defer { _ = child.signalGroup(SIGKILL); child.finish() }
+        var held = false
+        for _ in 0..<200 where !held {
+            let fd = open(lockPath, O_RDONLY)
+            if fd >= 0 { held = flock(fd, LOCK_SH | LOCK_NB) != 0; if !held { flock(fd, LOCK_UN) }; close(fd) }
+            if !held { usleep(20_000) }
+        }
+        #expect(held, "the child never took the lock")
+        let start = try #require(ProcessTable.entry(child.pid)).start
+        try "\(child.pid) \(start)\n".write(toFile: lockPath, atomically: false, encoding: .utf8)
+        #expect(OrchestratorLock.holder(paths: paths) == child.pid)
+        let out = EmergencyStop.signalWithoutDatabase(paths: paths, grace: 0) { sent.append(($0, $1)); return 0 }
+        #expect(out.engine == child.pid)
+        #expect(sent.map(\.0) == [child.pid]); #expect(sent.map(\.1) == [SIGTERM])
+        // A recycled pid (the start time differs) is never the holder.
+        try "\(child.pid) \(start + 1)\n".write(toFile: lockPath, atomically: false, encoding: .utf8)
+        #expect(OrchestratorLock.holder(paths: paths) == nil)
+    }
+
+    // MARK: What the stop could not read (S4 fix round 1: I1, I2, M8)
+
+    /// An unreadable process table is not "nothing runs": every recorded group whose leader still leads it is signalled all
+    /// the same (SIGKILL after the grace, since no one can tell it went), and the stop says what it could not read.
+    @Test func unreadableTableStillSignalsRecordedLeaders() throws {
+        let child = try ProcessGroupChild.spawn(executable: "/bin/sleep", arguments: ["sleep", "300"], environment: [:],
+                                                workingDirectory: try tempDir(), output: -1)
+        defer { _ = child.signalGroup(SIGKILL); child.finish() }
+        let signalled = EmergencyStop.signalGroups([child.pid], grace: 0.2, table: { nil })
+        #expect(signalled.terminated == [child.pid])
+        #expect(signalled.problems.contains { $0.contains("process table") }, "\(signalled.problems)")
+        #expect(child.hasExited(), "the recorded group was signalled although the table could not be read")
+        // A group whose leader is gone is never signalled, even blind.
+        let gone = EmergencyStop.signalGroups([child.pid], grace: 0, table: { nil })
+        #expect(gone.terminated.isEmpty && gone.killed.isEmpty)
+    }
+
+    /// The stop's sources that cannot be read (the child-group records, the preview states) are carried into the result and
+    /// shown by `brahma stop`; everything else is still signalled.
+    @Test func stopReportsSourcesItCouldNotRead() throws {
+        let owner = try OwnerTestHome()
+        let paths = ownerPaths(owner.url)
+        let store = try Store(path: paths.database.path, migrations: .apply)
+        _ = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: paths.workspaces)
+        let children = ChildGroups.directory(runDir: paths.runDir)
+        try FileManager.default.createDirectory(at: children, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: children.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: children.path) }   // exec-bit fixture: a directory mode
+        try store.writer.write { try $0.execute(sql: "ALTER TABLE previewState RENAME TO previewStateGone") }
+        defer { try? store.writer.write { try $0.execute(sql: "ALTER TABLE previewStateGone RENAME TO previewState") } }
+
+        let signalled = EmergencyStop.signalEngineGroups(store: store, paths: paths, grace: 0)
+        #expect(signalled.problems.contains { $0.contains(children.path) }, "\(signalled.problems)")
+        #expect(signalled.problems.contains { $0.contains("preview") }, "\(signalled.problems)")
+
+        let stop = try cli(["stop"], home: owner.url)
+        #expect(stop.status == 0, "\(stop.stderr)")
+        #expect(stop.stdout.hasPrefix("STOPPED by the owner since "), "\(stop.stdout)")
+        #expect(stop.stderr.contains(children.path), "\(stop.stderr)")
+        #expect(stop.stderr.contains("preview"), "\(stop.stderr)")
     }
 
     // MARK: Stop notice (M1 ruling)
@@ -487,12 +639,12 @@ private final class GroupEvents: @unchecked Sendable {
         let item = try w.store.createWorkItem(companyId: c.id, by: .owner, draft: WorkItemDraft(
             type: .task, title: "Do it", checkSpec: CheckSpec(command: "true", paths: ["src/p1"]), status: .ready), now: w.clock.now)
         let tools = CompanyTools(store: w.store, companyId: c.id, agentId: eng.id)
-        _ = try tools.call(name: "claim_lease", arguments: ["key": .string(item.key)])
+        _ = try tools.call(name: "claim_lease", arguments: ["key": .string(item.key)]).text
         let wt = GitWorkspace(root: URL(fileURLWithPath: c.workspacePath, isDirectory: true)).worktreePath(key: item.key)
         let file = wt.appending(path: "src/work.txt")
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try "work".write(to: file, atomically: true, encoding: .utf8)
-        _ = try tools.call(name: "submit_for_review", arguments: ["key": .string(item.key), "summary": .string("did it")])
+        _ = try tools.call(name: "submit_for_review", arguments: ["key": .string(item.key), "summary": .string("did it")]).text
         return item
     }
 

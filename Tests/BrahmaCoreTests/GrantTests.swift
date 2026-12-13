@@ -2,6 +2,7 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaSafety
 
 /// Task 9: access asks (`request_access`), the owner's scoped grants, how they compile into a sandboxed turn, the ledger,
 /// and what kills and revocations do to them.
@@ -29,7 +30,7 @@ struct GrantWorld {
         if let item { args["item"] = .string(item) }
         if let scope { args["scope"] = .string(scope) }
         if let duration { args["duration"] = .string(duration) }
-        return try tools(agent).call(name: "request_access", arguments: args)
+        return try tools(agent).call(name: "request_access", arguments: args).text
     }
 
     func ask(_ ref: String) throws -> Ask { try #require(try store.ask(companyId: company.id, ref: ref)) }
@@ -168,7 +169,7 @@ func refusal(_ body: () throws -> Any) -> String? {
             type: .task, title: "Theirs", acceptanceCriteria: "x", status: .ready))
         // An agent of another company files nothing here, through the tool or the store.
         let viaTool = CompanyTools(store: g.store, companyId: g.company.id, agentId: boltEng.id)
-        #expect(refusal { try viaTool.call(name: "request_access", arguments: ["kind": .string("web_domain"), "value": .string("x.example.com"), "reason": .string("r")]) } != nil)
+        #expect(refusal { try viaTool.call(name: "request_access", arguments: ["kind": .string("web_domain"), "value": .string("x.example.com"), "reason": .string("r")]).text } != nil)
         #expect(throws: WorkError.forbidden("not in your company")) {
             try g.store.requestAccess(companyId: g.company.id, agentId: boltEng.id, kind: .webDomain, value: "x.example.com", reason: "r")
         }
@@ -276,7 +277,7 @@ func refusal(_ body: () throws -> Any) -> String? {
     @Test func aliasSpellingHasItsOwnReason() throws {
         let probe = URL(fileURLWithPath: "/System/Volumes/Data/Applications/Xcode.app/Contents/Developer")
         do {
-            try SandboxScope.checkAllowed(probe, protected: [], deniedRoots: [])
+            try SandboxPath.checkAllowed(probe, protected: [], deniedRoots: [])
             Issue.record("an alias spelling was allowed")
         } catch let e as SandboxError {
             guard case .aliasSpelling(let path, let alias) = e else { Issue.record("\(e)"); return }
@@ -517,7 +518,7 @@ func refusal(_ body: () throws -> Any) -> String? {
     @Test func reviewAndAuditTurnsSkipOneUseAndItemGrants() throws {
         let g = try GrantWorld()
         let item = try g.item()
-        _ = try g.tools().call(name: "claim_lease", arguments: ["key": .string(item.key)])
+        _ = try g.tools().call(name: "claim_lease", arguments: ["key": .string(item.key)]).text
         let once = try g.grant("network_domain", "once.example.com", scope: .once, duration: .always)
         let turn = try g.grant("network_domain", "turn.example.com", scope: .agent, duration: .turn)
         let onItem = try g.grant("network_domain", "item.example.com", item: item.key, scope: .item, duration: .always)
@@ -544,7 +545,7 @@ func refusal(_ body: () throws -> Any) -> String? {
     @Test func itemScopeFollowsItem() async throws {
         let g = try GrantWorld()
         let item = try g.item(), otherItem = try g.item("Other")
-        _ = try g.tools().call(name: "claim_lease", arguments: ["key": .string(item.key)])
+        _ = try g.tools().call(name: "claim_lease", arguments: ["key": .string(item.key)]).text
         let grant = try g.grant("network_domain", "item.example.com", item: item.key, scope: .item, duration: .always)
         #expect(grant.scopeRef == item.id)
         let other = try g.store.hire(companyId: g.company.id, name: "eng-2", role: "engineer", model: "sonnet")
@@ -663,7 +664,7 @@ func refusal(_ body: () throws -> Any) -> String? {
     @Test func ownerOnlyCLI() throws {
         let home = try OwnerTestHome()
         let paths = ownerPaths(home.url)
-        let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir)
+        let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir, migrations: .apply)
         let company = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: paths.workspaces)
         let eng = try store.hire(companyId: company.id, name: "eng-1", role: "engineer", model: "sonnet")
         _ = try store.requestAccess(companyId: company.id, agentId: eng.id, kind: .webDomain, value: "docs.example.com",
@@ -702,7 +703,7 @@ func refusal(_ body: () throws -> Any) -> String? {
         #expect(presets.status == 0 && presets.stdout.contains("readonly-web-engineers") && presets.stdout.contains("off"), "\(presets.stderr)")
         #expect(try runBrahma(["presets", "acme", "enable", "readonly-web-engineers"], home: home.url).status == 0)
         #expect(try runBrahma(["presets", "acme", "enable", "everything"], home: home.url).status != 0)
-        let on = try Store(path: paths.database.path, backupsDir: paths.backupsDir)
+        let on = try Store(path: paths.database.path, backupsDir: paths.backupsDir, migrations: .apply)
         #expect(try on.enabledPresets(companyId: company.id) == [.readOnlyWebForEngineers])
         try on.close()
     }

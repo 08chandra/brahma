@@ -189,7 +189,7 @@ import GRDB
         let lead = try store.agent(companyId: company.id, name: "itemlead")
             ?? store.hire(companyId: company.id, name: "itemlead", role: "manager", model: "sonnet")
         let out = try tools(store, company, lead).call(name: "create_work_item", arguments: [
-            "type": .string("task"), "title": .string(title), "owner": .string("@\(owner.name)"), "status": .string("ready")])
+            "type": .string("task"), "title": .string(title), "owner": .string("@\(owner.name)"), "status": .string("ready")]).text
         let key = try #require(out.split(separator: " ").dropFirst().first.map { String($0.dropLast()) })
         return try #require(try store.workItem(companyId: company.id, key: key))
     }
@@ -203,7 +203,7 @@ import GRDB
         for a in others.prefix(3) { try block(store, a, on: nil, reason: "waiting on \(ask.ref) answer, \(ask.id)") }
         let item = try readyItem(store, company, owner: others[3])
         _ = try tools(store, company, others[3]).call(name: "update_work_item", arguments: [
-            "key": .string(item.key), "status": .string("blocked"), "blockedReason": .string("blocked on \(ask.ref)")])
+            "key": .string(item.key), "status": .string("blocked"), "blockedReason": .string("blocked on \(ask.ref)")]).text
         #expect(try store.workItem(companyId: company.id, key: item.key)?.status == .blocked)
         #expect(try blockedCount(store, ask) == 0)
         let night = date("2026-06-11T02:00:00-04:00")
@@ -222,7 +222,7 @@ import GRDB
         for a in reports + [grand] { try block(store, a, on: ask) }
         let item = try readyItem(store, company, owner: req)
         _ = try tools(store, company, req).call(name: "update_work_item", arguments: [
-            "key": .string(item.key), "status": .string("blocked"), "blockedReason": .string("waiting"), "blockedOnAsk": .string(ask.ref)])
+            "key": .string(item.key), "status": .string("blocked"), "blockedReason": .string("waiting"), "blockedOnAsk": .string(ask.ref)]).text
         let linked = try #require(try store.workItem(companyId: company.id, key: item.key))
         #expect(linked.blockedAskId == ask.id && linked.blockedAskBy == req.id)
         #expect(try blockedCount(store, ask) == 1)
@@ -240,7 +240,7 @@ import GRDB
         let others = try (0..<5).map { try store.hire(companyId: company.id, name: "o-\($0)", role: "engineer", model: "sonnet") }
         // set_blocked with an ask records the link; the engine applies it at turn end (as the orchestrator does).
         let out = try tools(store, company, others[0]).call(name: "set_blocked", arguments: [
-            "on": .string("owner"), "reason": .string("need the name"), "ask": .string(ask.ref)])
+            "on": .string("owner"), "reason": .string("need the name"), "ask": .string(ask.ref)]).text
         #expect(out.contains(ask.ref))
         let requested = try #require(try store.agent(id: others[0].id)?.requestedBlocker)
         #expect(requested == .owner(reason: "need the name", askId: ask.id))
@@ -251,7 +251,7 @@ import GRDB
         // An item linked by a third distinct agent.
         let item = try readyItem(store, company, owner: others[2])
         _ = try tools(store, company, others[2]).call(name: "update_work_item", arguments: [
-            "key": .string(item.key), "status": .string("blocked"), "blockedReason": .string("needs the name"), "blockedOnAsk": .string(ask.ref)])
+            "key": .string(item.key), "status": .string("blocked"), "blockedReason": .string("needs the name"), "blockedOnAsk": .string(ask.ref)]).text
         #expect(try blockedCount(store, ask) == 3)
         let night = date("2026-06-11T02:00:00-04:00")
         let plan = NoticeDelivery.plan(dueAsks: try store.dueAskNotices(), notices: [], prefs: .defaults, now: night, tz: ny)
@@ -259,12 +259,12 @@ import GRDB
         // A second item linked by the same agent adds nothing; a stale link (agent no longer blocked) stops counting.
         let item2 = try readyItem(store, company, owner: others[2], title: "Second")
         _ = try tools(store, company, others[2]).call(name: "update_work_item", arguments: [
-            "key": .string(item2.key), "status": .string("blocked"), "blockedReason": .string("same"), "blockedOnAsk": .string(ask.ref)])
+            "key": .string(item2.key), "status": .string("blocked"), "blockedReason": .string("same"), "blockedOnAsk": .string(ask.ref)]).text
         #expect(try blockedCount(store, ask) == 3)
         _ = try store.transition(agentId: others[1].id, to: .ready)
         #expect(try blockedCount(store, ask) == 2)
         // Unblocking the item drops its link.
-        _ = try tools(store, company, others[2]).call(name: "update_work_item", arguments: ["key": .string(item.key), "status": .string("ready")])
+        _ = try tools(store, company, others[2]).call(name: "update_work_item", arguments: ["key": .string(item.key), "status": .string("ready")]).text
         #expect(try store.workItem(companyId: company.id, key: item.key)?.blockedAskId == nil)
     }
 
@@ -276,15 +276,15 @@ import GRDB
         let ask = try ownerAsk(store, company, by: req)
         let t = tools(store, company, eng)
         func refusal(_ name: String, _ args: [String: JSONValue]) -> String? {
-            do { _ = try t.call(name: name, arguments: args); return nil } catch let e as ToolError { return e.message } catch { return "\(error)" }
+            do { _ = try t.call(name: name, arguments: args).text; return nil } catch let e as ToolError { return e.message } catch { return "\(error)" }
         }
         // Text never sets the link: not a reason, not a message, not a raw field.
-        _ = try t.call(name: "set_blocked", arguments: ["on": .string("owner"), "reason": .string("blocked on \(ask.ref) / askId \(ask.id)")])
+        _ = try t.call(name: "set_blocked", arguments: ["on": .string("owner"), "reason": .string("blocked on \(ask.ref) / askId \(ask.id)")]).text
         #expect(try store.agent(id: eng.id)?.requestedBlocker == .owner(reason: "blocked on \(ask.ref) / askId \(ask.id)"))
-        _ = try t.call(name: "post_message", arguments: ["channel": .string("general"), "text": .string("askId=\(ask.id) \(ask.ref) urgent")])
+        _ = try t.call(name: "post_message", arguments: ["channel": .string("general"), "text": .string("askId=\(ask.id) \(ask.ref) urgent")]).text
         let item = try readyItem(store, company, owner: eng)
         _ = try t.call(name: "update_work_item", arguments: [
-            "key": .string(item.key), "status": .string("blocked"), "blockedReason": .string("on \(ask.ref)"), "blockedAskId": .string(ask.id)])
+            "key": .string(item.key), "status": .string("blocked"), "blockedReason": .string("on \(ask.ref)"), "blockedAskId": .string(ask.id)]).text
         #expect(try store.workItem(companyId: company.id, key: item.key)?.blockedAskId == nil)
         // The ask parameter is checked by the engine: it must be an open ask of this company, waited on through the owner.
         #expect(refusal("set_blocked", ["on": .string("owner"), "reason": .string("r"), "ask": .string("A-99")])?.contains("A-99") == true)
@@ -299,7 +299,7 @@ import GRDB
         let gEng = try store.hire(companyId: other.id, name: "eng", role: "engineer", model: "sonnet")
         let open = try ownerAsk(store, company, by: req, title: "Still open")
         #expect(throws: (any Error).self) {
-            try tools(store, other, gEng).call(name: "set_blocked", arguments: ["on": .string("owner"), "reason": .string("r"), "ask": .string(open.ref)])
+            try tools(store, other, gEng).call(name: "set_blocked", arguments: ["on": .string("owner"), "reason": .string("r"), "ask": .string(open.ref)]).text
         }
         #expect(throws: WorkError.self) {
             try store.updateWorkItem(id: item.id, by: .agent(gEng.id), patch: WorkItemPatch(blockedReason: "x", blockedOnAsk: open.id))
@@ -320,7 +320,7 @@ import GRDB
         let eng = try store.hire(companyId: company.id, name: "eng", role: "engineer", model: "sonnet", managerId: mgr.id)
         let tools = CompanyTools(store: store, companyId: company.id, agentId: eng.id)
         func ask(_ i: Int) -> (ok: Bool, text: String) {
-            do { return (true, try tools.call(name: "request_from_owner", arguments: ["title": .string("Q\(i)"), "question": .string("why \(i)")])) }
+            do { return (true, try tools.call(name: "request_from_owner", arguments: ["title": .string("Q\(i)"), "question": .string("why \(i)")]).text) }
             catch let e as ToolError { return (false, e.message) } catch { return (false, "\(error)") }
         }
         #expect(AskQuota.perAgent == 3)
@@ -332,13 +332,13 @@ import GRDB
         func propose(_ args: [String: JSONValue]) -> Bool {
             var a: [String: JSONValue] = ["kind": .string("other"), "title": .string("T"), "summary": .string("S"), "category": .string("general")]
             a.merge(args) { $1 }
-            return (try? tools.call(name: "propose_decision", arguments: a)) != nil
+            return (try? tools.call(name: "propose_decision", arguments: a).text) != nil
         }
         #expect(!propose([:]))
         #expect(propose(["decision_class": .string("mechanical")]))
         // Another agent has its own quota, and a decided ask frees a slot.
         let other = CompanyTools(store: store, companyId: company.id, agentId: mgr.id)
-        #expect((try? other.call(name: "request_from_owner", arguments: ["title": .string("M"), "question": .string("q")])) != nil)
+        #expect((try? other.call(name: "request_from_owner", arguments: ["title": .string("M"), "question": .string("q")]).text) != nil)
         let open = try store.asks(companyId: company.id, statuses: [.pendingOwner]).filter { $0.requesterId == eng.id }
         _ = try store.ownerAnswer(askId: open[0].id, text: "yes", owner: .test)
         #expect(ask(9).ok)
@@ -349,11 +349,11 @@ import GRDB
         let (store, company) = try makeStore()
         let mgr = try store.hire(companyId: company.id, name: "mgr", role: "manager", model: "sonnet")
         let t = tools(store, company, mgr)
-        for i in 0..<3 { _ = try t.call(name: "request_from_owner", arguments: ["title": .string("Q\(i)"), "question": .string("why")]) }
-        _ = try t.call(name: "create_work_item", arguments: ["type": .string("task"), "title": .string("Build")])
+        for i in 0..<3 { _ = try t.call(name: "request_from_owner", arguments: ["title": .string("Q\(i)"), "question": .string("why")]).text }
+        _ = try t.call(name: "create_work_item", arguments: ["type": .string("task"), "title": .string("Build")]).text
         // plan_sprint files an ask too: refused, and the sprint it would have opened is rolled back with it.
         do {
-            _ = try t.call(name: "plan_sprint", arguments: ["goal": .string("Ship"), "items": .array([.string("ACME-1")])])
+            _ = try t.call(name: "plan_sprint", arguments: ["goal": .string("Ship"), "items": .array([.string("ACME-1")])]).text
             Issue.record("plan_sprint should be refused")
         } catch let e as ToolError { #expect(e.message == AskQuota.refusal) }
         #expect(try store.writer.read { try Sprint.fetchCount($0) } == 0)

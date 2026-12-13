@@ -64,6 +64,29 @@ for arg in "$@"; do
   prev="$arg"
 done
 
+# Plan X1 Task 16: FAKE_CLAUDE_RECORD=<file> (set in $BRAHMA_HOME/fake-claude.env) appends the argv and the environment the
+# turn was given. A gateway turn (the engine set ANTHROPIC_BASE_URL and the turn's token in ANTHROPIC_API_KEY) makes one
+# Messages request to the gateway with that token, as claude does, and keeps the exchange in a session file in its config
+# dir (CLAUDE_CONFIG_DIR), where claude keeps its transcript.
+if [ -n "${FAKE_CLAUDE_RECORD:-}" ]; then
+  { printf 'argv:'; printf ' %s' "$@"; echo; echo 'env:'; env; } >>"$FAKE_CLAUDE_RECORD"
+fi
+if [ -n "${ANTHROPIC_BASE_URL:-}" ] && [ -n "${ANTHROPIC_API_KEY:-}" ]; then
+  GW_MODEL="claude-sonnet-5-5"
+  p=""
+  for a in "$@"; do [ "$p" = "--model" ] && GW_MODEL="$a"; p="$a"; done
+  # claude sends a family alias as its full model id.
+  case "$GW_MODEL" in haiku|sonnet|opus) GW_MODEL="claude-$GW_MODEL-5-5" ;; esac
+  GW_BODY="{\"model\":\"$GW_MODEL\",\"max_tokens\":16,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}"
+  GW_REPLY="$(curl -s -m 30 -X POST "${ANTHROPIC_BASE_URL%/}/v1/messages" -H "x-api-key: $ANTHROPIC_API_KEY" \
+    -H 'anthropic-version: 2023-06-01' -H 'content-type: application/json' --data "$GW_BODY" 2>&1)"
+  if [ -n "${FAKE_CLAUDE_RECORD:-}" ]; then echo "gateway-reply: $GW_REPLY" >>"$FAKE_CLAUDE_RECORD"; fi
+  if [ -n "${CLAUDE_CONFIG_DIR:-}" ] && [ -n "$SID" ]; then
+    mkdir -p "$CLAUDE_CONFIG_DIR/projects/fake" 2>/dev/null &&
+      printf '%s\n%s\n' "$GW_BODY" "$GW_REPLY" >"$CLAUDE_CONFIG_DIR/projects/fake/$SID.jsonl"
+  fi
+fi
+
 if [ -n "$MCP" ] && [ -f "$MCP" ] && plutil -extract mcpServers.company.command raw -o - "$MCP" >/dev/null 2>&1; then
   CMD="$(plutil -extract mcpServers.company.command raw -o - "$MCP")"
   # The server's environment comes from the MCP config's env entry, as claude would pass it to the server: the per-turn

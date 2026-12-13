@@ -59,7 +59,9 @@ public struct ItemDetail: Equatable, Sendable {
 }
 
 extension AppModel {
-    /// The inspector's extra detail for an item, read off the main actor.
+    /// The inspector's extra detail for an item, read off the main actor, raw. Task 10 fix round 2 (Ruling 5) under Plan G:
+    /// the "Waits for" titles are drawn through the company's gate with the card (`ShownRows.itemDetail`): withheld when one
+    /// holds a stored value, every one withheld when the values can't be read.
     public func itemDetail(key: String) async -> ItemDetail? {
         guard let item = item(key: key) else { return nil }
         let store = self.store, handles = self.handles, workspace = work.workspace

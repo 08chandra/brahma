@@ -88,9 +88,8 @@ extension Store {
     /// The message id an agent names: `msg:<id>`, `thread:<id>` or the bare id; nil when it is not a record id at all.
     static func threadMessageId(_ raw: String) -> String? {
         var s = raw.trimmingCharacters(in: .whitespaces)
-        for prefix in ["msg:", "thread:"] where s.hasPrefix(prefix) {
-            s = String(s.dropFirst(prefix.count))
-            break
+        for prefix in ["msg:", "thread:"] {
+            if let rest = PathBytes.dropping(s, prefix: prefix) { s = rest; break }
         }
         return RefGrammar.isRecordId(s) ? s : nil
     }
@@ -121,6 +120,7 @@ extension Store {
         case .owner: reader = .owner
         case .agent(let id): reader = .agent(id)
         case .system: reader = nil
+        case .ownerClient: throw ThreadError.notInConversation(reference)
         }
         let target = try readableMessage(db: db, companyId: companyId, reference: reference, reader: reader, catalog: catalog)
         guard target.channelId == channelId else { throw ThreadError.notInConversation(target.id) }
@@ -145,7 +145,8 @@ extension Store {
             stat.windowStartActive = nil
         case .system:
             break
-        case .agent:
+        // Plan O: counted like an agent (a client never lifts a cap); it posts no thread replies today.
+        case .agent, .ownerClient:
             let active = try Store.activeNow(db: db, companyId: companyId)
             if let start = stat.windowStartActive, active - start <= ThreadPolicy.capWindow {
                 stat.agentRepliesWindow += 1

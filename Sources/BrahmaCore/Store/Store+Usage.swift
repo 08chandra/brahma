@@ -26,6 +26,8 @@ extension Store {
         try writer.write { db in
             try row.save(db)
             try Store.calibrate(db, observing: info)
+            // The daily share's baseline (Plan X1 Task 15): the day's first weekly reading, by the snapshot's own time.
+            if let util = info.sevenDayUtilization { try Store.recordDayStart(db, util: util, at: info.observedAt) }
         }
     }
 

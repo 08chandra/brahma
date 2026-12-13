@@ -71,6 +71,9 @@ extension Store {
             }
             guard agent.state != .killed else { throw WorkError.forbidden("this agent is not active in the company") }
             guard SecretName.isValid(name) else { throw WorkError.invalid(SecretError.invalidName.message) }
+            if test, SecretName.engineOnly.contains(name) {
+                throw WorkError.invalid("\(name) cannot be a test key: \(SecretError.engineOnly.message)")
+            }
             if test, !SecretName.isInjectable(name) {
                 throw WorkError.invalid("\(name) cannot be a test key (\(SecretError.notInjectable.message)); ask for it engine-held")
             }
@@ -160,15 +163,17 @@ extension Store {
     /// The item is read again inside the write (never the turn context's snapshot, which an engine rebase recorded since
     /// may have overtaken), and an item that is already flagged returns at once: one alert per move, not one per turn.
     func checkBranchContinuity(item: WorkItem, agent: Agent, head: String?, now: Date) throws -> Bool {
-        try writer.write { db in
-            guard let current = try WorkItem.fetchOne(db, key: item.id) else { return false }
-            if current.branchMoved { return false }
-            guard let recorded = current.leaseHeadCommit else { return true }
-            if head == recorded { return true }
-            try flagBranchMoved(db: db, item: current, agent: agent, holderId: agent.id,
-                                why: "its head is \(head?.prefix(7) ?? "gone"), not the recorded \(recorded.prefix(7))", now: now)
-            return false
+        let (held, moved) = try writer.write { db -> (Bool, BranchMoved?) in
+            guard let current = try WorkItem.fetchOne(db, key: item.id) else { return (false, nil) }
+            if current.branchMoved { return (false, nil) }
+            guard let recorded = current.leaseHeadCommit else { return (true, nil) }
+            if head == recorded { return (true, nil) }
+            let moved = try markBranchMoved(db: db, item: current, agent: agent, holderId: agent.id,
+                                            why: "its head is \(head?.prefix(7) ?? "gone"), not the recorded \(recorded.prefix(7))", now: now)
+            return (false, moved)
         }
+        if let moved { try tellBranchMoved(moved, now: now) }
+        return held
     }
 
     /// Removes an item's worktree unless it is leased again (`GitWorkspace.removeWorktree`), and records the engine's own
@@ -208,7 +213,7 @@ extension Store {
                                              arguments: [item.id])
             var source: String?
             if let writer { source = try Self.currentTaint(db: db, agentId: writer, home: dataHome) } else { source = "an unknown session" }
-            if source == nil, item.taintedOrigin { source = "outside content" }
+            if source == nil, item.carriesTaint { source = "outside content" }
             guard let source else { return }
             try db.execute(sql: """
                 INSERT OR IGNORE INTO taintedCommit (companyId, sha, itemId, agentId, turnId, source, createdAt)
@@ -254,7 +259,7 @@ extension Store {
                   + "is merged or you vouch for it.")
         do {
             try EngineAlerts.raise(store: self, text: text, now: now, reason: Self.autoCommitTaintAlertReason(companyId: companyId, key: key),
-                                   companyId: companyId)
+                                   scope: .company(companyId))
         } catch let alertError {
             FileHandle.standardError.write(Data("brahma: \(text) (the alert failed too: \(alertError))\n".utf8))
         }
@@ -264,8 +269,8 @@ extension Store {
     /// head the branch no longer is — a move while nobody held the lease. That is flagged (with no flagged holder, so only an
     /// executive or the owner can re-adopt it), not adopted. An item already flagged keeps its flag and its flagged holder.
     func recordClaimHead(itemId: String, head: String, now: Date) throws {
-        try writer.write { db in
-            guard let item = try WorkItem.fetchOne(db, key: itemId) else { return }
+        let moved = try writer.write { db -> BranchMoved? in
+            guard let item = try WorkItem.fetchOne(db, key: itemId) else { return nil }
             // Plan C2a: where a tainted turn that claimed it starts recording. Only a head the engine recorded and the branch still
             // is (an agent may have moved an unheld branch) is trusted, once per lease and claim; else the record starts at the
             // merge base with `main`.
@@ -278,23 +283,37 @@ extension Store {
             }
             if !item.branchMoved, let recorded = item.leaseHeadCommit, recorded != head,
                let claimantId = try Self.leaseHolderId(db: db, itemId: itemId), let claimant = try Agent.fetchOne(db, key: claimantId) {
-                try flagBranchMoved(db: db, item: item, agent: claimant, holderId: nil,
-                                    why: "it moved while nobody held it: its head is \(head.prefix(7)), not the recorded \(recorded.prefix(7))",
-                                    now: now)
-                return
+                return try markBranchMoved(db: db, item: item, agent: claimant, holderId: nil,
+                                           why: "it moved while nobody held it: its head is \(head.prefix(7)), not the recorded \(recorded.prefix(7))",
+                                           now: now)
             }
             try Self.recordLeaseHead(db: db, itemId: itemId, commit: head)
+            return nil
         }
+        if let moved { try tellBranchMoved(moved, now: now) }
     }
 
     /// Marks the branch moved (see `checkBranchContinuity`) and tells the company.
     func flagBranchMoved(item: WorkItem, agent: Agent, why: String, now: Date) throws {
-        try writer.write { db in try flagBranchMoved(db: db, item: item, agent: agent, holderId: agent.id, why: why, now: now) }
+        let moved = try writer.write { db in try markBranchMoved(db: db, item: item, agent: agent, holderId: agent.id, why: why, now: now) }
+        try tellBranchMoved(moved, now: now)
     }
 
+    /// A branch move just flagged, for `tellBranchMoved`.
+    struct BranchMoved {
+        var item: WorkItem
+        var agent: Agent
+        var flaggedHolder: String?
+        var why: String
+        var text: String
+    }
+
+    /// The flag itself, in the caller's transaction (S4 fix round 1, M9): `branchMoved = 1` (it refuses the submits) and the
+    /// company's activity line, which needs no redaction. Nothing here can fail on the alert: the caller commits this first,
+    /// then `tellBranchMoved` raises in a transaction of its own, so an alert that throws never rolls the flag back.
     /// `holderId` is who held the lease when the move was found (the flagged holder, `branchMovedHolderId`): the agent whose
     /// turn found it; nil for a move while nobody held the item. A flag already set is never overwritten.
-    func flagBranchMoved(db: Database, item: WorkItem, agent: Agent, holderId: String?, why: String, now: Date) throws {
+    func markBranchMoved(db: Database, item: WorkItem, agent: Agent, holderId: String?, why: String, now: Date) throws -> BranchMoved {
         let flagged = holderId
         try db.execute(sql: "UPDATE workItem SET branchMoved = 1, branchMovedHolderId = ? WHERE id = ? AND branchMoved = 0",
                        arguments: [flagged, item.id])
@@ -302,12 +321,22 @@ extension Store {
             ? "item/\(item.key) moved while nobody held it (\(why)); submits are refused until an executive or the owner re-adopts the branch (readopt_branch)"
             : "item/\(item.key) moved outside @\(agent.name)'s turn (\(why)); submits are refused until a manager re-adopts the branch (readopt_branch)"
         try ActivityEvent(companyId: item.companyId, agentId: agent.id, turnId: nil, kind: .error, text: text, createdAt: now).insert(db)
-        if let current = try WorkItem.fetchOne(db, key: item.id) {
-            try recordItemEvent(db: db, item: current, actor: "system", kind: .edited, text: "branch moved outside the holder's turn (\(why))",
-                                alsoNotify: flagged == nil ? [] : [agent.managerId].compactMap { $0 }, now: now)
+        return BranchMoved(item: item, agent: agent, flaggedHolder: flagged, why: why, text: text)
+    }
+
+    /// After the flag is committed: the item's event (notifying the flagged holder's manager) and the engine alert, in a
+    /// transaction of their own. A failure here (the secrets not loaded, the company gone) throws to the caller with the flag
+    /// already in place.
+    func tellBranchMoved(_ moved: BranchMoved, now: Date) throws {
+        try writer.write { db in
+            if let current = try WorkItem.fetchOne(db, key: moved.item.id) {
+                try recordItemEvent(db: db, item: current, actor: "system", kind: .edited,
+                                    text: "branch moved outside the holder's turn (\(moved.why))",
+                                    alsoNotify: moved.flaggedHolder == nil ? [] : [moved.agent.managerId].compactMap { $0 }, now: now)
+            }
+            try EngineAlerts.raise(store: self, db: db, text: "\(moved.item.key): \(moved.text)", now: now,
+                                   reason: Self.branchMovedAlertReason(moved.item.id), scope: .company(moved.item.companyId))
         }
-        try EngineAlerts.raise(store: self, db: db, text: "\(item.key): \(text)", now: now,
-                               reason: Self.branchMovedAlertReason(item.id), companyId: item.companyId)
     }
 
     static func branchMovedAlertReason(_ itemId: String) -> String { "branch-moved:\(itemId)" }
@@ -381,6 +410,10 @@ extension Store {
             }
             guard meta.isTest else {
                 throw WorkError.invalid("\(name) is engine-held: connectors use it for you, and agents never receive it")
+            }
+            // Ruling X8-19: even a row flipped to a test key by other means is never granted.
+            guard !SecretName.engineOnly.contains(name) else {
+                throw WorkError.invalid("\(name) is engine-only: \(SecretError.engineOnly.message)")
             }
             guard let lease = try WorkLease.filter(Column("agentId") == agentId).fetchOne(db),
                   let item = try WorkItem.fetchOne(db, key: lease.itemId), item.companyId == companyId else {
@@ -624,7 +657,7 @@ extension Store {
             let details = failures.map { Redactor.Failure(name: $0.meta.name, reason: Store.flat($0.reason, max: 200),
                                                           needsPermission: $0.permission) }.sorted { $0.name < $1.name }
             // A result read before the installed one never replaces it (defence in depth behind the lock).
-            guard redactor.install(loaded: loaded, failed: failures.map(\.meta.name).sorted(),
+            guard try redactor.install(loaded: loaded, failed: failures.map(\.meta.name).sorted(),
                                    version: failures.isEmpty ? version : nil, ticket: ticket, failures: details) else { return nil }
             redactor.recordAttempt(version: version, failed: !failures.isEmpty)
             if failures.isEmpty { _ = redactor.holdEpisode(held: false) }
@@ -723,7 +756,7 @@ extension Store {
         guard !secretsHeld else {
             let failed = redactor.failedNames
             if !failed.isEmpty { diagnostics("secrets not loaded: \(failed.joined(separator: ", "))") }
-            throw ToolError(message: SecretError.secretsNotLoaded.message)
+            throw ToolError(engineText: SecretError.secretsNotLoaded.message)
         }
     }
 
@@ -743,6 +776,9 @@ extension Store {
     public func setSecret(companyId: String, name: String, value: String, isTest: Bool, protectShort: Bool? = nil, vault: any SecretVault,
                           now: Date = Store.now()) throws {
         try validateSecret(companyId: companyId, name: name, value: value, isTest: isTest)
+        // Forgetting a learned login is always safe (it is learned again), so it also happens before the vault write: a
+        // metadata write that then fails never leaves a new token with the old token's login.
+        if name == LandingSwitch.tokenSecretName { try writer.write { db in try forgetGitHubLogins(db, companyId: companyId, ifCredential: name) } }
         // Vault first: a vault that cannot store leaves no metadata row for a value that is not there.
         try vault.set(companyId: companyId, name: name, value: value)
         let choice = protectShort.map { $0 && value.count < Redactor.minLength }
@@ -753,9 +789,15 @@ extension Store {
     func validateSecret(companyId: String, name: String, value: String, isTest: Bool) throws {
         guard SecretName.isValid(name) else { throw SecretError.invalidName }
         if isTest {
-            // A test key goes into agents' environments: only names `SecretName.isInjectable` accepts.
+            // A provider key never reaches an agent (Plan X1 Task 11); `isInjectable` refuses its families anyway.
+            guard !Provider.isKeyName(name) else { throw SecretError.providerKeyNotTest }
+            // A test key goes into agents' environments: only names `SecretName.isInjectable` accepts, never an engine-only one.
+            guard !SecretName.engineOnly.contains(name) else { throw SecretError.engineOnly }
             guard SecretName.isInjectable(name) else { throw SecretError.notInjectable }
-        } else {
+        } else if !Provider.isKeyName(name) {
+            // Plan X1 Task 11: exactly the provider key names (`ANTHROPIC_API_KEY`, `^BRAHMA_KEY_[A-Z0-9_]{1,40}$`) may be stored
+            // engine-held though their families are reserved — only the gateway reads them, and no injection path takes them
+            // (`SecretName.isInjectable` denies `ANTHROPIC_*` and `BRAHMA_*`). Every other reserved name stays refused.
             guard !ChildEnvironment.isReserved(name) else { throw SecretError.reservedName }
         }
         guard !value.isEmpty else { throw SecretError.emptyValue }
@@ -766,6 +808,7 @@ extension Store {
     /// preserves an existing row's flag — the owner's protection is never reset by a path that takes no choice.
     @discardableResult
     func upsertSecretMeta(_ db: Database, companyId: String, name: String, isTest: Bool, protectShort: Bool? = nil, now: Date) throws -> SecretMeta {
+        try forgetGitHubLogins(db, companyId: companyId, ifCredential: name)
         if var row = try SecretMeta.filter(Column("companyId") == companyId && Column("name") == name).fetchOne(db) {
             row.isTest = isTest
             row.protectShort = protectShort ?? row.protectShort
@@ -788,7 +831,26 @@ extension Store {
         guard exists else { throw SecretError.notFound }
         try vault.delete(companyId: companyId, name: name)
         _ = try writer.write { db in
+            try forgetGitHubLogins(db, companyId: companyId, ifCredential: name)
             try SecretMeta.filter(Column("companyId") == companyId && Column("name") == name).deleteAll(db)
         }
+    }
+
+    /// Task 9 follow-up (Ruling X8-46, review minor 2): the engine's GitHub login (`githubLogin`) is learned for the token it
+    /// was learned with. Whenever a company's GitHub credential is set, replaced or removed — every path that writes its
+    /// metadata row (`setSecret`, `provideSecret`, a completed human task, a drop) or deletes it — every learned login is
+    /// forgotten, in the same write: the rows are keyed by repository, not by token, and a stale login would count another
+    /// account's marker as the engine's. The next read-back learns it again (`GET /user`, or the engine's own POST).
+    /// Ruling X8-49 (e, f): the company's learned logins only, and its credential generation goes up, so a login learned by a call
+    /// already out with the old token is never recorded (`recordGitHubLogin(generation:)`).
+    func forgetGitHubLogins(_ db: Database, companyId: String, ifCredential name: String) throws {
+        guard name == LandingSwitch.tokenSecretName else { return }
+        if try db.tableExists("githubLogin") { try db.execute(sql: "DELETE FROM githubLogin") }
+        guard try db.tableExists("githubCompanyLogin") else { return }
+        try db.execute(sql: "DELETE FROM githubCompanyLogin WHERE companyId = ?", arguments: [companyId])
+        try db.execute(sql: """
+            INSERT INTO githubCredentialGeneration (companyId, generation) VALUES (?, 1)
+            ON CONFLICT(companyId) DO UPDATE SET generation = generation + 1
+            """, arguments: [companyId])
     }
 }

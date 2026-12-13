@@ -39,6 +39,15 @@ import Foundation
             ("memory.rows", handbook.memory.shownRows),
         ]
         if let card = await m.refItemCard(itemId: item.id) { out.append(("refItemCard", card.shown(gate: gate, timeZone: .current))) }
+        // The billing panels and PR landing rows (main's billing/PR settings under Plan G).
+        await m.billing.reload()
+        out.append(("billing.mode", m.billing.modeLine(gate)))
+        out.append(("billing.caps", m.billing.capRows(gate)))
+        out.append(("billing.routes", m.billing.routeRows(gate)))
+        out.append(("billing.probes", m.billing.probeRows(gate)))
+        out.append(("billing.presets", m.billing.presets(gate)))
+        if let budget = m.budget { out.append(("budget.providerSpend", budget.shownProviderSpend(gate))) }
+        out.append(("pr.landing", m.pr.landingRows(gate)))
         return out
     }
 

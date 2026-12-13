@@ -29,7 +29,8 @@ public enum RefCounterKind: String, Sendable {
 extension Store {
     /// What the owner reads for a ref whose number was handed out and whose object is gone (discarded, swept): never another
     /// object under its number. Agents get the generic refusal.
-    public static let removedText = "that file was removed"
+    public static let removedText = PromptBuilder.literal(removedTextTrusted).text
+    static let removedTextTrusted: Trusted = "that file was removed"
 
     /// Ruling 50: the next `count` numbers of `kind` in the company (returns the first), from a counter that only moves
     /// forward: one past the greater of its last value and `floor` (the highest number the kind's rows, vault files or memory

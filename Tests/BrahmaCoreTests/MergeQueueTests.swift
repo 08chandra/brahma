@@ -30,14 +30,14 @@ import GRDB
     /// Claims `i`, writes `files` in its worktree and submits.
     func submit(_ m: MergeFixture, _ i: WorkItem, _ a: Agent? = nil, files: [String: Data]) throws {
         let a = a ?? m.eng
-        _ = try m.tools(a).call(name: "claim_lease", arguments: ["key": .string(i.key)])
+        _ = try m.tools(a).call(name: "claim_lease", arguments: ["key": .string(i.key)]).text
         let wt = m.ws.worktreePath(key: i.key)
         for (path, data) in files {
             let url = wt.appending(path: path)
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try data.write(to: url)
         }
-        _ = try m.tools(a).call(name: "submit_for_review", arguments: ["key": .string(i.key), "summary": .string("did the work")])
+        _ = try m.tools(a).call(name: "submit_for_review", arguments: ["key": .string(i.key), "summary": .string("did the work")]).text
     }
 
     /// Two items verified (checks passed) and approved, so M-1 and M-2 are queued; the engine has not run a tick since.
@@ -232,7 +232,7 @@ import GRDB
     @Test func branchWithMergeCommitsRebases() async throws {
         let m = try MergeFixture()
         let i = try m.item("Merges inside"), j = try m.item("Other")
-        _ = try m.tools(m.eng).call(name: "claim_lease", arguments: ["key": .string(i.key)])
+        _ = try m.tools(m.eng).call(name: "claim_lease", arguments: ["key": .string(i.key)]).text
         let wt = m.ws.worktreePath(key: i.key)
         try git(m, ["checkout", "-q", "-b", "side"], in: wt)
         try m.write("side.txt", "side", in: wt)
@@ -242,7 +242,7 @@ import GRDB
         try git(m, ["add", "-A"], in: wt); try git(m, ["commit", "-q", "-m", "top"], in: wt)
         try git(m, ["merge", "--no-ff", "-q", "-m", "merge side", "side"], in: wt)
         try git(m, ["branch", "-q", "-D", "side"], in: wt)
-        _ = try m.tools(m.eng).call(name: "submit_for_review", arguments: ["key": .string(i.key), "summary": .string("merged")])
+        _ = try m.tools(m.eng).call(name: "submit_for_review", arguments: ["key": .string(i.key), "summary": .string("merged")]).text
         try submit(m, j, m.eng2, files: ["other.txt": text("o")])
         try await m.cycle()
         try m.approve(try m.fresh(j)); try m.approve(try m.fresh(i))
@@ -660,7 +660,7 @@ import GRDB
         let run = MergeRun(id: runId, companyId: company.id, requestId: nil, kind: .item, itemId: i.id, status: .running)
         try await m.store.writer.write { try run.insert($0) }
         guard case .sandboxed(let policy) = route(dir.path) else { Issue.record("not sandboxed: \(route(dir.path))"); return }
-        #expect(policy.writable.map { $0.resolvingSymlinksInPath().path } == [dir.resolvingSymlinksInPath().path])
+        #expect(policy.writable.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path } == [dir.resolvingSymlinksInPath().path])
         // Another directory with that run's name, or a finished run: refused.
         #expect(refused(route(dir.deletingLastPathComponent().appending(path: "elsewhere").path)))
         try m.exec("UPDATE mergeRun SET status = 'passed' WHERE id = ?", [runId])

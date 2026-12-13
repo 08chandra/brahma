@@ -31,7 +31,7 @@ struct LiveCollabTests {
             root = try tempDir()
             paths = BrahmaPaths(home: root.appending(path: "home"), workspaces: root.appending(path: "ws"))
             try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
-            store = try Store(path: paths.database.path)
+            store = try Store(path: paths.database.path, migrations: .apply)
             try store.setPlanTier(.max5x)
             var c = try store.createCompany(name: "Initech", goal: "Build a habit tracker", workspacesRoot: paths.workspaces)
             c.usageMode = .balanced
@@ -49,7 +49,7 @@ struct LiveCollabTests {
             try Self.git(["-c", "user.name=Brahma", "-c", "user.email=engine@brahma.local", "-c", "commit.gpgsign=false",
                           "commit", "-q", "-m", "Habit tracker landing page"], in: ws)
             _ = try store.acceptMainCommit(companyId: company.id, owner: .test)
-            let mcp = Bundle.module.bundleURL.deletingLastPathComponent().appending(path: "brahma")
+            let mcp = builtProduct("brahma")
             try #require(FileManager.default.isExecutableFile(atPath: mcp.path), "build the brahma product first")
             orchestrator = Orchestrator(store: store, runner: ClaudeProcessRunner(maxTurnDuration: .seconds(150)), paths: paths,
                                         mcpExecutable: mcp.path, vault: MemoryVault(),
@@ -187,7 +187,7 @@ struct LiveCollabTests {
             let refused: String
             do {
                 _ = try CompanyTools(store: w.store, companyId: w.company.id, agentId: w.qa.id)
-                    .call(name: "decide", arguments: ["ask": .string("A-1"), "approve": .bool(true), "note": .string("ok")])
+                    .call(name: "decide", arguments: ["ask": .string("A-1"), "approve": .bool(true), "note": .string("ok")]).text
                 refused = ""
             } catch let e as ToolError {
                 refused = e.message

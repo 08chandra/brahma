@@ -24,7 +24,7 @@ import Testing
     }
 
     private func call(_ t: CompanyTools, _ name: String, _ args: [String: JSONValue]) -> (ok: Bool, text: String) {
-        do { return (true, try t.call(name: name, arguments: args)) } catch let e as ToolError { return (false, e.message) }
+        do { return (true, try t.call(name: name, arguments: args).text) } catch let e as ToolError { return (false, e.message) }
         catch { return (false, "\(error)") }
     }
 

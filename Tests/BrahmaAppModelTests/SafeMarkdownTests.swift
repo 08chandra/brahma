@@ -47,6 +47,18 @@ import BrahmaCore
         #expect(out.runs.contains { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true })
     }
 
+    /// Plan S combine (minor): a root workspace (`/`, or a link to it) admits nothing; by bytes every absolute path would be
+    /// "under" it.
+    @Test func rootWorkspaceAdmitsNothing() throws {
+        let doc = try tempDir().appending(path: "doc.md")
+        try "# hi\n".write(to: doc, atomically: true, encoding: .utf8)
+        #expect(SafeMarkdown.loadText(documentPath: doc.path, workspace: "/") == .failure(.outsideWorkspace))
+        #expect(SafeMarkdown.loadText(documentPath: "etc/hosts", workspace: "/") == .failure(.outsideWorkspace))
+        let link = try tempDir().appending(path: "root-link")
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "/")
+        #expect(SafeMarkdown.loadText(documentPath: doc.path, workspace: link.path) == .failure(.outsideWorkspace))
+    }
+
     @Test func pathOutsideWorkspaceRefused() throws {
         let ws = try workspace()
         let outside = ws.deletingLastPathComponent().appending(path: "secret.md")

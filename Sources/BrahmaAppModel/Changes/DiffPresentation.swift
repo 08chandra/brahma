@@ -150,8 +150,10 @@ public enum DiffThread {
 /// The nudger only asks the engine for an early recompute; this keeps a swapped-in link from pointing its stream elsewhere.
 public enum WorktreeWatchRoot {
     public static func isSafe(path: String, key: String) -> Bool {
-        guard !key.isEmpty, !key.contains("/"), key != ".", key != "..", path.hasPrefix("/") else { return false }
-        let parts = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        // On bytes: a Character `contains("/")` passed the key `a/\u{301}b`, and a Character split kept it one part, so a
+        // folder two levels down passed as the worktree.
+        guard PathBytes.isValidName(key), PathBytes.isAbsolute(path) else { return false }
+        let parts = PathBytes.components(path)
         guard !parts.contains("."), !parts.contains(".."), parts.count >= 3,
               parts[parts.count - 1] == key, parts[parts.count - 2] == "wt", parts[parts.count - 3] == ".brahma" else { return false }
         let leaf = URL(fileURLWithPath: path)

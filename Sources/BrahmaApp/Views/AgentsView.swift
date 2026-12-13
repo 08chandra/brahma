@@ -166,7 +166,13 @@ private struct AgentInspector: View {
                 details(a, shown)
             }
         }
-        .task(id: a.id) { model.observeTurnStream(agentId: a.id) }
+        .task(id: a.id) {
+            model.observeTurnStream(agentId: a.id)
+            await model.billing.reload()
+        }
+        // X1-48: while shown, the tick rereads Billing (spend and probe results stay live).
+        .onAppear { model.billing.appeared() }
+        .onDisappear { model.billing.disappeared() }
         .onDisappear { model.stopObservingTurnStream() }
         .confirmationDialog(Text(shown: shown.killTitle), isPresented: $confirmKill, titleVisibility: .visible) {
             Button(role: .destructive) { Task { await model.kill(agentId: a.id) } } label: {
@@ -199,6 +205,7 @@ private struct AgentInspector: View {
                     KeyValueRow(label: "Team", value: shown.team),
                     KeyValueRow(label: "Reports", value: shown.reportCount, mono: true),
                 ] + (shown.blocker.map { [KeyValueRow(label: "Blocker", value: $0)] } ?? []))
+                ModelRouteRows(lines: model.billing.agentRoutes(a.id, gate: model.companyGate))
                 Hairline()
                 CapsLabel("Last turn")
                 GatedText(shown.lastTurnLine).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
@@ -228,6 +235,38 @@ private struct AgentInspector: View {
             }
             .padding(BrahmaTheme.spaceM)
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+/// The inspector's MODEL row (Plan X1 Task 18): per class the route that serves the agent, where it was found and its probe
+/// level, or the runtime default. Plan G over X1: each line is `BillingModel`'s projection through the company's gate.
+private struct ModelRouteRows: View {
+    let lines: [BillingModel.AgentRouteLine]
+
+    var body: some View {
+        if !lines.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                CapsLabel("Model routes")
+                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(alignment: .firstTextBaseline, spacing: BrahmaTheme.spaceS) {
+                            GatedText(line.modelClass).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
+                                .frame(width: 64, alignment: .leading)
+                            GatedText(line.target).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text0)
+                                .lineLimit(1).truncationMode(.middle).help(shown: line.target)
+                        }
+                        if let scopeLine = line.scopeLine {
+                            GatedText(scopeLine).font(BrahmaTheme.monoTiny)
+                                .foregroundStyle(line.probedAgent ? BrahmaTheme.text2 : BrahmaTheme.warning)
+                                .padding(.leading, 64 + BrahmaTheme.spaceS)
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Model routes")
         }
     }
 }

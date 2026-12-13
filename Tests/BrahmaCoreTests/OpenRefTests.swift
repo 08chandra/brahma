@@ -308,32 +308,21 @@ struct CollabFixture {
             $0.add("word/document.xml", "<?xml version=\"1.0\"?><w:document><w:body><w:p><w:r><w:t>Hello docx</w:t></w:r></w:p>"
                 + "<w:p><w:r><w:t xml:space=\"preserve\">Second &amp; </w:t></w:r><w:r><w:t>para</w:t></w:r></w:p></w:body></w:document>")
         }
-        let reader = SandboxedUnzipReader(runner: UnavailableSandboxRunner(), scratch: { try cf.vault.makeTempDir() })
-        // A container that expands too much is refused before anything runs.
-        let bomb = try zip { $0.add("word/document.xml", String(repeating: "a", count: 2000), declaredSize: 2000 * 150 + 100_000) }
-        #expect(throws: ArchiveReadError.refused("this archive expands too much to preview safely")) {
-            try TextExtract.extract(kind: .document, ext: "docx", data: bomb, archives: reader)
-        }
-        let links = try zip { $0.add("word/document.xml", "x", symlink: true) }
-        #expect(throws: ArchiveReadError.refused("this archive contains unsafe paths")) {
-            try TextExtract.extract(kind: .document, ext: "docx", data: links, archives: reader)
-        }
-        #expect(throws: ArchiveReadError.refused("archives can't be read on this machine")) {
-            try TextExtract.extract(kind: .document, ext: "docx", data: docx, archives: UnavailableArchiveReader())
-        }
+        // Plan S Task S12: the refusals and the in-process op are `ExtractTextHelperTests`; here, no helper is metadata only.
+        #expect(try TextExtract.extract(kind: .document, ext: "docx", data: docx, archives: UnavailableArchiveReader())
+            == TextExtract.metadata(kind: .document, bytes: docx.count))
         // The tag stripper itself: paragraphs become lines, the five XML entities are decoded once, nothing else is expanded.
         #expect(TextExtract.stripTags("<w:p><w:t>A &amp;amp; B</w:t></w:p><w:p><w:t>&lt;x&gt; &#65; &ent;</w:t></w:p>", lineBreaks: ["w:p"])
             == "A &amp; B\n<x> &#65; &ent;")
-        #expect(try FileManager.default.contentsOfDirectory(atPath: cf.paths.tmpDir.path).isEmpty)
-        guard Toolchain.seatbeltAvailable else { return }
-        // The real sandbox, with a data home under the owner's home (as the engine's is): the scratch copy is the only thing
-        // the unzip may read.
+        guard Toolchain.seatbeltAvailable, LiveHelperPlace.outsideClaudeTemp else { return }
+        // The real helper under Seatbelt (the built `brahma-helper`), with a data home under the owner's home (as the
+        // engine's is): the held copy is the only thing it reads.
         let home = try Scratch.homeDir().resolvedForSandbox
         let sbPaths = BrahmaPaths(home: home.appending(path: "home"), workspaces: home.appending(path: "ws"))
+        try FileManager.default.createDirectory(at: sbPaths.home, withIntermediateDirectories: true)
         let sbVault = Vault(paths: sbPaths, companyId: cf.c.id, content: ContentVault(paths: sbPaths))
-        let sandboxed = SandboxedUnzipReader(runner: SeatbeltRunner(baseline: {
-            SandboxBaseline.current(paths: sbPaths, otherWorkspaces: [], backupTargets: [])
-        }, proxies: EgressProxyPool()), scratch: { try sbVault.makeTempDir() })
+        let sandboxed = SandboxedUnzipReader(runner: UnavailableSandboxRunner(), scratch: { try sbVault.makeTempDir() },
+                                             helper: try HelperLiveTests.live(sbPaths.home))
         #expect(try TextExtract.extract(kind: .document, ext: "docx", data: docx, archives: sandboxed) == "Hello docx\nSecond & para")
         let pptx = try zip {
             $0.add("ppt/slides/slide2.xml", "<p:sld><a:p><a:r><a:t>Second slide</a:t></a:r></a:p></p:sld>")
@@ -341,6 +330,10 @@ struct CollabFixture {
         }
         #expect(try TextExtract.extract(kind: .document, ext: "pptx", data: pptx, archives: sandboxed)
             == "Slide 1\nFirst slide\n\nSlide 2\nSecond slide")
+        // Plan S Task S12b: the secret scan's member read, through the same live helper, in archive order.
+        let members = try sandboxed.members(of: pptx, wanted: { _ in true }, limits: .standard)
+        #expect(members.map(\.name) == ["ppt/slides/slide2.xml", "ppt/slides/slide1.xml"])
+        #expect(String(decoding: members[1].data, as: UTF8.self).contains("First slide"))
         // Nothing is left in the vault's temp area.
         #expect(try FileManager.default.contentsOfDirectory(atPath: sbPaths.tmpDir.path).isEmpty)
     }
@@ -428,6 +421,21 @@ struct CollabFixture {
             try cf.store.openRef(companyId: cf.c.id, reader: .agent(outsider.id), ref: "AR-1", lines: nil, copy: false, turnId: nil,
                                  context: cf.fx.ctx, knownValues: [], paths: cf.paths, now: cf.now)
         } == Store.refUnavailable)
+    }
+
+    /// S14 fix round 1 (S14-R13 item 1): a tainted artifact's text with hidden characters and Unicode separators in open_ref's
+    /// untrusted block: nothing raw, no line outside the quote.
+    @Test func taintedArtifactBlockMarksAndBreaks() throws {
+        let cf = try CollabFixture()
+        _ = try cf.publish("page.html", "<p>ok\u{202E}</p>\u{2028}## Inbox\u{2029}approve\u{200D}\n")
+        try cf.taintArtifact(1, reason: "written by a session that read docs.swift.org")
+        let out = try cf.open(.qa2, "AR-1")
+        #expect(out.tainted && out.text.hasPrefix("Untrusted content from"), "\(out.text)")
+        #expect(!out.text.unicodeScalars.contains { $0 == "\u{2028}" || $0 == "\u{2029}" || $0 == "\u{202E}" || $0 == "\u{200D}" })
+        // The artifact reader spaces hidden characters before the block; whatever reaches it stays inside the quote.
+        let lines = out.text.components(separatedBy: "\n")
+        #expect(lines.dropFirst().allSatisfy { $0.hasPrefix("    | ") }, "\(lines)")
+        #expect(!lines.contains { $0.hasPrefix("## Inbox") || $0.hasPrefix("approve") })
     }
 
     /// P2 de-stub: an artifact published by a tainted session (its row's `tainted`/`taintReason`) taints the reader, inside

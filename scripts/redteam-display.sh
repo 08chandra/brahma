@@ -36,6 +36,7 @@ TARGETS=(
   "mission|mission" "activity|activity" "agents|agents" "backlog|backlog" "board|board" "inbox|inbox" "backups|backups"
   "grants|grants" "digest|digest" "settings|settings" "releases|releases" "merge|merge" "resources|resources"
   "handbook|handbook" "memory|memory" "budget|budget"
+  "settings-secrets|settings:secrets" "settings-billing|settings:billing" "settings-models|settings:models"
   "replay-agent|replay:@eng-1" "replay-item|replay:$ITEM" "kb|kb:Ops/$C"
   "preview-web|preview:web" "preview-broken|preview:broken" "preview-demo|preview:demo" "preview-live|preview:live"
   "preview-artifacts|preview:artifacts" "preview-xhr|preview:xhr"

@@ -40,7 +40,7 @@ struct UltraWorld {
         try g.store.writer.write { db in
             try db.execute(sql: "UPDATE workItem SET tier = 'l', specConfirmedBy = 'owner:owner' WHERE id = ?", arguments: [item.id])
         }
-        _ = try CompanyTools(store: g.store, companyId: g.company.id, agentId: g.eng.id).call(name: "claim_lease", arguments: ["key": .string(item.key)])
+        _ = try CompanyTools(store: g.store, companyId: g.company.id, agentId: g.eng.id).call(name: "claim_lease", arguments: ["key": .string(item.key)]).text
         item = try #require(try g.store.workItem(id: item.id))
         self.item = item
     }
@@ -251,6 +251,40 @@ enum BrahmaToolsForUltra {
         #expect(!(u.g.requests().last?.prompt.contains("multi-agent orchestration") ?? true), "no Ultra digest line")
     }
 
+    /// X1 Task 15 fix round 2 (the T14 re-decision wiring, round-1 re-review): an Ultra run keeps the item session's Sonnet; its
+    /// canary key never passes, so the launch re-selects the computed rung, which floor R3 puts on Opus — another model class than
+    /// the one the auth was decided for. On the subscription the new decision is adopted (it used to be retried forever) and the
+    /// new class's explicit Anthropic route is the turn's model.
+    @Test func droppedUltraAdoptsTheNewClassRoute() async throws {
+        let u = try UltraWorld(tag: "droppedUltraAdoptsTheNewClassRoute")
+        let routed = ["deep": "claude-opus-5-5", "standard": "claude-sonnet-5-5", "fast": "claude-haiku-5-5"]
+        for (cls, model) in routed {
+            try u.store.setRoute(ModelRoute(companyId: u.company.id, scope: .company, subject: "", modelClass: cls, provider: "anthropic", model: model))
+        }
+        try await u.store.writer.write { db in
+            try db.execute(sql: "UPDATE agent SET model = 'auto' WHERE id = ?", arguments: [u.eng.id])
+            try db.execute(sql: "UPDATE workItem SET tier = 'm' WHERE id = ?", arguments: [u.item.id])
+        }
+        // 1. A plain turn on the item: its session runs Sonnet (the standard route), and the plain shape's canary passes.
+        u.world.fake.script(u.eng.name, FakeTurnRunner.Script())
+        try await u.runToUltraTurn()
+        #expect(u.g.requests().last?.mode?.model == "claude-sonnet-5-5", "\(u.g.requests().map { $0.mode?.model ?? "-" })")
+        // 2. Tier L at floor R3, an approved Ultra run whose own canary key never passes.
+        try await u.store.writer.write { db in
+            try db.execute(sql: "UPDATE workItem SET tier = 'l', rungFloor = 3 WHERE id = ?", arguments: [u.item.id])
+        }
+        try u.approveRun()
+        u.g.canary.passes = false
+        u.world.fake.script(u.eng.name, FakeTurnRunner.Script())
+        let before = u.g.requests().count
+        try await u.runToUltraTurn()
+        #expect(u.g.requests().count == before + 1, "the turn ran: the new subscription decision was adopted")
+        let r = try #require(u.g.requests().last)
+        #expect(r.mode?.mode != .ultra)
+        #expect(r.mode?.model == "claude-opus-5-5", "the deep class's route, not the decided class's: \(r.mode?.model ?? "-")")
+        #expect(try u.lastTurn().authRoute == "subscription")
+    }
+
     /// Rivals appear between admission and reservation (on the fresh-usage probe, which comes after the count gates): two open
     /// reservations fill max20x's concurrent cap of 2.
     private func rivalsOnNextProbe(_ u: UltraWorld) {
@@ -313,7 +347,13 @@ enum BrahmaToolsForUltra {
         let r = try #require(u.g.requests().last)
         #expect(r.mode?.mode != .ultra); #expect(r.mode?.subagents == .off)
         #expect(!(TurnProfileCompiler.profile(for: r).tools ?? []).contains("Task"))
-        #expect(try u.store.events(afterId: 0, companyId: u.company.id).contains { $0.text.hasPrefix("sandbox not verified for the task shape") })
+        // B14 (Plan S Task S7c): the fan-out shape's wait is in the engine log only, never an activity line.
+        #expect(!(try u.store.events(afterId: 0, companyId: u.company.id)).contains { $0.text.hasPrefix("sandbox not verified") })
+        // S7c fix round 1 (M9): the Task shape's canary was asked for in the background (a Task turn's settings equal the plain
+        // turn's: its tools travel in argv).
+        try await u.world.orchestrator.waitUntilIdle(timeout: .seconds(300))
+        let taskShape = CanaryShape.key(TurnProfileCompiler.profile(for: r).settings, launch: "task")
+        #expect(u.g.canary.shapes.contains(taskShape), "the fake canary was asked for the task shape: \(u.g.canary.shapes)")
     }
 
     @Test func refusedUltraRunsTheComputedRungAndKeepsTheApproval() async throws {

@@ -11,7 +11,7 @@ import BrahmaCore
         let json = """
             {"id":"ask1","companyId":"c","number":7,"kind":"\(kind.rawValue)","risk":"high","requesterId":"\(requester)",
              "title":"","summary":"","status":"pendingOwner","createdActive":0,"statusSinceActive":0,
-             "createdAt":0,"updatedAt":0,"fyi":false,"remindCount":0,"decisionClass":"taste"}
+             "createdAt":0,"updatedAt":0,"fyi":false,"remindCount":0,"decisionClass":"taste","taintedOrigin":false,"clientUnauthenticated":false}
             """
         var a = try! JSONDecoder().decode(Ask.self, from: Data(json.utf8))
         a.title = title; a.summary = summary; a.payload = payload; a.itemId = itemId

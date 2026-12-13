@@ -295,19 +295,55 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
         init() throws {
             dir = try tempDir()
             path = dir.appending(path: "brahma.sqlite").path
-            let owner = try Store(path: path)
-            company = try owner.createCompany(name: "Acme", goal: "g", workspacesRoot: dir.appending(path: "ws"))
+            let owner = try Store(path: path, migrations: .apply)
+            company = try owner.createCompany(name: "Acme", goal: "g", workspacesRoot: try tempDir().appending(path: "ws"))
             ceo = try owner.hire(companyId: company.id, name: "ceo", role: "ceo", model: "sonnet")
             _ = try MessageRouter(store: owner).sendDM(companyId: company.id, from: .owner, to: "ceo", text: "please start")
             try owner.setSecret(companyId: company.id, name: "API_KEY", value: "api-key-value-123", isTest: false, vault: inner)
         }
     }
 
+    /// S4 fix round 1 (I1): every leak pattern compiles; none is silently dropped from the scan.
+    @Test func everyLeakPatternCompiles() {
+        #expect(SecretScan.compiled.count == SecretScan.patterns.count)
+        #expect(SecretScan.compiled.map(\.label) == SecretScan.patterns.map(\.label))
+        #expect(SecretScan.textCompiled.map(\.label) == SecretScan.patterns.map(\.label))
+    }
+
+    /// S4 fix round 1 (M9): the `branchMoved` flag is committed before the alert is raised, in a transaction of its own, so an
+    /// alert that throws (here: the secrets of this process are not loaded yet) never rolls the flag back.
+    @Test func branchMovedFlagSurvivesAFailedAlert() throws {
+        let f = try FreshProcess()
+        let owner = try Store(path: f.path, migrations: .apply)
+        _ = try owner.reloadRedactorIfNeeded(vault: f.inner, force: true)
+        var items: [WorkItem] = []
+        for title in ["Turn start", "Turn end"] {
+            let item = try owner.createWorkItem(companyId: f.company.id, by: .owner, draft: WorkItemDraft(type: .task, title: title, status: .ready))
+            try owner.writer.write { try $0.execute(sql: "UPDATE workItem SET leaseHeadCommit = ? WHERE id = ?",
+                                                    arguments: [String(repeating: "a", count: 40), item.id]) }
+            items.append(try #require(try owner.workItem(id: item.id)))
+        }
+        let fresh = try Store(path: f.path, migrations: .apply)
+        #expect(!fresh.redactor.hasLoaded)
+        // The turn-start check (in a transaction of the caller's) and the turn-end flag (a transaction of its own).
+        #expect(throws: SecretError.secretsNotLoaded) {
+            _ = try fresh.checkBranchContinuity(item: items[0], agent: f.ceo, head: String(repeating: "b", count: 40), now: Date())
+        }
+        #expect(throws: SecretError.secretsNotLoaded) {
+            try fresh.flagBranchMoved(item: items[1], agent: f.ceo, why: "rewritten", now: Date())
+        }
+        for item in items {
+            #expect(try owner.workItem(id: item.id)?.branchMoved == true, "the flag holds although its alert failed: \(item.title)")
+        }
+        #expect(try owner.events(afterId: 0, companyId: f.company.id).filter { $0.text.contains("moved outside") }.count == 2,
+                "the company's activity line lands with the flag")
+    }
+
     @Test func failClosedUntilFirstLoad() async throws {
         let f = try FreshProcess()
         let vault = ScriptedVault(inner: f.inner)
         vault.unavailable = true
-        let store = try Store(path: f.path)
+        let store = try Store(path: f.path, migrations: .apply)
         let clock = ManualUptime(); clock.install(on: store)
         // Before any load in this process: held, and every redacting write throws instead of storing unredacted text.
         #expect(store.secretsHeld); #expect(!store.redactor.hasLoaded)
@@ -378,9 +414,9 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
         #expect(!w.store.secretsHeld); #expect(w.store.redactor.hasLoaded)
         // A fresh process on a database with no secrets is not held either.
         let dir = try tempDir(); let path = dir.appending(path: "brahma.sqlite").path
-        let first = try Store(path: path)
-        _ = try first.createCompany(name: "Acme", goal: "g", workspacesRoot: dir)
-        let fresh = try Store(path: path)
+        let first = try Store(path: path, migrations: .apply)
+        _ = try first.createCompany(name: "Acme", goal: "g", workspacesRoot: try tempDir())
+        let fresh = try Store(path: path, migrations: .apply)
         #expect(!fresh.secretsHeld)
         try fresh.prepareForToolCall(vault: UnavailableVault())
         try w.dm(c, ceo)
@@ -466,9 +502,9 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
         // Before any load attempt in this process.
         let fresh = try Store(path: try { () throws -> String in
             let d = try tempDir(); let p = d.appending(path: "b.sqlite").path
-            let o = try Store(path: p); let c = try o.createCompany(name: "X", goal: "g", workspacesRoot: d)
+            let o = try Store(path: p, migrations: .apply); let c = try o.createCompany(name: "X", goal: "g", workspacesRoot: try tempDir())
             try o.setSecret(companyId: c.id, name: "X_KEY", value: "x-value-1234567", isTest: false, vault: MemoryVault())
-            return p }())
+            return p }(), migrations: .apply)
         #expect(fresh.secretsHoldText()?.contains("can't read 1 secret(s)") == true, "\(fresh.secretsHoldText() ?? "nil")")
         // Missing value and a value that is not UTF-8: names and reasons, and the fix is not `secret load`.
         try w.vault.delete(companyId: w.company.id, name: "B_KEY")
@@ -505,14 +541,14 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
 
     @Test func concurrentReloadsNeverLeaveAStaleFailedLoad() throws {
         let dir = try tempDir(); let path = dir.appending(path: "brahma.sqlite").path
-        let owner = try Store(path: path)
-        let company = try owner.createCompany(name: "Acme", goal: "g", workspacesRoot: dir)
+        let owner = try Store(path: path, migrations: .apply)
+        let company = try owner.createCompany(name: "Acme", goal: "g", workspacesRoot: try tempDir())
         let vault = MemoryVault()
         for (n, v) in [("A_KEY", "a-value-1234567"), ("B_KEY", "b-value-1234567"), ("C_KEY", "c-value-1234567")] {
             try owner.setSecret(companyId: company.id, name: n, value: v, isTest: false, vault: vault)
         }
         // One process (the app): its engine's background reload and the owner's Load secrets share this store.
-        let store = try Store(path: path)
+        let store = try Store(path: path, migrations: .apply)
         let background = GatedVault(inner: vault, gated: "B_KEY")
         let bgDone = DispatchSemaphore(value: 0), ownerDone = DispatchSemaphore(value: 0)
         Thread { _ = try? store.reloadRedactorIfNeeded(vault: background, logFailures: false); bgDone.signal() }.start()
@@ -531,14 +567,14 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
                 == "[redacted A_KEY] [redacted B_KEY] [redacted C_KEY]")
     }
 
-    @Test func installRejectsALoadStartedBeforeTheInstalledOne() {
+    @Test func installRejectsALoadStartedBeforeTheInstalledOne() throws {
         let r = Redactor()
         let older = r.beginLoad(), newer = r.beginLoad()
-        r.install(loaded: ["c:A_KEY": .init(name: "A_KEY", updatedAt: .now, value: "a-value-1234567")], failed: [], version: "1:2",
+        try r.install(loaded: ["c:A_KEY": .init(name: "A_KEY", updatedAt: .now, value: "a-value-1234567")], failed: [], version: "1:2",
                   ticket: newer)
         #expect(r.hasLoaded); #expect(r.version == "1:2")
         // The older, failed result arrives late: ignored.
-        #expect(r.install(loaded: [:], failed: ["A_KEY"], version: nil, ticket: older) == false)
+        #expect(try r.install(loaded: [:], failed: ["A_KEY"], version: nil, ticket: older) == false)
         #expect(r.failedNames.isEmpty); #expect(r.version == "1:2")
         #expect(r.apply("a-value-1234567") == "[redacted A_KEY]")
     }
@@ -555,7 +591,7 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
 
     @Test func lazyLoaderRunsOnceOnTheFirstRedactingWrite() throws {
         let f = try FreshProcess()
-        let store = try Store(path: f.path)
+        let store = try Store(path: f.path, migrations: .apply)
         let loads = HitCounter()
         let vault = ScriptedVault(inner: f.inner)
         store.redactorLoader = { loads.bump(); _ = try? store.reloadRedactorIfNeeded(vault: vault, logFailures: false) }
@@ -570,7 +606,7 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
         _ = try MessageRouter(store: store).post(companyId: f.company.id, channel: "general", from: .owner, text: "again")
         #expect(loads.value == 1)
         // A loader that cannot load: the write still fails closed, and the loader is tried only once.
-        let other = try Store(path: f.path)
+        let other = try Store(path: f.path, migrations: .apply)
         let failing = ScriptedVault(inner: f.inner); failing.unavailable = true
         let tries = HitCounter()
         other.redactorLoader = { tries.bump(); _ = try? other.reloadRedactorIfNeeded(vault: failing, logFailures: false) }
@@ -584,13 +620,13 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
 
     @Test func ownerLoadSignalsOtherProcessesToRetryAtOnce() throws {
         let f = try FreshProcess()
-        let engine = try Store(path: f.path)
+        let engine = try Store(path: f.path, migrations: .apply)
         let clock = ManualUptime(); clock.install(on: engine)
         let denied = ScriptedVault(inner: f.inner); denied.unavailable = true
         _ = try engine.reloadRedactorIfNeeded(vault: denied)
         #expect(engine.secretsHeld); #expect(try engine.redactorReloadDue() == false)
         // The owner loads interactively in another process (the CLI's `brahma secret load`, or the app's button).
-        let owner = try Store(path: f.path)
+        let owner = try Store(path: f.path, migrations: .apply)
         let report = try owner.ownerLoadSecrets(vault: f.inner)
         #expect(report.loaded == 1); #expect(report.failed.isEmpty); #expect(!owner.secretsHeld)
         // The engine's backoff is reset by the secrets version change and its next background read succeeds.
@@ -599,7 +635,7 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
         _ = try engine.reloadRedactorIfNeeded(vault: denied)
         #expect(!engine.secretsHeld)
         // A failed owner load reports the names and reasons.
-        let broken = try Store(path: f.path)
+        let broken = try Store(path: f.path, migrations: .apply)
         let failing = ScriptedVault(inner: f.inner); failing.unavailable = true
         let bad = try broken.ownerLoadSecrets(vault: failing)
         #expect(bad.failed.map(\.name) == ["API_KEY"]); #expect(bad.failed[0].reason.contains("scripted failure"))
@@ -669,7 +705,7 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
 
         // Activity events, raw and engine alerts and holds.
         try w.store.appendEvent(ActivityEvent(companyId: w.company.id, agentId: nil, turnId: nil, kind: .error, text: "boom \(s)", createdAt: w.now))
-        try EngineAlerts.raise(store: w.store, text: "alert \(s)", now: w.now)
+        try EngineAlerts.raise(store: w.store, text: "alert \(s)", now: w.now, scope: .allCompanies(.secrets))
         try w.store.setHold(reason: .cli, detail: "probe said \(s)", now: w.now)
 
         // Turn summary (success and failure) and the activity line that echoes it.
@@ -685,7 +721,7 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
 
         // set_blocked reason.
         let tools = CompanyTools(store: w.store, companyId: w.company.id, agentId: w.ceo.id)
-        _ = try tools.call(name: "set_blocked", arguments: ["on": .string("owner"), "reason": .string("need \(s)")])
+        _ = try tools.call(name: "set_blocked", arguments: ["on": .string("owner"), "reason": .string("need \(s)")]).text
 
         // Work items: create, edit every free-text field, status/blocked reason, check, comment, notes.
         let item = try w.store.createWorkItem(companyId: w.company.id, by: .owner, draft: WorkItemDraft(
@@ -812,7 +848,8 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
         #expect(!SecretName.isInjectable(name), "\(name)")
         let w = try W()
         if SecretName.isValid(name) {
-            #expect(throws: SecretError.notInjectable) {
+            // A provider key name says why it is refused (Plan X1 Task 11); every other name is not injectable.
+            #expect(throws: Provider.isKeyName(name) ? SecretError.providerKeyNotTest : SecretError.notInjectable) {
                 try w.store.setSecret(companyId: w.company.id, name: name, value: "some-value-123", isTest: true, vault: w.vault)
             }
         }
@@ -846,6 +883,124 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
             try w.store.setSecret(companyId: w.company.id, name: "PLAIN_NAME", value: "some-value-123", isTest: true, vault: w.vault)
         }
         #expect(try w.store.secrets(companyId: w.company.id).map(\.isTest) == [false])
+    }
+
+    // MARK: provider keys (Plan X1 Task 11)
+
+    /// Provider keys are stored engine-held: `ANTHROPIC_API_KEY` and `^BRAHMA_KEY_[A-Z0-9_]{1,40}$`, though their families are
+    /// reserved. The gateway reads them from the vault; no agent or check is ever given one.
+    @Test func providerKeyNamesAcceptedEngineHeld() throws {
+        let w = try W()
+        let forty = "BRAHMA_KEY_" + String(repeating: "Z", count: 40)
+        for name in ["ANTHROPIC_API_KEY", "BRAHMA_KEY_OPENROUTER", "BRAHMA_KEY_OPEN_ROUTER2", forty] {
+            try w.store.setSecret(companyId: w.company.id, name: name, value: "provider-value-123", isTest: false, vault: w.vault)
+            #expect(try w.vault.value(companyId: w.company.id, name: name) == "provider-value-123")
+        }
+        #expect(try w.store.secrets(companyId: w.company.id).map(\.name) == ["ANTHROPIC_API_KEY", "BRAHMA_KEY_OPENROUTER", "BRAHMA_KEY_OPEN_ROUTER2", forty])
+        #expect(try w.store.secrets(companyId: w.company.id).allSatisfy { !$0.isTest })
+        // Outside the exact rule the family stays reserved.
+        for name in [forty + "Z", "BRAHMA_KEY_", "BRAHMA_KEYS", "ANTHROPIC_API_KEY_2", "ANTHROPIC_KEY"] {
+            #expect(throws: SecretError.reservedName, "\(name)") {
+                try w.store.setSecret(companyId: w.company.id, name: name, value: "provider-value-123", isTest: false, vault: w.vault)
+            }
+        }
+        // The owner provides one an agent asked for, engine-held, the same way.
+        let ask = try w.store.requestSecret(companyId: w.company.id, agentId: w.eng.id, name: "BRAHMA_KEY_GROQ", reason: "r", test: false).ask
+        try w.store.provideSecret(askId: ask.id, value: "groq-value-1234", isTest: false, vault: w.vault, owner: try OwnerPrincipal.test)
+        #expect(try w.store.secrets(companyId: w.company.id).first { $0.name == "BRAHMA_KEY_GROQ" }?.isTest == false)
+    }
+
+    /// A provider key can never be a test key (test keys are put in agents' environments): refused for both name forms, and
+    /// an engine-held one cannot be turned into a test key later, by `setSecret` or by providing a request.
+    @Test func providerKeyNamesNeverTestKeys() throws {
+        let w = try W()
+        for name in ["ANTHROPIC_API_KEY", "BRAHMA_KEY_OPENROUTER"] {
+            #expect(!SecretName.isInjectable(name))
+            #expect(throws: SecretError.providerKeyNotTest, "\(name)") {
+                try w.store.setSecret(companyId: w.company.id, name: name, value: "provider-value-123", isTest: true, vault: w.vault)
+            }
+            #expect(try w.vault.value(companyId: w.company.id, name: name) == nil, "refused before the vault is touched")
+            try w.store.setSecret(companyId: w.company.id, name: name, value: "provider-value-123", isTest: false, vault: w.vault)
+            #expect(throws: SecretError.providerKeyNotTest, "\(name)") {
+                try w.store.setSecret(companyId: w.company.id, name: name, value: "provider-value-456", isTest: true, vault: w.vault)
+            }
+            #expect(try w.vault.value(companyId: w.company.id, name: name) == "provider-value-123")
+        }
+        #expect(try w.store.secrets(companyId: w.company.id).allSatisfy { !$0.isTest })
+        #expect(SecretError.providerKeyNotTest.message.contains("engine-held"))
+        // An agent cannot ask for one as a test key either.
+        #expect(throws: WorkError.self) {
+            try w.store.requestSecret(companyId: w.company.id, agentId: w.eng.id, name: "BRAHMA_KEY_NEW", reason: "r", test: true)
+        }
+    }
+
+    /// Ordinary test keys are unchanged: `OPENAI_API_KEY --test` is still accepted and still injected.
+    @Test func existingTestKeysUnchanged() throws {
+        let w = try W()
+        try w.store.setSecret(companyId: w.company.id, name: "OPENAI_API_KEY", value: "test-value-123", isTest: true, vault: w.vault)
+        #expect(try w.store.secrets(companyId: w.company.id).map(\.isTest) == [true])
+        let env = ChildEnvironment.make(base: ["PATH": "/bin"], purpose: .claude, secrets: ["OPENAI_API_KEY": "test-value-123"])
+        #expect(env["OPENAI_API_KEY"] == "test-value-123")
+        #expect(ChildEnvironment.droppedSecretNames(["OPENAI_API_KEY": "v"]).isEmpty)
+    }
+
+    /// Every other reserved name stays refused, engine-held or test.
+    @Test func otherReservedNamesStillRefused() throws {
+        let w = try W()
+        for name in ["BRAHMA_DEV", "CLAUDE_CODE_OAUTH_TOKEN", "BRAHMA_AGENT_ID", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
+                     "CLAUDE_CONFIG_DIR", "PATH", "DYLD_INSERT_LIBRARIES", "NODE_OPTIONS"] {
+            #expect(throws: SecretError.reservedName, "\(name)") {
+                try w.store.setSecret(companyId: w.company.id, name: name, value: "some-value-123", isTest: false, vault: w.vault)
+            }
+            #expect(throws: SecretError.notInjectable, "\(name)") {
+                try w.store.setSecret(companyId: w.company.id, name: name, value: "some-value-123", isTest: true, vault: w.vault)
+            }
+        }
+        #expect(try w.store.secrets(companyId: w.company.id).isEmpty)
+        #expect(ChildEnvironment.isReserved("ANTHROPIC_API_KEY") && ChildEnvironment.isReserved("BRAHMA_KEY_OPENROUTER"), "isReserved is unchanged")
+    }
+
+    /// Ruling X8-19: the GitHub push token and the Linear key are engine-only. They pass the KEY/TOKEN allowlist and no denied
+    /// family, so only the explicit set keeps them out of every turn: never a test key, never in a child environment, never
+    /// taken with `use_secret` (even from a row written by other means), never requested as a test key. `secret set` without
+    /// `--test` still stores them.
+    @Test(arguments: ["GITHUB_PUSH_TOKEN", "LINEAR_API_KEY"])
+    func engineOnlySecretsAreNeverInjectable(_ name: String) throws {
+        #expect(SecretName.engineOnly == ["GITHUB_PUSH_TOKEN", "LINEAR_API_KEY"])
+        #expect(SecretName.engineOnly.contains(name))
+        #expect(!SecretName.isInjectable(name), "\(name)")
+        let w = try W()
+        // A test key (injectable into turns) is refused, with the engine-only reason; the vault is never touched.
+        #expect(throws: SecretError.engineOnly) {
+            try w.store.setSecret(companyId: w.company.id, name: name, value: "engine-only-value-1", isTest: true, vault: w.vault)
+        }
+        #expect(try w.vault.value(companyId: w.company.id, name: name) == nil)
+        #expect(SecretError.engineOnly.message.contains("engine-only"))
+        // Engine-held is stored.
+        try w.store.setSecret(companyId: w.company.id, name: name, value: "engine-only-value-1", isTest: false, vault: w.vault)
+        #expect(try w.store.secrets(companyId: w.company.id).map(\.name) == [name])
+        // A turn profile naming it drops it and reports it.
+        let env = ChildEnvironment.make(base: ["PATH": "/bin", "HOME": "/h"], extra: [:], purpose: .claude, secrets: [name: "evil"])
+        #expect(env[name] == nil)
+        #expect(ChildEnvironment.droppedSecretNames([name: "evil", "STRIPE_TEST_KEY": "v"]) == [name])
+        // A grant: a row flipped to a test key by other means still cannot be taken with use_secret.
+        try w.store.writer.write { db in
+            try db.execute(sql: "UPDATE secret SET isTest = 1 WHERE companyId = ? AND name = ?", arguments: [w.company.id, name])
+        }
+        do {
+            try w.store.openSecretUse(companyId: w.company.id, agentId: w.eng.id, name: name, now: w.now)
+            Issue.record("use_secret granted an engine-only secret")
+        } catch let error as WorkError {
+            #expect(error.message.contains("engine-only"), "\(error.message)")
+        }
+        #expect(try w.store.writer.read { db in try SecretUse.fetchCount(db) } == 0)
+        // Nor can an agent ask for it as a test key.
+        do {
+            try w.store.requestSecret(companyId: w.company.id, agentId: w.eng.id, name: "\(name)", reason: "r", test: true, now: w.now)
+            Issue.record("request_secret accepted an engine-only test key")
+        } catch let error as WorkError {
+            #expect(error.message.contains("engine-only"), "\(error.message)")
+        }
     }
 
     // MARK: CLI input
@@ -941,7 +1096,7 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
         let owner = try OwnerTestHome(); let home = owner.url
         #expect(try brahma(["company", "create", "Acme", "--goal", "g", "--agents", "0"], home: home).status == 0)
         let paths = ownerPaths(home)
-        let store = try Store(path: paths.database.path)
+        let store = try Store(path: paths.database.path, migrations: .apply)
         let company = try #require(try store.companies().first)
         let eng = try store.hire(companyId: company.id, name: "eng-1", role: "engineer", model: "sonnet")
         let ask = try store.requestSecret(companyId: company.id, agentId: eng.id, name: "PROVIDED_KEY", reason: "r", test: true).ask
@@ -956,6 +1111,24 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
         #expect(again.status == 1); #expect(again.stderr.contains("already approved"), "\(again.stderr)")
         let db = try Data(contentsOf: paths.database)
         #expect(db.range(of: Data("provided-cli-value-77".utf8)) == nil)
+    }
+
+    /// Plan X1 Task 11: `brahma secret set acme ANTHROPIC_API_KEY` and `BRAHMA_KEY_OPENROUTER` store engine-held keys;
+    /// `--test` is refused for both, with the reason.
+    @Test func providerKeysThroughTheCLI() throws {
+        let owner = try OwnerTestHome(); let home = owner.url
+        #expect(try brahma(["company", "create", "Acme", "--goal", "g", "--agents", "0"], home: home).status == 0)
+        for name in ["ANTHROPIC_API_KEY", "BRAHMA_KEY_OPENROUTER"] {
+            let test = try brahma(["secret", "set", "acme", name, "--test"], home: home, stdin: "provider-cli-value-1\n")
+            #expect(test.status == 1, "\(name): \(test.stdout)")
+            #expect(test.stderr.contains(SecretError.providerKeyNotTest.message), "\(name): \(test.stderr)")
+            let set = try brahma(["secret", "set", "acme", name], home: home, stdin: "provider-cli-value-1\n")
+            #expect(set.status == 0, "\(name): \(set.stderr)")
+            #expect(set.stdout.contains("stored \(name) for Acme (engine-held: agents never receive it)"), "\(set.stdout)")
+        }
+        let list = try brahma(["secret", "list", "acme"], home: home).stdout
+        #expect(list.contains("ANTHROPIC_API_KEY  engine-held") && list.contains("BRAHMA_KEY_OPENROUTER  engine-held"), "\(list)")
+        #expect(!list.contains("provider-cli-value-1"))
     }
 
     // None of these reach the Keychain: they fail before the vault is touched, or only read metadata.

@@ -26,7 +26,7 @@ struct SprintGroup: ParsableCommand {
                 let p = try store.sprintProgress(s)
                 print(safe(SprintGroup.header(s, p)))
                 for item in p.items {
-                    print(safe("  \(item.key)  \(item.status.title)  \(item.title)"))
+                    print(safe("  \(item.key)  \(item.status.title)  \(markedTitle(item))"))
                 }
             }
         }

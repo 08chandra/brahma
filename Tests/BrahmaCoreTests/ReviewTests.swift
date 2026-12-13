@@ -77,13 +77,13 @@ import GRDB
 
         @discardableResult
         func claim(_ i: WorkItem, _ a: Agent) throws -> URL {
-            _ = try tools(a).call(name: "claim_lease", arguments: ["key": .string(i.key)])
+            _ = try tools(a).call(name: "claim_lease", arguments: ["key": .string(i.key)]).text
             return ws.worktreePath(key: i.key)
         }
 
         @discardableResult
         func submit(_ i: WorkItem, _ a: Agent, _ summary: String = "did the work") throws -> String {
-            try tools(a).call(name: "submit_for_review", arguments: ["key": .string(i.key), "summary": .string(summary)])
+            try tools(a).call(name: "submit_for_review", arguments: ["key": .string(i.key), "summary": .string(summary)]).text
         }
 
         /// Claim, change a file, submit.
@@ -264,9 +264,9 @@ import GRDB
         #expect(!r.store.verifyTurnCredential(token: token, companyId: r.company.id, agentId: r.rev.id))
         #expect(!r.store.verifyTurnCredential(token: token, companyId: r.company.id, agentId: r.rev.id, kind: "review", itemId: other.id))
         let paths = r.world.paths
-        let path = try MCPConfig.write(paths: paths, executable: "/usr/local/bin/brahma", agent: r.rev, turnToken: token, reviewItem: i.key)
+        let path = try MCPConfig.write(paths: paths, executable: "/usr/local/bin/brahma", agent: r.rev, turnToken: token, git: nil, reviewItem: i.key)
         #expect(path == paths.runDir.appending(path: "\(r.rev.id).review.mcp.json").path)
-        let work = try MCPConfig.write(paths: paths, executable: "/usr/local/bin/brahma", agent: r.rev, turnToken: token)
+        let work = try MCPConfig.write(paths: paths, executable: "/usr/local/bin/brahma", agent: r.rev, turnToken: token, git: nil)
         #expect(work == paths.runDir.appending(path: "\(r.rev.id).mcp.json").path)
         #expect(!(try String(contentsOfFile: work, encoding: .utf8)).contains("--review-item"))
     }
@@ -280,20 +280,20 @@ import GRDB
         #expect(Set(try #require(reviewSpec.inputSchema.objectValue?["properties"]?.objectValue).keys) == ["key", "decision", "notes", "approve_flags"])
         // Only its own item.
         for tool in ["show_work_item", "comment_work_item"] {
-            #expect(r.failure { try t.call(name: tool, arguments: ["key": .string(other.key), "text": .string("x")]) }
+            #expect(r.failure { try t.call(name: tool, arguments: ["key": .string(other.key), "text": .string("x")]).text }
                     == "this review turn is limited to \(i.key)")
         }
-        #expect(r.failure { try t.call(name: "review", arguments: ["key": .string(other.key), "decision": .string("approve"), "notes": .string("n")]) }
+        #expect(r.failure { try t.call(name: "review", arguments: ["key": .string(other.key), "decision": .string("approve"), "notes": .string("n")]).text }
                 == "this review turn is limited to \(i.key)")
         // Nothing else: no messaging, no leases, no listing.
         for tool in ["post_message", "send_dm", "claim_lease", "list_work", "update_work_item", "submit_for_review"] {
-            #expect(r.failure { try t.call(name: tool, arguments: [:]) } == "\(tool) is not available in a review turn", "\(tool)")
+            #expect(r.failure { try t.call(name: tool, arguments: [:]).text } == "\(tool) is not available in a review turn", "\(tool)")
         }
-        #expect(try t.call(name: "show_work_item", arguments: ["key": .string(i.key)]).contains("\"key\":\"\(i.key)\""))
+        #expect(try t.call(name: "show_work_item", arguments: ["key": .string(i.key)]).text.contains("\"key\":\"\(i.key)\""))
         // Outside a review turn the tool is refused, and it is not even listed.
         let plain = r.tools(r.rev)
         #expect(!plain.specs().map(\.name).contains("review"))
-        #expect(r.failure { try plain.call(name: "review", arguments: ["key": .string(i.key), "decision": .string("approve"), "notes": .string("n")]) }
+        #expect(r.failure { try plain.call(name: "review", arguments: ["key": .string(i.key), "decision": .string("approve"), "notes": .string("n")]).text }
                 == "reviews happen in their own review turn; you will get one for each item waiting on you")
     }
 
@@ -424,7 +424,7 @@ import GRDB
         // Through the tool: the head comes from the branch, not from the agent.
         let turn = try r.reviewTurn(r.rev, i)
         _ = turn
-        #expect(r.failure { try r.reviewTools(r.rev, i).call(name: "review", arguments: ["key": .string(i.key), "decision": .string("approve"), "notes": .string("ok")]) }
+        #expect(r.failure { try r.reviewTools(r.rev, i).call(name: "review", arguments: ["key": .string(i.key), "decision": .string("approve"), "notes": .string("ok")]).text }
                 == "\(i.key) changed since its check passed; the author must resubmit")
         let still = try r.fresh(i)
         #expect(still.mergeState == .none); #expect(still.reviewedRound == 0)
@@ -487,7 +487,7 @@ import GRDB
         let turn = try r.reviewTurn(r.rev, i)
         _ = turn
         let out = try r.reviewTools(r.rev, i).call(name: "review", arguments: [
-            "key": .string(i.key), "decision": .string("request_changes"), "notes": .string("[P1] (confidence 8/10) src/work.txt:1 handle the empty case")])
+            "key": .string(i.key), "decision": .string("request_changes"), "notes": .string("[P1] (confidence 8/10) src/work.txt:1 handle the empty case")]).text
         #expect(out == "Requested changes on \(i.key).")
         let back = try r.fresh(i)
         #expect(back.status == .inProgress); #expect(back.mergeState == .none); #expect(back.reviewedRound == back.reviewRound)
@@ -503,7 +503,7 @@ import GRDB
         // Approve through the tool says the engine merges it.
         let k = try await r.verified("third", by: r.eng3)
         try r.reviewTurn(r.rev, k)
-        #expect(try r.reviewTools(r.rev, k).call(name: "review", arguments: ["key": .string(k.key), "decision": .string("approve"), "notes": .string("ok")])
+        #expect(try r.reviewTools(r.rev, k).call(name: "review", arguments: ["key": .string(k.key), "decision": .string("approve"), "notes": .string("ok")]).text
                 == "Approved \(k.key); it is queued to merge as M-1.")
     }
 
@@ -529,7 +529,7 @@ import GRDB
         #expect(r.failure { _ = try r.review(r.eng, i, .approve); return "" } == "the assignee cannot review their own item")
         let turn = try r.reviewTurn(r.eng, i)
         _ = turn
-        #expect(r.failure { try r.reviewTools(r.eng, i).call(name: "review", arguments: ["key": .string(i.key), "decision": .string("approve"), "notes": .string("mine")]) }
+        #expect(r.failure { try r.reviewTools(r.eng, i).call(name: "review", arguments: ["key": .string(i.key), "decision": .string("approve"), "notes": .string("mine")]).text }
                 == "the assignee cannot review their own item")
         // Someone who is not the reviewer cannot review either.
         #expect(r.failure { _ = try r.review(r.eng2, i, .approve); return "" } == "\(i.key) is reviewed by @rev, not by you")
@@ -552,7 +552,7 @@ import GRDB
                                currentHead: i.verifiedCommit, now: r.now)
         }
         let foreign = CompanyTools(store: r.store, companyId: beta.id, agentId: outsider.id, reviewItemId: i.id)
-        #expect(r.failure { try foreign.call(name: "review", arguments: ["key": .string(i.key), "decision": .string("approve"), "notes": .string("x")]) }
+        #expect(r.failure { try foreign.call(name: "review", arguments: ["key": .string(i.key), "decision": .string("approve"), "notes": .string("x")]).text }
                 .hasPrefix("no such work item"))
         #expect(try r.fresh(i).mergeState == .none)
     }
@@ -1249,12 +1249,12 @@ import GRDB
         let i = try await r.approved(file: "src/a.txt")
         try r.store.beginMerging(itemId: i.id)
         let refused = "\(i.key) is being merged"
-        func call(_ name: String, _ args: [String: JSONValue]) -> String { r.failure { try r.tools(r.eng).call(name: name, arguments: args) } }
+        func call(_ name: String, _ args: [String: JSONValue]) -> String { r.failure { try r.tools(r.eng).call(name: name, arguments: args).text } }
         #expect(call("update_work_item", ["key": .string(i.key), "notes": .string("x")]) == refused)
         #expect(call("comment_work_item", ["key": .string(i.key), "text": .string("x")]) == refused)
         #expect(call("release_lease", ["key": .string(i.key)]) == refused)
         #expect(call("submit_for_review", ["key": .string(i.key), "summary": .string("again")]) == refused)
-        #expect(try r.tools(r.eng).call(name: "show_work_item", arguments: ["key": .string(i.key)]).contains(i.key))
+        #expect(try r.tools(r.eng).call(name: "show_work_item", arguments: ["key": .string(i.key)]).text.contains(i.key))
         // No work turn for the holder (and no second merge) while the merge runs.
         let before = try r.world.turns(r.eng).count
         try r.world.dm(r.company, r.eng)
@@ -1340,7 +1340,7 @@ import GRDB
         // A store with a data home of its own, so the engine's merge directory is this test's alone.
         let home = try tempDir().appending(path: "home", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
-        let r = try R(store: try Store(path: home.appending(path: "brahma.db").path))
+        let r = try R(store: try Store(path: home.appending(path: "brahma.db").path, migrations: .apply))
         let a = try await r.approved("a", by: r.eng, file: "src/a.txt")
         let before = try r.mainHead()
         let verified = try #require(try r.fresh(a).verifiedCommit)
@@ -1377,7 +1377,7 @@ import GRDB
     @Test func anUnexportableTreeReturnsTheItemAndTheQueueMoves() async throws {
         let home = try tempDir().appending(path: "home", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
-        let r = try R(store: try Store(path: home.appending(path: "brahma.db").path))
+        let r = try R(store: try Store(path: home.appending(path: "brahma.db").path, migrations: .apply))
         let probe = try tempDir()
         try "x".write(to: probe.appending(path: "Case"), atomically: true, encoding: .utf8)
         let caseInsensitive = FileManager.default.fileExists(atPath: probe.appending(path: "cASE").path)
@@ -1486,9 +1486,9 @@ import GRDB
     @Test func theGitVersionIsRecordedAtStartUp() async throws {
         let r = try R()
         try r.store.recoverMerges()
-        // "git version 2.52.0" (Apple's git appends a parenthesised build).
-        let words = try GitFixture.plainGit(["--version"], in: r.root).split(separator: " ").map(String.init)
-        let version = try #require(words.dropFirst(2).first)
+        // The engine's own git (Plan S S5, B9: `ToolPaths.git`, resolved from the safe PATH directories), which need not be the
+        // first `git` on the owner's PATH.
+        let version = try ToolPaths.engine().get().gitVersion
         let lines = try r.store.events(afterId: 0, companyId: r.company.id).map(\.text)
         #expect(lines.contains { $0.contains("git \(version)") && $0.contains("2.43") }, "\(lines)")
     }
@@ -1502,7 +1502,7 @@ import GRDB
         try GitFixture.plainGit(["update-ref", "refs/heads/main", verified], in: r.root)
         try GitFixture.plainGit(["reset", "-q", "--hard"], in: r.root)
         let other = try r.item("other")
-        #expect(try r.tools(r.eng3).call(name: "claim_lease", arguments: ["key": .string(other.key)]).hasPrefix("You hold"))
+        #expect(try r.tools(r.eng3).call(name: "claim_lease", arguments: ["key": .string(other.key)]).text.hasPrefix("You hold"))
         let company = try #require(try r.store.company(id: r.company.id))
         #expect(company.mainCommit == verified); #expect(company.pendingMainCommit == nil)
         #expect(try r.alerts().isEmpty)
@@ -1514,7 +1514,7 @@ import GRDB
         try GitFixture.plainGit(["add", "-A"], in: r.root)
         try GitFixture.plainGit(["commit", "-qm", "sneak"], in: r.root)
         let next = try r.item("next")
-        #expect(r.failure { try r.tools(r.eng2).call(name: "claim_lease", arguments: ["key": .string(next.key)]) }
+        #expect(r.failure { try r.tools(r.eng2).call(name: "claim_lease", arguments: ["key": .string(next.key)]).text }
                 == "main changed outside Brahma; the owner must review it")
     }
 
@@ -1732,7 +1732,7 @@ import GRDB
         let recorded = try #require(try r.store.company(id: r.company.id)?.mainCommit)
         #expect(recorded == (try GitFixture.plainGit(["rev-parse", "refs/heads/main"], in: r.root)))
         let first = try r.item()
-        #expect(try r.tools(r.eng).call(name: "claim_lease", arguments: ["key": .string(first.key)]).hasPrefix("You hold"))
+        #expect(try r.tools(r.eng).call(name: "claim_lease", arguments: ["key": .string(first.key)]).text.hasPrefix("You hold"))
         // An agent fast-forwards main with an unreviewed commit (a plain descendant of the recorded head).
         try r.write("evil.txt", "unreviewed", in: r.root)
         try GitFixture.plainGit(["add", "-A"], in: r.root)
@@ -1742,7 +1742,7 @@ import GRDB
         let i = try r.item("second")
         let message = "main changed outside Brahma; the owner must review it"
         // Until the engine's tick, 3a's guard holds claims and alerts the owner once.
-        #expect(r.failure { try r.tools(r.eng2).call(name: "claim_lease", arguments: ["key": .string(i.key)]) } == message)
+        #expect(r.failure { try r.tools(r.eng2).call(name: "claim_lease", arguments: ["key": .string(i.key)]).text } == message)
         #expect(try r.store.lease(itemId: i.id) == nil)
         func alerts() throws -> [Ask] {
             try r.store.writer.read { try Ask.filter(Column("companyId") == r.company.id && Column("kind") == AskKind.engineAlert).fetchAll($0) }
@@ -1758,13 +1758,13 @@ import GRDB
         #expect(try r.store.allNotices().contains { $0.title == "main restored" })
         #expect(!FileManager.default.fileExists(atPath: r.root.appending(path: "evil.txt").path))
         // Claims work again, on the restored main.
-        #expect(try r.tools(r.eng2).call(name: "claim_lease", arguments: ["key": .string(i.key)]).hasPrefix("You hold"))
+        #expect(try r.tools(r.eng2).call(name: "claim_lease", arguments: ["key": .string(i.key)]).text.hasPrefix("You hold"))
         #expect(try r.fresh(i).baseCommit == recorded)
         // A rewrite is a foreign move too: refused until the tick, then restored.
         try GitFixture.plainGit(["commit", "--amend", "--allow-empty", "-m", "rewritten"], in: r.root)
         let rewritten = try GitFixture.plainGit(["rev-parse", "refs/heads/main"], in: r.root)
         let third = try r.item("third")
-        #expect(r.failure { try r.tools(r.eng3).call(name: "claim_lease", arguments: ["key": .string(third.key)]) } == message)
+        #expect(r.failure { try r.tools(r.eng3).call(name: "claim_lease", arguments: ["key": .string(third.key)]).text } == message)
         try await r.cycle()
         #expect(try GitFixture.plainGit(["rev-parse", "refs/heads/main"], in: r.root) == recorded)
         #expect(try GitFixture.plainGit(["for-each-ref", "refs/brahma/foreign/"], in: r.root).split(separator: "\n").count == 2)
@@ -1782,7 +1782,7 @@ import GRDB
         let r = try R()
         try r.exec("UPDATE company SET mainCommit = NULL WHERE id = ?", [r.company.id])
         let i = try r.item()
-        #expect(r.failure { try r.tools(r.eng).call(name: "claim_lease", arguments: ["key": .string(i.key)]) }
+        #expect(r.failure { try r.tools(r.eng).call(name: "claim_lease", arguments: ["key": .string(i.key)]).text }
                 == "main changed outside Brahma; the owner must review it")
         let open = try r.store.writer.read { try Ask.filter(Column("companyId") == r.company.id && Column("kind") == AskKind.engineAlert).fetchCount($0) }
         #expect(open == 1)
@@ -1938,7 +1938,7 @@ extension ReviewTests {
         _ = try r.tools(creator).call(name: "create_work_item", arguments: [
             "type": .string("task"), "title": .string("small change"), "tier": .string(tier.rawValue), "status": .string("ready"),
             "check": .object(["command": .string(command), "paths": .array([.string("src/p\(n)")])]),
-        ])
+        ]).text
         return try #require(try r.store.workItems(companyId: r.company.id).last)
     }
 
@@ -1991,11 +1991,11 @@ extension ReviewTests {
         #expect(context.digest.contains("- " + ReviewDigest.untrustedFlag))
         // S19: the review turn is tainted by reading the marked item, but keeps its verdict tool.
         let tools = CompanyTools(store: r.store, companyId: r.company.id, agentId: r.rev.id, reviewItemId: i.id)
-        _ = try tools.call(name: "show_work_item", arguments: ["key": .string(i.key)])
+        _ = try tools.call(name: "show_work_item", arguments: ["key": .string(i.key)]).text
         #expect(try #require(try r.store.agent(id: r.rev.id)).sessionTainted)
         let verdict: String
         do { verdict = try tools.call(name: "review", arguments: ["key": .string(i.key), "approve": .bool(false),
-                                                                  "notes": .string("needs a real look")]) } catch { verdict = "\(error)" }
+                                                                  "notes": .string("needs a real look")]).text } catch { verdict = "\(error)" }
         #expect(!verdict.contains("is off for it"), "\(verdict)")
     }
 
@@ -2557,7 +2557,7 @@ extension ReviewTests {
             let tools = CompanyTools(store: store, companyId: companyId, agentId: revId, auditTurnId: ctx.turnId)
             seen.add("tools=\(tools.specs().map(\.name))")
             func call(_ name: String, _ args: [String: JSONValue]) -> String {
-                do { return try tools.call(name: name, arguments: args) } catch let e as ToolError { return e.message } catch { return "\(error)" }
+                do { return try tools.call(name: name, arguments: args).text } catch let e as ToolError { return e.message } catch { return "\(error)" }
             }
             seen.add(call("post_message", ["channel": .string("general"), "text": .string("hi")]))
             seen.add(call("review", ["key": .string(first), "decision": .string("approve"), "notes": .string("n")]))
@@ -2616,14 +2616,14 @@ extension ReviewTests {
         // Outside an audit turn the tool is refused and not listed; a review turn cannot reach it either.
         let plain = r.tools(r.rev)
         #expect(!plain.specs().map(\.name).contains("audit"))
-        #expect(r.failure { try plain.call(name: "audit", arguments: ["key": .string(first), "ok": .bool(true), "notes": .string("n")]) }
+        #expect(r.failure { try plain.call(name: "audit", arguments: ["key": .string(first), "ok": .bool(true), "notes": .string("n")]).text }
                 == "audits happen in their own audit turn; you will get one when auto-merged work needs an audit")
-        #expect(r.failure { try r.reviewTools(r.rev, samples[1].item).call(name: "audit", arguments: ["key": .string(samples[1].item.key)]) }
+        #expect(r.failure { try r.reviewTools(r.rev, samples[1].item).call(name: "audit", arguments: ["key": .string(samples[1].item.key)]).text }
                 == "audit is not available in a review turn")
         // A turn that is not an audit turn cannot record a verdict even with a hand-made server.
         let work = try r.store.startTurn(agentId: r.rev.id, now: r.now)
         let forged = CompanyTools(store: r.store, companyId: r.company.id, agentId: r.rev.id, auditTurnId: work.id)
-        #expect(r.failure { try forged.call(name: "audit", arguments: ["key": .string(samples[1].item.key), "ok": .bool(true), "notes": .string("n")]) }
+        #expect(r.failure { try forged.call(name: "audit", arguments: ["key": .string(samples[1].item.key), "ok": .bool(true), "notes": .string("n")]).text }
                 == "audits happen in their own audit turn; you will get one when auto-merged work needs an audit")
         #expect(CompanyToolNames.audit == ["audit"]); #expect(CompanyToolNames.all.contains("audit"))
         try SoftwarePack.pack.validate()
@@ -2707,10 +2707,10 @@ extension ReviewTests {
             else { return }
             let tools = CompanyTools(store: store, companyId: companyId, agentId: revId, auditTurnId: ctx.turnId)
             do {
-                result.add(try tools.call(name: "audit", arguments: ["key": .string(key), "ok": .bool(false), "notes": .string("")]))
+                result.add(try tools.call(name: "audit", arguments: ["key": .string(key), "ok": .bool(false), "notes": .string("")]).text)
             } catch let e as ToolError { result.add(e.message) }
             result.add(try tools.call(name: "audit", arguments: ["key": .string(key), "ok": .bool(false),
-                                                                 "notes": .string("SECRET-NOTE: drops the input validation")]))
+                                                                 "notes": .string("SECRET-NOTE: drops the input validation")]).text)
         }))
         try await r.cycle()
         let audit = try #require(try r.store.reviewAudits(companyId: r.company.id).first)

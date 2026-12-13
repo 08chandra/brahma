@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 /// Controller Ruling 48 (C3b fix round 2): inside a turn, the archive and PDF helpers never run in the agent's process tree.
 /// `brahma mcp` runs inside the turn's sandbox, where Seatbelt can't apply a second sandbox (`sandbox_apply: Operation not
@@ -61,50 +62,66 @@ public struct EngineGateArchives: ArchiveReader {
     public func pdfParts(of data: Data, maxBytes: Int, timeout: Duration) throws -> [PDFPart] { throw NeedsEngineGate() }
 
     public func flattenPDF(of data: Data, maxBytes: Int, timeout: Duration) throws -> Data { throw NeedsEngineGate() }
+
+    /// Plan S Task S12: Office text is the engine's too (its helper, `.render`).
+    public func officeText(ext: String, data: Data) throws -> String { throw NeedsEngineGate() }
 }
 
 /// A gate in the tool's process reached a helper: the engine must gate this ref.
 struct NeedsEngineGate: Error {}
 
-/// `brahma mcp`'s broker: a `gateRequest` row under the turn's id, then the engine's answer read back (polled), then the row
-/// deleted. The engine not answering within `timeout` refuses and withdraws the request.
+/// `brahma mcp`'s broker: a `gateRequest` row under the turn's id, proven with the turn's token (`GateProof`), then the
+/// engine's answer read back (polled) and opened with the same token, then the row deleted. The engine not answering within
+/// `timeout` refuses and withdraws the request; an answer that doesn't open under the token is never used.
 public struct QueuedRefGate: RefGateBroker {
     public static let defaultTimeout: Duration = .seconds(120)
     static let unanswered = "that ref couldn't be checked for secrets just now (the engine didn't answer); try again"
 
     let store: Store
     let turnId: String
+    /// The turn's (or the concierge run's) raw credential token, as `brahma mcp` was given it. Never written anywhere.
+    let token: String
     let timeout: Duration
 
-    public init(store: Store, turnId: String, timeout: Duration = QueuedRefGate.defaultTimeout) {
-        self.store = store; self.turnId = turnId; self.timeout = timeout
+    public init(store: Store, turnId: String, token: String, timeout: Duration = QueuedRefGate.defaultTimeout) {
+        self.store = store; self.turnId = turnId; self.token = token; self.timeout = timeout
     }
 
     /// Final wave B1 item 11: the concierge's broker. Its requests are written under the concierge's run (`requestId` in the
     /// `turnId` column, `ConciergeCaps.agentId` as the agent); the engine answers them only while that run is live.
-    public init(store: Store, conciergeRequestId: String, timeout: Duration = QueuedRefGate.defaultTimeout) {
-        self.store = store; self.turnId = conciergeRequestId; self.timeout = timeout
+    public init(store: Store, conciergeRequestId: String, token: String, timeout: Duration = QueuedRefGate.defaultTimeout) {
+        self.store = store; self.turnId = conciergeRequestId; self.token = token; self.timeout = timeout
     }
 
     public func gate(companyId: String, agentId: String, ref: WorkRef, purpose: GatePurpose,
                      expected: (size: Int, sha256: String)) throws -> EngineGateResult {
-        let id = try enqueue(companyId: companyId, agentId: agentId, ref: ref, purpose: purpose, expected: expected)
+        let sent = try send(companyId: companyId, agentId: agentId, ref: ref, purpose: purpose, expected: expected)
+        let id = sent.id
         defer { try? store.writer.write { db in try db.execute(sql: "DELETE FROM gateRequest WHERE id = ?", arguments: [id]) } }
         // Awake time: a Mac asleep while the engine works is not the engine failing to answer.
         let deadline = AwakeTime.deadline(after: timeout)
         while true {
             let row = try store.writer.read { db in try Row.fetchOne(db, sql: "SELECT * FROM gateRequest WHERE id = ?", arguments: [id]) }
             guard let row else { throw WorkError.invalid(Self.unanswered) }
-            switch row["status"] as String {
-            case "done":
-                guard let data: Data = row["result"], let verdict = Store.decodeVerdict(row["verdict"]) else {
+            let status: String = row["status"]
+            switch status {
+            case GateProof.answered, "refused":
+                // Only the engine's sealed answer counts: anything else in the row (a bare refusal, or text another process
+                // wrote) is the generic text, never shown.
+                guard status == GateProof.answered, let answer = answer(row, argsDigest: sent.argsDigest) else {
                     throw WorkError.notFound(Store.refUnavailable)
                 }
-                return EngineGateResult(data: data, ext: row["resultExt"] ?? "", verdict: verdict)
-            case "refused":
-                throw WorkError.invalid(row["message"] ?? Store.refUnavailable)
-            case "unavailable":
-                throw WorkError.notFound(Store.refUnavailable)
+                switch answer.status {
+                case "done":
+                    guard let data = answer.result, let verdict = Store.decodeVerdict(answer.verdict) else {
+                        throw WorkError.notFound(Store.refUnavailable)
+                    }
+                    return EngineGateResult(data: data, ext: answer.ext ?? "", verdict: verdict)
+                case "refused":
+                    throw WorkError.invalid(answer.message ?? Store.refUnavailable)
+                default:
+                    throw WorkError.notFound(Store.refUnavailable)
+                }
             case "pending", "working":
                 if AwakeTime.clock.now >= deadline {
                     // Withdrawn before the engine starts it (a request it already took is answered into a row that is deleted).
@@ -120,20 +137,40 @@ public struct QueuedRefGate: RefGateBroker {
         }
     }
 
+    /// The engine's answer in an answered row, opened with this broker's token: nil unless the engine sealed it for this
+    /// request and `argsDigest` (what the broker sent; by default, recomputed from the row) under this token.
+    func answer(_ row: Row, argsDigest: String? = nil) -> GateAnswer? {
+        guard let sealed: Data = row["result"], let id: String = row["id"] else { return nil }
+        let digest = argsDigest ?? GateProof.argsDigest(companyId: row["companyId"], agentId: row["agentId"], turnId: row["turnId"],
+                                                        purpose: row["purpose"], ref: row["ref"], expectedSize: row["expectedSize"] ?? -1,
+                                                        expectedSha256: row["expectedSha256"] ?? "")
+        guard let plain = GateProof.open(sealed, token: token, requestId: id, argsDigest: digest) else { return nil }
+        return try? JSONDecoder().decode(GateAnswer.self, from: plain)
+    }
+
     /// Writes the request: the ref as JSON, the purpose, the agent, the turn, and the size and SHA-256 of the caller's bytes
-    /// (never the bytes). Returns its id.
+    /// (never the bytes), with its proof under the token. Returns its id.
     func enqueue(companyId: String, agentId: String, ref: WorkRef, purpose: GatePurpose, expected: (size: Int, sha256: String)) throws -> String {
+        try send(companyId: companyId, agentId: agentId, ref: ref, purpose: purpose, expected: expected).id
+    }
+
+    /// `enqueue`, with the digest of the arguments sent (what the answer's seal is bound to).
+    func send(companyId: String, agentId: String, ref: WorkRef, purpose: GatePurpose,
+              expected: (size: Int, sha256: String)) throws -> (id: String, argsDigest: String) {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let json = String(decoding: try encoder.encode(ref), as: UTF8.self)
         let id = UUID().uuidString
+        let digest = GateProof.argsDigest(companyId: companyId, agentId: agentId, turnId: turnId, purpose: purpose.rawValue, ref: json,
+                                          expectedSize: expected.size, expectedSha256: expected.sha256)
+        let proof = GateProof.proof(token: token, requestId: id, argsDigest: digest)
         try store.writer.write { db in
             try db.execute(sql: """
-                INSERT INTO gateRequest (id, companyId, agentId, turnId, purpose, ref, status, createdAt, expectedSize, expectedSha256)
-                VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
-                """, arguments: [id, companyId, agentId, turnId, purpose.rawValue, json, Store.now(), expected.size, expected.sha256])
+                INSERT INTO gateRequest (id, companyId, agentId, turnId, purpose, ref, status, createdAt, expectedSize, expectedSha256, proof)
+                VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
+                """, arguments: [id, companyId, agentId, turnId, purpose.rawValue, json, Store.now(), expected.size, expected.sha256, proof])
         }
-        return id
+        return (id, digest)
     }
 }
 
@@ -195,11 +232,14 @@ extension Store {
     // MARK: Engine side
 
     /// The engine's side of Ruling 48 (its tick): answers every pending `gateRequest`, oldest first, at most `limit`. A request
-    /// is answered only while its turn holds its live credential for that company and agent, and only for a ref that agent
+    /// is answered only while its turn holds its live credential for that company and agent, only when its proof verifies
+    /// under that credential's token (gate proof: otherwise a bare refusal, nothing read), and only for a ref that agent
     /// can read in full; the engine reads the bytes itself (`readContent`, as the tool's read point would), gates them with
     /// `archives(companyId)` (the sandboxed unzip reader and PDF helper) and the stored values `knownValues(companyId)`, and
     /// writes back only the verdict and the gated bytes (`.render`: the text to show). A refusal of the gate is written as
-    /// its text; anything else as `unavailable` (the agent sees only the generic text), its detail in the owner's feed.
+    /// its text; anything else as `unavailable` (the agent sees only the generic text), its detail in the owner's feed. The
+    /// answer to a proven request is sealed under the token (`GateProof.seal`) in `result`, its row's status `answered`
+    /// whatever the outcome, nothing of it in the clear; each proven request id is served once.
     /// Requests nobody collected within an hour are deleted. Returns how many were answered.
     @discardableResult
     public func serveGateRequests(archives: (String) -> any ArchiveReader, knownValues: (String) throws -> [(name: String, value: String)],
@@ -219,16 +259,33 @@ extension Store {
                 return db.changesCount > 0
             }
             guard taken else { continue }
+            let concierge = agentId == ConciergeCaps.agentId
+            // Final wave B1 item 11: a concierge request (its agent is `ConciergeCaps.agentId`, its `turnId` the request's id) is
+            // answered only while that request's `conciergeRun` is live in this company, like a turn's live credential.
+            let live = (try? concierge
+                ? conciergeRunIsLive(companyId: companyId, requestId: turnId)
+                : turnCredentialIsLive(turnId: turnId, companyId: companyId, agentId: agentId)) ?? false
+            // Gate proof: the request must be proven with the raw token this engine issued for that turn (or run); a request
+            // another process wrote under someone else's live turn is refused bare, before anything is resolved or read.
+            // A proven request is served once: a row reset to pending, or deleted and inserted again, is refused bare.
+            let key = concierge ? GateTokenRing.conciergeKey(turnId) : GateTokenRing.turnKey(turnId)
+            let token = gateTokens.token(key)
+            let digest = GateProof.argsDigest(companyId: companyId, agentId: agentId, turnId: turnId, purpose: row["purpose"], ref: row["ref"],
+                                              expectedSize: row["expectedSize"] ?? -1, expectedSha256: row["expectedSha256"] ?? "")
+            guard live, let token, GateProof.verify(token: token, requestId: id, argsDigest: digest, proof: row["proof"]),
+                  gateTokens.claim(key, requestId: id)
+            else {
+                try writer.write { db in
+                    try db.execute(sql: """
+                        UPDATE gateRequest SET status = 'refused', message = ?, result = NULL, resultExt = NULL, verdict = NULL,
+                            finishedAt = ? WHERE id = ?
+                        """, arguments: [live ? "this request couldn't be verified" : "this turn has ended; its tools no longer work", now, id])
+                }
+                answered += 1
+                continue
+            }
             let outcome: (status: String, message: String?, result: Data?, ext: String?, verdict: String?)
             do {
-                // Final wave B1 item 11: a concierge request (its agent is `ConciergeCaps.agentId`, its `turnId` the request's id)
-                // is answered only while that request's `conciergeRun` is live in this company, like a turn's live credential.
-                let live = agentId == ConciergeCaps.agentId
-                    ? try conciergeRunIsLive(companyId: companyId, requestId: turnId)
-                    : try turnCredentialIsLive(turnId: turnId, companyId: companyId, agentId: agentId)
-                guard live else {
-                    throw WorkError.invalid("this turn has ended; its tools no longer work")
-                }
                 guard let purpose = GatePurpose(rawValue: row["purpose"]),
                       let ref = try? JSONDecoder().decode(WorkRef.self, from: Data((row["ref"] as String).utf8)) else {
                     throw WorkError.notFound(Self.refUnavailable)
@@ -246,10 +303,28 @@ extension Store {
                 refTrace(companyId: companyId, "a gate request couldn't be answered (\(Store.flat("\(error)", max: 200)))", now: now)
                 outcome = ("unavailable", nil, nil, nil, nil)
             }
-            try writer.write { db in
-                try db.execute(sql: """
-                    UPDATE gateRequest SET status = ?, message = ?, result = ?, resultExt = ?, verdict = ?, finishedAt = ? WHERE id = ?
-                    """, arguments: [outcome.status, outcome.message, outcome.result, outcome.ext, outcome.verdict, now, id])
+            // Only a proven request gets here: its answer is sealed under its token, the row's other columns left empty.
+            let answer = GateAnswer(status: outcome.status, message: outcome.message, result: outcome.result, ext: outcome.ext,
+                                    verdict: outcome.verdict)
+            do {
+                try gateTokens.beforeSeal?()
+                let sealed = try GateProof.seal(try JSONEncoder().encode(answer), token: token, requestId: id, argsDigest: digest)
+                try writer.write { db in
+                    try db.execute(sql: """
+                        UPDATE gateRequest SET status = ?, message = NULL, result = ?, resultExt = NULL, verdict = NULL, finishedAt = ?
+                        WHERE id = ?
+                        """, arguments: [GateProof.answered, sealed, now, id])
+                }
+            } catch {
+                // Claimed, so never served again: the row is closed with a bare refusal (its tool sees the generic text), never
+                // left `working`, and the pass goes on.
+                refTrace(companyId: companyId, "a gate answer couldn't be sealed or written (\(Store.flat("\(error)", max: 200)))", now: now)
+                _ = try? writer.write { db in
+                    try db.execute(sql: """
+                        UPDATE gateRequest SET status = 'refused', message = NULL, result = NULL, resultExt = NULL, verdict = NULL,
+                            finishedAt = ? WHERE id = ?
+                        """, arguments: [now, id])
+                }
             }
             answered += 1
         }
@@ -278,7 +353,7 @@ extension Store {
         }
         let canonical: String
         switch purpose {
-        case .snapshot: canonical = ref.id.split(separator: "/").last.map(String.init) ?? ref.id
+        case .snapshot: canonical = PathBytes.components(ref.id).last ?? ref.id
         case .checkCommitted: canonical = Self.unpinned(ref).canonical
         default: canonical = ref.canonical
         }

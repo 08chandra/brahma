@@ -93,11 +93,11 @@ public struct OrgTree: Equatable, Sendable {
 
     /// The open seat a node stands for (the vacancy's id), or nil for an agent or Board.
     public static func vacancyId(ofNode id: EntityID) -> EntityID? {
-        id.raw.hasPrefix(vacancyPrefix) ? EntityID(String(id.raw.dropFirst(vacancyPrefix.count))) : nil
+        PathBytes.dropping(id.raw, prefix: vacancyPrefix).map(EntityID.init)
     }
 
     /// True for an open seat's node.
-    public static func isVacancyNode(_ id: EntityID) -> Bool { id.raw.hasPrefix(vacancyPrefix) }
+    public static func isVacancyNode(_ id: EntityID) -> Bool { PathBytes.hasPrefix(id.raw, vacancyPrefix) }
 
     // MARK: Build
 
@@ -246,7 +246,7 @@ public struct OrgTree: Equatable, Sendable {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return [] }
         func isAgent(_ id: String) -> Bool {
-            id != OrgTree.boardText && !id.hasPrefix(OrgTree.vacancyPrefix) && nodes[EntityID(id)] != nil
+            id != OrgTree.boardText && !PathBytes.hasPrefix(id, OrgTree.vacancyPrefix) && nodes[EntityID(id)] != nil
         }
         let candidates = handles.keys.filter(isAgent).sorted { l, r in
             let lh = handles[l]!, rh = handles[r]!

@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 /// Why an import was refused or failed; `message` is what the owner reads (CLI and app).
 public struct RepoImportError: Error, Equatable, Sendable, CustomStringConvertible, LocalizedError {
@@ -22,12 +23,13 @@ public enum RepoSource: Equatable, Sendable {
         let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let generic = RepoImportError(message: RepoImport.sourceMessage)
         guard !s.isEmpty, !s.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f }) else { throw generic }
-        if let colon = s.range(of: "://") {
-            let scheme = s[..<colon.lowerBound].lowercased()
+        // Split at `://` by bytes: a Character `range(of: "://")` misses `https://\u{301}host` and read it as a folder.
+        if let schemed = PathBytes.splitScheme(s) {
+            let scheme = schemed.scheme.lowercased()
             guard scheme == "https" else { throw generic }
             guard !s.contains(where: \.isWhitespace), let parts = URLComponents(string: s), parts.scheme?.lowercased() == "https",
                   let host = parts.host, !host.isEmpty, let url = parts.url else { throw generic }
-            if parts.user != nil || parts.password != nil || s[colon.upperBound...].prefix(while: { $0 != "/" }).contains("@") {
+            if parts.user != nil || parts.password != nil || (PathBytes.splitAtFirstSlash(schemed.rest)?.head ?? schemed.rest).contains("@") {
                 throw RepoImportError(message: RepoImport.credentialsMessage)
             }
             // A query is where a token goes (`?access_token=`); a fragment means nothing to git.
@@ -38,7 +40,7 @@ public enum RepoSource: Equatable, Sendable {
         // `git@host:owner/repo`: scp-like ssh.
         if s.range(of: "^[^/]+@[^/]+:", options: .regularExpression) != nil { throw generic }
         let expanded = (s as NSString).expandingTildeInPath
-        let absolute = expanded.hasPrefix("/") ? expanded : FileManager.default.currentDirectoryPath + "/" + expanded
+        let absolute = PathBytes.isAbsolute(expanded) ? expanded : FileManager.default.currentDirectoryPath + "/" + expanded
         let folder = URL(fileURLWithPath: absolute, isDirectory: true).standardizedFileURL
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDir), isDir.boolValue,
@@ -83,6 +85,11 @@ public enum RepoImport {
     /// The most tracked files an import takes (owner ruling 2026-11-12: a file-count cap besides the size cap).
     public static let maxFiles = 100_000
     public static let cloneTimeout: Duration = .seconds(600)
+    /// The hardened fetch's config, shared by the import and PR mode's remote `main` fetch (`GitFetch`): every object fetched
+    /// is checked by fsck before it is kept.
+    public static let hardenedFetchFlags = ["-c", "fetch.fsckObjects=true", "-c", "transfer.fsckObjects=true"]
+    /// The hardened fetch's options: no tags, no `FETCH_HEAD`, no submodule recursion, no automatic gc, quiet.
+    public static let hardenedFetchOptions = ["--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--no-auto-gc"]
     public static let surveyTitle = "Survey the existing repo: stack, how to build, test and run it; propose the check, preview and deploy config"
 
     public static let sourceMessage = "use a local folder or an https:// URL (for a private repo, clone it yourself and pass the folder)"
@@ -90,6 +97,10 @@ public enum RepoImport {
     public static let sizeMessage = "this repo is larger than 2 GB; Brahma v1 imports smaller repos"
     public static let lfsMessage = "this repo uses Git LFS, which Brahma v1 does not support"
     public static func filesMessage(_ cap: Int) -> String { "this repo has more than \(cap) files; Brahma v1 imports smaller repos" }
+    /// A directory of the import's own fresh repository that could not be listed, so its size is unknown (S4 fix round 1, M2).
+    public static func unmeasuredMessage(_ dir: String) -> String {
+        "the import's repository could not be measured (\(Store.flat(dir, max: 400)))"
+    }
     /// A tracked path under one of the engine's own top-level names or a `.git` (fix round 1, C1/S3).
     public static func reservedMessage(_ name: String) -> String {
         "this repo tracks \(Store.flat(name, max: 120)), a name Brahma reserves for its own files; remove it from the repo first"
@@ -139,7 +150,12 @@ public enum RepoImport {
         public let commits: Int
 
         /// Removes the staging directory if it is still there (it was refused, or no company adopted it).
-        public func discard() { RepoImport.remove(directory) }
+        public func discard() {
+            // Only ever a folder strictly inside the staging area (Plan S step 0): anything else is left alone.
+            let area = directory.deletingLastPathComponent()
+            guard area.lastPathComponent == RepoImport.stagingDirName else { return }
+            RepoImport.remove(directory, under: area)
+        }
     }
 
     /// What `onboard` filed.
@@ -173,10 +189,10 @@ public enum RepoImport {
             return try GitWorkspace.importRepository(src.transport, shown: src.importedFrom, into: workspace, caps: caps,
                                                      tempRoot: gitTemp(paths), caFile: caFile, baseEnvironment: baseEnvironment)
         } catch let refusal as RepoImportError {
-            remove(workspace)
+            remove(workspace, under: workspace.deletingLastPathComponent())
             throw refusal
         } catch {
-            remove(workspace)
+            remove(workspace, under: workspace.deletingLastPathComponent())
             throw RepoImportError(message: "could not clone \(src.importedFrom): \(firstLine(error))")
         }
     }
@@ -198,6 +214,10 @@ public enum RepoImport {
     /// `caFile`: tests only (a loopback https server's certificate).
     static func stage(_ src: RepoSource, paths: BrahmaPaths, limits: Limits = .standard, caFile: URL?,
                       baseEnvironment: [String: String]? = nil) throws -> Staged {
+        // Plan S step 0: never staged into (or created inside) a source tree.
+        if let why = SourceTreeGuard.refusal(root: paths.workspaces, what: "the workspaces folder", variable: "BRAHMA_WORKSPACES") {
+            throw RepoImportError(message: why)
+        }
         let area = paths.workspaces.appending(path: stagingDirName, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: area, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let dir = area.appending(path: UUID().uuidString, directoryHint: .isDirectory)
@@ -310,6 +330,21 @@ public enum RepoImport {
         if running > 0 {
             throw LabProvenance.ClearRefused(message: "a turn in \(company.name) is still recorded as running: let the engine recover it first")
         }
+        // Plan X8 Task 6: a PR-mode company whose remote main was rewritten has its local main held at the old tip; trusting it
+        // first resets main to the fetched tip the mark names (the owner's `adopt-main`, the same guard and checkout), and only
+        // then ends the mark. Ruling X8-42: the reset happens only from exactly the head the hold was taken against; a main that
+        // moved since (a landing, a later fetch) is left alone and nothing is trusted — the next fetch re-checks and re-marks.
+        if company.landing == .pr, let held = try store.rewrittenMainHold(companyId: company.id) {
+            let main = try store.gitWorkspace(root: URL(fileURLWithPath: company.workspacePath, isDirectory: true), companyId: company.id)
+                .head(of: GitWorkspace.mainRef)
+            if main != held.tip {
+                // The check and the reset are one compare-and-set under main's lock (`adoptMain(expecting:)`).
+                do { try store.adoptMain(companyId: company.id, commit: held.tip, expecting: held.from, now: now, owner: owner) } catch WorkError.conflict(let why) {
+                    throw LabProvenance.ClearRefused(message: "main moved since this import was held (\(why); held at \(held.from.prefix(12))); "
+                                                     + "fetch again and re-check")
+                }
+            }
+        }
         return try store.trustImport(companyId: company.id, now: now, owner: owner)
     }
 
@@ -318,10 +353,12 @@ public enum RepoImport {
     /// The engine's captured git output for an import goes under the data home (A-I1b), never the shared temp dir.
     static func gitTemp(_ paths: BrahmaPaths) -> URL { paths.home.appending(path: "tmp", directoryHint: .isDirectory) }
 
-    static func remove(_ dir: URL) {
-        var st = stat()
-        guard lstat(dir.path, &st) == 0 else { return }
-        try? FileManager.default.removeItem(at: dir)
+    /// Removes `dir`, which must lie strictly below `root` (never `root` itself, never through `..` or a link on the way:
+    /// `EngineFiles.removeNoFollow`, by descriptor). Anything else is refused and left where it is (Plan S step 0).
+    static func remove(_ dir: URL, under root: URL) {
+        do { try BoundedRemoval.remove(dir, strictlyUnder: root) } catch {
+            FileHandle.standardError.write(Data("brahma: \(Store.flat("\(error)", max: 300))\n".utf8))
+        }
     }
 
     /// The first non-empty line of a failure, without git's `fatal:`/`error:` prefix, flattened and capped.
@@ -329,7 +366,7 @@ public enum RepoImport {
         let text: String
         if case GitError.failed(_, _, let stderr) = error { text = stderr } else if let e = error as? RepoImportError { text = e.message } else { text = "\(error)" }
         var line = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty } ?? "git failed"
-        for prefix in ["fatal: ", "error: "] where line.hasPrefix(prefix) { line = String(line.dropFirst(prefix.count)) }
+        for prefix in ["fatal: ", "error: "] { if let rest = PathBytes.dropping(line, prefix: prefix) { line = rest } }
         return Store.flat(line, max: 300)
     }
 }

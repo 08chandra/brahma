@@ -19,6 +19,9 @@ struct BacklogView: View {
     /// rest of the width.
     private var compact: Bool { model.selectedItem.map { model.isReplaying(itemId: $0.id) } ?? false }
 
+    /// X8-51: the inspector is open (DETAIL or HISTORY), so the title column is narrow: outside content is an icon, not a chip.
+    private var narrow: Bool { model.selectedItemID != nil }
+
     var body: some View {
         let rows = model.backlogRows
         HStack(spacing: 0) {
@@ -111,10 +114,21 @@ struct BacklogView: View {
                     .frame(width: Self.typeWidth, alignment: .leading)
             }
             HStack(spacing: 6) {
+                // Plan G over Task 10 fix round 2 (Ruling 5): the title is the row's gated line, through the company's gate.
                 GatedText(row.title)
                     .font(row.hasChildren ? BrahmaTheme.bodyStrong : BrahmaTheme.body)
                     .foregroundStyle(row.status == .done ? BrahmaTheme.text2 : BrahmaTheme.text0)
                     .lineLimit(1)
+                // Task 10 fix round 1 (X8-51): outside content is marked on the row itself.
+                // Narrow (inspector open): an icon, so the title keeps its width; wide: the text chip.
+                if row.external {
+                    if narrow {
+                        Image(systemName: "shield.lefthalf.filled").font(.system(size: 10)).foregroundStyle(BrahmaTheme.warning)
+                            .help(shown: EngineLabels.externalHelp).accessibilityLabel(shown: EngineLabels.externalHelp)
+                    } else {
+                        ExternalChip(note: nil).fixedSize()
+                    }
+                }
                 if let chip = row.intensityChip {
                     if row.intensityUnconfirmed { WarningChip(label: chip) } else { StatusChip(label: chip, color: BrahmaTheme.accent) }
                 }
@@ -149,10 +163,12 @@ private struct ItemInspector: View {
     @State private var form: ItemForm?
     @State private var detail: ItemDetail?
     @State private var merge: ItemMergeDetail?
+    /// Plan X8 Task 10: the PR and ORIGIN section's inputs (drawn through the company's gate with the card).
+    @State private var prSource: ItemPRSource?
     @State private var saving = false
 
     var body: some View {
-        let card = model.itemCard(item, detail: detail, merge: merge)
+        let card = model.itemCard(item, detail: detail, merge: merge, pr: prSource)
         VStack(alignment: .leading, spacing: 0) {
             PanelHeader(title: card.row.key) {
                 // HISTORY: the item's whole history (owner only), in place of the detail.
@@ -179,13 +195,14 @@ private struct ItemInspector: View {
             form = fresh
             detail = await model.itemDetail(key: item.key)
             merge = await model.itemMergeDetail(itemKey: item.key)
+            prSource = await model.itemPRSource(itemKey: item.key)
         }
         .onChange(of: model.work.latestRuns[item.id]?.status) {
             Task { detail = await model.itemDetail(key: item.key) }
         }
         // The queue moves without touching the item until it lands or bounces: follow the snapshot's merge state too.
         .onChange(of: model.snapshot.merge) {
-            Task { merge = await model.itemMergeDetail(itemKey: item.key) }
+            Task { merge = await model.itemMergeDetail(itemKey: item.key); prSource = await model.itemPRSource(itemKey: item.key) }
         }
     }
 
@@ -193,7 +210,12 @@ private struct ItemInspector: View {
         ScrollView {
             VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
                 // Final wave B6 (item 18): the read view is shared with an item ref's body (which draws a gated copy).
-                ItemReadView(card: card)
+                // X8-51: the header title is the card's gated one.
+                ItemReadView(card: card, onSkipComment: { requestId in
+                    Task {
+                        if await model.skipIssueComment(requestId: requestId) { prSource = await model.itemPRSource(itemKey: item.key) }
+                    }
+                })
                 Hairline()
                 moves
                 if let current = form {
@@ -254,6 +276,8 @@ private struct ItemInspector: View {
 /// what the item waits for. Plan G6: it draws only the card's `Shown` fields (`AppModel.itemCard`, `RefItemCard.shown`).
 struct ItemReadView: View {
     let card: ShownItemCard
+    /// X8-54: the owner's Skip on a held status comment (the inspector's only).
+    var onSkipComment: ((EntityID) -> Void)? = nil
 
     private var row: ShownItemRow { card.row }
 
@@ -266,6 +290,10 @@ struct ItemReadView: View {
             where_
             Hairline()
             ItemMergeSection(lines: card.merge)
+            if let pr = card.pr, !pr.isEmpty {
+                Hairline()
+                ItemPRSection(lines: pr, onSkipComment: onSkipComment)
+            }
             if let deps = card.detail?.dependencies, !deps.isEmpty {
                 Hairline()
                 CapsLabel("Waits for")

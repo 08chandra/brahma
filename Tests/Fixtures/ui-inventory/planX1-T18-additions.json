@@ -1,0 +1,42 @@
+{
+  "status": "PROPOSAL — awaiting owner approval (Plan X spec §12). Plan P's ui-inventory harness (scripts/ui-inventory.sh, --ui-inventory, ScreenInventoryTests) is not on this branch, so this lists Task 18's additions by hand from the views; no existing element is removed, reordered or relabelled.",
+  "task": "Plan X1 Task 18",
+  "screens": {
+    "company-settings": {
+      "after": "NOTIFICATIONS (the existing panels keep their order)",
+      "added": [
+        {"role": "group", "label": "BILLING", "children": [
+          "text: <company>: billing <mode> (personal mode: … on subscription)",
+          "chip: Personal mode (subscription only)",
+          "segmented: Billing mode [subscription, api-key, fallback]",
+          "textField: Monthly cap", "textField: Daily cap",
+          "text: caps rule + onboarding line", "text: provider policy line",
+          "table: Provider | Key | Caps | Today | This month (one zebra row per provider; Key is 'set'/'not set'/'test key (refused)'/'no key')",
+          "popUp: Provider", "textField: Monthly cap", "textField: Daily cap", "button: Set caps",
+          "text: last refusal (danger)"]},
+        {"role": "group", "label": "MODELS", "children": [
+          "button: Provider keys in Secrets (scrolls to SECRETS)",
+          "table: Scope | Class | Provider/model | button Remove (one zebra row per route)",
+          "segmented: Route scope [company, role, agent]", "popUp: Role or Agent (role/agent scope)",
+          "segmented: Model class [deep, standard, fast]", "textField: Provider and model", "button: Set route",
+          "text: precedence and probe note", "text: last refusal (danger)",
+          "table: Probed model | Level | Steps | Probed (one zebra row per probe record)"]}
+      ]
+    },
+    "budget": {
+      "after": "STORAGE",
+      "added": [
+        {"role": "group", "label": "PROVIDER SPEND", "children": ["table: Provider | Today | This month | State"]},
+        {"role": "group", "label": "PACING", "children": [
+          "segmented: Pacing preset [conservative, standard, full]",
+          "three preset cards (current one selected), full with the terms reminder",
+          "text: owner-wide note", "text: last refusal (danger)"]}
+      ]
+    },
+    "agents-inspector": {
+      "after": "the Role/Model/State/… grid",
+      "added": [{"role": "group", "label": "Model routes", "children": ["per class: class, provider/model or 'runtime default', '<scope> · <probe level>'"]}]
+    },
+    "launch-targets": {"added": ["--select settings:secrets|billing|models"]}
+  }
+}

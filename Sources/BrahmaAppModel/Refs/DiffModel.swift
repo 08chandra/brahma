@@ -142,8 +142,8 @@ public struct DiffModel: Equatable, Sendable {
                     f.path = path
                     noteHidden(path)
                 }
-                if line.hasPrefix("rename from ") {
-                    let old = Self.gitName(String(line.dropFirst("rename from ".count)))
+                if let renamed = PathBytes.dropping(line, prefix: "rename from ") {
+                    let old = Self.gitName(renamed)
                     f.oldPath = old
                     noteHidden(old)
                 }

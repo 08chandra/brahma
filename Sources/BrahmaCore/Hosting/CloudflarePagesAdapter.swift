@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 
 /// Cloudflare Pages through `wrangler pages`, the default provider.
 ///
@@ -50,7 +51,7 @@ public struct CloudflarePagesAdapter: HostingAdapter {
         let output = i.settings.outputDir ?? ""
         var stage = [output]
         // Pages Functions compile from `./functions` next to the upload; staged when the commit has the folder (PR-24).
-        if i.functionsInCommit, output != Self.functionsDir, !output.hasPrefix(Self.functionsDir + "/") { stage.append(Self.functionsDir) }
+        if i.functionsInCommit, output != Self.functionsDir, !PathBytes.hasPrefix(output, dir: Self.functionsDir) { stage.append(Self.functionsDir) }
         let create = DeployStep(label: "create project",
                                 argv: [i.bin("wrangler"), "pages", "project", "create", i.settings.project, "--production-branch", "main"],
                                 okIfOutputContains: "already exists")

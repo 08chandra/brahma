@@ -84,6 +84,13 @@ struct ItemRow: Equatable, Identifiable, Sendable {
     var effortTier: EffortTier = .m
     var check: CheckText.Inputs = CheckText.Inputs()
     var specConfirmed: Bool = true
+    /// Task 10 fix round 1 (X8-51): the item is outside content (`WorkItem.untrustedMarker`: an untrusted import, or written
+    /// by a session that read outside content) — the row carries the EXTERNAL chip.
+    var external: Bool = false
+
+    /// X8-51: the narrow row's EXTERNAL icon says this (tooltip and accessibility label); the wide row draws the text chip.
+    /// Plan G: drawn as `EngineLabels.externalHelp` (the same literal).
+    static let externalHelp = "External: imported from outside, untrusted"
 }
 
 enum ItemRows {
@@ -109,7 +116,7 @@ enum ItemRows {
             hasChildren: hasChildren, effortTier: item.tier,
             check: CheckText.Inputs(status: run?.status, flaky: run?.flaky ?? false, merging: item.mergeState != .none,
                                     hasCheck: item.checkSpec != nil),
-            specConfirmed: item.specConfirmedBy != nil)
+            specConfirmed: item.specConfirmedBy != nil, external: item.untrustedMarker != nil)
     }
 
     /// The backlog as a tree: a parent, then its children, each level by priority and creation. Done items are left out unless

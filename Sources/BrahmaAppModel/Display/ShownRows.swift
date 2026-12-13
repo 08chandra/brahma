@@ -25,7 +25,7 @@ public enum ShownRows {
             reviewFlagsHelp: gate.show(row.reviewFlags.joined(separator: "\n")),
             blockedReason: row.blockedReason.map { gate.line($0, max: 400) },
             blockedLine: row.blockedReason.map { gate.line("Blocked: " + $0, max: 400) },
-            hasChildren: row.hasChildren)
+            hasChildren: row.hasChildren, external: row.external)
     }
 
     /// The backlog as drawn (G6): one line cache for the whole list.
@@ -54,6 +54,7 @@ public enum ShownRows {
             out += String(f.utf16.count); out += ":"; out += f
         }
         for r in rows {
+            field(r.external ? "x" : "-")
             for f in [r.id, r.key, r.title, r.type, r.assignee, r.reviewer, r.team, r.sprintName, r.blockedReason,
                       r.unconfirmedNote, r.status.rawValue, r.intensity.rawValue, r.effortTier.rawValue, r.check.status?.rawValue] {
                 field(f)
@@ -73,12 +74,13 @@ public enum ShownRows {
 
     /// An item's read view (the backlog inspector and an item ref's card): the row, the check command, the detail and the
     /// MERGE lines, each gated as `gatedItemCard` gated them (lines at 400, the check tail a block).
-    static func itemCard(item: WorkItem, row: ItemRow, detail: ItemDetail?, merge: ItemMergeDetail?, gate: DisplayGate,
-                         timeZone: TimeZone) -> ShownItemCard {
+    static func itemCard(item: WorkItem, row: ItemRow, detail: ItemDetail?, merge: ItemMergeDetail?, pr: ItemPRSource? = nil,
+                         gate: DisplayGate, timeZone: TimeZone) -> ShownItemCard {
         ShownItemCard(row: Self.item(row, gate: gate), status: item.status,
                       checkCommand: item.checkSpec.map { gate.line("$ " + $0.command, max: 400) },
                       detail: detail.map { itemDetail($0, gate: gate, timeZone: timeZone) },
-                      merge: mergeLines(merge?.lines ?? ItemMergeLines(), gate: gate))
+                      merge: mergeLines(merge?.lines ?? ItemMergeLines(), gate: gate),
+                      pr: pr.map { $0.shown(gate) })
     }
 
     static func itemDetail(_ d: ItemDetail, gate: DisplayGate, timeZone: TimeZone) -> ShownItemDetail {
@@ -202,6 +204,7 @@ public enum ShownRows {
         case .bounced: .engine("BOUNCED")
         case .failed: .engine("FAILED")
         case .cancelled: .engine("CANCELLED")
+        case .handedToPR: .engine("IN A PR")
         }
     }
 
@@ -329,6 +332,9 @@ public struct ShownItemRow: Equatable, Identifiable, Sendable {
     /// `Blocked: <reason>`, gated whole.
     public var blockedLine: Shown?
     public var hasChildren: Bool
+    /// Task 10 fix round 1 (X8-51): the item is outside content; the row carries the EXTERNAL chip (narrow: an icon whose help
+    /// is `EngineLabels.externalHelp`).
+    public var external: Bool = false
 }
 
 /// A live agent's handle (a picker's value, never drawn) and its `@handle` as drawn (Plan G6).
@@ -352,6 +358,8 @@ public struct ShownItemCard: Equatable, Sendable {
     public var checkCommand: Shown?
     public var detail: ShownItemDetail?
     public var merge: ShownItemMergeLines
+    /// Plan X8 Task 10: the PR and ORIGIN lines (nil or empty: no section).
+    public var pr: ItemPRLines? = nil
 }
 
 public struct ShownItemDetail: Equatable, Sendable {

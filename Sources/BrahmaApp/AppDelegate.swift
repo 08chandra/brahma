@@ -10,6 +10,9 @@ struct BootError: Error {
     var message: String
     /// The first row of a failed `PRAGMA integrity_check`: the database was not opened (the view offers a restore).
     var integrityProblem: String? = nil
+    /// DB1-R16 wave: the database's schema is not this build's (a newer Brahma wrote it, or a migration is pending this process
+    /// does not run): the view offers to stop the agents another engine still runs (`EmergencyStop.signalWithoutDatabase`).
+    var schemaMismatch = false
 }
 
 /// What a successful boot produced: the model and the owner-key store resolved for this data home (the Keychain,
@@ -25,9 +28,11 @@ struct Booted {
 enum EngineSetup {
     @MainActor
     static func resolveTools() -> Result<EngineTools, EngineSetupError> {
-        let env = ProcessInfo.processInfo.environment
-        guard let claude = ToolLocator.claude(environment: env, searchPath: env["PATH"] ?? "") else {
-            return .failure(.claudeNotFound)
+        // B9: the bare name `claude` (resolved through ToolPaths at each start) or the owner's absolute BRAHMA_CLAUDE.
+        let claude: String
+        switch ToolLocator.claude(environment: ProcessInfo.processInfo.environment) {
+        case .success(let found): claude = found
+        case .failure(let problem): return .failure(problem)
         }
         let bundle = Bundle.main.bundleURL
         guard let helper = ToolLocator.mcpHelper(appBundle: bundle, executable: Bundle.main.executableURL ?? bundle) else {
@@ -77,7 +82,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Picks the owner-key store, then opens the database like the CLI's `openStore()`. A refused store choice is a
     /// startup error, never a silent fallback to another store.
     private static func makeBoot() -> Result<Booted, BootError> {
-        let paths = BrahmaPaths.fromEnvironment()
+        // Ruling S15-R6: the owner's workspaces root canonical, as the engine reads its config at start.
+        let paths = BrahmaPaths.fromEnvironment().ownerCanonical()
         let selection: PlatformOwnerKeyStore.Selection
         do { selection = try PlatformOwnerKeyStore.resolve(paths: paths) } catch {
             return .failure(BootError(path: paths.home.path, message: "\(error)"))
@@ -90,6 +96,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ownerSecrets = try PlatformSecretVault.resolve(paths: paths, interactive: true)
         } catch {
             return .failure(BootError(path: paths.home.path, message: "\(error)"))
+        }
+        // Plan S step 0: the data home is never a source tree; refused before anything is created.
+        if let why = SourceTreeGuard.refusal(root: paths.home, what: "the data home", variable: "BRAHMA_HOME") {
+            return .failure(BootError(path: paths.home.path, message: why))
         }
         do {
             try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
@@ -104,7 +114,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let catalog = PackCatalog.loadOrBuiltin(directory: paths.packsDir) {
                 FileHandle.standardError.write(Data(($0 + "\n").utf8))
             }
-            let store = try Store(path: paths.database.path, catalog: catalog, backupsDir: paths.backupsDir)
+            let store = try Store(path: paths.database.path, catalog: catalog, backupsDir: paths.backupsDir, migrations: .apply)
+            // Plan S step 0: nor is the workspaces folder (the company workspaces the database lists are its only checkouts).
+            do { try SourceTreeGuard.validate(paths: paths, workspacePaths: try store.companies().map(\.workspacePath)) } catch {
+                return .failure(BootError(path: paths.workspaces.path, message: "\(error)"))
+            }
+            // B9 (Ruling S-c1): the engine's tools, with every company workspace and the data home as forbidden roots, before
+            // anything in the app can run git (the merge panel, diffs) or look for claude; nothing is looked up before this.
+            // The login shell's PATH replaces this install once it is in (`applicationDidFinishLaunching`).
+            ToolLocator.installEngineTools(paths: paths, store: store)
             // Owner writes from the app fail closed until the secrets are loaded: a non-interactive load now (it cannot prompt
             // or block on a dialog); the engine retries in the background, and the banner's Load secrets asks the owner.
             // `logFailures: false`: the engine logs failures and writes the hold notice; the banner reflects the store's state.
@@ -119,6 +137,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             if !warnings.isEmpty { model.setStartupNotice(warnings.joined(separator: "; ")) }
             return .success(Booted(model: model, ownerKeyStore: selection.store, secretVault: secrets.vault))
+        } catch let error as StoreError {
+            var mismatch = false
+            switch error {
+            case .newerSchema, .migrationPending: mismatch = true
+            default: break
+            }
+            return .failure(BootError(path: paths.database.path, message: "\(error)", schemaMismatch: mismatch))
         } catch {
             return .failure(BootError(path: paths.database.path, message: "\(error)"))
         }
@@ -159,6 +184,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             model.restartEngine = { [weak model, ownerKeyStore = booted.ownerKeyStore, secretVault = booted.secretVault] store in
                 guard let model else { return nil }
                 let engine = EngineHost.rebuilt(paths: model.paths, store: store, ownerKeyStore: ownerKeyStore, secretVault: secretVault)
+                // The restored store's companies are the forbidden roots now (B9, Ruling S-c1).
+                ToolLocator.installEngineTools(paths: model.paths, store: store)
                 await engine.start(tools: EngineSetup.resolveTools())
                 return engine
             }
@@ -180,6 +207,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                           current: env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
                 }.value
                 setenv("PATH", merged, 1)
+                // Re-installed from the merged PATH (it replaces the launch install, so a claude only the login shell finds is
+                // seen without a relaunch, N1), before the tools are resolved for the engine.
+                ToolLocator.installEngineTools(paths: model.paths, store: model.store)
                 await engine.start(tools: EngineSetup.resolveTools())
                 Harness.runIfRequested(options: options, model: model)
             }

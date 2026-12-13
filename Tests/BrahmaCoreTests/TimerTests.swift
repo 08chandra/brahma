@@ -309,7 +309,7 @@ private struct TimerWorld {
         let root = try tempDir()
         let paths = ownerPaths(root)
         try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
-        let store = try Store(path: paths.database.path)
+        let store = try Store(path: paths.database.path, migrations: .apply)
         try store.setOwnerTimeZone("America/New_York")
         let c = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: paths.workspaces)
         let now = Date(timeIntervalSince1970: 1_781_107_200)

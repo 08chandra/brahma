@@ -94,7 +94,7 @@ extension Store {
             xs.isEmpty ? "- (none)" : xs.map { entry in
                 // A block the engine quoted (every line prefixed) keeps its lines; anything else is one flattened line.
                 let lines = entry.components(separatedBy: "\n")
-                if lines.allSatisfy({ $0.hasPrefix(ReviewDigest.quotePrefix) }) {
+                if lines.allSatisfy({ PathBytes.hasPrefix($0, ReviewDigest.quotePrefix) }) {
                     return "-\n" + lines.prefix(200).map { String(ReviewDigest.clean($0).prefix(2000)) }.joined(separator: "\n")
                 }
                 return "- " + ReviewDigest.flat(entry, max: 2000)

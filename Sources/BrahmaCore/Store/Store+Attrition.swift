@@ -261,8 +261,7 @@ extension Store {
 
     /// The owner rejected the confirmation of an acting CEO: the role is cleared and the company has no root.
     func actingCEODeclined(_ db: Database, ask: Ask, now: Date) throws {
-        guard ask.kind == .other, let subject = ask.subjectId, subject.hasPrefix(Store.actingCEOSubjectPrefix) else { return }
-        let id = String(subject.dropFirst(Store.actingCEOSubjectPrefix.count))
+        guard ask.kind == .other, let id = ask.subjectId.flatMap({ PathBytes.dropping($0, prefix: Store.actingCEOSubjectPrefix) }) else { return }
         guard let agent = try Agent.fetchOne(db, key: id), agent.companyId == ask.companyId, agent.actingRole == "ceo",
               let company = try Company.fetchOne(db, key: ask.companyId) else { return }
         try db.execute(sql: "UPDATE agent SET actingRole = NULL WHERE id = ?", arguments: [id])
@@ -297,7 +296,7 @@ extension Store {
             let open = try Ask.filter(Column("companyId") == companyId && Column("status") == AskStatus.pendingOwner.rawValue
                                       && Column("subjectId") != nil).order(Column("number")).fetchAll(db)
             for var ask in open {
-                guard let subject = ask.subjectId, subject.hasPrefix(Store.actingCEOSubjectPrefix) else { continue }
+                guard let subject = ask.subjectId, PathBytes.hasPrefix(subject, Store.actingCEOSubjectPrefix) else { continue }
                 let same = subject == Store.actingCEOSubjectPrefix + agentId
                 ask.ownerNote = same ? "named directly by the owner" : "the owner named @\(agent.name) instead"
                 ask.ownerDecidedAt = now

@@ -113,9 +113,9 @@ extension PreviewNavigationPolicy {
         if url.absoluteString == "about:blank" { return true }
         guard url.isFileURL, root.isFileURL else { return false }
         let path = url.standardizedFileURL.path
-        var rootPath = root.standardizedFileURL.path
-        while rootPath.count > 1, rootPath.hasSuffix("/") { rootPath.removeLast() }
-        guard rootPath.count > 1 else { return false }
-        return path.hasPrefix(rootPath + "/") && path.count > rootPath.count + 1
+        // By bytes: a Character `hasPrefix(root + "/")` misses `<root>/\u{301}x`.
+        let rootPath = PathBytes.trimmingTrailingSlashes(root.standardizedFileURL.path)
+        guard rootPath.utf8.count > 1, let rest = PathBytes.dropping(path, dir: rootPath) else { return false }
+        return !rest.isEmpty
     }
 }

@@ -39,8 +39,8 @@ public enum ContentScan {
                              source: (off_t, Int) throws -> [UInt8]) throws -> [ScanFinding] {
         // FW-7b (1): a protected short value is scanned too, as a whole token (`whole`).
         let known = knownValues.filter { Redactor.gates($0.value) }
-        let needles: [(name: String, forms: [[UInt8]], whole: Bool)] = known.map { kv in
-            (kv.name, Redactor.forms(of: kv.value).map { Array($0.utf8) }.filter { !$0.isEmpty }, kv.value.count < Redactor.minLength)
+        let needles: [(name: String, forms: [[UInt8]], whole: Bool)] = try known.map { kv in
+            (kv.name, try Redactor.forms(of: kv.value).map { Array($0.utf8) }.filter { !$0.isEmpty }, kv.value.count < Redactor.minLength)
         }
         if !isText && needles.isEmpty { return [] }
         let longest = needles.flatMap(\.forms).map(\.count).max() ?? 0
@@ -106,7 +106,7 @@ public enum ContentScan {
             for m in p.regex.matches(in: text, range: whole) where m.range.length > 0 { spans.append((m.range, p.label)) }
         }
         for (name, value) in knownValues where Redactor.gates(value) {
-            for form in Redactor.forms(of: value) where !form.isEmpty {
+            for form in Redactor.scanForms(of: value) where !form.isEmpty {
                 // Final wave B4 item 7: a protected short value matches as a whole token only.
                 if value.count < Redactor.minLength {
                     for r in Redactor.wholeTokenRanges(of: form, in: ns) { spans.append((r, "stored secret \(name)")) }

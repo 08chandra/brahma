@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaSafety
 
 extension EngineLayout {
     /// `<ws>/.brahma/wt/.merge`: where 4a's plan put a merge checkout. 3a retired that place (it is agent-writable), so the queue
@@ -21,11 +22,14 @@ public struct MergeBatchOutcome: Equatable, Sendable {
     public var held: String?
     /// `main`'s head after this batch landed something.
     public var mainCommit: String?
+    /// PR mode (Plan X8): requests whose checked commit was handed to the PR landing machine. Progress, like `merged`: the
+    /// company is not backed off after a hand-off.
+    public var handedToPR: [String]
 
     public init(merged: [String] = [], bounced: [String] = [], requeued: [String] = [], failed: [String] = [],
-                held: String? = nil, mainCommit: String? = nil) {
+                held: String? = nil, mainCommit: String? = nil, handedToPR: [String] = []) {
         self.merged = merged; self.bounced = bounced; self.requeued = requeued; self.failed = failed
-        self.held = held; self.mainCommit = mainCommit
+        self.held = held; self.mainCommit = mainCommit; self.handedToPR = handedToPR
     }
 }
 
@@ -63,6 +67,15 @@ public actor MergeQueue: EmergencyStopObserver {
     /// Recoveries in a row that threw, per company, and when the next one is due (a backoff, so a persistent fault is not a tick storm).
     private var recoveryFaults: [String: Int] = [:]
     private var recoveryRetryAt: [String: Date] = [:]
+    /// The client-config listing limits (`changeStats`'s raw listing, `linkEntries`' tree listing); lowered only by tests.
+    private var clientLinkLimits = (raw: 1 << 20, tree: GitWorkspace.linkTreeLimit)
+
+    /// Tests only: lower the client-config listing limits to force a cut listing or an oversize tree.
+    func setClientLinkLimits(raw: Int, tree: Int) { clientLinkLimits = (raw, tree) }
+    /// PR mode (Plan X8, `MergeQueue+PR.swift`): where a checked commit goes instead of `main`, and the remote `main` a PR batch
+    /// is rebased onto. Nil on this tree (Tasks 3 and 6 supply them): a PR-mode company's queue holds instead of landing.
+    var prLandingMachine: (any PRLandingBeginning)?
+    var remoteMain: (any RemoteMainFetching)?
 
     /// `knownValues` takes the company id; by default it is the company's own loaded secrets (`Store.knownSecretValues`).
     public init(store: Store, paths: BrahmaPaths, checks: any CheckRunning,
@@ -77,6 +90,20 @@ public actor MergeQueue: EmergencyStopObserver {
          clock: @escaping @Sendable () -> Date, blocking: Blocking, baseEnvironment: [String: String]) {
         self.store = store; self.paths = paths; self.checks = checks; self.knownValues = knownValues; self.clock = clock
         self.blocking = blocking; self.baseEnvironment = baseEnvironment
+    }
+
+    /// Second review item 3: instruction files a client loads (CLAUDE.md, CLAUDE.local.md, AGENTS.md) reach `main`, or a pull
+    /// request in PR mode, with one engine alert per batch. Best effort: the change was already checked and held where needed.
+    func alertInstructionFiles(company: Company, git: GitWorkspace, base: String, head: String, keys: [String]) async {
+        let (store, paths, clock) = (store, paths, clock)
+        guard let changed = try? await blocking.tryRun({
+            try GitLock.withLock(paths: paths, companyId: company.id) { try git.changeStats(base: base, head: head) }
+        }) else { return }
+        let instructions = ClientConfigWatch.alertPaths(changed.paths)
+        guard !instructions.isEmpty else { return }
+        try? await blocking.tryRun {
+            try store.alertInstructionFiles(company: company, keys: keys, paths: instructions, now: clock())
+        }
     }
 
     // MARK: Entry points
@@ -131,10 +158,29 @@ public actor MergeQueue: EmergencyStopObserver {
             guard let fresh = try? store.company(id: companyId) else { return nil }
             loaded = fresh
         }
+        // PR mode's own hold lifts once the landing machine and the fetch are wired (or the company is back to `local`).
+        if Store.isPRUnavailableHold(loaded.mergeHold), prUnavailable(loaded) == nil {
+            do {
+                try store.setMergeHold(companyId: companyId, reason: nil, now: clock())
+                guard let fresh = try store.company(id: companyId) else { return nil }
+                loaded = fresh
+            } catch {
+                note("could not lift the PR hold of \(loaded.name): \(error)")
+                return nil
+            }
+        }
         let company = loaded
         guard company.mergeHold == nil else { return nil }
+        // PR mode without its machinery claims nothing: the queue holds, nothing lands locally (fail closed).
+        if let why = prUnavailable(company) {
+            do { try store.setMergeHold(companyId: company.id, reason: why, now: clock()) } catch {
+                note("could not hold \(company.name)'s queue (\(why)): \(error)")
+            }
+            return MergeBatchOutcome(held: why)
+        }
         let git = workspace(of: company)
-        let size = company.mergeBatchSize
+        // PR mode: one request per batch, one pull request each (`MergeSettings.prBatchSize`).
+        let size = company.landing == .pr ? MergeSettings.prBatchSize : company.mergeBatchSize
         let claimed: [MergeRequest]
         do {
             claimed = try await blocking.tryRun {
@@ -339,6 +385,8 @@ public actor MergeQueue: EmergencyStopObserver {
 
         do {
             try store.journalCrash(after: .claimed)
+            // 0. PR mode (Plan X8): the remote `main` is fetched first; it, not local `main`, is the base (spec §8.5.1 step 2).
+            let remoteTip = company.landing == .pr ? try await fetchRemoteMain(company) : nil
             // 1. The base: `main` as the engine recorded it. Nothing is committed to it (3a's B1): what is uncommitted at the root
             //    goes to a quarantine ref with one owner ask and reaches `main` only through the owner's accept.
             let prepared = try await blocking.tryRun { () throws -> Prepared in
@@ -346,13 +394,24 @@ public actor MergeQueue: EmergencyStopObserver {
                     // Agent-writable state that would hold every merge (stale lock files, a planted `shallow`) is repaired and reported.
                     let repaired = try git.healWorkspace()
                     if !repaired.isEmpty { store.reportMergeTamper(company: company, removed: repaired, now: clock()) }
+                    // PR mode: nothing lands in this repository, so local `main` and the root checkout (what the main guard and the
+                    // quarantine protect) are not read; the fetched commit must be here.
+                    if let remoteTip {
+                        guard try git.revParse(remoteTip) == remoteTip else {
+                            throw MergeInfrastructureError(underlying: GitError.failed(command: "fetch remote main", status: -1,
+                                                                                         stderr: "the fetched remote main \(remoteTip.prefix(7)) is not in the repository"))
+                        }
+                        return .base(remoteTip)
+                    }
                     do { try store.checkMain(company: company, git: git) }
                     catch let error as WorkError where error.message == Store.mainChangedMessage { return .mainChanged }
                     guard let base = try git.revParse("main") else {
                         throw GitError.failed(command: "rev-parse main", status: -1, stderr: "the workspace has no main branch")
                     }
                     let root = URL(fileURLWithPath: company.workspacePath, isDirectory: true)
-                    if try git.isDirty(in: root) {
+                    // Plan S combine (should-fix 4): the engine's own snapshot of the root as well as the helper's status, so a
+                    // helper that says "clean" over uncommitted work still quarantines it (which saves it) before any reset.
+                    if try git.isDirty(in: root) || (git.rootBranch() == GitWorkspace.mainRef && git.rootSnapshot(over: base).differs) {
                         // The owner's stop is read before the root is reset and cleaned (3a's gate, S15); a read error stops it too.
                         store.mergeRefProbe.call("refs/quarantine")
                         if try Task.isCancelled || store.engineStopped() != nil { return .stopped }
@@ -408,7 +467,8 @@ public actor MergeQueue: EmergencyStopObserver {
                 guard let item = items[r.id] else { continue }
                 if stopped() { requeueStopped(); return finish() }
                 let from = tip
-                let message = company.mergeStrategy == .merge ? "Merge \(item.key): \(Store.flat(item.title, max: 72))" : nil
+                // Ruling 44 (Plan X8 Task 7 fix round 1): the merge commit names a tainted item by key and `(untrusted)` only.
+                let message = company.mergeStrategy == .merge ? "Merge \(item.key): \(Store.flat(item.listedTitle, max: 72))" : nil
                 let built = try await blocking.tryRun { () throws -> CandidateResult in
                     try GitLock.withLock(paths: paths, companyId: company.id) {
                         try git.buildCandidate(key: item.key, head: r.headCommit, onto: from, mergeMessage: message,
@@ -420,12 +480,66 @@ public actor MergeQueue: EmergencyStopObserver {
                     await bounce(r, .conflict, "it conflicts with main in \(files.count) file\(files.count == 1 ? "" : "s")", files: files,
                                  mergeBase: mergeBase, mainSide: mainSide)
                 case .built(_, let value):
+                    let limits = clientLinkLimits
+                    // Client config files (second review item 3): held for the owner, whatever the autonomy or auto-merge.
+                    let changed = try await blocking.tryRun {
+                        try GitLock.withLock(paths: paths, companyId: company.id) { try git.changeStats(base: from, head: value, rawLimit: limits.raw) }
+                    }
+                    // A symlink or submodule named like a client file never lands (its target could change unheld).
+                    // A listing cut short is backed by a full comparison of both trees' links (re-review S1). A tree that can't
+                    // be listed sends back only this request, with the reason (fail closed: it never lands; its batchmates do).
+                    let links: [String]
+                    do {
+                        links = try await blocking.tryRun {
+                            try GitLock.withLock(paths: paths, companyId: company.id) {
+                                try ClientConfigWatch.linksToRefuse(git: git, base: from, head: value, changed: changed, treeLimit: limits.tree)
+                            }
+                        }
+                    } catch is GitError {
+                        await bounce(r, .engineError, "its change is too large to check for symlinks or submodules where an MCP client "
+                                     + "loads its config; split it into smaller changes")
+                        continue
+                    }
+                    if !links.isEmpty {
+                        try? await blocking.tryRun {
+                            try store.alertRefusedClientLinks(company: company, item: item, paths: links, now: clock())
+                        }
+                        await bounce(r, .engineError, "it adds a symlink or submodule where an MCP client loads its config "
+                                     + "(\(links.prefix(3).map { Store.flat($0, max: 80) }.joined(separator: ", "))); use a plain file")
+                        continue
+                    }
+                    let held = ClientConfigWatch.heldForOwner(changed)
+                    if !held.isEmpty || changed.truncated {
+                        let state = try await blocking.tryRun {
+                            try store.configHoldState(companyId: company.id, itemId: item.id, head: r.headCommit)
+                        }
+                        switch state {
+                        case .approved:
+                            break
+                        case .rejected:
+                            await bounce(r, .engineError, "the owner did not approve its change to files an MCP client loads")
+                            continue
+                        case .none, .pending:
+                            ledger.settled.insert(r.id)
+                            do {
+                                try await blocking.tryRun {
+                                    try store.holdForClientConfig(company: company, item: item, request: r,
+                                                                  paths: held.isEmpty ? ["(a change too large to list)"] : held, now: clock())
+                                }
+                                ledger.out.requeued.append(r.id)
+                            } catch {
+                                note("could not hold \(r.ref) for the owner: \(error)")
+                                requeue(r, counts: false)
+                            }
+                            continue
+                        }
+                    }
                     tip = value
                     members.append(Member(request: r, item: item, candidate: value))
                 }
             }
             guard !members.isEmpty else {
-                ledger.batchError = "every request conflicted"
+                ledger.batchError = ledger.out.requeued.isEmpty ? "every request conflicted" : "nothing could land in this batch"
                 return finish()
             }
             try store.advanceBatch(id: batchId, to: .rebased, candidates: Dictionary(uniqueKeysWithValues: members.map { ($0.request.id, $0.candidate) }),
@@ -537,6 +651,29 @@ public actor MergeQueue: EmergencyStopObserver {
                 try store.advanceBatch(id: batchId, to: .checked, landCommit: landCommit, landedIds: landSet.map(\.request.id), now: clock())
                 try store.journalCrash(after: .checked)
 
+                // 6 (PR mode, Plan X8). The checked commit goes to the PR landing machine, never to `main`: journaled `handedToPR`
+                // first (a crash after it is finished by `recover`, which hands off again and never moves `main`), then `done`.
+                if company.landing == .pr {
+                    let ids = landSet.map(\.request.id)
+                    try store.advanceBatch(id: batchId, to: .handedToPR, now: clock())
+                    try store.journalCrash(after: .handedToPR)
+                    do {
+                        try await handOffToPR(landed: landSet.map { (requestId: $0.request.id, itemId: $0.item.id, candidate: $0.candidate) },
+                                              base: base, company: company)
+                    } catch {
+                        // The journal stays at `handedToPR`: the recovery hands off what is still the batch's (never a landing).
+                        note("the hand-off of \(landSet.map(\.item.key).joined(separator: ", ")) to its pull request failed: \(error)")
+                        return ledger.out
+                    }
+                    for id in ids { ledger.settled.insert(id) }
+                    ledger.out.handedToPR = ids
+                    // Post-merge (1): an instruction file handed to a pull request alerts the owner as a landing does.
+                    await alertInstructionFiles(company: company, git: git, base: base, head: landCommit, keys: landSet.map(\.item.key))
+                    if let m = inconclusiveMember { inconclusive(owner: m.request.id) }
+                    if let c = culprit { await bounce(c.member.request, c.failure, c.detail, tail: c.tail, path: c.path) }
+                    return finish()
+                }
+
                 // 6. The landing, under the lock: `main` must still be the base.
                 let keys = landSet.map(\.item.key).joined(separator: ", ")
                 let ids = landSet.map(\.request.id)
@@ -598,6 +735,7 @@ public actor MergeQueue: EmergencyStopObserver {
                     for id in ids { ledger.settled.insert(id) }
                     if recorded { ledger.out.merged += ids } else { ledger.out.failed += ids }
                     ledger.out.mainCommit = landCommit
+                    await alertInstructionFiles(company: company, git: git, base: base, head: landCommit, keys: landSet.map(\.item.key))
                     ledger.out.held = held
                     // Landed but neither recorded nor held: nothing runs for this company in this process until a recovery has looked
                     // at it (landing it again is never right).
@@ -616,7 +754,7 @@ public actor MergeQueue: EmergencyStopObserver {
                     requeueUnsettled()
                     return finish()
                 case .offMain(let ref):
-                    try? store.raiseMainHeadAlert(company: company, ref: ref.hasPrefix("refs/") ? ref : nil)
+                    try? store.raiseMainHeadAlert(company: company, ref: PathBytes.hasPrefix(ref, "refs/") ? ref : nil)
                     ledger.batchError = "the workspace root is not on main"
                     requeueUnsettled()
                     return finish()
@@ -656,7 +794,7 @@ public actor MergeQueue: EmergencyStopObserver {
                         store: store, text: "\(company.name): merges into main are held (\(Store.flat("\(error)", max: 300))); "
                             + "\(Self.maxAttempts) attempts in a row failed for Brahma's own reasons. The approved items keep their approval and "
                             + "their place in the queue; Brahma tries again and the queue moves as soon as the fault clears.",
-                        now: clock(), reason: Store.mergeHoldAlertReason(company.id))
+                        now: clock(), reason: Store.mergeHoldAlertReason(company.id), scope: .company(company.id))
                 }
             } else {
                 for r in requests where !ledger.settled.contains(r.id) {
@@ -840,15 +978,8 @@ public actor MergeQueue: EmergencyStopObserver {
         return await recoverCompany(company)
     }
 
-    /// How one unfinished batch fared in a recovery.
-    private enum Recovery: Sendable {
-        /// Finished or abandoned.
-        case dealt
-        /// Still open for a reason the batch itself records (a record or a hold the database refused): retried later.
-        case pending
-        /// The recovery itself threw (git, the lock, a database read): backed off and escalated.
-        case faulted(String)
-    }
+    /// How one unfinished batch fared in a recovery (`MergeRecoveryResult`, shared with PR mode's hand-off recovery).
+    private typealias Recovery = MergeRecoveryResult
 
     private func recoverCompany(_ company: Company) async -> Int {
         let (store, blocking, clock, paths) = (self.store, self.blocking, self.clock, self.paths)
@@ -910,7 +1041,8 @@ public actor MergeQueue: EmergencyStopObserver {
         let shown = Store.flat(why, max: 300)
         try? EngineAlerts.raise(
             store: store, text: "\(company.name): an interrupted merge batch could not be finished (\(shown)); \(n) attempts in a row failed. "
-                + "Merges wait until it can; Brahma keeps trying with a growing pause.", now: clock(), reason: Store.mergeHoldAlertReason(company.id))
+                + "Merges wait until it can; Brahma keeps trying with a growing pause.", now: clock(), reason: Store.mergeHoldAlertReason(company.id),
+            scope: .company(company.id))
         try? store.notifyOwner(companyId: company.id, title: "Merge recovery is failing",
                                body: "Brahma could not finish an interrupted merge batch in \(company.name) after \(n) tries (\(shown)). Merges there wait. "
                                    + "It keeps trying with a growing pause and needs no command: merges go on by themselves once it succeeds. "
@@ -933,6 +1065,9 @@ public actor MergeQueue: EmergencyStopObserver {
         case .claimed, .preparing, .prepared, .rebased, .checked:
             abandon("interrupted")
             return .dealt
+        case .handedToPR:
+            // PR mode (Plan X8): the hand-off is finished (`begin` again, idempotent), never a landing: `main` is not touched.
+            return await recoverHandOff(b, company: company)
         case .backedUp, .landing, .landed, .recorded, .cleaned:
             guard let landCommit = b.landCommit, let base = b.base, !landed.isEmpty, landed.count == b.landedIds.count else {
                 abandon("interrupted")
@@ -940,7 +1075,7 @@ public actor MergeQueue: EmergencyStopObserver {
             }
             let keys = keysOf(b.landedIds)
             enum Resume: Sendable { case abandon, done(complete: Bool) }
-            let told = b.error?.hasPrefix(Store.heldJournalPrefix) == true
+            let told = b.error.map { PathBytes.hasPrefix($0, Store.heldJournalPrefix) } == true
             do {
                 store.mergeRefProbe.call("recover")
                 if store.mergeRefProbe.fails("recover") { throw GitError.failed(command: "recover", status: -1, stderr: "injected recovery fault") }
@@ -977,11 +1112,11 @@ public actor MergeQueue: EmergencyStopObserver {
                                                             rootBehind: rootBehind, label: keys, company: company, alreadyTold: told)
                         guard record.recorded, !record.holdFailed else { return .done(complete: false) }
                         // A hold the engine could not write earlier is written now; one set because the record had failed is lifted.
-                        if let text = b.error?.dropFirst(Store.heldJournalPrefix.count).description, b.error?.hasPrefix(Store.heldJournalPrefix) == true {
-                            if text.hasPrefix(Store.rootBehindHoldPrefix) {
+                        if let text = b.error.flatMap({ PathBytes.dropping($0, prefix: Store.heldJournalPrefix) }) {
+                            if PathBytes.hasPrefix(text, Store.rootBehindHoldPrefix) {
                                 try store.setMergeHold(companyId: company.id, reason: text, now: clock())
                             } else if let hold = try store.company(id: company.id)?.mergeHold, hold.contains(Store.unrecordedLandingMarker),
-                                      !hold.hasPrefix(Store.rootBehindHoldPrefix) {
+                                      !PathBytes.hasPrefix(hold, Store.rootBehindHoldPrefix) {
                                 try store.setMergeHold(companyId: company.id, reason: nil, now: clock())
                             }
                         }
@@ -1119,8 +1254,7 @@ public actor MergeQueue: EmergencyStopObserver {
     nonisolated static func loadSnapshot(store: Store, item: WorkItem, revision: Int?) throws -> [String: Data] {
         guard let snapshot = try store.latestCheckSnapshot(itemId: item.id, upTo: revision ?? item.checkRevision) else { return [:] }
         let dir = URL(fileURLWithPath: snapshot.dir, isDirectory: true)
-        let root = snapshot.dir.range(of: "/.brahma/checks/", options: .backwards)
-            .map { URL(fileURLWithPath: String(snapshot.dir[..<$0.lowerBound]), isDirectory: true) } ?? dir
+        let root = PathBytes.around(snapshot.dir, "/.brahma/checks/", last: true).map { URL(fileURLWithPath: $0.before, isDirectory: true) } ?? dir
         var out: [String: Data] = [:]
         for name in snapshot.manifest.keys.sorted() {
             guard let data = EngineFiles.readNoFollow(dir.appending(path: name), under: root, limit: CheckScripts.maxHashedBytes + 1),
@@ -1135,7 +1269,7 @@ public actor MergeQueue: EmergencyStopObserver {
     /// Writes pinned scripts over the same paths in the export through `EngineFiles` (no link followed).
     nonisolated static func overlay(_ files: [String: Data], into export: URL) throws {
         for name in files.keys.sorted() {
-            let parts = name.split(separator: "/").map(String.init)
+            let parts = PathBytes.components(name)
             guard let last = parts.last, !parts.contains(".."), !parts.contains(".") else { continue }
             let parent = parts.dropLast().joined(separator: "/")
             try EngineFiles.directory(workspace: export, parent)

@@ -155,8 +155,8 @@ public struct ItemForm: Equatable, Sendable {
         if let r = Self.handle(reviewer), !knownHandles.isEmpty, !knownHandles.contains(r) { return "@\(r) isn't in this company" }
         if let a = Self.handle(assignee), a == Self.handle(reviewer) { return "The assignee can't also review the item" }
         for p in touchPathList {
-            if p.hasPrefix("/") { return "Path \(p) must be relative to the repository" }
-            if p.split(separator: "/").contains("..") { return "Path \(p) must not contain .." }
+            if PathBytes.isAbsolute(p) { return "Path \(p) must be relative to the repository" }
+            if PathBytes.components(p).contains("..") { return "Path \(p) must not contain .." }
         }
         return nil
     }

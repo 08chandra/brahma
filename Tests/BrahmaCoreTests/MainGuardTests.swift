@@ -569,7 +569,7 @@ import GRDB
                          clock: TestClock().function, vault: MemoryVault(), restoreHooks: hooks)
         let stale = String(repeating: "a", count: 40)
         try m.exec("UPDATE company SET pendingMainCommit = ? WHERE id = ?", [stale, m.company.id])
-        try EngineAlerts.raise(store: m.store, text: "older alert", now: m.now, reason: Store.mainAlertReason(m.company.id), companyId: m.company.id)
+        try EngineAlerts.raise(store: m.store, text: "older alert", now: m.now, reason: Store.mainAlertReason(m.company.id), scope: .company(m.company.id))
         let event = RestoreEvent(companyId: m.company.id, companyName: m.company.name, workspace: m.root, mainHead: head, snapshotName: "snap")
         for hook in hooks.afterRestore { try await hook(event) }
         #expect(try recorded(m) == head)
@@ -610,7 +610,7 @@ import GRDB
         try f.git(["branch", "--quiet", "x", head])
         try f.git(["symbolic-ref", "refs/heads/main", "refs/heads/x"])
         let beta = try m.store.createCompany(name: "Beta", goal: "g", workspacesRoot: m.world.paths.workspaces)
-        #expect(beta.workspacePath == dir.path)
+        #expect(beta.workspacePath == SandboxPath.resolve(dir.path), "the root is stored canonical (ruling S15-R6)")
         #expect(beta.mainCommit == nil)
         #expect(try m.store.company(id: beta.id)?.mainCommit == nil)
         let result = try MainGuard.check(company: beta, store: m.store, git: m.store.gitWorkspace(root: dir, companyId: beta.id),

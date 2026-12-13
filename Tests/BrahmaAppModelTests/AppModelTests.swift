@@ -9,7 +9,7 @@ import BrahmaCore
         let (acme, ceo, cto, _) = try seedAcme(store, paths)
         return (AppModel(store: store, paths: paths), store, paths, acme, ceo, cto)
     }
-    func second(_ paths: BrahmaPaths) throws -> Store { try Store(path: paths.database.path) }
+    func second(_ paths: BrahmaPaths) throws -> Store { try Store(path: paths.database.path, migrations: .apply) }
     func addEvents(_ s: Store, _ c: Company, _ n: Int) throws {
         for i in 0..<n {
             try s.appendEvent(ActivityEvent(companyId: c.id, agentId: nil, turnId: nil, kind: .message, text: "e\(i)", createdAt: .now))

@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 /// The company handbook: pages with append-only revisions, links, per-section restriction locked by structure, the page
 /// lease, taint, and the owner's operations. Every `kbPage` query is bound to one company (`companyId = ?`): another
@@ -199,7 +200,7 @@ extension Store {
         // A path becomes file names and link targets that cannot be redacted (the mirror, the export), and refusals echo it:
         // a path that looks like it holds a secret is refused first, whoever writes, with the body's wording.
         // Each part, and the whole path once (a known value holding `/` spans parts).
-        for segment in path.split(separator: "/").map(String.init) + [path] {
+        for segment in PathBytes.components(path) + [path] {
             if let f = SecretScan.textFindings(segment, knownValues: knownValues).first {
                 throw WorkError.invalid("that text contains what looks like a secret (\(f.label), line \(f.line)); remove it")
             }

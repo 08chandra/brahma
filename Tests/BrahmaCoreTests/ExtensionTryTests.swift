@@ -56,7 +56,7 @@ private struct TryWorld {
 
     /// Installs an extension for the engineer role (the app's propose-and-approve path).
     func install(_ fixture: PluginFixture) async throws {
-        let staged = try await ExtensionImporter.stage(source: .folder(fixture.root), paths: world.paths, sandbox: RecordingRunner())
+        let staged = try await ExtensionImporter.stage(source: .folder(fixture.root), paths: world.paths, helper: nil)
         let ask = try await ExtensionLibrary.propose(staged: staged, store: store, paths: world.paths, companyId: company.id,
                                                      requester: .system, roles: ["engineer"], now: world.clock.now)
         try ExtensionLibrary.approve(askId: ask.id, roles: nil, store: store, paths: world.paths, now: world.clock.now, owner: .test)
@@ -100,6 +100,16 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         #expect(try w.store.asks(companyId: w.company.id).count == asks, "no ask is created")
         #expect(result.extId == "demo")
         #expect(ExtensionTry.summary(result).contains("demo@dev"))
+    }
+
+    /// S14 fix round 1, ruling R3: the owner's try prompt keeps its lines (it was one flattened field); hidden characters are
+    /// still markers.
+    @Test func tryPromptKeepsTheOwnersLines() async throws {
+        let w = try TryWorld()
+        w.script()
+        _ = try await w.run(try PluginFixture(), prompt: "Step 1: use the skill.\nStep 2: report\u{202E} back.\u{2028}Done.")
+        let r = try #require(w.world.fake.requests.first)
+        #expect(r.prompt.text == "Step 1: use the skill.\nStep 2: report⟦U+202E⟧ back.\nDone.", "\(r.prompt.text)")
     }
 
     /// R4-6 (c), ruling 35: the trial turn writes no turn row, so a purge's running-turn check can't see it; it takes the
@@ -360,7 +370,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         let home = owner.url
         let created = try brahma(["company", "create", "Acme", "--goal", "g", "--agents", "0"], home: home)
         try #require(created.status == 0, "\(created.stderr)")
-        let store = try Store(path: home.appending(path: "home/brahma.sqlite").path)
+        let store = try Store(path: home.appending(path: "home/brahma.sqlite").path, migrations: .apply)
         let company = try #require(try store.companies().first)
         let eng = try store.hire(companyId: company.id, name: "eng", role: "engineer", model: "sonnet")
         try store.markTainted(agentId: eng.id, source: "WebFetch")

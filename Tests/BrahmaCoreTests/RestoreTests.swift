@@ -37,7 +37,7 @@ import GRDB
         child.standardError = FileHandle.nullDevice
         try child.run()
         defer { try? input.fileHandleForWriting.close(); child.terminate(); child.waitUntilExit() }
-        input.fileHandleForWriting.write(Data("SELECT count(*) FROM company;\n".utf8))
+        #expect(Data("SELECT count(*) FROM company;\n".utf8).withUnsafeBytes { Spawn.writeAll(input.fileHandleForWriting.fileDescriptor, $0) } == 0)
         let answer = output.fileHandleForReading.availableData       // it answered, so the connection is open
         #expect(String(decoding: answer, as: UTF8.self).contains("2"))
         let pids = try DBOpeners.pids(of: env.paths.database)
@@ -84,7 +84,7 @@ import GRDB
         let acme: Company
         let snapshot: URL
         do {
-            let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir)
+            let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir, migrations: .apply)
             acme = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: paths.workspaces)
             snapshot = try BackupService(paths: paths, writer: store.writer).snapshot(reason: .manual)
             try store.close()
@@ -102,13 +102,169 @@ import GRDB
         #expect(plan.reposAhead == [RepoAhead(company: "Acme", commitsAfterSnapshot: 2)])
         #expect(plan.warnings == [RepoAhead(company: "Acme", commitsAfterSnapshot: 2).warning])
         #expect(plan.warnings.first?.contains("Brahma will not adopt them until you review main and accept it") == true)
+        // S5 fix 3 (R1, Ruling S-c1): the binary resolves its tools before it counts (red at f7820e4: it never installed them,
+        // so `commitCount` refused with `notInstalled` and the warning silently vanished).
         let result = try runBrahma(["restore", "--dry-run", snapshot.path], home: home.url)
         #expect(result.status == 0)
-        #expect(result.stdout.contains("Acme: repo has 2 commits after the snapshot; they are kept, but Brahma will not adopt them"))
+        #expect(result.stdout.contains("Acme: repo has 2 commits after the snapshot; they are kept, but Brahma will not adopt them"),
+                "stdout: \(result.stdout)\nstderr: \(result.stderr)")
+        #expect(!result.stdout.contains("could not check"))
+        #expect(!result.stdout.contains("git checks were skipped"))
         #expect(result.stdout.contains("nothing was changed"))
         let after = try snapshotOfTree(paths.home)
         #expect(after == before, "changed: \(Set(after).symmetricDifference(Set(before)).sorted())")   // not a byte, not a file, not a marker
         #expect(!FileManager.default.fileExists(atPath: BackupService.restoreMarker(paths: paths).path))
+    }
+
+    /// S5 fix 3 (R1): a repo whose commits cannot be counted (here: no tools installed in this task) is a warning that names
+    /// the company and the reason, never silence.
+    @Test func uncountableRepoIsReportedNotDropped() throws {
+        let env = try BackupEnv()
+        let acme = try env.company("Acme")
+        let snapshot = try env.service().snapshot(reason: .manual)
+        try env.store.close()
+        let fixture = GitFixture(existing: URL(fileURLWithPath: acme.workspacePath, isDirectory: true))
+        try fixture.write("later.txt", "x")
+        try fixture.git(["add", "-A"])
+        try fixture.git(["commit", "-m", "later"])
+        let plan = try ToolPaths.withIsolatedSlot { try env.service().planRestore(snapshot: snapshot) }
+        #expect(plan.reposAhead.isEmpty)
+        let warning = try #require(plan.warnings.first { $0.contains("could not check Acme's repo") }, "warnings: \(plan.warnings)")
+        #expect(warning.contains("\(ToolPathsError.notInstalled)"))
+        #expect(!warning.contains("\n"))
+        // The restore's own install: the snapshot's (and the live database's) workspaces are forbidden roots, then it counts.
+        let service = env.service()
+        #expect(try service.workspacePaths(snapshot: snapshot) == [acme.workspacePath])
+        #expect(try service.liveWorkspacePaths() == [acme.workspacePath])
+        let installed = try ToolPaths.withIsolatedSlot { () throws -> RestorePlan in
+            #expect(service.installRestoreTools(paths: env.paths, snapshot: snapshot) == nil)
+            #expect(ToolPaths.isInstalled)
+            return try service.planRestore(snapshot: snapshot)
+        }
+        #expect(installed.reposAhead == [RepoAhead(company: "Acme", commitsAfterSnapshot: 1)])
+        #expect(installed.reposUnchecked.isEmpty)
+        // Nothing lists a workspace (no live database, a snapshot without the table): nothing installed, and a note says so.
+        let barePaths = ownerPaths(try tempDir())
+        let bare = BackupService(paths: barePaths)
+        let empty = try tempDir().appending(path: "empty.sqlite")
+        try DatabaseQueue(path: empty.path).close()
+        ToolPaths.withIsolatedSlot {
+            let note = bare.installRestoreTools(paths: barePaths, snapshot: empty)
+            #expect(note?.contains("git checks were skipped") == true)
+            #expect(!ToolPaths.isInstalled)
+        }
+        // S5-8: a snapshot whose list cannot be read (no company table) leaves the roots partial, even though the live
+        // database lists a workspace, so nothing is installed. With no snapshot to read (`restore --at`'s install before
+        // litestream), the live database's list alone installs.
+        ToolPaths.withIsolatedSlot {
+            let note = service.installRestoreTools(paths: env.paths, snapshot: empty)
+            #expect(note?.hasPrefix("git checks were skipped: the company workspaces the snapshot lists could not be read") == true,
+                    "note: \(note ?? "nil")")
+            #expect(!ToolPaths.isInstalled)
+            #expect(service.installRestoreTools(paths: env.paths, snapshot: nil) == nil)
+            #expect(ToolPaths.isInstalled)
+        }
+    }
+
+    /// S5 fix 3 (R1): with no company workspace in the current database or the snapshot, `brahma restore` resolves no tools
+    /// (Ruling S-c1: never without the real forbidden roots) and says that its git checks were skipped, instead of nothing.
+    @Test func dryRunWithNoWorkspaceAnywhereSaysGitChecksWereSkipped() throws {
+        let home = try OwnerTestHome()
+        let paths = ownerPaths(home.url)
+        let snapshot: URL
+        do {
+            let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir, migrations: .apply)
+            snapshot = try BackupService(paths: paths, writer: store.writer).snapshot(reason: .manual)
+            try store.close()
+        }
+        let result = try runBrahma(["restore", "--dry-run", snapshot.path], home: home.url)
+        #expect(result.status == 0, "stderr: \(result.stderr)")
+        #expect(result.stdout.contains("git checks were skipped"), "stdout: \(result.stdout)")
+        #expect(result.stdout.contains("nothing was changed"))
+    }
+
+    /// Ruling S5-8 (S5 fix 4): a dry run reads the current database's workspaces too, without touching a byte of it. A company
+    /// only the live database knows, with its workspace outside BRAHMA_WORKSPACES, is a forbidden root, so a git planted
+    /// there and first on PATH is never resolved (resolving runs `git --version`). The live database here is the way an
+    /// engine that was killed leaves it: the later company's row only in its WAL, with a `-shm` beside it. Neither file
+    /// changes: not its bytes, not its mtime.
+    @Test func dryRunForbidsALiveOnlyWorkspaceAndTouchesNoLiveFile() throws {
+        let home = try OwnerTestHome()
+        let paths = ownerPaths(home.url)
+        let elsewhere = try tempDir()
+        let marks = try tempDir()
+        let side = try tempDir().appending(path: "brahma.sqlite")
+        let snapshot: URL
+        let later: Company
+        do {
+            let store = try Store(path: side.path, backupsDir: paths.backupsDir, migrations: .apply)
+            _ = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: paths.workspaces)
+            snapshot = try BackupService(paths: paths, writer: store.writer).snapshot(reason: .manual)
+            later = try store.createCompany(name: "Later", goal: "g", workspacesRoot: elsewhere)
+            // Copied while the connection is still open: the copy is a database nobody has open, with its WAL and -shm.
+            try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
+            for suffix in ["", "-wal", "-shm"] {
+                try FileManager.default.copyItem(atPath: side.path + suffix, toPath: paths.database.path + suffix)
+            }
+            try store.close()
+        }
+        let walSize = try #require(try FileManager.default.attributesOfItem(atPath: paths.database.path + "-wal")[.size] as? Int)
+        #expect(walSize > 0, "the later company is only in the WAL")
+        let plantedDir = URL(fileURLWithPath: later.workspacePath, isDirectory: true).appending(path: "bin")
+        try FakeTools.install(at: plantedDir.appending(path: "git"), "touch '\(marks.path)/planted-ran'\necho 'git version 2.99.0'")
+        func stamp(_ suffix: String) throws -> String {
+            let a = try FileManager.default.attributesOfItem(atPath: paths.database.path + suffix)
+            return "\(a[.size] ?? "") \((a[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)"
+        }
+        let liveBefore = try ["", "-wal", "-shm"].map(stamp)
+        let before = try snapshotOfTree(paths.home)
+        let result = try runBrahma(["restore", "--dry-run", snapshot.path], home: home.url,
+                                   extra: ["PATH": plantedDir.path + ":/usr/bin:/bin"])
+        #expect(result.status == 0, "stdout: \(result.stdout)\nstderr: \(result.stderr)")
+        #expect(!FileManager.default.fileExists(atPath: marks.appending(path: "planted-ran").path),
+                "the git planted in the live-only workspace was resolved: \(result.stdout)")
+        #expect(!result.stdout.contains("git checks were skipped"), "stdout: \(result.stdout)")
+        #expect(result.stdout.contains("nothing was changed"))
+        #expect(try ["", "-wal", "-shm"].map(stamp) == liveBefore, "the live database, its WAL or its -shm changed")
+        let after = try snapshotOfTree(paths.home)
+        #expect(after == before, "changed: \(Set(after).symmetricDifference(Set(before)).sorted())")
+        // The same read in this process: the live-only workspace is listed, and the install never takes the planted git.
+        let service = BackupService(paths: paths)
+        #expect(try service.liveWorkspacePaths().contains(later.workspacePath))
+        try ToolPaths.withIsolatedSlot { () throws in
+            #expect(service.installRestoreTools(paths: paths, snapshot: snapshot, path: plantedDir.path + ":/usr/bin:/bin") == nil)
+            let git = try ToolPaths.engine().get().git
+            #expect(!git.hasPrefix(plantedDir.path), "resolved \(git)")
+        }
+        #expect(!FileManager.default.fileExists(atPath: marks.appending(path: "planted-ran").path))
+        #expect(try ["", "-wal", "-shm"].map(stamp) == liveBefore)
+    }
+
+    /// Ruling S5-8 (S5 fix 4): a workspace list that cannot be read leaves the forbidden roots incomplete, so no tools are
+    /// installed at all (never a resolution against a partial list) and the restore says its git checks were skipped and why.
+    @Test func unreadableLiveDatabaseInstallsNoTools() throws {
+        let home = try OwnerTestHome()
+        let paths = ownerPaths(home.url)
+        let snapshot: URL
+        do {
+            let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir, migrations: .apply)
+            _ = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: paths.workspaces)
+            snapshot = try BackupService(paths: paths, writer: store.writer).snapshot(reason: .manual)
+            try store.close()
+        }
+        for suffix in ["-wal", "-shm"] { unlink(paths.database.path + suffix) }
+        try Data("not a database at all, just text".utf8).write(to: paths.database)
+        let service = BackupService(paths: paths)
+        ToolPaths.withIsolatedSlot {
+            let note = service.installRestoreTools(paths: paths, snapshot: snapshot)
+            #expect(note?.hasPrefix("git checks were skipped: ") == true, "note: \(note ?? "nil")")
+            #expect(note?.contains("current database") == true, "note: \(note ?? "nil")")
+            #expect(!ToolPaths.isInstalled)
+        }
+        let result = try runBrahma(["restore", "--dry-run", snapshot.path], home: home.url)
+        #expect(result.status == 0, "stdout: \(result.stdout)\nstderr: \(result.stderr)")
+        #expect(result.stdout.contains("warning: git checks were skipped: "), "stdout: \(result.stdout)")
+        #expect(result.stdout.contains("current database"), "stdout: \(result.stdout)")
     }
 
     @Test func restoreIsAtomicRename() async throws {
@@ -147,7 +303,7 @@ import GRDB
         #expect(!FileManager.default.fileExists(atPath: env.paths.database.path + ".restoring"))
         #expect(!FileManager.default.fileExists(atPath: env.paths.database.path + "-wal"))
         // And the restored database opens, migrated, as a normal store.
-        let reopened = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        let reopened = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply)
         #expect(try reopened.companies().map(\.name) == ["Acme"])
     }
 
@@ -163,7 +319,7 @@ import GRDB
         try env.store.close()
         let outcome = try service.restore(try service.planRestore(snapshot: snapshot))
         #expect(outcome.warnings.isEmpty)
-        let reopened = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        let reopened = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply)
         // Messages written before the snapshot are found by full-text search after the restore ...
         #expect(try reopened.searchMessages(companyId: acme.id, query: "zebra").map(\.text) == ["findable zebra message"])
         // ... and the index agrees with the table.
@@ -248,7 +404,7 @@ import GRDB
         #expect(afterPurge == gone, "\(afterPurge)")
         try store.close()
         let outcome = try service.restore(try service.planRestore(snapshot: snapshot))
-        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply)
         let afterRestore = try state(restored)
         #expect(afterRestore == gone, "after the restore: \(afterRestore)")
         // The purged resource reads as purged through the owner's own target lookup; the restore note counts what it redid and
@@ -291,7 +447,7 @@ import GRDB
         #expect(!FileManager.default.fileExists(atPath: onDisk.path), "the restore removed the restored bytes again")
         #expect(!outcome.warnings.contains { $0.contains("could not remove") }, "\(outcome.warnings)")
         #expect(outcome.warnings.contains { $0.contains("redacted spelling") }, "no vault at hand: the residual is named: \(outcome.warnings)")
-        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply)
         #expect(try restored.writer.read { db in try Bool.fetchOne(db, sql: "SELECT purgedAt IS NOT NULL FROM resource WHERE id = ?", arguments: [r.id]) } == true)
         // Fix round 1, I-2: the persisted restore note states what happened after the removal ran — the files were removed; no
         // claim is made before the removal, and a failure or a skipped removal would be named there.
@@ -379,7 +535,7 @@ import GRDB
         guard case .nonce(let nonce) = RestoreMarker.read(marker) else {
             Issue.record("no restore marker: \(RestoreMarker.read(marker))"); return
         }
-        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply)
         let row = try #require(try restored.writer.read { db in try Row.fetchOne(db, sql: "SELECT * FROM restoreEvent WHERE nonce = ?", arguments: [nonce]) })
         #expect(row["consumedAt"] as Date? == nil)
         #expect(try restored.writer.read { db in try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM restoreMain WHERE nonce = ?", arguments: [nonce]) } == 1)
@@ -427,7 +583,7 @@ import GRDB
         #expect(try redactor.redact("x \(value) y") == "x [redacted PAY_TOKEN] y")
         #expect(redactor.skipped == ["GHOST_KEY (Acme)"])
         let outcome = try service.restore(try service.planRestore(snapshot: snapshot), redactor: redactor)
-        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply)
         let after = try activity(restored)
         #expect(after == "Added F-1 [purged F-1] to the library", "\(String(describing: after))")
         #expect(!outcome.warnings.contains { $0.contains("redacted spelling") }, "\(outcome.warnings)")
@@ -459,7 +615,7 @@ import GRDB
         try env.store.writer.write { try $0.execute(sql: "UPDATE agent SET fullReview = 0 WHERE id = ?", arguments: [qa.id]) }
         try env.store.close()
         _ = try service.restore(try service.planRestore(snapshot: snapshot))
-        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply)
         #expect(try restored.taintHeldCompanies() == [acme.id])
         #expect(try restored.taintHolds().map(\.turnId).sorted() == ["t-new", "t-old"], "both holds stand: the live one is carried, the snapshot's stays")
         let marks = try restored.writer.read { db in
@@ -495,7 +651,7 @@ import GRDB
         static func approve(_ env: BackupEnv, _ acme: Company, _ eng: Agent, _ domain: String, _ scope: GrantScope,
                             duration: GrantDuration = .always) throws -> Grant {
             _ = try CompanyTools(store: env.store, companyId: acme.id, agentId: eng.id).call(name: "request_access", arguments: [
-                "kind": .string("network_domain"), "value": .string(domain), "reason": .string("I need it")])
+                "kind": .string("network_domain"), "value": .string(domain), "reason": .string("I need it")]).text
             let ask = try #require(try env.store.asks(companyId: acme.id).last { $0.kind == .grant })
             let grantEnv = SandboxEnvironment(userHome: try tempDir(), darwinUserTemp: nil, shell: "/bin/zsh")
             return try env.store.approveAccess(askId: ask.id, scope: scope, duration: duration, note: "ok", environment: grantEnv, owner: .test)
@@ -505,7 +661,7 @@ import GRDB
         func restore() throws -> (Store, RestoreOutcome) {
             try env.store.close()
             let outcome = try service.restore(try service.planRestore(snapshot: snapshot))
-            return (try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir), outcome)
+            return (try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply), outcome)
         }
 
         func grant(_ store: Store, _ g: Grant) throws -> Grant {
@@ -560,7 +716,7 @@ import GRDB
         let snapshot = try service.snapshot(reason: .manual)
         try env.store.close()
         let outcome = try service.restore(try service.planRestore(snapshot: snapshot))
-        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply)
         let r2 = try #require(try restored.release(companyId: acme.id, ref: "R-2"))
         #expect(r2.status == .cancelled)
         #expect(r2.failedReason == "restored from backup; propose again")
@@ -603,7 +759,7 @@ import GRDB
         let snapshot = try service.snapshot(reason: .manual)
         try env.store.close()
         let outcome = try service.restore(try service.planRestore(snapshot: snapshot))
-        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply)
         let r2 = try #require(try restored.release(companyId: acme.id, ref: "R-2"))
         #expect(r2.rollbackStatus == nil, "a rollback requested in the snapshot is still \(r2.rollbackStatus?.rawValue ?? "")")
         #expect(r2.rollbackRequestedAt == nil)
@@ -707,7 +863,7 @@ import GRDB
         #expect(try env.store.grants(companyId: acme.id).isEmpty)
         try env.store.close()
         _ = try service.restore(try service.planRestore(snapshot: snapshot))
-        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply)
         // The restored database's own clocks say both are live again; the restore revoked them.
         #expect(try restored.grants(companyId: acme.id).isEmpty, "a grant that ended after the snapshot is live again")
         for g in [timed, sprintBound] {
@@ -744,7 +900,7 @@ import GRDB
         try env.store.updateSandbox(companyId: acme.id, SandboxPatch(profile: .sandboxed), userHome: try tempDir())
         try env.store.close()
         let outcome = try service.restore(try service.planRestore(snapshot: snapshot))
-        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply)
         #expect(try restored.company(id: acme.id)?.permissionProfile == .sandboxed, "the restore widened the profile back to Full")
         #expect(outcome.warnings.contains { $0.contains("Acme: profile kept at sandboxed (the snapshot had full)") }, "\(outcome.warnings)")
         #expect(try restored.engineStopped()?.note?.contains("profile kept at sandboxed") == true)
@@ -761,7 +917,7 @@ import GRDB
         try env.store.setAutonomy(companyId: acme.id, .important, owner: .test)
         try env.store.close()
         let outcome = try service.restore(try service.planRestore(snapshot: snapshot))
-        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply)
         #expect(try restored.company(id: acme.id)?.autonomy == .important, "the restore loosened autonomy back to auto")
         #expect(outcome.warnings.contains { $0.contains("Acme: autonomy kept at important (the snapshot had auto)") }, "\(outcome.warnings)")
         let alert = try #require(try restored.asks(companyId: acme.id).first {
@@ -788,7 +944,7 @@ import GRDB
             if ownerWide { try env.store.setAutoMerge(false) } else { try env.store.setAutoMergeSmall(companyId: acme.id, false) }
             try env.store.close()
             let outcome = try service.restore(try service.planRestore(snapshot: snapshot))
-            let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+            let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply)
             let after = try #require(try restored.workItem(id: item.id))
             #expect(!after.autoApproved, "an auto-approval from the snapshot survived (owner-wide: \(ownerWide))")
             #expect(after.mergeState == MergeState.none)
@@ -810,7 +966,7 @@ import GRDB
         try env.store.setAutoMergePaths(["docs/**"])
         try env.store.close()
         let outcome = try service.restore(try service.planRestore(snapshot: snapshot))
-        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply)
         let stored = try restored.writer.read { db in try String.fetchOne(db, sql: "SELECT autoMergePaths FROM ownerSettings WHERE id = 1") }
         #expect(stored.flatMap { try? JSONDecoder().decode([String].self, from: Data($0.utf8)) } == ["docs/**"], "\(stored ?? "nil")")
         #expect(outcome.warnings.contains { $0.contains("owner-wide auto-merge folders kept at docs/** (the snapshot had docs/**, tests/**)") },
@@ -831,7 +987,7 @@ import GRDB
         try env.store.setAutonomy(companyId: acme.id, .auto, owner: .test)
         try env.store.close()
         let outcome = try service.restore(try service.planRestore(snapshot: snapshot))
-        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+        let restored = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply)
         #expect(try restored.company(id: acme.id)?.autonomy == .everything)
         #expect(!outcome.warnings.contains { $0.contains("autonomy") }, "\(outcome.warnings)")
     }
@@ -845,7 +1001,7 @@ import GRDB
         try Data(repeating: 0x5a, count: 8192).write(to: f.env.paths.database)
         let outcome = try f.service.restore(try f.service.planRestore(snapshot: f.snapshot))
         #expect(outcome.warnings.contains { $0.contains("could not be read") }, "\(outcome.warnings)")
-        let restored = try Store(path: f.env.paths.database.path, backupsDir: f.env.paths.backupsDir)
+        let restored = try Store(path: f.env.paths.database.path, backupsDir: f.env.paths.backupsDir, migrations: .apply)
         #expect(try restored.engineStopped() != nil)
         #expect(try restored.grants(companyId: f.acme.id).isEmpty, "a grant stayed live")
         #expect(try f.grant(restored, f.always).revokedBy == "restore")
@@ -945,7 +1101,7 @@ import GRDB
             for suffix in ["-wal", "-shm"] { try? FileManager.default.removeItem(atPath: env.paths.database.path + suffix) }
             try Data(repeating: 0x5a, count: 8192).write(to: env.paths.database)
             _ = try service.restore(try service.planRestore(snapshot: snapshot))
-            return try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+            return try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply)
         }
 
         /// Edits the snapshot file itself (an older or damaged backup).
@@ -959,7 +1115,7 @@ import GRDB
         func restore(_ snapshot: URL) throws -> Store {
             try env.store.close()
             _ = try service.restore(try service.planRestore(snapshot: snapshot))
-            return try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir)
+            return try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply)
         }
     }
 
@@ -1203,7 +1359,7 @@ import GRDB
         for suffix in ["-wal", "-shm"] { try? FileManager.default.removeItem(atPath: w.env.paths.database.path + suffix) }
         try Data(repeating: 0x5a, count: 8192).write(to: w.env.paths.database)
         _ = try w.service.restore(try w.service.planRestore(snapshot: snapshot))
-        let restored = try Store(path: w.env.paths.database.path, backupsDir: w.env.paths.backupsDir)
+        let restored = try Store(path: w.env.paths.database.path, backupsDir: w.env.paths.backupsDir, migrations: .apply)
         #expect(try w.tainted(restored, "commit:\(sha)"), "a commit of an item reads clean though its taint record was lost")
         #expect(try w.tainted(restored, "\(item.key):diff"))
     }
@@ -1387,6 +1543,36 @@ import GRDB
         }
     }
 
+    /// Plan S combine (byte sweep call site): the restore's listing attributes a commit to the item whose `item/<KEY>` branch
+    /// holds it by bytes. A commit only on `item/\u{301}<KEY>` (its `/` fused with a combining mark: a Character
+    /// `dropFirst(5)` read `<KEY>`) is listed, tainted, but of no item; the item's own branch's commit names the item.
+    @Test func restoreListingAttributesItemBranchesByBytes() throws {
+        let w = try TaintWorld()
+        try w.recordMain()
+        let (item, _) = try w.item("Bytes")
+        let own = try w.commit(on: item, "src/own.ts", tainted: false)
+        let fusedBranch = "item/\u{301}\(item.key)"
+        try w.git.git(["checkout", "-q", "-b", fusedBranch, "main"])
+        try w.git.write("src/fused.ts", "fused \(UUID().uuidString)\n")
+        try w.git.git(["add", "--", "src/fused.ts"])
+        try w.git.git(["commit", "-q", "-m", "fused"])
+        let fused = try w.git.git(["rev-parse", "HEAD"])
+        try w.git.git(["checkout", "-q", "main"])
+        let snapshot = try w.service.snapshot(reason: .manual)
+        let restored = try w.restoreOverUnreadable(snapshot)
+        let listed = try restored.writer.read { db in
+            try Bool.fetchOne(db, sql: "SELECT listed FROM restoreEpoch WHERE companyId = ?", arguments: [w.acme.id])
+        }
+        #expect(listed == true, "the restore did not list")
+        func rows(_ sha: String) throws -> [String?] {
+            try restored.writer.read { db in
+                try String?.fetchAll(db, sql: "SELECT itemId FROM taintedCommit WHERE companyId = ? AND sha = ?", arguments: [w.acme.id, sha])
+            }
+        }
+        #expect(try rows(own) == [item.id], "the item's own branch")
+        #expect(try rows(fused) == [nil], "a fused-slash branch is no item's")
+    }
+
     /// B-2 (Ruling 25): the epoch's range runs from the epoch's own `main`, never live `main`. After the restore a commit X is
     /// merged into `main` (and recorded there), so live `main`'s merge base with X is X itself: `src/x.ts@X`, the merged item's
     /// diff, the rev-less `src/x.ts` (main's head), and an artifact published from the main checkout whose bytes X wrote all
@@ -1460,7 +1646,7 @@ import GRDB
         } != nil, "the first restore did not list X under its epoch")
         try first.close()
         _ = try w.service.restore(try w.service.planRestore(snapshot: s1))
-        let second = try Store(path: w.env.paths.database.path, backupsDir: w.env.paths.backupsDir)
+        let second = try Store(path: w.env.paths.database.path, backupsDir: w.env.paths.backupsDir, migrations: .apply)
         let row = try #require(try second.writer.read { db in
             try Row.fetchOne(db, sql: "SELECT restoreEpoch, source FROM taintedCommit WHERE companyId = ? AND sha = ?", arguments: [w.acme.id, x])
         })
@@ -1479,7 +1665,7 @@ import GRDB
         let home = try OwnerTestHome(initOwner: initOwner)
         let paths = ownerPaths(home.url)
         try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
-        let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir)
+        let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir, migrations: .apply)
         let company = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: paths.workspaces)
         let sha = String(repeating: "d4", count: 20)
         try store.writer.write { db in
@@ -1495,7 +1681,7 @@ import GRDB
 
     private func epochState(_ home: OwnerTestHome, _ company: Company, _ sha: String) throws -> (epochCleared: String?, commitCleared: String?, commitTainted: Bool, otherTainted: Bool) {
         let paths = ownerPaths(home.url)
-        let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir)
+        let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir, migrations: .apply)
         defer { try? store.close() }
         let (epoch, commit) = try store.writer.read { db in
             (try String.fetchOne(db, sql: "SELECT clearedBy FROM restoreEpoch WHERE id = 'epoch-1'"),
@@ -1532,7 +1718,7 @@ import GRDB
         #expect(after.epochCleared == "owner" && after.commitCleared == "owner")
         #expect(!after.commitTainted && !after.otherTainted, "refs still read tainted after the owner's vouch")
         let paths = ownerPaths(h.home.url)
-        let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir)
+        let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir, migrations: .apply)
         defer { try? store.close() }
         let (clears, lines) = try store.writer.read { db in
             (try String.fetchAll(db, sql: "SELECT subject FROM taintOrder WHERE companyId = ? AND kind = 'clear'", arguments: [h.company.id]),

@@ -4,6 +4,7 @@ import Darwin
 #else
 import Glibc
 #endif
+import BrahmaSafety
 
 // The extension validator (Task 5a): an allowlist over a staged package. Hooks, MCP and LSP servers, monitors, plugin
 // settings, output styles, themes, workflows, install scripts, links and binaries outside `assets/` are refused from every
@@ -143,10 +144,14 @@ public struct ClaudeCheck: Sendable {
     public var scratch: URL
     public var timeout: Duration = .seconds(120)
     public var userHome: URL
+    /// The owner's hold on claude updates (S7c, B17): these `claude` runs carry it like every turn.
+    public var holdClaudeUpdates: Bool
 
-    public init(runner: any SandboxedRunner, claudePath: String, scratch: URL, timeout: Duration = .seconds(120), userHome: URL? = nil) {
+    public init(runner: any SandboxedRunner, claudePath: String, scratch: URL, timeout: Duration = .seconds(120), userHome: URL? = nil,
+                holdClaudeUpdates: Bool = false) {
         self.runner = runner; self.claudePath = claudePath; self.scratch = scratch; self.timeout = timeout
         self.userHome = userHome ?? ExtensionImporter.ownerHome()
+        self.holdClaudeUpdates = holdClaudeUpdates
     }
 }
 
@@ -224,10 +229,22 @@ public enum ExtensionValidator {
     /// Whether a relative path is a plugin-part Markdown file (skills, commands, agents; `.md` matched case-insensitively).
     static func isPluginPartMarkdown(_ relative: String) -> Bool {
         let lower = relative.lowercased()
-        return lower.hasSuffix(".md") && (lower.hasPrefix("skills/") || lower.hasPrefix("commands/") || lower.hasPrefix("agents/"))
+        return lower.hasSuffix(".md") && (PathBytes.hasPrefix(lower, "skills/") || PathBytes.hasPrefix(lower, "commands/") || PathBytes.hasPrefix(lower, "agents/"))
     }
 
     public static func validate(staged root: URL, options: ValidationOptions = ValidationOptions()) -> ValidationResult {
+        let package: PackageRoot
+        do { package = try PackageRoot(root) } catch {
+            var r = ValidationResult()
+            r.issues.append(LintIssue(.entryRefused, path: ".", line: nil, message: "\(error)", fix: nil, severity: .error))
+            return r
+        }
+        return validate(package: package, options: options)
+    }
+
+    /// `validate`, every listing and read through the package's root descriptor (S15-R2 round 3: `ext lint --fix/--lock`
+    /// opens the folder once and validates, fixes and writes the lock through that one descriptor).
+    public static func validate(package: PackageRoot, options: ValidationOptions = ValidationOptions()) -> ValidationResult {
         var r = ValidationResult()
         func issue(_ code: LintCode, _ path: String, line: Int? = nil, _ message: String, fix: String? = nil, severity: LintIssue.Severity = .error) {
             r.issues.append(LintIssue(code, path: path, line: line, message: message, fix: fix, severity: severity))
@@ -235,7 +252,7 @@ public enum ExtensionValidator {
 
         // 1. The tree: no links, devices or odd names; the limits.
         let files: [PackageFile]
-        do { files = try PackageWalk.files(root: root, includeDirectories: true) } catch {
+        do { files = try package.files(includeDirectories: true) } catch {
             issue(.entryRefused, ".", "\(error)")
             r.issues.sort(); return r
         }
@@ -260,7 +277,7 @@ public enum ExtensionValidator {
 
         // 2. The manifest.
         var id = ""
-        if let data = FileManager.default.contents(atPath: root.appending(path: ExtensionManifest.path).path) {
+        if let data = package.readIfPlain(ExtensionManifest.path) {
             let p = ExtensionManifest.parse(data)
             for problem in p.problems { issue(.manifestKey, ExtensionManifest.path, problem) }
             for key in p.extraKeys {
@@ -293,7 +310,7 @@ public enum ExtensionValidator {
         var binNames: [String] = []
         var agentNames: Set<String> = []
         for f in files {
-            let parts = f.relative.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+            let parts = PathBytes.components(f.relative)
             guard let top = parts.first else { continue }
             if parts.count == 1 {
                 switch classify(topLevel: top) {
@@ -322,7 +339,8 @@ public enum ExtensionValidator {
             case "skills":
                 if parts.count == 2, f.kind == .directory {
                     skills.append(parts[1])
-                    let names = (try? FileManager.default.contentsOfDirectory(atPath: f.url.path)) ?? []
+                    // S15-R2 round 4: the skill directory's names from the walk (the root descriptor), never a listing by path.
+                    let names = files.compactMap { PathBytes.directChild($0.relative, of: f.relative) }
                     if !names.contains("SKILL.md") { issue(.entryRefused, f.relative, "a skill directory needs a SKILL.md (named exactly so)") }
                     for n in names where n.lowercased() == "skill.md" && n != "SKILL.md" {
                         issue(.entryRefused, "\(f.relative)/\(n)", "the skill file is named exactly SKILL.md; '\(n)' is refused")
@@ -350,14 +368,14 @@ public enum ExtensionValidator {
         // 4. Install scripts, binaries outside assets/, modes (setuid/setgid/sticky included), bin names.
         for f in regular {
             let name = f.url.lastPathComponent, lower = name.lowercased()
-            let inBin = f.relative.hasPrefix("bin/"), inAssets = f.relative.hasPrefix("assets/")
-            if lower == "package.json", let text = text(of: f), let scripts = installScripts(in: text) {
+            let inBin = PathBytes.hasPrefix(f.relative, "bin/"), inAssets = PathBytes.hasPrefix(f.relative, "assets/")
+            if lower == "package.json", let text = text(of: f, in: package), let scripts = installScripts(in: text) {
                 issue(.installScript, f.relative, "package.json runs \(scripts.joined(separator: ", ")) on install; nothing is installed at runtime")
             }
             if ["setup.py", "install.sh", "makefile", "gnumakefile", "binding.gyp"].contains(lower) || lower.hasSuffix(".pkg") || lower.hasSuffix(".dmg") {
                 issue(.installScript, f.relative, "\(name) is an install script; nothing is installed at runtime")
             }
-            if !inAssets, isBinary(f) { issue(.binaryOutsideAssets, f.relative, "a binary outside assets/ is refused") }
+            if !inAssets, isBinary(f, in: package) { issue(.binaryOutsideAssets, f.relative, "a binary outside assets/ is refused") }
             let bits = Int(f.mode & 0o7777)
             if bits & 0o7000 != 0 {
                 issue(.mode, f.relative, "setuid, setgid and sticky bits are refused", fix: "chmod \(inBin ? "0755" : "0644") \(f.relative)")
@@ -386,7 +404,7 @@ public enum ExtensionValidator {
                     issue(.binCollision, f.relative, "bin/\(name) collides with the installed extension '\(owner)'")
                 }
             }
-            if f.relative.hasPrefix("skills/"), f.relative.contains("/scripts/") { r.lintFacts.executes.scripts = true }
+            if PathBytes.hasPrefix(f.relative, "skills/"), PathBytes.contains(f.relative, "/scripts/") { r.lintFacts.executes.scripts = true }
         }
         r.lintFacts.executes.bin = !binNames.isEmpty
 
@@ -397,7 +415,7 @@ public enum ExtensionValidator {
             if f.size > Int64(ExtensionLimits.maxScannedBytes) {
                 issue(.limits, f.relative, "a plugin-part Markdown file over \(ExtensionLimits.maxScannedBytes) bytes is refused"); continue
             }
-            guard let data = FileManager.default.contents(atPath: f.url.path) else { issue(.frontmatterKey, f.relative, "cannot be read"); continue }
+            guard let data = package.readIfPlain(f.relative) else { issue(.frontmatterKey, f.relative, "cannot be read"); continue }
             guard let raw = String(data: data, encoding: .utf8) else { issue(.frontmatterKey, f.relative, "is not valid UTF-8"); continue }
             let text = Frontmatter.normalize(raw)
             if text.contains("!`") { r.lintFacts.executes.bangInjection = true }
@@ -418,12 +436,12 @@ public enum ExtensionValidator {
                 }
             }
         }
-        for (path, fm) in parsed where path.hasPrefix("agents/") {
+        for (path, fm) in parsed where PathBytes.hasPrefix(path, "agents/") {
             if let name = fm.value("name") { agentNames.insert(name) }
             agentNames.insert(String(URL(fileURLWithPath: path).lastPathComponent.dropLast(3)))
         }
         for (path, fm) in parsed.sorted(by: { $0.key < $1.key }) {
-            let isAgent = path.hasPrefix("agents/")
+            let isAgent = PathBytes.hasPrefix(path, "agents/")
             for entry in fm.entries {
                 let key = entry.key
                 switch key {
@@ -467,7 +485,7 @@ public enum ExtensionValidator {
         // 6. The scans, over every text file (fixtures included).
         var hosts: Set<String> = []
         for f in regular where f.size <= Int64(ExtensionLimits.maxScannedBytes) {
-            guard let text = text(of: f) else { continue }
+            guard let text = text(of: f, in: package) else { continue }
             let isConfig = f.relative == ExtensionManifest.path || f.relative == BrahmaSidecar.path
             if !isConfig, !isPluginPartMarkdown(f.relative), let line = ExtensionLimits.hiddenLine(in: text) {
                 issue(.unicode, f.relative, line: line, "a hidden, zero-width or bidi character", severity: .warning)
@@ -481,7 +499,7 @@ public enum ExtensionValidator {
             }
             for h in Scans.hosts(in: text) { hosts.insert(h) }
             // B-M14 (10b): only the plugin parts are mounted, never `assets/`; a part that reads it would break at run time.
-            if isPluginPartMarkdown(f.relative) || f.relative.hasPrefix("bin/"), let line = Scans.firstLine(Scans.assetsReference, in: text) {
+            if isPluginPartMarkdown(f.relative) || PathBytes.hasPrefix(f.relative, "bin/"), let line = Scans.firstLine(Scans.assetsReference, in: text) {
                 issue(.assetsUnmounted, f.relative, line: line,
                       "reads ${CLAUDE_PLUGIN_ROOT}/assets, which is not mounted in this release; put what the skill reads under skills/<name>/",
                       severity: .warning)
@@ -490,7 +508,7 @@ public enum ExtensionValidator {
         r.lintFacts.hosts = hosts.sorted()
 
         // 7. The sidecar (hidden characters in it are an error), then undeclared hosts.
-        if let data = FileManager.default.contents(atPath: root.appending(path: BrahmaSidecar.path).path) {
+        if let data = package.readIfPlain(BrahmaSidecar.path) {
             let s = BrahmaSidecar.parse(data)
             for problem in s.problems { issue(.sidecar, BrahmaSidecar.path, problem) }
             r.sidecar = s.sidecar
@@ -513,11 +531,12 @@ public enum ExtensionValidator {
         }
 
         r.lintFacts.skills = skills.sorted(); r.lintFacts.commands = commands.sorted(); r.lintFacts.agents = agents.sorted()
-        r.lintFacts.parts = pluginParts.filter { FileManager.default.fileExists(atPath: root.appending(path: $0).path) }.sorted()
+        r.lintFacts.parts = pluginParts.filter { package.exists($0) }.sorted()
 
         // 9. The lock: byte for byte what lint would generate (canonical JSON, no unknown keys).
-        if FileManager.default.fileExists(atPath: root.appending(path: ExtensionLock.path).path), let m = r.manifest {
-            if let want = try? ExtensionLock.generate(root: root, id: m.name, version: m.version, lint: r.lintFacts), ExtensionLock.verify(root: root, generated: want) {
+        if package.exists(ExtensionLock.path), let m = r.manifest {
+            if let want = try? ExtensionLock.generate(package: package, id: m.name, version: m.version, lint: r.lintFacts),
+               ExtensionLock.verify(package: package, generated: want) {
             } else {
                 issue(.lockMismatch, ExtensionLock.path, "ext.lock.json differs from what lint generates (it is never hand-edited)",
                       fix: "regenerate with brahma ext lint --lock")
@@ -535,6 +554,12 @@ public enum ExtensionValidator {
     /// with one link, and is changed through that descriptor. The lock is regenerated last, from a fresh validation.
     @discardableResult
     public static func fix(staged root: URL, result: ValidationResult) throws -> [String] {
+        try fix(package: PackageRoot(root), result: result)
+    }
+
+    /// `fix` through the package's root descriptor (S15-R2 round 3): every open, rename and the lock write are relative to it.
+    @discardableResult
+    public static func fix(package: PackageRoot, result: ValidationResult) throws -> [String] {
         if let link = result.issues.first(where: { $0.code == LintCode.linkRefused.rawValue }) {
             throw ExtensionError.message("refusing to fix a package that holds a link (\(link.path)); remove it first")
         }
@@ -542,8 +567,7 @@ public enum ExtensionValidator {
         for f in result.fixes {
             switch f {
             case .stripFrontmatter(let path, let key):
-                let url = root.appending(path: path)
-                let fd = try openOwnRegular(url)
+                let fd = try openOwnRegular(package, path)
                 defer { close(fd) }
                 var data = Data()
                 while true {
@@ -565,12 +589,11 @@ public enum ExtensionValidator {
                     done.append("stripped '\(key)' from \(path)")
                 }
             case .renameBin(let from, let to):
-                let dest = root.appending(path: to)
-                guard !FileManager.default.fileExists(atPath: dest.path) else { throw ExtensionError.message("\(to) already exists") }
-                try FileManager.default.moveItem(at: root.appending(path: from), to: dest)
+                guard !package.exists(to) else { throw ExtensionError.message("\(to) already exists") }
+                try package.rename(from, to: to)
                 done.append("renamed \(from) to \(to)")
             case .chmod(let path, let mode):
-                let fd = try openOwnRegular(root.appending(path: path))
+                let fd = try openOwnRegular(package, path)
                 defer { close(fd) }
                 guard fchmod(fd, mode_t(mode)) == 0 else { throw ExtensionError.message("cannot chmod \(path)") }
                 done.append("chmod \(String(format: "%04o", mode)) \(path)")
@@ -578,35 +601,40 @@ public enum ExtensionValidator {
                 break
             }
         }
-        if result.fixes.contains(.regenerateLock) || FileManager.default.fileExists(atPath: root.appending(path: ExtensionLock.path).path) {
-            try writeLock(root: root)
+        if result.fixes.contains(.regenerateLock) || package.exists(ExtensionLock.path) {
+            try writeLock(package: package)
             done.append("regenerated \(ExtensionLock.path)")
         }
         return done
     }
 
-    /// A descriptor on `url` opened without following a link, checked to be this user's regular file with one link.
-    static func openOwnRegular(_ url: URL) throws -> Int32 {
-        let fd = open(url.path, O_RDWR | O_NOFOLLOW | O_CLOEXEC)
-        guard fd >= 0 else { throw ExtensionError.message("cannot open \(url.lastPathComponent) (\(String(cString: strerror(errno))))") }
-        var st = stat()
-        guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG, st.st_nlink == 1, st.st_uid == getuid() else {
-            close(fd)
-            throw ExtensionError.message("\(url.lastPathComponent) is not a plain file of this user with one link; refused")
+    /// A descriptor on `relative` opened for reading and writing (`ext lint --fix` rewrites it), checked to be this user's
+    /// regular file with one link. S15-R2 round 3: relative to the package's root descriptor (`PackageRoot.open`: every
+    /// directory on the way `O_NOFOLLOW | O_DIRECTORY`, the file `O_NOFOLLOW`, every `copyIssue`, the name still its only
+    /// link), so no link at the name, on the way or at the root reaches an owner file.
+    static func openOwnRegular(_ package: PackageRoot, _ relative: String) throws -> Int32 {
+        guard let (fd, _) = try package.openFile(relative, flags: O_RDWR) else {
+            throw ExtensionError.message("cannot open \(relative) (it does not exist)")
         }
         return fd
     }
 
     /// Writes the lock lint would generate for the tree as it is now (the package must have a valid manifest).
     public static func writeLock(root: URL, alwaysOnTokens: Int? = nil) throws {
-        let again = validate(staged: root)
+        try writeLock(package: PackageRoot(root), alwaysOnTokens: alwaysOnTokens)
+    }
+
+    /// `writeLock` through the package's root descriptor (S15-R2 round 3): validated, generated and written (a fresh file
+    /// renamed over `ext.lock.json`) relative to it.
+    public static func writeLock(package: PackageRoot, alwaysOnTokens: Int? = nil) throws {
+        let again = validate(package: package)
         if let link = again.issues.first(where: { $0.code == LintCode.linkRefused.rawValue }) {
             throw ExtensionError.message("refusing to write a lock for a package that holds a link (\(link.path))")
         }
         guard let m = again.manifest else { throw ExtensionError.message("cannot write a lock without a valid plugin.json") }
         var facts = again.lintFacts
         if let alwaysOnTokens { facts.alwaysOnTokens = alwaysOnTokens }
-        try ExtensionLock.generate(root: root, id: m.name, version: m.version, lint: facts).write(to: root)
+        try ExtensionLock.generate(package: package, id: m.name, version: m.version, lint: facts).write(to: package)
     }
 
     /// Rewrites every plugin-part Markdown file in canonical form: LF line endings, no BOM, and a frontmatter holding only the
@@ -615,15 +643,16 @@ public enum ExtensionValidator {
     @discardableResult
     public static func canonicalize(staged root: URL) throws -> Bool {
         var changed = false
-        for f in try PackageWalk.files(root: root) where f.kind == .regular && isPluginPartMarkdown(f.relative) {
-            guard let data = FileManager.default.contents(atPath: f.url.path), let raw = String(data: data, encoding: .utf8) else {
+        let package = try PackageRoot(root)
+        for f in try package.files() where f.kind == .regular && isPluginPartMarkdown(f.relative) {
+            guard let data = try package.read(f.relative), let raw = String(data: data, encoding: .utf8) else {
                 throw ExtensionError.message("\(f.relative) is not UTF-8")
             }
-            let allowed = f.relative.hasPrefix("agents/") ? agentKeys : skillKeys
+            let allowed = PathBytes.hasPrefix(f.relative, "agents/") ? agentKeys : skillKeys
             guard let canonical = Frontmatter.canonical(raw, allowed: allowed) else {
                 throw ExtensionError.message("\(f.relative): the frontmatter does not parse under the strict subset")
             }
-            if Data(canonical.utf8) != data { try Data(canonical.utf8).write(to: f.url); changed = true }
+            if Data(canonical.utf8) != data { try package.replace(f.relative, with: Data(canonical.utf8), mode: f.mode & 0o777); changed = true }
         }
         return changed
     }
@@ -631,9 +660,10 @@ public enum ExtensionValidator {
     /// Whether every plugin-part Markdown file under `root` is already in canonical form (a store copy written by an older
     /// engine may not be).
     public static func isCanonical(root: URL) throws -> Bool {
-        for f in try PackageWalk.files(root: root) where f.kind == .regular && isPluginPartMarkdown(f.relative) {
-            guard let data = FileManager.default.contents(atPath: f.url.path), let raw = String(data: data, encoding: .utf8),
-                  let canonical = Frontmatter.canonical(raw, allowed: f.relative.hasPrefix("agents/") ? agentKeys : skillKeys),
+        let package = try PackageRoot(root)
+        for f in try package.files() where f.kind == .regular && isPluginPartMarkdown(f.relative) {
+            guard let data = package.readIfPlain(f.relative), let raw = String(data: data, encoding: .utf8),
+                  let canonical = Frontmatter.canonical(raw, allowed: PathBytes.hasPrefix(f.relative, "agents/") ? agentKeys : skillKeys),
                   Data(canonical.utf8) == data else { return false }
         }
         return true
@@ -666,7 +696,8 @@ public enum ExtensionValidator {
             try fm.createDirectory(at: config, withIntermediateDirectories: true)
             try fm.createDirectory(at: home, withIntermediateDirectories: true)
         } catch { return unavailable("\(error)") }
-        var env = ChildEnvironment.make(base: ProcessInfo.processInfo.environment, purpose: .general)
+        var env = ChildEnvironment.make(base: ProcessInfo.processInfo.environment, purpose: .general,
+                                        holdClaudeUpdates: check.holdClaudeUpdates)
         env["HOME"] = home.path
         env["CLAUDE_CONFIG_DIR"] = config.path
         env.removeValue(forKey: "TMPDIR")
@@ -674,10 +705,21 @@ public enum ExtensionValidator {
         guard let readable = readableClaudeDirectory(check.claudePath, userHome: check.userHome) else {
             return unavailable("the claude binary at \(check.claudePath) sits in a directory the sandbox may not read whole")
         }
-        let policy = SandboxPolicy(writable: [check.scratch], readable: readable, network: .none, toolchain: false)
+        // Plan S Task S7: the factory's `.extensionValidate` rule: the scratch (its parent resolved, itself never followed)
+        // writable, the claude binary's resolved directory readable; the subject is the package (`.external`).
+        let decision: PolicyDecision
+        do {
+            decision = SandboxPolicyFactory.decide(.extensionValidate, principals: PrincipalSet(companyId: "", members: [.external(source: id)],
+                                                                                                 ownerProfile: .sandboxed),
+                                                   places: .extensionValidate(scratch: try Place.atResolvedParent(check.scratch, kind: .directory),
+                                                                              readable: try readable.map { try Place.resolved($0, kind: .directory) }),
+                                                   network: .none, baseline: check.runner.policyBaseline())
+        } catch {
+            decision = .refused("the check's places are not safe to use (\(error))")
+        }
         let validateOut = await check.runner.run(command: claudeCommand(check.claudePath, ["plugin", "validate", "--strict", copy.path]),
                                                  cwd: check.scratch, environment: env, timeout: check.timeout,
-                                                 outputURL: check.scratch.appending(path: "validate.log"), policy: policy)
+                                                 outputURL: check.scratch.appending(path: "validate.log"), decision: decision)
         switch validateOut.exitCode {
         case 0?: break
         case nil:
@@ -692,7 +734,7 @@ public enum ExtensionValidator {
         }
         let detailsOut = await check.runner.run(command: claudeCommand(check.claudePath, ["--plugin-dir", copy.path, "plugin", "details", id]),
                                                 cwd: check.scratch, environment: env, timeout: check.timeout,
-                                                outputURL: check.scratch.appending(path: "details.log"), policy: policy)
+                                                outputURL: check.scratch.appending(path: "details.log"), decision: decision)
         if detailsOut.exitCode == 0, let tokens = alwaysOnTokens(in: detailsOut.tail) {
             out.alwaysOnTokens = tokens
         } else {
@@ -703,12 +745,14 @@ public enum ExtensionValidator {
     }
 
     /// The directory of the resolved `claude` binary as the one readable policy entry, `[]` when it is `/`, or nil when reading it
-    /// whole would reach the owner's home, an ancestor of it, or a protected path.
+    /// whole would reach the owner's home, an ancestor of it, or a protected path, or when `claudePath` is not absolute (N2: a
+    /// bare or relative name would be judged against the current directory).
     static func readableClaudeDirectory(_ claudePath: String, userHome: URL) -> [URL]? {
+        guard PathBytes.isAbsolute(claudePath) else { return nil }
         let dir = URL(fileURLWithPath: claudePath).resolvedForSandbox.deletingLastPathComponent()
-        if dir.path == "/" { return [] }
+        if PathBytes.equal(dir.path, "/") { return [] }
         let home = userHome.resolvedForSandbox.path
-        if dir.path == home || home.hasPrefix(dir.path + "/") { return nil }
+        if dir.path == home || PathBytes.hasPrefix(home, dir: dir.path) { return nil }
         for protected in ProtectedPaths.defaults(userHome: userHome) where SandboxPath.overlaps(dir.path, protected.resolvedForSandbox.path) { return nil }
         return [dir]
     }
@@ -723,13 +767,14 @@ public enum ExtensionValidator {
     static func allowlistedCopy(of root: URL, to dest: URL, parts: ((String) -> Bool) = isAllowlistedForClaude) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: dest, withIntermediateDirectories: true)
-        for f in try PackageWalk.files(root: root) where f.kind == .regular {
-            guard let top = f.relative.split(separator: "/").first.map(String.init), parts(top) else { continue }
-            if f.relative.split(separator: "/").dropFirst().contains(where: { refusedNested.contains(String($0).lowercased()) }) { continue }
+        let package = try PackageRoot(root)
+        for f in try package.files() where f.kind == .regular {
+            guard let top = PathBytes.components(f.relative).first, parts(top) else { continue }
+            if PathBytes.components(f.relative).dropFirst().contains(where: { refusedNested.contains(String($0).lowercased()) }) { continue }
             let target = dest.appending(path: f.relative)
             try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-            guard let data = fm.contents(atPath: f.url.path) else { throw ExtensionError.message("cannot read \(f.relative)") }
-            let mode = f.relative.hasPrefix("bin/") ? 0o755 : 0o644
+            guard let data = try package.read(f.relative) else { throw ExtensionError.message("cannot read \(f.relative)") }
+            let mode = PathBytes.hasPrefix(f.relative, "bin/") ? 0o755 : 0o644
             try data.write(to: target)
             try fm.setAttributes([.posixPermissions: mode], ofItemAtPath: target.path)
         }
@@ -757,16 +802,19 @@ public enum ExtensionValidator {
 
     // MARK: Helpers
 
-    static func text(of f: PackageFile) -> String? {
-        guard f.size <= Int64(ExtensionLimits.maxScannedBytes), let data = FileManager.default.contents(atPath: f.url.path) else { return nil }
+    static func text(of f: PackageFile, in package: PackageRoot) -> String? {
+        guard f.size <= Int64(ExtensionLimits.maxScannedBytes), let data = package.readIfPlain(f.relative, limit: ExtensionLimits.maxScannedBytes) else { return nil }
         if data.prefix(8192).contains(0) { return nil }
         return String(data: data, encoding: .utf8)
     }
 
-    static func isBinary(_ f: PackageFile) -> Bool {
-        guard let handle = FileHandle(forReadingAtPath: f.url.path) else { return false }
-        defer { try? handle.close() }
-        let head = (try? handle.read(upToCount: 8192)) ?? Data()
+    static func isBinary(_ f: PackageFile, in package: PackageRoot) -> Bool {
+        let head: Data
+        do {
+            guard let (fd, _) = try package.openFile(f.relative, flags: O_RDONLY) else { return false }
+            let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            head = try handle.read(upToCount: 8192) ?? Data()
+        } catch { return false }
         if head.isEmpty { return false }
         let magic = [UInt8](head.prefix(4))
         if magic == [0x7F, 0x45, 0x4C, 0x46] { return true }
@@ -794,6 +842,9 @@ public enum ExtensionValidator {
 /// and YAML parsers read code units (N-1b).
 extension StringProtocol {
     func bytePrefix(_ p: String) -> Bool { utf8.starts(with: p.utf8) }
+    /// The text after `p`, cut by bytes (nil unless it starts with `p`): a Character `dropFirst(p.count)` after a byte check
+    /// drops a combining mark fused with `p`'s last character (`- \u{301}x`). Plan S combine (minor).
+    func byteDropping(_ p: String) -> String? { PathBytes.dropping(self, prefix: p) }
     func byteSuffix(_ p: String) -> Bool { utf8.reversed().starts(with: p.utf8.reversed()) }
     func byteContains(_ p: String) -> Bool {
         let hay = Array(utf8), needle = Array(p.utf8)
@@ -944,7 +995,7 @@ struct Frontmatter {
     /// Anchors, aliases, tags and flow collections at the start of a value (or a list item) are refused.
     static func badValueStart(_ value: String) -> String? {
         var v = value
-        if v.bytePrefix("- ") { v = String(v.dropFirst(2)).trimmingCharacters(in: .whitespaces) }
+        if let rest = v.byteDropping("- ") { v = rest.trimmingCharacters(in: .whitespaces) }
         else if let colon = v.firstIndex(of: ":"), !v.bytePrefix("\""), !v.bytePrefix("'"), !v.bytePrefix("["), !v.bytePrefix("{") {
             // a nested `key: value` line: check its value
             v = String(v[v.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
@@ -1045,7 +1096,7 @@ struct Frontmatter {
             items += inline.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
             for c in e.continuation {
                 let t = c.trimmingCharacters(in: .whitespaces)
-                if t.bytePrefix("- ") { items.append(String(t.dropFirst(2)).trimmingCharacters(in: .whitespaces)) }
+                if let rest = t.byteDropping("- ") { items.append(rest.trimmingCharacters(in: .whitespaces)) }
             }
             return items.filter { !$0.isEmpty }.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "\"'")) }
         }
@@ -1169,7 +1220,7 @@ struct Frontmatter {
     static func blockScalar(header: String, lines raw: [String]) throws -> String {
         let h = header.split(separator: " ", maxSplits: 1).first.map(String.init) ?? header
         guard ["|", "|-", ">", ">-"].contains(h) else { throw Refusal("block scalar header '\(Store.flat(h, max: 8))' is not supported (|, |-, > or >-)") }
-        if header.count > h.count, !header.dropFirst(h.count).trimmingCharacters(in: .whitespaces).bytePrefix("#") { throw Refusal("text after a block scalar header") }
+        if let after = PathBytes.dropping(header, prefix: h), !after.isEmpty, !after.trimmingCharacters(in: .whitespaces).bytePrefix("#") { throw Refusal("text after a block scalar header") }
         var lines = raw
         while let last = lines.last, last.trimmingCharacters(in: .whitespaces).isEmpty { lines.removeLast() }
         guard let firstText = lines.first(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) else { return "" }
@@ -1200,8 +1251,8 @@ struct Frontmatter {
         for l in lines {
             guard l.prefix(while: { $0 == " " }).count == indent else { throw Refusal("list items must share one indentation") }
             let t = String(l.dropFirst(indent))
-            guard t.bytePrefix("- ") else { throw Refusal("a list holds only `- item` lines") }
-            out.append(try listItem(String(t.dropFirst(2)).trimmingCharacters(in: .whitespaces)))
+            guard let rest = t.byteDropping("- ") else { throw Refusal("a list holds only `- item` lines") }
+            out.append(try listItem(rest.trimmingCharacters(in: .whitespaces)))
         }
         return out
     }

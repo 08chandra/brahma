@@ -54,7 +54,7 @@ import GRDB
     @Test func claimCreatesWorktreeAndSetsOwner() throws {
         let l = try L()
         let i = try l.item(paths: ["src/a"])
-        let out = try l.tools(l.eng).call(name: "claim_lease", arguments: ["key": .string(i.key)])
+        let out = try l.tools(l.eng).call(name: "claim_lease", arguments: ["key": .string(i.key)]).text
         let wt = l.ws.worktreePath(key: i.key)
         let progress = ProgressFile.path(workspace: URL(fileURLWithPath: l.company.workspacePath), key: i.key)
         let pattern = "^You hold \(i.key) until \\d{2}:\\d{2}\\. Work only in your worktree: \(NSRegularExpression.escapedPattern(for: wt.path)) "
@@ -71,7 +71,7 @@ import GRDB
         #expect(try l.store.itemEvents(itemId: i.id).map(\.kind).contains(.leaseClaimed))
         #expect(WorkLease.ttl == 7200)
         // A second claim by someone else does not touch the worktree and is refused.
-        let (_, text) = try Self.failure { try l.tools(l.eng2).call(name: "claim_lease", arguments: ["key": .string(i.key)]) }
+        let (_, text) = try Self.failure { try l.tools(l.eng2).call(name: "claim_lease", arguments: ["key": .string(i.key)]).text }
         #expect(text.contains("is leased by @eng-1 until"))
     }
 
@@ -82,7 +82,7 @@ import GRDB
         let wt = l.ws.worktreePath(key: i.key)
         try FileManager.default.createDirectory(at: wt.deletingLastPathComponent(), withIntermediateDirectories: true)
         try "in the way".write(to: wt, atomically: true, encoding: .utf8)
-        let (_, text) = try Self.failure { try l.tools(l.eng).call(name: "claim_lease", arguments: ["key": .string(i.key)]) }
+        let (_, text) = try Self.failure { try l.tools(l.eng).call(name: "claim_lease", arguments: ["key": .string(i.key)]).text }
         #expect(!text.isEmpty)
         #expect(try l.store.lease(itemId: i.id) == nil)
         let item = try l.fresh(i)
@@ -142,7 +142,7 @@ import GRDB
 
     @Test func singleWriterUnderConcurrentClaims() throws {
         let dir = try tempDir()
-        let store = try Store(path: dir.appending(path: "t.sqlite").path)
+        let store = try Store(path: dir.appending(path: "t.sqlite").path, migrations: .apply)
         let l = try L(store: store)
         let extra = try (0..<6).map { try l.world.hire(l.company, "w-\($0)", role: "engineer") }
         let agents = [l.eng, l.eng2, l.rev] + extra
@@ -208,7 +208,7 @@ import GRDB
     @Test func reapAutoCommitsWorktree() async throws {
         let l = try L()
         let i = try l.item()
-        _ = try l.tools(l.eng).call(name: "claim_lease", arguments: ["key": .string(i.key)])
+        _ = try l.tools(l.eng).call(name: "claim_lease", arguments: ["key": .string(i.key)]).text
         let wt = l.ws.worktreePath(key: i.key)
         try "work in progress".write(to: wt.appending(path: "wip.txt"), atomically: true, encoding: .utf8)
         try l.store.advanceActive(companyId: l.company.id, by: 7201)
@@ -235,7 +235,7 @@ import GRDB
         let l = try L()
         let held = try l.item("held"), owned = try l.item("owned", status: .backlog, owner: l.eng), done = try l.item("done", owner: l.eng)
         try l.engineSet(done, .done)
-        _ = try l.tools(l.eng).call(name: "claim_lease", arguments: ["key": .string(held.key)])
+        _ = try l.tools(l.eng).call(name: "claim_lease", arguments: ["key": .string(held.key)]).text
         let wt = l.ws.worktreePath(key: held.key)
         try "unsaved".write(to: wt.appending(path: "u.txt"), atomically: true, encoding: .utf8)
         try l.store.transition(agentId: l.eng.id, to: .killed, now: l.now)
@@ -278,7 +278,7 @@ import GRDB
     @Test func leaseTurnRunsInWorktree() async throws {
         let l = try L()
         let i = try l.item()
-        _ = try l.tools(l.eng).call(name: "claim_lease", arguments: ["key": .string(i.key)])
+        _ = try l.tools(l.eng).call(name: "claim_lease", arguments: ["key": .string(i.key)]).text
         try l.world.dm(l.company, l.eng)
         try await l.world.cycle()
         let request = try #require(l.world.fake.requests.last)
@@ -639,7 +639,7 @@ import GRDB
         try GitFixture.plainGit(["config", "filter.evil.clean", "touch '\(marker.path)'; cat"], in: root)
         let i = try l.item(paths: ["src/a"])
         for _ in 0..<3 {
-            let (failed, _) = try Self.failure { try l.tools(l.eng).call(name: "claim_lease", arguments: ["key": .string(i.key)]) }
+            let (failed, _) = try Self.failure { try l.tools(l.eng).call(name: "claim_lease", arguments: ["key": .string(i.key)]).text }
             #expect(failed)
         }
         #expect(try l.store.lease(itemId: i.id) == nil)
@@ -654,7 +654,7 @@ import GRDB
         #expect(try l.store.asks(companyId: l.company.id).filter { $0.kind == .engineAlert }.count == 1, "and not a main-changed alert too")
         // With the definition removed the claim goes through.
         try GitFixture.plainGit(["config", "--remove-section", "filter.evil"], in: root)
-        let (failed, _) = try Self.failure { try l.tools(l.eng).call(name: "claim_lease", arguments: ["key": .string(i.key)]) }
+        let (failed, _) = try Self.failure { try l.tools(l.eng).call(name: "claim_lease", arguments: ["key": .string(i.key)]).text }
         #expect(!failed)
     }
 

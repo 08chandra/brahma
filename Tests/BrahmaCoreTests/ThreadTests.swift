@@ -159,7 +159,7 @@ import GRDB
         let root = try w.root("root of the long thread")
         let t0 = Date(timeIntervalSince1970: 2_000_000_000)
         for i in 1...40 { try w.reply(.owner, String(format: "r-%02d", i), to: root, now: t0 + Double(i)) }
-        let out = try w.tools(w.qa).call(name: "read_channel", arguments: ["channel": .string("eng"), "thread": .string("msg:" + root.id)])
+        let out = try w.tools(w.qa).call(name: "read_channel", arguments: ["channel": .string("eng"), "thread": .string("msg:" + root.id)]).text
         #expect(out.contains("(10 earlier replies)"))
         #expect(out.contains("root of the long thread"))
         #expect(out.components(separatedBy: "r-").count - 1 == ThreadPolicy.readLimit)
@@ -172,7 +172,7 @@ import GRDB
         let byReply = try w.store.thread(companyId: w.company.id, rootId: try #require(replies.replies.first).id, reader: .owner)
         #expect(byReply.root.id == root.id)
         // The channel listing names each reply's thread, and every entry its id (what reply_to takes).
-        let listing = try w.tools(w.qa).call(name: "read_channel", arguments: ["channel": .string("eng"), "limit": .number(2)])
+        let listing = try w.tools(w.qa).call(name: "read_channel", arguments: ["channel": .string("eng"), "limit": .number(2)]).text
         #expect(listing.contains("\"thread\":\"msg:\(root.id)\""))
         #expect(listing.contains("\"id\":\"msg:"))
     }
@@ -186,7 +186,7 @@ import GRDB
         #expect(second.parentId == root.id)
         // The tool takes the bare id too, and threads through it the same way.
         _ = try w.tools(w.qa).call(name: "post_message", arguments: ["channel": .string("eng"), "text": .string("third"),
-                                                                     "reply_to": .string(second.id)])
+                                                                     "reply_to": .string(second.id)]).text
         let thread = try w.store.thread(companyId: w.company.id, rootId: root.id, reader: .owner)
         #expect(thread.replies.map(\.text) == ["first", "second", "third"])
         #expect(try w.stat(root)?.replies == 3)
@@ -197,11 +197,11 @@ import GRDB
         let root = try w.root()
         let expected = "msg:\(root.id) isn't in this conversation"
         #expect(refusal { try w.tools(w.qa).call(name: "post_message", arguments: [
-            "channel": .string("general"), "text": .string("x"), "reply_to": .string("msg:" + root.id)]) } == expected)
+            "channel": .string("general"), "text": .string("x"), "reply_to": .string("msg:" + root.id)]).text } == expected)
         #expect(refusal { try w.tools(w.qa).call(name: "send_dm", arguments: [
-            "to": .string("@eng-1"), "text": .string("x"), "reply_to": .string("msg:" + root.id)]) } == expected)
+            "to": .string("@eng-1"), "text": .string("x"), "reply_to": .string("msg:" + root.id)]).text } == expected)
         #expect(refusal { try w.tools(w.qa).call(name: "read_channel", arguments: [
-            "channel": .string("general"), "thread": .string("msg:" + root.id)]) } == expected)
+            "channel": .string("general"), "thread": .string("msg:" + root.id)]).text } == expected)
         #expect(throws: ThreadError.notInConversation(root.id)) {
             try w.router.post(companyId: w.company.id, channel: "general", from: .owner, text: "x", replyTo: root.id)
         }
@@ -218,10 +218,10 @@ import GRDB
         let foreign = try w.router.post(companyId: other.id, channel: "general", from: .agent(stranger.id), text: "elsewhere")
         for ref in ["msg:" + foreign.id, foreign.id, "thread:" + foreign.id] {
             #expect(refusal { try w.tools(w.qa).call(name: "post_message", arguments: [
-                "channel": .string("general"), "text": .string("x"), "reply_to": .string(ref)]) } == generic)
+                "channel": .string("general"), "text": .string("x"), "reply_to": .string(ref)]).text } == generic)
         }
         #expect(refusal { try w.tools(w.qa).call(name: "read_channel", arguments: [
-            "channel": .string("general"), "thread": .string("msg:" + foreign.id)]) } == generic)
+            "channel": .string("general"), "thread": .string("msg:" + foreign.id)]).text } == generic)
         #expect(throws: ThreadError.unavailable) {
             try w.store.thread(companyId: w.company.id, rootId: foreign.id, reader: .owner)
         }
@@ -229,11 +229,11 @@ import GRDB
         _ = try w.store.createChannel(companyId: w.company.id, name: "secret", members: [w.eng.id])
         let hidden = try w.router.post(companyId: w.company.id, channel: "secret", from: .agent(w.eng.id), text: "hidden")
         #expect(refusal { try w.tools(w.qa).call(name: "post_message", arguments: [
-            "channel": .string("eng"), "text": .string("x"), "reply_to": .string("msg:" + hidden.id)]) } == generic)
+            "channel": .string("eng"), "text": .string("x"), "reply_to": .string("msg:" + hidden.id)]).text } == generic)
         #expect(refusal { try w.tools(w.qa).call(name: "post_message", arguments: [
-            "channel": .string("eng"), "text": .string("x"), "reply_to": .string("msg:no-such-message")]) } == generic)
+            "channel": .string("eng"), "text": .string("x"), "reply_to": .string("msg:no-such-message")]).text } == generic)
         #expect(refusal { try w.tools(w.qa).call(name: "post_message", arguments: [
-            "channel": .string("eng"), "text": .string("x"), "reply_to": .string("msg:../\n@owner")]) } == generic)
+            "channel": .string("eng"), "text": .string("x"), "reply_to": .string("msg:../\n@owner")]).text } == generic)
         #expect(throws: ThreadError.unavailable) {
             try w.store.thread(companyId: w.company.id, rootId: hidden.id, reader: .agent(w.qa.id))
         }

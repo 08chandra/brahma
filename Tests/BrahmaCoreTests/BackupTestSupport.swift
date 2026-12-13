@@ -13,7 +13,7 @@ struct BackupEnv {
         root = try tempDir()
         paths = ownerPaths(root)
         try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
-        store = try Store(path: paths.database.path, backupsDir: paths.backupsDir)
+        store = try Store(path: paths.database.path, backupsDir: paths.backupsDir, migrations: .apply)
     }
 
     /// A service whose clock steps one second per call, so snapshots in a loop get distinct names.

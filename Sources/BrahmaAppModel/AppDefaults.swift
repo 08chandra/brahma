@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaCore
 
 /// Final-wave item 20 (FW-B2): the smoke, UI-snapshot and map demo/bench runs never write the owner's real `dev.brahma.app`
 /// defaults. Everything the app keeps in `UserDefaults` (preview navigation, the CHANGES layout, drop choices, the map's
@@ -27,7 +28,7 @@ public enum AppDefaults {
     /// The owner's launch uses the standard defaults; a harness launch only under a harness copy's bundle identifier.
     public static func decide(options: LaunchOptions, bundleIdentifier: String?) -> Decision {
         guard isHarness(options) else { return .standard }
-        guard let id = bundleIdentifier, id.hasPrefix(harnessPrefix), id.count > harnessPrefix.count else {
+        guard let id = bundleIdentifier, PathBytes.hasPrefix(id, harnessPrefix), id.utf8.count > harnessPrefix.utf8.count else {
             return .refuse("a smoke, snapshot or map-demo run would write the defaults of \(bundleIdentifier ?? "an unidentified app") "
                            + "(the owner's are \(ownerDomain)); run it through the scripts (scripts/harness-app.sh), which launch a copy "
                            + "under a throwaway \(harnessPrefix)<id> identifier")

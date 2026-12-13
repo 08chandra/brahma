@@ -20,8 +20,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:], st
     p.standardInput = stdin == nil ? FileHandle.nullDevice : input
     try p.run()
     if let stdin {
-        input.fileHandleForWriting.write(Data(stdin.utf8))
-        try input.fileHandleForWriting.close()
+        feedChildInput(input, Data(stdin.utf8))
     }
     let o = out.fileHandleForReading.readDataToEndOfFile(), r = err.fileHandleForReading.readDataToEndOfFile()
     p.waitUntilExit()
@@ -433,7 +432,7 @@ private struct RefusingVault: SecretVault {
         let out = try tools.call(name: "set_deploy_config", arguments: [
             "output_dir": .string("dist"), "build": .string("npm ci && npm run build"),
             "smoke": .array([.string("GET / 200"), .string("GET /health")]), "expect_text": .string("Welcome"),
-        ])
+        ]).text
         #expect(out == "Deploy config set: build npm ci && npm run build, output dist, Cloudflare Pages project acme.")
         let row = try #require(try store.hosting(companyId: c.id))
         #expect(row.provider == .cloudflarePages); #expect(row.project == c.slug)
@@ -442,16 +441,16 @@ private struct RefusingVault: SecretVault {
         #expect(row.expectText == "Welcome"); #expect(row.configuredById == devops.id)
         // No build: "none"; the owner's fields are kept.
         try store.setHosting(companyId: c.id, by: .owner, accountId: "0123abcd")
-        #expect(try tools.call(name: "set_deploy_config", arguments: ["output_dir": .string("site/public")])
+        #expect(try tools.call(name: "set_deploy_config", arguments: ["output_dir": .string("site/public")]).text
                 == "Deploy config set: build none, output site/public, Cloudflare Pages project acme.")
         #expect(try store.hosting(companyId: c.id)?.accountId == "0123abcd")
         #expect(try store.hosting(companyId: c.id)?.smoke == [])
         // Validation reaches the agent verbatim; nothing changes.
-        #expect(throws: (any Error).self) { try tools.call(name: "set_deploy_config", arguments: ["output_dir": .string(".git")]) }
+        #expect(throws: (any Error).self) { try tools.call(name: "set_deploy_config", arguments: ["output_dir": .string(".git")]).text }
         #expect(try store.hosting(companyId: c.id)?.outputDir == "site/public")
         // Other roles: refused at the tool and in the store.
         let engTools = CompanyTools(store: store, companyId: c.id, agentId: eng.id)
-        do { _ = try engTools.call(name: "set_deploy_config", arguments: ["output_dir": .string("dist")]); Issue.record("eng-1 allowed") } catch let e as ToolError {
+        do { _ = try engTools.call(name: "set_deploy_config", arguments: ["output_dir": .string("dist")]).text; Issue.record("eng-1 allowed") } catch let e as ToolError {
             #expect(e.message == "set_deploy_config is not available to your role")
         }
         #expect(Self.message { try store.setDeployConfig(companyId: c.id, by: eng.id, build: nil, outputDir: "dist", smoke: [], expectText: nil) }

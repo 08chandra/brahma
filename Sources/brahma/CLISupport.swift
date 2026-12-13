@@ -17,25 +17,48 @@ nonisolated(unsafe) var cliTimeZone: TimeZone = .current
 /// `lazySecrets: false` for the engine (`brahma run`): it reloads the secrets in its own Blocking bodies, never through the
 /// CLI's loader (which would read the vault on the Orchestrator actor).
 func openStore(lazySecrets: Bool = true) throws -> (Store, BrahmaPaths) {
-    let paths = BrahmaPaths.fromEnvironment()
+    // Ruling S15-R6: the owner's workspaces root canonical (nothing made: a missing one through its nearest existing
+    // ancestor); never in a turn's environment, judged by every variable a turn carries (`OwnerShellGuard.turnVariables`).
+    let environment = ProcessInfo.processInfo.environment
+    let paths = BrahmaPaths.forOwnerCommand(environment: environment)
     // The secret store is chosen before anything else: a refused choice fails the command, never falls back.
     do { try PlatformSecretVault.refuseMemory(try PlatformSecretVault.resolve(paths: paths)) } catch { throw fail("\(error)") }
+    // Plan S step 0: the data home and the workspaces folder are never a source tree; refused before anything is created.
+    if let why = SourceTreeGuard.refusal(root: paths.home, what: "the data home", variable: "BRAHMA_HOME") { throw fail(why) }
     try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
     let catalog = PackCatalog.loadOrBuiltin(directory: paths.packsDir) { FileHandle.standardError.write(Data(($0 + "\n").utf8)) }
-    let store = try Store(path: paths.database.path, catalog: catalog, backupsDir: paths.backupsDir)
+    let store = try Store(path: paths.database.path, catalog: catalog, backupsDir: paths.backupsDir,
+                          migrations: MigrationPolicy.forCLI(environment: ProcessInfo.processInfo.environment,
+                                                             ancestors: ProcessAncestry.chain(of: getpid()),
+                                                             runningTurnPids: Store.recordedTurnLeaders(paths: paths)))
     cliTimeZone = store.ownerTimeZone()
     // The data home must lie outside every workspace, its private directories 0700 (Task 3).
-    do { try DataHomeGuard.validate(paths: paths, workspacePaths: try store.companies().map(\.workspacePath)) } catch {
+    let workspacePaths: [String]
+    do {
+        workspacePaths = try store.companies().map(\.workspacePath)
+        try DataHomeGuard.validate(paths: paths, workspacePaths: workspacePaths)
+        try SourceTreeGuard.validate(paths: paths, workspacePaths: workspacePaths)
+    } catch {
         throw fail("\(error)")
     }
+    // B9: the tools this command starts (git, claude, tar …) by absolute path, from the safe PATH directories outside every
+    // workspace and the data home, resolved once (`ToolPaths`).
+    ToolPaths.installForEngine(paths: paths, workspacePaths: workspacePaths)
+    // Plan S Task S10: this command's worktree status checks and diffs run in the helper beside this executable (the engine
+    // replaces it with its own, `brahma run`).
+    let tools: ToolPaths?
+    if case .success(let resolved) = ToolPaths.engine() { tools = resolved } else { tools = nil }
+    store.useHelper(Orchestrator.liveHelper(store: store, paths: paths, executable: Bundle.main.executablePath ?? CommandLine.arguments[0],
+                                            companyWorkspaces: workspacePaths, tools: tools,
+                                            log: { FileHandle.standardError.write(Data("brahma: \($0)\n".utf8)) }).1)
     // A data-home directory that is not private is fixed; one that cannot be (a link, a file) is reported, never followed.
     do { try DataHomeGuard.lockDown(paths: paths) } catch {
         FileHandle.standardError.write(Data("brahma: \(safe("\(error)"))\n".utf8))
     }
     // Every write of redactable text fails closed until the redactor has loaded the secrets (`Store.secretsHeld`). The load
     // is lazy: it runs once, non-interactively, on the first redacting write, so read-only commands never touch the vault.
-    // An agent's shell (BRAHMA_AGENT_ID) never reads secret values: its writes keep failing closed.
-    if lazySecrets, ProcessInfo.processInfo.environment["BRAHMA_AGENT_ID"] == nil {
+    // An agent's shell (any turn variable) never reads secret values: its writes keep failing closed.
+    if lazySecrets, !OwnerShellGuard.isTurnEnvironment(environment) {
         store.redactorLoader = { [store] in
             guard let vault = try? cliSecretVault(interactive: false) else { return }
             _ = try? store.reloadRedactorIfNeeded(vault: vault, logFailures: false)
@@ -141,10 +164,7 @@ func requireOwnerShell(quietly: Bool = false) throws -> OwnerPrincipal {
     func refuse(_ why: String) -> ExitCode { quietly ? ExitCode.failure : fail(why) }
     let paths = BrahmaPaths.fromEnvironment()
     let running = Store.recordedTurnLeaders(paths: paths)
-    if let why = OwnerShellGuard.refusal(environment: ProcessInfo.processInfo.environment,
-                                         ancestors: ProcessAncestry.chain(of: getpid()), runningTurnPids: running) {
-        throw refuse(why)
-    }
+    if let why = agentTurnRefusal(runningTurnPids: running) { throw refuse(why) }
     guard OwnerKey.verify(paths: paths, store: try ownerKeyStore(for: paths)) else {
         throw refuse("owner key missing or invalid; run 'brahma owner init' in Terminal or open the app")
     }
@@ -155,4 +175,25 @@ func requireOwnerShell(quietly: Bool = false) throws -> OwnerPrincipal {
     // Controller Ruling C6-3: the owner principal the owner-only Store APIs take, minted only here and in the app.
     OwnerPrincipal.enterOwnerProcess()
     do { return try OwnerPrincipal.mint(runningTurnPids: running) } catch { throw refuse("\(error)") }
+}
+
+/// Why this process is inside an agent turn (its environment, or an ancestor that is one of `running`), or nil.
+func agentTurnRefusal(runningTurnPids running: Set<Int32>) -> String? {
+    OwnerShellGuard.refusal(environment: ProcessInfo.processInfo.environment, ancestors: ProcessAncestry.chain(of: getpid()),
+                            runningTurnPids: running)
+}
+
+/// Plan X1 Task 18: runs a shared owner write (`BillingSettings`), printing its refusal (`SettingsError.invalid`) as the
+/// command's error; other errors propagate.
+@discardableResult
+func owned<T>(_ body: () throws -> T) throws -> T {
+    do { return try body() } catch SettingsError.invalid(let why) { throw fail(why) }
+}
+
+/// Plan X1 Ruling 21: a read-only owner command refuses inside an agent turn (its environment or its ancestry), with no owner
+/// key needed; a state-changing one calls `requireOwnerShell()` instead.
+func refuseInsideAgentTurn() throws {
+    if let why = agentTurnRefusal(runningTurnPids: Store.recordedTurnLeaders(paths: BrahmaPaths.fromEnvironment())) {
+        throw fail(why)
+    }
 }

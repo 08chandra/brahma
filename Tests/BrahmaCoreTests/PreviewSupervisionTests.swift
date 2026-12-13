@@ -9,7 +9,7 @@ import Glibc
 
 /// The supervision helpers, with real processes (FakeSandbox: unsandboxed, its own process group).
 @Suite(.scratch) struct PreviewSupervisionTests {
-    static let policy = SandboxPolicy(writable: [URL(fileURLWithPath: "/nowhere")], readable: [], network: .none, toolchain: false)
+    static let policy = ValidatedPolicy.fixture(writable: [URL(fileURLWithPath: "/nowhere")])
 
     /// The pids whose process group is `pgid` (`ps`, the whole table).
     static func members(of pgid: Int32) throws -> [Int32] {
@@ -263,8 +263,9 @@ import Glibc
     }
 
     @Test func liveDependencies() {
-        let deps = PreviewDependencies.live(sandbox: FakeSandbox())
+        let helper = HelperClient.unavailable("test")
+        let deps = PreviewDependencies.live(sandbox: FakeSandbox(), helper: helper)
         #expect(deps.processes.count == 0)
-        #expect(deps.http is URLSessionHTTPProbe && deps.listen is LsofListenProbe)
+        #expect(deps.helper === helper && deps.listen is LsofListenProbe)
     }
 }

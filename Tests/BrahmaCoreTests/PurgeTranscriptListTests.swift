@@ -131,7 +131,7 @@ import GRDB
         let paths = ownerPaths(home.url)
         let turnId: String
         do {
-            let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir)
+            let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir, migrations: .apply)
             let company = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: paths.workspaces)
             let agent = try store.hire(companyId: company.id, name: "eng-1", role: "engineer", model: "sonnet")
             let drops = try tempDir()

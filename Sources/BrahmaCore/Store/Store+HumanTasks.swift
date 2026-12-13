@@ -85,6 +85,7 @@ extension Store {
             guard agent.state != .killed else { throw WorkError.forbidden("this agent is not active in the company") }
             requesterId = id
         case .owner: throw WorkError.invalid("the owner does not file asks")
+        case .ownerClient: throw WorkError.forbidden("an owner client does not file human tasks")
         }
         var item: WorkItem?
         if let itemId {
@@ -249,7 +250,7 @@ extension Store {
                 continue
             }
             if v.hasPrefix("sk_live_") || v.hasPrefix("rk_live_") { throw WorkError.invalid(HumanTaskPolicy.liveStripeMessage) }
-            if let prefix = f.prefix, !v.hasPrefix(prefix) { throw WorkError.invalid("\(f.label) must start with \(prefix)") }
+            if let prefix = f.prefix, !PathBytes.hasPrefix(v, prefix) { throw WorkError.invalid("\(f.label) must start with \(prefix)") }
             // One line, no spaces or control characters inside a key, an ID or a URL.
             if v.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.controlCharacters.contains($0) }) {
                 throw WorkError.invalid("\(f.label) doesn't look right")

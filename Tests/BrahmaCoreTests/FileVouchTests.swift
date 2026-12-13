@@ -388,7 +388,7 @@ struct UnverifiedPDFReader: ArchiveReader {
             let home = try OwnerTestHome(initOwner: initOwner)
             let paths = ownerPaths(home.url)
             try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
-            let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir)
+            let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir, migrations: .apply)
             defer { try? store.close() }
             let company = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: paths.workspaces)
             let pdf = Data("%PDF-1.7 flagged".utf8)
@@ -400,7 +400,7 @@ struct UnverifiedPDFReader: ArchiveReader {
         }
         func vouched(_ h: (home: OwnerTestHome, company: Company, pdf: Data)) throws -> (vouched: Bool, passes: Bool, lines: [String]) {
             let paths = ownerPaths(h.home.url)
-            let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir)
+            let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir, migrations: .apply)
             defer { try? store.close() }
             let at = try store.writer.read { db in
                 try Date.fetchOne(db, sql: "SELECT vouchedAt FROM fileVouch WHERE companyId = ?", arguments: [h.company.id])
@@ -497,7 +497,7 @@ struct UnverifiedPDFReader: ArchiveReader {
         var messages: [String: String] = [:]
         let companyId: String
         do {
-            let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir)
+            let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir, migrations: .apply)
             defer { try? store.close() }
             companyId = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: paths.workspaces).id
             for (name, data) in [(nameA, a), (nameB, b), (nameC, same), (nameD, same), ("report.pdf", plain)] {
@@ -509,7 +509,7 @@ struct UnverifiedPDFReader: ArchiveReader {
             }
         }
         func vouched() throws -> [(canonicalHash: String, sha256: String)] {
-            let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir)
+            let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir, migrations: .apply)
             defer { try? store.close() }
             return try store.writer.read { db in
                 try Row.fetchAll(db, sql: "SELECT canonicalHash, sha256 FROM fileVouch WHERE companyId = ? AND vouchedAt IS NOT NULL",

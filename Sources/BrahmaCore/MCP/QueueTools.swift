@@ -30,7 +30,7 @@ extension CompanyTools {
     }
 
     /// Runs a queue tool, or returns nil when `name` is not one.
-    func dispatchQueue(_ name: String, _ args: [String: JSONValue]) throws -> String? {
+    func dispatchQueue(_ name: String, _ args: [String: JSONValue]) throws -> ToolOutput? {
         do {
             switch name {
             case "set_main_check": return try setMainCheck(args)
@@ -38,14 +38,31 @@ extension CompanyTools {
             default: return nil
             }
         } catch let e as WorkError {
-            throw ToolError(message: e.message)
+            throw ToolError(engineText: e.message)
         }
     }
 
     /// `publish_artifact {path, title, item?}`: the path is taken from the agent's own leased worktree, else the workspace.
     /// Every check is the store's (`Store.publishArtifact`); there is no URL argument.
-    private func publishArtifact(_ args: [String: JSONValue]) throws -> String {
+    private func publishArtifact(_ args: [String: JSONValue]) throws -> ToolOutput {
         let path = try string(args, "path"), title = try string(args, "title"), item = try optionalString(args, "item")
+        // Plan S Task S11: inside a turn (an engine route set) the engine publishes (`EngineOp.publishArtifact`): it derives
+        // the base, decides the taint and dedupes a repeat within the turn. This process only reads the row it names.
+        if let route = store.engineRoute {
+            let number: Int
+            do throws(EngineRouteError) {
+                number = try route.call(.publishArtifact, EnginePublishArgs(path: path, title: title, item: item), as: EnginePublishResult.self).number
+            } catch {
+                switch error {
+                case .refused(_, let message): throw ToolError(engineText: message)
+                case .unavailable: throw ToolError(message: "the artifact could not be published: \(engine: error)")
+                }
+            }
+            guard let artifact = try store.artifact(companyId: companyId, number: number) else {
+                throw ToolError(message: "the artifact could not be published: the engine's record is missing")
+            }
+            return Self.publishedReply(artifact, taint: callerTaint)
+        }
         guard let company = try store.company(id: companyId) else { throw ToolError(message: "no such company") }
         let workspace = URL(fileURLWithPath: company.workspacePath, isDirectory: true)
         var base = workspace
@@ -55,14 +72,22 @@ extension CompanyTools {
         }
         let artifact = try store.publishArtifact(companyId: companyId, by: .agent(agentId), sourcePath: path, title: title,
                                                  itemKey: item, baseDirectory: base)
-        return artifact.publishedLine
+        return Self.publishedReply(artifact, taint: callerTaint)
     }
 
-    private func setMainCheck(_ args: [String: JSONValue]) throws -> String {
+    /// Final fix wave (5): `Artifact.publishedLine` as a tool's answer. The title is the publisher's text: one flattened
+    /// field (framed when the caller's session is tainted), never split into lines of engine text.
+    static func publishedReply(_ a: Artifact, taint: TaintState) -> ToolOutput {
+        var b = PromptBuilder()
+        b.fields("Published \(PromptTokens.ref(a.ref)) “\(Untrusted(a.title, from: a.provenance, taint: taint), max: ArtifactPolicy.titleMax, whenTainted: .frame, style: FieldStyle(trim: false))” (\(EnumSpelling(a.kind) { $0.rawValue })); it shows in the preview pane.")
+        return b.build()
+    }
+
+    private func setMainCheck(_ args: [String: JSONValue]) throws -> ToolOutput {
         let command = try string(args, "command").trimmingCharacters(in: .whitespacesAndNewlines)
         if command.lowercased() == "none" {
             try store.setMainCheck(companyId: companyId, by: agentId, check: nil)
-            return "Main check cleared."
+            return out("Main check cleared.")
         }
         var timeout = 600
         if let value = args["timeout"], value != .null {
@@ -72,7 +97,7 @@ extension CompanyTools {
             timeout = Int(n)
         }
         let spec = CheckSpec(command: command, timeoutSeconds: timeout)
-        guard let set = try store.setMainCheck(companyId: companyId, by: agentId, check: spec) else { return "Main check cleared." }
-        return "Main check set: \(Store.flat(set.command, max: 200))."
+        guard let set = try store.setMainCheck(companyId: companyId, by: agentId, check: spec) else { return out("Main check cleared.") }
+        return out("Main check set: \(engine: Store.flat(set.command, max: 200)).")
     }
 }

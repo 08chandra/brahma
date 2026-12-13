@@ -4,7 +4,7 @@ import GRDB
 @testable import BrahmaCore
 
 @Test(.scratch) func walModeAndBusyTimeout() throws {
-    let dir = try tempDir(); let s = try Store(path: dir.appending(path: "t.sqlite").path)
+    let dir = try tempDir(); let s = try Store(path: dir.appending(path: "t.sqlite").path, migrations: .apply)
     #expect(try s.pragma("journal_mode") == "wal")
     #expect(try s.pragma("busy_timeout") == "30000")
 }
@@ -128,4 +128,32 @@ import GRDB
             .map { $0["detail"] as String? ?? "" }
     }
     #expect(plan.joined(separator: " ").contains("activityEvent_company_id"), "\(plan)")
+}
+
+/// S14 fix round 1, ruling R2: the company name and goal the role prompt flattens are capped where they are stored (name at
+/// most 200 characters, goal at most 4000), on create and on every update path.
+@Test(.scratch) func companyNameAndGoalAreCapped() throws {
+    let root = try tempDir(); let s = try Store.inMemory()
+    let name = String(repeating: "n", count: Store.maxCompanyName), goal = String(repeating: "g", count: Store.maxCompanyGoal)
+    #expect(Store.maxCompanyName == 200); #expect(Store.maxCompanyGoal == 4000)
+    let c = try s.createCompany(name: name, goal: goal, workspacesRoot: root)
+    #expect(throws: WorkError.self) { try s.createCompany(name: name + "n", goal: "g", workspacesRoot: root) }
+    #expect(throws: WorkError.self) { try s.createCompany(name: "Acme", goal: goal + "g", workspacesRoot: root) }
+    #expect(try s.companies().count == 1)
+    #expect(throws: WorkError.self) { try s.updateCompany(id: c.id) { $0.goal = goal + "g" } }
+    var copy = c; copy.name = name + "n"
+    #expect(throws: WorkError.self) { try s.updateCompany(copy) }
+    #expect(try s.company(id: c.id)?.name == name); #expect(try s.company(id: c.id)?.goal == goal)
+}
+
+/// S14 fix round 2 (ruling: literal SQL for new migrations): `vS-ask-filed-taint` adds one nullable TEXT column, no
+/// default, and an ask filed by a clean requester leaves it NULL.
+@Test(.scratch) func askFiledTaintColumnSchema() throws {
+    let s = try Store.inMemory()
+    let columns = try s.writer.read { db in try Row.fetchAll(db, sql: "PRAGMA table_info(ask)") }
+    let col = try #require(columns.first { ($0["name"] as String?) == "filedTaint" })
+    #expect((col["type"] as String?) == "TEXT")
+    #expect((col["notnull"] as Int?) == 0)
+    #expect((col["dflt_value"] as String?) == nil)
+    #expect((col["pk"] as Int?) == 0)
 }

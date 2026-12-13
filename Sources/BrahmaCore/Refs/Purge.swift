@@ -5,6 +5,7 @@ import Darwin
 #else
 import Glibc
 #endif
+import BrahmaSafety
 
 /// What the owner's purge of a ref (`Store.purge`) removed and what may still hold it. Named apart from ML's `PurgeReport
 /// { backups, transcripts }` (a resource's purge), from which `backupsFlagged` and `transcripts` are copied.
@@ -63,7 +64,7 @@ extension Store {
         let canonical = Self.unpinned(ref).canonical
         let shown = (try? redact(SecretGate.shown(canonical, knownValues: knownValues))) ?? "a shared ref"
         let vault = Vault(paths: paths, companyId: companyId, content: contentVault)
-        let blobPin = ref.kind == .file && (ref.isWorktree || (ref.branch == nil && ref.id.hasPrefix(".brahma/")))
+        let blobPin = ref.kind == .file && (ref.isWorktree || (ref.branch == nil && PathBytes.hasPrefix(ref.id, ".brahma/")))
 
         // 1. What carries it.
         let rows = try writer.read { db in
@@ -300,7 +301,7 @@ extension Store {
                 + (incomplete ? "Remove what still holds it, then purge it again." : "Purge it again.")
             do {
                 try EngineAlerts.raise(store: self, text: text, now: now, reason: "purge-incomplete:\(StableHash.fnv1a64(companyId + "\u{0}" + canonical))",
-                                       companyId: companyId)
+                                       scope: .company(companyId))
             } catch {
                 FileHandle.standardError.write(Data("brahma: \(text) (the alert failed too: \(error))\n".utf8))
             }

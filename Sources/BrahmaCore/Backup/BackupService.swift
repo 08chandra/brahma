@@ -114,8 +114,7 @@ public struct BackupService: Sendable {
     }
 
     static func parse(name: String) -> (date: Date, reason: BackupReason)? {
-        guard name.hasPrefix("brahma-"), name.hasSuffix(".sqlite") else { return nil }
-        let core = name.dropFirst("brahma-".count).dropLast(".sqlite".count)
+        guard let core = PathBytes.dropping(name, prefix: "brahma-").flatMap({ PathBytes.dropping($0, suffix: ".sqlite") }) else { return nil }
         // <stamp>-<reason>: the stamp has no dash.
         guard let dash = core.firstIndex(of: "-") else { return nil }
         let stamp = String(core[core.startIndex..<dash]), reasonText = String(core[core.index(after: dash)...])
@@ -168,7 +167,7 @@ public struct BackupService: Sendable {
     func prune(_ reason: BackupReason) {
         let keep = Self.keep[reason] ?? 10
         let mine = list().filter { $0.reason == reason }
-        for old in mine.dropFirst(keep) { try? FileManager.default.removeItem(at: old.url) }
+        for old in mine.dropFirst(keep) { try? BoundedRemoval.remove(old.url, strictlyUnder: dbBackups) }   // Plan S combine (pathRemove)
     }
 
     static func syncFile(_ url: URL) throws {
@@ -222,7 +221,7 @@ public struct BackupService: Sendable {
             }
             try Data(digest.utf8).write(to: digestFile, options: .atomic)
             chmod(digestFile.path, 0o600)
-            for old in bundles(in: dir).dropLast(Self.keepBundles) { try? FileManager.default.removeItem(at: old) }
+            for old in bundles(in: dir).dropLast(Self.keepBundles) { try? BoundedRemoval.remove(old, strictlyUnder: dir) }   // the owner's target: bounded
             return .created(destination)
         } catch {
             return .failed("\(error)")

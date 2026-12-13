@@ -347,7 +347,7 @@ public enum RefBodies {
         guard let company = try store.company(id: a.companyId) else { throw WorkError.notFound(unavailableText) }
         let workspace = URL(fileURLWithPath: company.workspacePath, isDirectory: true)
         let folder = workspace.appending(path: a.storedPath, directoryHint: .isDirectory)
-        let entry = a.entryFile.split(separator: "/").map(String.init)
+        let entry = PathBytes.components(a.entryFile)
         guard !entry.isEmpty, entry.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { throw WorkError.notFound(unavailableText) }
         // The folder's regular files, by relative path (lstat: a link is never followed or listed).
         var files: [[String]] = []
@@ -356,8 +356,9 @@ public enum RefBodies {
             for case let url as URL in walker {
                 let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
                 guard values?.isSymbolicLink != true, values?.isRegularFile == true else { continue }
-                let rel = Array(url.standardizedFileURL.pathComponents.dropFirst(folder.standardizedFileURL.pathComponents.count))
-                guard !rel.isEmpty, rel.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !$0.contains("/") }) else { continue }
+                // Plan S (byte paths): the file's parts below the folder, split and compared on the bytes.
+                guard let rel = PathBytes.components(of: url.standardizedFileURL.path, under: folder.standardizedFileURL.path),
+                      !rel.isEmpty, rel.allSatisfy({ PathBytes.isValidName($0) }) else { continue }
                 files.append(rel)
                 if files.count > ArtifactPolicy.maxFiles {
                     throw WorkError.forbidden("\(a.ref) has more than \(ArtifactPolicy.maxFiles) files, so it isn't shown here")
@@ -416,7 +417,7 @@ public enum RefBodies {
     static func fileName(for ref: WorkRef, ext: String) -> String {
         let safeExt = ext.filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
         if ref.kind == .resource { return "F-\(ref.id)" + (safeExt.isEmpty ? "" : ".\(safeExt)") }
-        let last = ref.id.split(separator: "/").last.map(String.init) ?? "file"
+        let last = PathBytes.components(ref.id).last ?? "file"
         var base = String(last.filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "_" || $0 == "-") })
         if base.isEmpty || base.hasPrefix(".") { base = "file" + base }
         if !safeExt.isEmpty, !base.lowercased().hasSuffix(".\(safeExt)") { base += ".\(safeExt)" }
@@ -582,10 +583,10 @@ public enum RefBodies {
     /// Fix round 1 (M-3): the name Save As… suggests: the gated display title's last component, with every separator, control,
     /// bidi and format character removed (never the agent's raw path); the kind when nothing is left; a leading dot kept off.
     public static func saveName(title: String, kind: WorkRefKind) -> String {
-        let last = title.split(separator: "/").last.map(String.init) ?? ""
+        let last = PathBytes.components(title).last ?? ""
         var out = String(String.UnicodeScalarView(last.unicodeScalars.filter { s in
             !(s.properties.generalCategory == .control || s.properties.generalCategory == .format || InvisibleMarkers.isHidden(s)
-              || s == "/" || s == "\\" || s == ":")
+              || s.value == 0x2F || s == "\\" || s == ":")
         })).trimmingCharacters(in: .whitespaces)
         if out.isEmpty || out == "." || out == ".." { out = kind.rawValue }
         if out.hasPrefix(".") { out = (kind == .file ? "file" : kind.rawValue) + out }

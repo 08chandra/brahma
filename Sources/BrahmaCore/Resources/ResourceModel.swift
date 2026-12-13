@@ -9,10 +9,7 @@ import Glibc
 /// The fixed rules for what an owner can drop as a resource (file caps live in `ArtifactPolicy`).
 public enum ResourcePolicy {
     /// Extensions refused as executables (or installers, scripts that run on open, and code bundles).
-    public static let refusedExt: Set<String> = [
-        "app", "pkg", "dmg", "exe", "msi", "dylib", "so", "bundle", "kext", "command", "tool", "workflow", "scpt",
-        "applescript", "jar", "apk", "ipa", "deb", "rpm",
-    ]
+    public static let refusedExt: Set<String> = ArtifactKind.executableExtensions
     /// Executable magic in a file's first bytes: Mach-O (both widths, both byte orders), fat Mach-O, ELF and PE.
     public static let executableMagic: [[UInt8]] = [
         [0xFE, 0xED, 0xFA, 0xCE], [0xFE, 0xED, 0xFA, 0xCF], [0xCE, 0xFA, 0xED, 0xFE], [0xCF, 0xFA, 0xED, 0xFE],
@@ -21,9 +18,9 @@ public enum ResourcePolicy {
     /// Archives other than zip: refused ("only .zip archives can be added").
     public static let otherArchives: Set<String> = ["tar", "gz", "tgz", "bz2", "xz", "7z", "rar"]
 
-    public static let maxArchiveUncompressed = 209_715_200
-    public static let maxArchiveRatio = 100
-    public static let maxArchiveEntries = 10_000
+    public static let maxArchiveUncompressed = ArchiveCaps.maxUncompressed
+    public static let maxArchiveRatio = ArchiveCaps.maxRatio
+    public static let maxArchiveEntries = ArchiveCaps.maxEntries
     /// How many directory levels below a dropped folder are walked.
     public static let maxDepth = 12
 

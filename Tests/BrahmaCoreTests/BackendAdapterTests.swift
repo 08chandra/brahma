@@ -10,7 +10,7 @@ import Glibc
 /// A backend preview (Plan 4a Task 5): L's server start, then the surface's smoke requests against the preview's own loopback
 /// origin, and the engine's confined copy of its OpenAPI file. FakeSandbox (real processes, unsandboxed) and fake probes.
 @Suite(.scratch) struct BackendAdapterTests {
-    static let policy = SandboxPolicy(writable: [URL(fileURLWithPath: "/nowhere")], readable: [], network: .none, toolchain: false)
+    static let policy = ValidatedPolicy.fixture(writable: [URL(fileURLWithPath: "/nowhere")])
 
     struct Setup {
         let dir: URL
@@ -41,16 +41,18 @@ import Glibc
                                      url: url, smoke: smoke, setById: "owner", createdAt: now, updatedAt: now, openapiPath: openapiPath)
         let company = Company(id: "c1", name: "Acme", slug: "acme", goal: "g", workspacePath: layout.workspace.path, status: .running,
                               usageMode: .low, priorityWeight: 1, createdAt: now)
-        let context = PreviewContext(surface: surface, company: company, layout: layout, run: runDir, commit: String(repeating: "a", count: 40),
-                                     port: 47100, policy: policy, environment: ["PATH": "/bin:/usr/bin"], logURL: layout.previewLog(name: "api"),
-                                     timeouts: PreviewTimeouts(ready: .seconds(600), poll: .milliseconds(50)), redactor: redactor)
+        let context = try PreviewContext(surface: surface, company: company, layout: layout, run: runDir, commit: String(repeating: "a", count: 40),
+                                         port: 47100, policy: policy, environment: ["PATH": "/bin:/usr/bin"], logURL: layout.previewLog(name: "api"),
+                                         timeouts: PreviewTimeouts(ready: .seconds(600), poll: .milliseconds(50)), redactor: redactor)
+            .withTestSubjects()
         let sandbox = FakeSandbox()
         return Setup(dir: dir, context: context, sandbox: sandbox, http: http, deps: .fake(sandbox: sandbox, http: http))
     }
 
     static func running(_ update: PreviewUpdate) -> PreviewState {
+        // S9 fix round 2 (m-b): the start the runner records at the spawn, so a demo can prove the pid is still the server.
         PreviewState(surfaceId: "s1", companyId: "c1", status: update.status, resolvedURL: update.resolvedURL, pid: update.process,
-                     updatedAt: Date(), smokeResults: update.smokeResults)
+                     updatedAt: Date(), smokeResults: update.smokeResults, pidStart: update.process.flatMap { ProcessTable.entry($0)?.start })
     }
 
     @Test func smokeResultsRecorded() async throws {
@@ -227,7 +229,7 @@ import Glibc
             #expect(u.status == .running && u.message == refusal, "\(path): \(u)")
             #expect(!FileManager.default.fileExists(atPath: r.context.layout.previewOpenAPI(name: "api").path), "\(path)")
             await r.stop(u)
-            #expect(BackendAdapter.copyOpenAPI(r.context) == refusal)
+            #expect(await BackendAdapter.copyOpenAPI(r.context, helper: r.deps.helper) == refusal)
         }
         // A link out of the run.
         try await refused({ run in
@@ -255,7 +257,7 @@ import Glibc
         let edge = try Self.setup(openapiPath: "link.json", http: FakeHTTPProbe([FakeHTTPProbe.ok()]))
         try Data(repeating: UInt8(ascii: " "), count: BackendAdapter.openapiMaxBytes).write(to: edge.context.run.appending(path: "full.json"))
         try FileManager.default.createSymbolicLink(atPath: edge.context.run.appending(path: "link.json").path, withDestinationPath: "full.json")
-        #expect(BackendAdapter.copyOpenAPI(edge.context) == nil)
+        #expect(await BackendAdapter.copyOpenAPI(edge.context, helper: edge.deps.helper) == nil)
         let edgeCopy = try FileManager.default.attributesOfItem(atPath: edge.context.layout.previewOpenAPI(name: "api").path)
         #expect(edgeCopy[.size] as? Int == BackendAdapter.openapiMaxBytes)
     }

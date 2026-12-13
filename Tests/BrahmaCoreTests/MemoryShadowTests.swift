@@ -133,7 +133,7 @@ import GRDB
         _ = try Self.store(w, Self.value, vault: vault)
         _ = try s.reloadRedactorIfNeeded(vault: vault)
         let tools = CompanyTools(store: s, companyId: c.id, agentId: fx.qa2.id, paths: w.cf.paths, vault: vault, diagnostics: { _ in })
-        func call(_ name: String, _ q: String) throws -> String { try tools.call(name: name, arguments: ["query": .string(q)]) }
+        func call(_ name: String, _ q: String) throws -> String { try tools.call(name: name, arguments: ["query": .string(q)]).text }
 
         for name in ["search_memory", "recall", "search_kb"] {
             for q in [Self.value, "4821", "locker", "kx", "door"] {
@@ -166,7 +166,7 @@ import GRDB
         _ = try s.reloadRedactorIfNeeded(vault: vault)
         let tools = CompanyTools(store: s, companyId: c.id, agentId: fx.qa2.id, paths: w.cf.paths, vault: vault, diagnostics: { _ in })
         func call(_ name: String, _ args: [String: JSONValue]) -> String {
-            do { return try tools.call(name: name, arguments: args) } catch { return "error: \(error)" }
+            do { return try tools.call(name: name, arguments: args).text } catch { return "error: \(error)" }
         }
         let cases: [(String, (String) -> [String: JSONValue])] = [
             ("recall", { ["ref": .string("mem:\($0)")] }),

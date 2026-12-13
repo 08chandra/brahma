@@ -183,7 +183,7 @@ private final class HTTPSFixture {
         let paths = BrahmaPaths(home: base.appending(path: "home"), workspaces: try tempDir().appending(path: "workspaces"))
         try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: paths.workspaces, withIntermediateDirectories: true)
-        return (try Store(path: paths.database.path), paths)
+        return (try Store(path: paths.database.path, migrations: .apply), paths)
     }
 
     /// Staged, the company created over it, an org with a CTO, the onboarding done.
@@ -290,6 +290,8 @@ private final class HTTPSFixture {
         let small = RepoImport.Limits(maxBytes: 1024, maxFiles: RepoImport.maxFiles)
         #expect(refusal { _ = try RepoImport.stage(try RepoSource.parse(big.root.path), paths: paths, limits: small) } == RepoImport.sizeMessage)
         #expect(RepoImport.sizeMessage == "this repo is larger than 2 GB; Brahma v1 imports smaller repos")
+        // S4 fix round 1 (M2): a repository whose size cannot be read is refused as that, never as "larger than 2 GB".
+        #expect(RepoImport.unmeasuredMessage("/data/import/.git/objects") == "the import's repository could not be measured (/data/import/.git/objects)")
         let many = try SourceRepo(files: ["a": "1\n", "b": "2\n", "c": "3\n"])
         let few = RepoImport.Limits(maxBytes: RepoImport.maxBytes, maxFiles: 2)
         #expect(refusal { _ = try RepoImport.stage(try RepoSource.parse(many.root.path), paths: paths, limits: few) }
@@ -423,12 +425,14 @@ private final class HTTPSFixture {
     @Test func httpsAllowanceIsScopedToTheImportFetch() throws {
         let plain = GitCommand(gitDir: URL(fileURLWithPath: "/x/.git"), workTree: URL(fileURLWithPath: "/x"), commonDir: nil)
         let argv = plain.arguments(["fetch"], attrSource: nil)
-        #expect(argv.contains("protocol.allow=never") && !argv.contains { $0.contains("https.allow") } && !argv.contains { $0.contains("file.allow") })
+        // S10 fix round 2: the file transport is pinned off too (`protocol.file.allow=never`), never allowed.
+        #expect(argv.contains("protocol.allow=never") && !argv.contains { $0.contains("https.allow") } && argv.contains("protocol.file.allow=never")
+                && !argv.contains("protocol.file.allow=always"))
         var https = plain
         https.allowsHTTPSFetch = true
         let fetch = https.arguments(["fetch"], attrSource: nil)
         let never = try #require(fetch.firstIndex(of: "protocol.allow=never")), allow = try #require(fetch.firstIndex(of: "protocol.https.allow=always"))
-        #expect(never < allow && !fetch.contains { $0.contains("file.allow") } && !fetch.contains { $0.contains("http.allow") })
+        #expect(never < allow && !fetch.contains("protocol.file.allow=always") && !fetch.contains { $0.contains("http.allow") })
     }
 
     /// The fetch-time cap: `sizeWatch` kills git once the watched directory outgrows its limit, and says so.
@@ -727,7 +731,7 @@ private final class HTTPSFixture {
         let src = try SourceRepo(files: ["README.md": "hi\n", "config.txt": "AKIAABCDEFGHIJKLMNOP\n"])
         let owner = try OwnerTestHome()
         #expect(try brahma(["company", "create", "Acme", "--goal", "g", "--from-repo", src.root.path], home: owner.url).status == 0)
-        let store = try Store(path: ownerPaths(owner.url).database.path)
+        let store = try Store(path: ownerPaths(owner.url).database.path, migrations: .apply)
         let company = try #require(try store.companies().first)
         let ask = try #require(try store.asks(companyId: company.id).first { $0.kind == .info })
         let preview = try brahma(["company", "trust-import", "Acme"], home: owner.url)
@@ -758,7 +762,7 @@ private final class HTTPSFixture {
         let owner = try OwnerTestHome()
         let made = try brahma(["company", "create", "Acme", "--goal", "g", "--from-repo", src.root.path], home: owner.url)
         #expect(made.status == 0, "\(made.stderr)")
-        let store = try Store(path: ownerPaths(owner.url).database.path)
+        let store = try Store(path: ownerPaths(owner.url).database.path, migrations: .apply)
         let company = try #require(try store.companies().first)
         let spike = try #require(try store.workItems(companyId: company.id).first { $0.title == RepoImport.surveyTitle })
         let cto = try #require(try store.agents(companyId: company.id).first { $0.id == spike.ownerId })

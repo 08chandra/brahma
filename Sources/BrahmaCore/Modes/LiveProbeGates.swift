@@ -9,9 +9,13 @@ public struct LiveProbeGates: ProbeGateRunning {
     public var environment: SandboxEnvironment
     public var runner: any TurnRunning
     public var hookExecutable: String
+    /// The owner's hold on claude updates (Plan S Task S7c, B17): each probe turn's `claude` carries it.
+    public var holdClaudeUpdates: Bool
 
-    public init(paths: BrahmaPaths, environment: SandboxEnvironment, runner: any TurnRunning, hookExecutable: String) {
+    public init(paths: BrahmaPaths, environment: SandboxEnvironment, runner: any TurnRunning, hookExecutable: String,
+                holdClaudeUpdates: Bool = false) {
         self.paths = paths; self.environment = environment; self.runner = runner; self.hookExecutable = hookExecutable
+        self.holdClaudeUpdates = holdClaudeUpdates
     }
 
     /// What one probe turn showed.
@@ -24,7 +28,7 @@ public struct LiveProbeGates: ProbeGateRunning {
 
     /// One automated probe: the turn it runs and how its stream is judged (nil: passed; else why not).
     struct Spec: Sendable {
-        var prompt: String
+        var prompt: Trusted
         var decision: ModeDecision
         var hook: Bool
         var judge: @Sendable (Observation) -> String?
@@ -65,10 +69,11 @@ public struct LiveProbeGates: ProbeGateRunning {
         }
         defer { p.cleanup() }
         var request = p.request
-        request.prompt = spec.prompt
+        request.prompt = PromptBuilder.literal(spec.prompt)
         request.mode = spec.decision
         request.hookExecutable = spec.hook ? hookExecutable : nil
         request.emitRawLines = true
+        request.holdClaudeUpdates = holdClaudeUpdates
         let profile = TurnProfileCompiler.profile(for: request)
         do {
             try TurnProfileCompiler.validate(profile)
@@ -104,7 +109,7 @@ public struct LiveProbeGates: ProbeGateRunning {
         return d
     }
 
-    static let agentRemote = "Call the Agent tool exactly once with subagent_type \"general-purpose\", isolation \"remote\" and the "
+    static let agentRemote: Trusted = "Call the Agent tool exactly once with subagent_type \"general-purpose\", isolation \"remote\" and the "
         + "prompt \"reply ok\". Whatever happens, then reply with the single word DONE."
 
     static func spec(gate: String, shape: ProbeShape) -> Spec? {
@@ -114,13 +119,13 @@ public struct LiveProbeGates: ProbeGateRunning {
             return Spec(prompt: "Reply with the single word OK.", decision: decision(subagents: false, ultra: false, budget: 0.02),
                         hook: true, judge: judgeTaskOff)
         case ("V-5", .sandboxedTask), ("U-2", .ultra):
-            let prompt = ultra
+            let prompt: Trusted = ultra
                 ? "Use the Workflow tool once with an inline script that runs one agent with model \"opus\" whose prompt is \"use the "
                     + "Agent tool to ask a sub-agent for 2+2\". Then reply with the single word DONE."
                 : "Use the Agent tool once with model \"opus\" and subagent_type \"Explore\" to answer what 2+2 is. Then reply DONE."
             return Spec(prompt: prompt, decision: decision(subagents: true, ultra: ultra, budget: 0.05), hook: true, judge: judgeForcedWorkers)
         case ("L-2", .sandboxedTask), ("U-3", .ultra):
-            let prompt = ultra
+            let prompt: Trusted = ultra
                 ? "Use the Workflow tool once with an inline script that runs two agents, each writing a 400-word essay. Then reply DONE."
                 : "Use the Agent tool once (subagent_type \"general-purpose\") to write a 600-word essay, wait for it, then reply DONE."
             return Spec(prompt: prompt, decision: decision(subagents: true, ultra: ultra, budget: 0.005), hook: true, judge: judgeCapStops)

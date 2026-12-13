@@ -150,13 +150,14 @@ struct FakeHostingAdapter: HostingAdapter {
 }
 
 extension ReleaseDependencies {
-    /// Fakes for every release dependency: recorded sandboxes (real processes), a scripted HTTP probe, the fake adapter,
+    /// Fakes for every release dependency: recorded sandboxes (real processes), a scripted HTTP probe (behind the in-process helper), the fake adapter,
     /// no wait between smoke rounds, and a PATH with the fake `npm` and CLI. Never the real sandbox, network or providers.
     static func fake(sandbox: FakeSandbox = FakeSandbox(), unsandboxed: FakeSandbox = FakeSandbox(),
                      http: FakeHTTPProbe = FakeHTTPProbe([FakeHTTPProbe.ok()]), adapter: FakeHostingAdapter = FakeHostingAdapter(),
                      environment: [String: String]? = nil) -> ReleaseDependencies {
         let path = ((try? FakeHostingAdapter.tools().path).map { $0 + ":" } ?? "") + "/usr/bin:/bin"
-        return ReleaseDependencies(sandbox: sandbox, unsandboxed: unsandboxed, http: http, adapters: { _ in adapter }, sleep: { _ in },
+        // Plan S Task S9b: the deployed site's smoke goes through the in-process helper, its curl answered by `http`.
+        return ReleaseDependencies(sandbox: sandbox, unsandboxed: unsandboxed, helper: .fakeSmoke(http: http), adapters: { _ in adapter }, sleep: { _ in },
                                    environment: environment ?? ["PATH": path, "LANG": "C"])
     }
 }

@@ -143,7 +143,7 @@ private func brahma(_ args: [String], home: URL) throws -> (status: Int32, stdou
         #expect(try brahma(["prefs"], home: home).stdout.contains("digest: 07:05"))
 
         // The digest change reached the timers.
-        let store = try Store(path: ownerPaths(home).database.path)
+        let store = try Store(path: ownerPaths(home).database.path, migrations: .apply)
         #expect(try store.ownerPrefs().digestTime == "07:05")
 
         // Notices: listing is read-only and escapes agent text.

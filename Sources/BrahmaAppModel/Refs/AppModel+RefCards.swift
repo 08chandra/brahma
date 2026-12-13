@@ -36,19 +36,21 @@ public struct RefItemCard: Sendable {
     let row: ItemRow
     let detail: ItemDetail?
     let merge: ItemMergeDetail?
+    /// Plan X8 Task 10: the PR and ORIGIN section's inputs (a landing that can't be read leaves the origin alone).
+    var pr: ItemPRSource?
     /// The item's key (an action value: Open in backlog), never drawn.
     var actionKey: String { item.key }
 
     /// The card as drawn through `gate`.
     public func shown(gate: DisplayGate, timeZone: TimeZone) -> ShownItemCard {
-        ShownRows.itemCard(item: item, row: row, detail: detail, merge: merge, gate: gate, timeZone: timeZone)
+        ShownRows.itemCard(item: item, row: row, detail: detail, merge: merge, pr: pr, gate: gate, timeZone: timeZone)
     }
 }
 
 extension AppModel {
     /// The gate for a card, or nil (no principal, or the values can't be read). Plan G2: the company's display gate, checked
     /// for freshness first.
-    private func cardGate() async -> GlobalSearch.TextGate? {
+    func cardGate() async -> GlobalSearch.TextGate? {
         guard let companyId = selectedCompanyId, owner != nil else { return nil }
         return await freshDisplayGate(for: companyId).textGate
     }
@@ -60,13 +62,16 @@ extension AppModel {
         let row = ItemRows.row(item, handles: handles, run: work.latestRuns[item.id])
         let detail = await itemDetail(key: item.key)
         let merge = await itemMergeDetail(itemKey: item.key)
-        return RefItemCard(item: item, row: row, detail: detail, merge: merge)
+        let store = self.store
+        let landing = try? await Task.detached { try store.prLanding(itemId: item.id) }.value
+        // A landing that can't be read shows the origin alone (its marker included).
+        return RefItemCard(item: item, row: row, detail: detail, merge: merge, pr: ItemPRSource(item: item, landing: landing, comments: []))
     }
 
     /// Plan G6: the item card through `gate` (`ShownRows.itemCard`: the same lines `gatedItemCard` drew before G6).
     nonisolated static func gatedItemCard(item: WorkItem, row: ItemRow, detail: ItemDetail?, merge: ItemMergeDetail?,
-                                          gate: DisplayGate, timeZone: TimeZone = .current) -> ShownItemCard {
-        ShownRows.itemCard(item: item, row: row, detail: detail, merge: merge, gate: gate, timeZone: timeZone)
+                                          pr: ItemPRSource? = nil, gate: DisplayGate, timeZone: TimeZone = .current) -> ShownItemCard {
+        ShownRows.itemCard(item: item, row: row, detail: detail, merge: merge, pr: pr, gate: gate, timeZone: timeZone)
     }
 
     /// The Inbox card of ask `askId` (`InboxRowCard`), its row gated: summary, question, details, options, recommendation,

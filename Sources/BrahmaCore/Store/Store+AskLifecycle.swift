@@ -268,6 +268,9 @@ extension Store {
         case .other:
             // The engine's Simulator ask (Plan 4a): the iOS preview loses the owner's approval.
             try reverseSimulatorApproval(db, ask: ask, now: now)
+        case .prAction:
+            // Plan X8 Ruling 26: an approval of a GitHub action not yet used is withdrawn.
+            try reversePRActionEffects(db, ask: ask)
         default:
             break
         }
@@ -296,6 +299,8 @@ extension Store {
                       requesterId: "system", title: Store.flat(text, max: Store.maxAskTitle), summary: summary, status: .pendingOwner,
                       createdActive: active, statusSinceActive: active, createdAt: now, updatedAt: now)
         ask.subjectId = key
+        // Plan O review item 3: an engine alert is engine text, filed by the engine about no item: untainted at filing.
+        ask.taintedOrigin = false
         // The raise already DMed the owner and logged the alert; the ask only puts it in the Inbox.
         try ask.insert(db)
     }

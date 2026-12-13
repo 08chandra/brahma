@@ -57,7 +57,9 @@ extension Store {
         try ProcessRole.refuseInAgentProcess()  // final wave B3 (item 28): decides what lands without the owner; never from an agent process
         try writer.write { db in
             try Store.ensureOwnerSettings(db)
+            let before = try Store.ownerAutoMerge(db: db)
             try db.execute(sql: "UPDATE ownerSettings SET autoMerge = ? WHERE id = 1", arguments: [on])
+            try Store.recordSettingChange(db: db, companyId: nil, kind: .autoMerge, from: before ? "on" : "off", to: on ? "on" : "off", now: now)
             if !on { try revokeAutoApprovals(db: db, companyId: nil, now: now) }
         }
     }
@@ -67,8 +69,10 @@ extension Store {
     public func setAutoMergeSmall(companyId: String, _ on: Bool, now: Date = Store.now()) throws {
         try ProcessRole.refuseInAgentProcess()  // final wave B3 (item 28): decides what lands without the owner; never from an agent process
         try writer.write { db in
-            guard try Company.fetchOne(db, key: companyId) != nil else { throw WorkError.notFound("no such company") }
+            guard let before = try Company.fetchOne(db, key: companyId) else { throw WorkError.notFound("no such company") }
             _ = try Company.filter(key: companyId).updateAll(db, Column("autoMergeSmall").set(to: on))
+            try Store.recordSettingChange(db: db, companyId: companyId, kind: .autoMergeSmall, from: before.autoMergeSmall ? "on" : "off",
+                                          to: on ? "on" : "off", now: now)
             if !on { try revokeAutoApprovals(db: db, companyId: companyId, now: now) }
         }
     }
@@ -199,7 +203,7 @@ extension Store {
     /// no merge pending; a recorded base; and neither the assignee, the lease holder nor the submitter on full review.
     func autoMergeCandidate(db: Database, item: WorkItem, run: VerificationRun) throws -> Bool {
         // A marked item (a tainted session wrote its spec or code) always gets a real review (Task 10 fix round 2).
-        guard !item.taintedOrigin, !(try writesTainted(db: db, actorId: run.requestedBy ?? "")),
+        guard !item.carriesTaint, !(try writesTainted(db: db, actorId: run.requestedBy ?? "")),
               item.tier == .s, item.checkSpec != nil, item.reviewFlags.isEmpty, item.status == .inReview, item.mergeState == .none,
               item.reviewRound == 1, item.reviewedRound == 0, item.baseCommit != nil, run.purpose == .submit, !run.flaky,
               let company = try Company.fetchOne(db, key: item.companyId),
@@ -211,8 +215,10 @@ extension Store {
         // S21: any event of the round (round 1: the item's whole history) a tainted session wrote rules auto-merge out; so does
         // a mark set since this item value was read.
         let taintedEvents = try WorkItemEvent.filter(Column("itemId") == item.id && Column("taintedOrigin") == true).fetchCount(db)
-        let marked = try Bool.fetchOne(db, sql: "SELECT taintedOrigin FROM workItem WHERE id = ?", arguments: [item.id]) ?? true
-        guard taintedEvents == 0, !marked else { return false }
+        // Plan X8 Task 7 (Ruling 24): an untrusted import is marked too; a row that cannot be read counts as marked.
+        let marked = try Bool.fetchOne(db, sql: "SELECT taintedOrigin OR (originURL IS NOT NULL AND originTrusted = 0) FROM workItem WHERE id = ?",
+                                       arguments: [item.id])
+        guard taintedEvents == 0, marked == false else { return false }
         let current = Set([item.ownerId, try Self.leaseHolderId(db: db, itemId: item.id), run.requestedBy].compactMap { $0 })
         for id in current {
             if let agent = try Agent.fetchOne(db, key: id), agent.fullReview { return false }
@@ -534,7 +540,8 @@ extension Store {
             ? .bug : WorkItemType(pack?.itemTypes.first { !$0.container }?.id ?? WorkItemType.bug.rawValue)
         let at = sample.mergedCommit.map { " at \($0.prefix(7))" } ?? ""
         var draft = WorkItemDraft(type: type, title: "Audit: revert or fix \(item.key)")
-        draft.description = "The audit of \(item.key) (\(Self.flat(item.title, max: 200))), auto-merged into main\(at) without a review "
+        // Ruling 44 (Plan X8 Task 7 fix round 1): the follow-up quotes no title an untainted reader should not see.
+        draft.description = "The audit of \(item.key) (\(Self.flat(item.listedTitle, max: 200))), auto-merged into main\(at) without a review "
             + "turn, failed. Revert the change or fix it through a normal reviewed change; the engine does not revert main.\n\n"
             + "Audit notes from @\(auditor):\n\(notes)"
         draft.acceptanceCriteria = "What the audit of \(item.key) found is reverted or fixed on main through a reviewed change."
@@ -545,6 +552,9 @@ extension Store {
         try db.execute(sql: "INSERT OR IGNORE INTO workItemDependency (itemId, dependsOnId, linkedBy, createdAt) VALUES (?, ?, 'system', ?)",
                        arguments: [created.id, item.id, now])
         try recordItemEvent(db: db, item: created, actor: "system", kind: .dependencyAdded, text: "depends on \(item.key)", now: now)
+        // Plan X6a Task 2: the follow-up is a regression of the audited (auto-merged, so landed) item, for `measure`'s escape rate.
+        try Self.insertLink(db, companyId: item.companyId, itemId: created.id, kind: .regressionOf, targetId: item.id, by: "system", now: now)
+        try recordItemEvent(db: db, item: created, actor: "system", kind: .linked, text: "\(ItemLinkKind.regressionOf.cliName) \(item.key)", now: now)
         return created
     }
 }

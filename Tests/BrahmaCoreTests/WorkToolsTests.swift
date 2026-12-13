@@ -20,7 +20,7 @@ import GRDB
 
         func tools(_ a: Agent) -> CompanyTools { CompanyTools(store: store, companyId: company.id, agentId: a.id) }
         func call(_ a: Agent, _ tool: String, _ args: [String: JSONValue] = [:]) throws -> String {
-            try tools(a).call(name: tool, arguments: args)
+            try tools(a).call(name: tool, arguments: args).text
         }
         func error(_ a: Agent, _ tool: String, _ args: [String: JSONValue] = [:]) throws -> String {
             do { _ = try call(a, tool, args); Issue.record("\(tool) should have failed"); return "" }
@@ -195,10 +195,10 @@ import GRDB
         let tools = CompanyTools(store: store, companyId: c.id, agentId: e.id)
         #expect(tools.specs().map(\.name).contains("claim_lease"))   // the schema is the same for every role
         for tool in ["claim_lease", "list_work", "create_work_item"] {
-            do { _ = try tools.call(name: tool, arguments: [:]); Issue.record("\(tool) should be refused") }
+            do { _ = try tools.call(name: tool, arguments: [:]).text; Issue.record("\(tool) should be refused") }
             catch let err as ToolError { #expect(err.message == "\(tool) is not available to your role") }
         }
-        #expect(try tools.call(name: "list_agents", arguments: [:]).contains("@eng-1"))
+        #expect(try tools.call(name: "list_agents", arguments: [:]).text.contains("@eng-1"))
     }
 
     @Test func schemaCoversEveryImplementedWorkTool() throws {
@@ -279,6 +279,49 @@ import GRDB
         let items = try #require(try t.json(try t.call(t.eng, "list_work", ["scope": .string("ready")]))["items"] as? [[String: Any]])
         #expect(items.map { $0["title"] as? String } == ["urgent", "low"])
         #expect(try t.error(t.eng, "list_work", ["scope": .string("everything")]).contains("scope"))
+    }
+
+    // MARK: Plan X6a Task 2: regression_of / revert_of
+
+    private func landed(_ t: T, _ title: String) throws -> WorkItem {
+        let i = try t.store.createWorkItem(companyId: t.company.id, by: .owner, draft: WorkItemDraft(type: .task, title: title))
+        try MeasureFixtures.queueLand(t.store, companyId: t.company.id, itemId: i.id)
+        return i
+    }
+
+    @Test func createWithRegressionOf() throws {
+        let t = try T()
+        let target = try landed(t, "Login"), other = try landed(t, "Signup")
+        let out = try t.create(t.mgr, ["type": .string("bug"), "title": .string("Login drops the session"),
+                                       "regression_of": .string(target.key.lowercased()), "revert_of": .string(other.key)])
+        #expect(out == "Created ACME-3: Login drops the session (backlog).\nLinked: ACME-3 regressionOf \(target.key); ACME-3 revertOf \(other.key).")
+        let all = MeasureWindow(since: Date(timeIntervalSince1970: 0), until: Date().addingTimeInterval(3600))
+        let bug = try t.item("ACME-3")
+        let regressions = try t.store.itemLinks(companyId: t.company.id, kind: .regressionOf, in: all)
+        #expect(regressions.map(\.itemId) == [bug.id]); #expect(regressions.map(\.targetId) == [target.id])
+        #expect(regressions.first?.createdBy == t.mgr.id)
+        #expect(try t.store.itemLinks(companyId: t.company.id, kind: .revertOf, in: all).map(\.targetId) == [other.id])
+        // "none" is no link; the plain form is unchanged.
+        #expect(try t.create(t.mgr, ["regression_of": .string("none")]) == "Created ACME-4: Build login (backlog).")
+        let schema = try #require(t.tools(t.mgr).specs().first { $0.name == "create_work_item" })
+        let text = String(decoding: try JSONEncoder().encode(schema.inputSchema), as: UTF8.self)
+        #expect(text.contains("regression_of") && text.contains("revert_of"))
+    }
+
+    @Test func refusedLinkCreatesNothing() throws {
+        let t = try T()
+        let open = try t.store.createWorkItem(companyId: t.company.id, by: .owner, draft: WorkItemDraft(type: .task, title: "Open"))
+        let before = try t.store.workItems(companyId: t.company.id).count
+        #expect(try t.error(t.mgr, "create_work_item", ["type": .string("bug"), "title": .string("x"), "regression_of": .string(open.key)])
+                == "\(open.key) has not landed; only landed items can regress or be reverted")
+        #expect(try t.error(t.mgr, "create_work_item", ["type": .string("bug"), "title": .string("x"), "revert_of": .string("ACME-99")])
+                == "no such work item ACME-99")
+        let zeta = try t.store.createCompany(name: "Zeta", goal: "g", workspacesRoot: try tempDir())
+        let foreign = try t.store.createWorkItem(companyId: zeta.id, by: .owner, draft: WorkItemDraft(type: .task, title: "Theirs"))
+        try MeasureFixtures.queueLand(t.store, companyId: zeta.id, itemId: foreign.id)
+        #expect(try t.error(t.mgr, "create_work_item", ["type": .string("bug"), "title": .string("x"), "revert_of": .string(foreign.key)])
+                == "no such work item \(foreign.key)")
+        #expect(try t.store.workItems(companyId: t.company.id).count == before)
     }
 }
 

@@ -27,7 +27,9 @@ extension Store {
         let route = UltraApproval.route(variant, preset: company.autonomy, origin: origin, escalated: try Store.ultraEscalated(db: db, item: item))
         let per = try Store.calibration(db).pctPerDollar
         let allowance = try Store.ultraAllowance(db: db, companyId: company.id, now: now)
-        let card = UltraApproval.cardText(key: item.key, title: item.title, reason: reason, variant: variant, pctPerDollar: per,
+        // X8 final wave: an item that carries outside content is named `(untrusted)` (`listedTitle`, Ruling 44) — the card is a
+        // listing the requesting agent and the owner both read, never the imported title itself.
+        let card = UltraApproval.cardText(key: item.key, title: item.listedTitle, reason: reason, variant: variant, pctPerDollar: per,
                                           allowanceLeftShare: allowance.map { $0.totalLE > 0 ? $0.leftLE / $0.totalLE : 0 })
         let title = origin == .failurePath ? "Ultra for \(item.key) after repeated failures" : "\(variant.title) for \(item.key)"
         var ask = try propose(db: db, companyId: company.id, by: sender, kind: .boost, risk: origin == .failurePath ? .high : nil,
@@ -55,7 +57,7 @@ extension Store {
         let texts = try String.fetchAll(db, sql: """
             SELECT text FROM workItemEvent WHERE itemId = ? AND kind = 'modeEscalated' AND actorId = 'system'
             """, arguments: [item.id])
-        return texts.contains { $0.hasPrefix(failureEscalationPrefix) || $0.hasPrefix(rejectionEscalationPrefix) }
+        return texts.contains { PathBytes.hasPrefix($0, failureEscalationPrefix) || PathBytes.hasPrefix($0, rejectionEscalationPrefix) }
     }
 
     /// Whether `agentId` is a manager or executive above the item's assignee (its chain).
@@ -106,11 +108,19 @@ extension Store {
         g.fiveHourWindows = cal.fiveHour.samples.count
         g.pctPerDollar = cal.pctPerDollar
         g.pctPerDollar5h = cal.pctPerDollar5h
-        if let pace = UsageGate.pace(info, reserve: company.ownerReserve ?? (1 - weeklyShare()), now: now) {
+        // Plan X1 Task 15: the pacing preset's reserve, burst, five-hour threshold and daily share (standard: today's values).
+        let preset = activePacing()
+        if let pace = pacedPace(company, preset: preset, info: info, now: now) {
             g.pace = pace.state
             g.sevenDayUtil = pace.used
             g.allowedWeek = pace.allowed
         }
+        g.pacedFiveHour = preset.fiveHourThreshold
+        // A stored closure leaves no room today, whatever the latest reading says (Ruling 77).
+        // An unreadable closure counts as closed (fix round 3).
+        let closed: Bool
+        do { closed = try dailyShareClosureInForce(company, preset: preset, now: now) != nil } catch { closed = true }
+        g.dailyShareLeft = closed ? 0 : dailyShareReading(company, preset: preset, info: info, now: now)?.left
         g.openReservationLE = openReservationLE()
         g.allowanceLeftLE = (try? ultraAllowance(companyId: company.id, now: now))?.leftLE
         let today = (try? ultraRunsToday(companyId: company.id, now: now)) ?? (all: 0, full: 0)

@@ -199,6 +199,8 @@ import BrahmaCore
         #expect(!PreviewNavigationPolicy.allowsArtifact(URL(fileURLWithPath: "/ws/.brahma/artifacts/1-thingy/index.html"), root: root))
         #expect(!PreviewNavigationPolicy.allowsArtifact(URL(fileURLWithPath: "/ws/.brahma/artifacts/1-thing"), root: root))
         #expect(!PreviewNavigationPolicy.allowsArtifact(URL(fileURLWithPath: "/etc/passwd"), root: root))
+        // Slash sweep fix round 1: a file whose name starts with a combining mark is under the root, by bytes.
+        #expect(PreviewNavigationPolicy.allowsArtifact(URL(fileURLWithPath: "/ws/.brahma/artifacts/1-thing/\u{301}a.html"), root: root))
         #expect(!PreviewNavigationPolicy.allowsArtifact(URL(string: "http://127.0.0.1:47100/")!, root: root))
         #expect(!PreviewNavigationPolicy.allowsArtifact(URL(string: "https://evil.com/")!, root: root))
         #expect(!PreviewNavigationPolicy.allowsArtifact(URL(string: "about:srcdoc")!, root: root))

@@ -10,6 +10,7 @@ import Darwin
 #elseif canImport(Glibc)
 import Glibc
 #endif
+import BrahmaSafety
 
 /// The owner's Inbox: asks agents file, the internal approver's step, the autonomy preset, and the owner's answers.
 ///
@@ -37,10 +38,32 @@ extension Store {
     }
 
     /// The agent id and handle of whoever files an ask: an active agent of the company, or the engine.
+    /// S14 fix round 1 (item 5): the requester's session taint source as it files an ask (nil when clean or the engine).
+    static func filingTaint(_ db: Database, requesterId: String) throws -> String? {
+        guard requesterId != "system", let a = try Agent.fetchOne(db, key: requesterId), a.sessionTainted else { return nil }
+        let source = try String.fetchOne(db, sql: """
+            SELECT taintSource FROM turn WHERE agentId = ? AND taintedAt IS NOT NULL ORDER BY taintedAt DESC, rowid DESC LIMIT 1
+            """, arguments: [requesterId])
+        return source.flatMap { $0.isEmpty ? nil : $0 } ?? "outside content"
+    }
+
+    /// Records the filing taint of an ask the caller filed under a taint its agent row does not show (the turn's flag file):
+    /// only ever from none to a source.
+    public func recordAskFiledTaint(askId: String, source: String) throws {
+        try writer.write { db in
+            try db.execute(sql: "UPDATE ask SET filedTaint = ? WHERE id = ? AND filedTaint IS NULL", arguments: [source, askId])
+        }
+    }
+
     private func askRequester(_ db: Database, _ sender: Sender, companyId: String) throws -> (id: String, handle: String) {
         switch sender {
         case .owner: throw WorkError.invalid("the owner does not file asks")
         case .system: return ("system", "system")
+        case .ownerClient(let clientId):
+            guard let client = try OwnerClient.fetchOne(db, key: clientId), client.revokedAt == nil else {
+                throw WorkError.forbidden("this client is not paired")
+            }
+            return (Sender.ownerClientActorId(clientId), "client:\(client.name)")
         case .agent(let id):
             guard let a = try Agent.fetchOne(db, key: id), a.companyId == companyId else { throw WorkError.forbidden("not in your company") }
             guard a.state != .killed else { throw WorkError.forbidden("this agent is not active in the company") }
@@ -111,33 +134,65 @@ extension Store {
     /// A document read for an ask: the workspace-relative path and the hash of its bytes.
     struct PreparedDocument: Equatable { var path: String; var hash: String }
 
-    /// Resolves a document path (relative to the workspace, or absolute) with symlinks followed, requires it to lie inside
-    /// the workspace and to be a regular file (never a FIFO or device: opened non-blocking and checked with `fstat`),
-    /// and hashes its bytes. Reads the file, so call it OUTSIDE a database write transaction.
+    /// A document path (relative to the workspace, or absolute under it), normalized by its text alone (`.` and `..` parts;
+    /// no link is followed and nothing is looked at by path), must lie inside the workspace; it is then opened by descriptor
+    /// from the workspace and must be a regular file (never a FIFO or device: opened non-blocking and checked with `fstat`),
+    /// and its bytes are hashed. Reads the file, so call it OUTSIDE a database write transaction.
     static func readDocument(_ raw: String, workspace: String) throws -> PreparedDocument {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !trimmed.contains("\0") else { throw WorkError.invalid("document_path is empty") }
         let ws = URL(fileURLWithPath: workspace).standardizedFileURL.resolvingSymlinksInPath()
-        let base = URL(fileURLWithPath: workspace)
-        let candidate = trimmed.hasPrefix("/") ? URL(fileURLWithPath: trimmed) : base.appending(path: trimmed)
-        let resolved = candidate.standardizedFileURL.resolvingSymlinksInPath()
-        guard resolved.path.hasPrefix(ws.path + "/") else { throw WorkError.invalid("document_path must be inside the workspace") }
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: resolved.path, isDirectory: &isDir) else {
-            throw WorkError.invalid("document_path does not exist")
+        let outside = WorkError.invalid("document_path must be inside the workspace")
+        // Final fix wave (4): no path-based pre-check (no `resolvingSymlinksInPath` of the document, no `fileExists`): a
+        // link at the name or on the way is refused by the descriptor walk below, and a missing file is found by it.
+        let given: [String]
+        if PathBytes.isAbsolute(trimmed) {
+            let parts = Self.lexicalParts(trimmed)
+            guard let parts else { throw outside }
+            let under = [workspace, ws.path].map { Self.lexicalParts($0) ?? [] }.first { !$0.isEmpty && parts.starts(with: $0) }
+            guard let under, parts.count > under.count else { throw outside }
+            given = Array(parts.dropFirst(under.count))
+        } else {
+            guard let parts = Self.lexicalParts(trimmed), !parts.isEmpty else { throw outside }
+            given = parts
         }
-        guard !isDir.boolValue else { throw WorkError.invalid("document_path is a directory, not a file") }
-        let fd = open(resolved.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
-        guard fd >= 0 else { throw WorkError.invalid("document_path cannot be read") }
+        let relative = given.joined(separator: "/")
+        // S15-R2 round 2: agents name the document and write the workspace, so it is opened through descriptors from the
+        // workspace (`EngineFiles.openFileNoFollow`: every directory on the way `O_NOFOLLOW | O_DIRECTORY`, the file
+        // `O_NOFOLLOW | O_NONBLOCK`), never by a resolved path: a link at the name or on the way is refused, and so is a hard
+        // link to an owner file (every `copyIssue` on the open descriptor, the name still its only link).
+        let fd: Int32
+        do {
+            guard let opened = try EngineFiles.openFileNoFollow(under: ws, relative, flags: O_RDONLY) else {
+                throw WorkError.invalid("document_path does not exist")
+            }
+            fd = opened
+        } catch let error as UnsafeEngineFile {
+            if error.kind == .notRegular { throw WorkError.invalid("document_path is not a regular file") }
+            throw WorkError.invalid("document_path is not a plain file of this user (it \(error.problem)); refused")
+        }
         var info = stat()
         guard fstat(fd, &info) == 0 else { closeDescriptor(fd); throw WorkError.invalid("document_path cannot be read") }
-        guard (info.st_mode & S_IFMT) == S_IFREG else { closeDescriptor(fd); throw WorkError.invalid("document_path is not a regular file") }
         guard info.st_size >= 0, info.st_size <= maxAskDocumentBytes else { closeDescriptor(fd); throw WorkError.invalid("the document is larger than 10 MB") }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         guard let data = try? handle.read(upToCount: maxAskDocumentBytes + 1), data.count <= maxAskDocumentBytes else {
             throw WorkError.invalid("document_path cannot be read or is larger than 10 MB")
         }
-        return PreparedDocument(path: String(resolved.path.dropFirst(ws.path.count + 1)), hash: StableHash.fnv1a64(data))
+        return PreparedDocument(path: relative, hash: StableHash.fnv1a64(data))
+    }
+
+    /// `path`'s parts by text alone: empty and `.` parts dropped, `..` taking the part before; nil when a `..` would go above
+    /// the start.
+    static func lexicalParts(_ path: String) -> [String]? {
+        var out: [String] = []
+        for part in PathBytes.components(path) {
+            switch part {
+            case ".": continue
+            case "..": guard !out.isEmpty else { return nil }; out.removeLast()
+            default: out.append(String(part))
+            }
+        }
+        return out
     }
 
     /// The hash of the document now, or nil when it is gone, unreadable, not a regular file or outside the workspace.
@@ -269,7 +324,7 @@ extension Store {
     static func deciderText(_ ask: Ask) -> String {
         guard let by = ask.decidedBy else { return "the owner" }
         if by == "owner" { return "the owner" }
-        if by.hasPrefix("policy:") { return "policy (\(by.dropFirst("policy:".count)))" }
+        if let policy = PathBytes.dropping(by, prefix: "policy:") { return "policy (\(policy))" }
         return by
     }
 
@@ -299,6 +354,7 @@ extension Store {
         if ask.kind == .deploy { try applyDeployEffects(db, ask: ask, now: now) }
         if ask.kind == .humanTask { try applyHumanTaskEffects(db, ask: ask, justStored: justStored, now: now) }
         if ask.kind == .other { try applySimulatorApprovalEffects(db, ask: ask, now: now) }
+        if ask.kind == .prAction { try applyPRActionEffects(db, ask: ask, now: now) }
         guard ask.status == .approved, let oldId = ask.supersedesId, var old = try Ask.fetchOne(db, key: oldId),
               old.companyId == ask.companyId else { return }
         guard ![AskStatus.rejected, .expired, .rescinded, .superseded].contains(old.status) else { return }
@@ -390,6 +446,9 @@ extension Store {
                       statusSinceActive: active, createdAt: now, updatedAt: now, requestId: rid, decisionClass: decisionClass)
         ask.subjectId = subjectId
         ask.supersedesId = supersedes
+        // Plan O review item 3: the taint at filing, kept as filed.
+        ask.taintedOrigin = try askTaintAtFiling(db: db, requesterId: requester.id, itemId: itemId)
+        ask.filedTaint = try Store.filingTaint(db, requesterId: requester.id)
 
         let approver = viaOwner ? nil : try internalApprover(db, company: company, kind: kind, requesterId: requester.id)
         if let approver {
@@ -469,6 +528,15 @@ extension Store {
         }
     }
 
+    /// Plan O review item 3 (spec §6.2.2, §7): whether an ask is tainted at the moment it is filed: its requester's session
+    /// had read outside content (`writesTainted`: the session mark or the hook's flag; an unknown agent counts as tainted), or
+    /// its item is a tainted-origin item. Written once into `ask.taintedOrigin`; a later change of either never rewrites it.
+    func askTaintAtFiling(db: Database, requesterId: String, itemId: String?) throws -> Bool {
+        if try writesTainted(db: db, actorId: requesterId) { return true }
+        guard let itemId else { return false }
+        return try Bool.fetchOne(db, sql: "SELECT taintedOrigin FROM workItem WHERE id = ?", arguments: [itemId]) ?? false
+    }
+
     /// A question for the owner (`info` ask). `expiresInHours` counts company-active time. `AskQuota` applies in the same
     /// write to every agent requester; only the dev hook passes `quotaExempt: .devHook`.
     @discardableResult
@@ -476,6 +544,15 @@ extension Store {
                                  expiresInHours: Double? = nil, requestId: String? = nil,
                                  quotaExempt: AskQuota.Exemption? = nil, now: Date = Store.now()) throws -> Ask {
         try writer.write { db in
+            try requestFromOwner(db: db, companyId: companyId, by: sender, title: title, question: question, details: details,
+                                 expiresInHours: expiresInHours, requestId: requestId, quotaExempt: quotaExempt, now: now)
+        }
+    }
+
+    /// `requestFromOwner` in the caller's transaction (Plan O: a client's ask is counted and filed in one write).
+    func requestFromOwner(db: Database, companyId: String, by sender: Sender, title: String, question: String, details: String?,
+                          expiresInHours: Double?, requestId: String?, quotaExempt: AskQuota.Exemption?, now: Date) throws -> Ask {
+        do {
             let company = try requireCompany(db, companyId)
             let requester = try askRequester(db, sender, companyId: companyId)
             let rid = Store.cleanRequestId(requestId)
@@ -495,6 +572,8 @@ extension Store {
                           requesterId: requester.id, title: cleanTitle, summary: q, payload: body, status: .pendingOwner,
                           createdActive: active, statusSinceActive: active, createdAt: now, updatedAt: now, requestId: rid)
             ask.expiresActive = expiresInHours.map { active + $0 * 3600 }
+            ask.taintedOrigin = try askTaintAtFiling(db: db, requesterId: requester.id, itemId: nil)
+            ask.filedTaint = try Store.filingTaint(db, requesterId: requester.id)
             try enterPendingOwner(db, ask: &ask, company: company, knownValues: engineKnownValues(db: db, companyId: company.id), now: now)
             try ask.insert(db)
             return ask
@@ -649,7 +728,11 @@ extension Store {
         guard ask.kind.isDecision else {
             throw WorkError.invalid(ask.kind == .info ? "\(ask.ref) is a question; answer it" : "\(ask.ref) is an engine alert; acknowledge it")
         }
-        guard ask.status.isPending else { throw WorkError.conflict("\(ask.ref) is already \(ask.status.rawValue)") }
+        guard ask.status.isPending else {
+            // A card the engine voided says why (Plan X8: a merge card voided when --engine-merge was turned off).
+            let why = ask.status == .superseded && ask.internalNote?.hasPrefix("voided:") == true ? " (\(ask.internalNote ?? ""))" : ""
+            throw WorkError.conflict("\(ask.ref) is already \(ask.status.rawValue)\(why)")
+        }
         if approve, !acknowledgeChange, ask.payload?.documentPath != nil, let proposed = ask.detailsHash,
            let current = currentHash, current != proposed {
             throw WorkError.conflict("\(ask.ref)'s document changed since it was proposed; read it again and approve with --ack-changed")
@@ -660,7 +743,7 @@ extension Store {
         }
         // An extension ask is carried out by `ExtensionLibrary.approve` (the app) before it is approved; a plain approve is refused.
         if approve, ask.kind == .extension, !extensionApproved { throw WorkError.invalid(ExtensionLibrary.cliApproveRefusal) }
-        if !approve, ask.kind == .extension { try ExtensionLibrary.declined(db, ask: ask, now: now) }
+        if !approve, ask.kind == .extension { try ExtensionLibrary.declined(db, ask: ask, staging: extensionStaging, now: now) }
         ask.ownerNote = Store.flat(note, max: Store.maxAskField)
         ask.ownerDecidedAt = now
         try settle(db, ask: &ask, status: approve ? .approved : .rejected, decidedBy: decidedBy, now: now)
@@ -838,8 +921,10 @@ extension Store {
     public func setAutonomy(companyId: String, _ preset: AutonomyPreset, owner: OwnerPrincipal) throws {
         try ProcessRole.refuseInAgentProcess()
         try writer.write { db in
-            guard try Company.fetchOne(db, key: companyId) != nil else { throw WorkError.notFound("no such company") }
+            guard let before = try Company.fetchOne(db, key: companyId) else { throw WorkError.notFound("no such company") }
             _ = try Company.filter(key: companyId).updateAll(db, Column("autonomy").set(to: preset.rawValue))
+            try Store.recordSettingChange(db: db, companyId: companyId, kind: .autonomy, from: before.autonomy.rawValue,
+                                          to: preset.rawValue, now: Store.now())
         }
     }
 }

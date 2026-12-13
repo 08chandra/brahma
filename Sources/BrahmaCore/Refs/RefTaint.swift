@@ -5,6 +5,7 @@ import Darwin
 #else
 import Glibc
 #endif
+import BrahmaSafety
 
 /// Taint as data (design §4.3). A session that read outside content stamps what it produces — the commits of its holder turn,
 /// the files it snapshots, the refs it pins, the messages it posts — and every reader of those is tainted in turn when it
@@ -177,7 +178,7 @@ extension Store {
             return artifactTaint(a)
         case .item:
             guard let item = try writer.read({ db in try RefAccess.item(db, companyId, ref.id) }) else { return (false, nil) }
-            return item.taintedOrigin ? (true, "outside content") : (false, nil)
+            return item.carriesTaint ? (true, "outside content") : (false, nil)
         case .kb:
             guard let page = try writer.read({ db in try Store.kbPage(db: db, companyId: companyId, path: ref.id) }) else { return (false, nil) }
             return page.tainted ? (true, page.taintReason ?? "outside content") : (false, nil)
@@ -198,13 +199,13 @@ extension Store {
             }
             if ref.kind == .file, ref.itemKey == nil {
                 guard let rev = ref.rev else {
-                    if ref.id.hasPrefix(".brahma/") { return try onDiskBrahmaTaint(ref, companyId: companyId) }
+                    if PathBytes.hasPrefix(ref.id, ".brahma/") { return try onDiskBrahmaTaint(ref, companyId: companyId) }
                     // `main`'s head went through the review gate, but not past a restore epoch's `main` (Ruling 25).
                     return try restoreEpochSource(companyId: companyId, tip: nil, path: ref.id).map { (true, Self.sessionReason($0)) } ?? (false, nil)
                 }
                 // Ruling 8: a `.brahma/…` path at any rev but `main`'s engine-recorded head is tainted (it can be force-added on
                 // an item branch, and a pinned blob of a live `.brahma` file carries no record of who wrote it).
-                if ref.id.hasPrefix(".brahma/") {
+                if PathBytes.hasPrefix(ref.id, ".brahma/") {
                     let main = try company(id: companyId)?.mainCommit
                     guard let main, rev == main else { return (true, Self.brahmaRevReason) }
                     return try restoreEpochSource(companyId: companyId, tip: main, path: ref.id).map { (true, Self.sessionReason($0)) } ?? (false, nil)
@@ -243,11 +244,11 @@ extension Store {
     private func onDiskBrahmaTaint(_ ref: WorkRef, companyId: String) throws -> (tainted: Bool, reason: String?) {
         let unknown = (true, Optional(Self.unplacedBrahmaReason))
         if RefAccess.privatePlace(ref) != nil { return (false, nil) }
-        let parts = ref.id.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        let parts = PathBytes.components(ref.id, omittingEmpty: false)
         guard parts.count >= 3 else { return unknown }
         func item(_ key: String) throws -> WorkItem? { try writer.read { db in try RefAccess.item(db, companyId, key) } }
         func itemSource(_ item: WorkItem) throws -> String? {
-            try holderSource(item: item) ?? (item.taintedOrigin ? "outside content" : nil)
+            try holderSource(item: item) ?? (item.carriesTaint ? "outside content" : nil)
         }
         switch parts[1] {
         case "resources" where parts[2] == "company":
@@ -271,7 +272,7 @@ extension Store {
             return try itemSource(item).map { (true, Self.sessionReason($0)) } ?? (false, nil)
         case "handoffs":
             guard let item = try item(parts[2]) else { return unknown }
-            let handoffs = try handoffs(itemId: item.id).filter { $0.companyId == companyId && $0.path.hasSuffix("/" + ref.id) }
+            let handoffs = try handoffs(itemId: item.id).filter { $0.companyId == companyId && PathBytes.hasSuffix($0.path, "/" + ref.id) }
             guard let handoff = handoffs.last else { return unknown }
             if handoff.taintedOrigin { return (true, Self.sessionReason("outside content")) }
             return try itemSource(item).map { (true, Self.sessionReason($0)) } ?? (false, nil)
@@ -305,10 +306,11 @@ extension Store {
             }), let source = try itemTaintSource(item) {
                 return (true, Self.sessionReason(source))
             }
+            // The part after `<root>/` by bytes: a Character `dropFirst(root.count + 1)` drops a combining mark fused with that
+            // `/` too, and `<root>/\u{301}page.html` would be judged as `page.html`.
             guard let company = try company(id: a.companyId), let root = Self.realPath(company.workspacePath),
-                  a.sourcePath.hasPrefix(root + "/") else { return unverified }
-            let rel = String(a.sourcePath.dropFirst(root.count + 1))
-            let parts = rel.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+                  let rel = PathBytes.dropping(a.sourcePath, dir: root) else { return unverified }
+            let parts = PathBytes.components(rel, omittingEmpty: false)
             guard parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && $0.lowercased() != ".git" }) else { return unverified }
             if parts[0].lowercased() == ".brahma" {
                 guard parts.count >= 4, parts[1] == "wt", let item = try writer.read({ db in try RefAccess.item(db, a.companyId, parts[2]) })
@@ -326,7 +328,7 @@ extension Store {
     /// branch (or none of its commits provably clean); nil when clean.
     private func itemTaintSource(_ item: WorkItem) throws -> String? {
         if let source = try holderSource(item: item) { return source }
-        if item.taintedOrigin { return "outside content" }
+        if item.carriesTaint { return "outside content" }
         return try commitSource(WorkRef(kind: .diff, id: item.key), item: item)
     }
 
@@ -413,7 +415,7 @@ extension Store {
         if isFile {
             guard a.entryFile == (rel as NSString).lastPathComponent else { return unverified }
         } else {
-            guard listed.entries.allSatisfy({ $0.path.hasPrefix(rel + "/") }) else { return unverified }
+            guard listed.entries.allSatisfy({ PathBytes.hasPrefix($0.path, dir: rel) }) else { return unverified }
         }
         let base = isFile ? (rel as NSString).deletingLastPathComponent : rel
         let stored = try ArtifactCopyListing.files(workspace: workspace, folder: folder)
@@ -425,7 +427,7 @@ extension Store {
             let path = base.isEmpty ? name : "\(base)/\(name)"
             if expected[path] == nil {
                 // A glTF sibling beside a file: it must be on main too, with clean history. A folder's copy holds nothing else.
-                guard isFile, !name.contains("/") else { return unverified }
+                guard isFile, !PathBytes.hasSlash(name) else { return unverified }
                 let one = try git.lsTree(rev: main, path: path, cap: 1)
                 guard !one.truncated, one.entries.count == 1, one.entries[0].path == path else { return unverified }
                 if let source = try history(path) { return (true, Self.sessionReason(source)) }
@@ -443,7 +445,7 @@ extension Store {
     func contentSource(_ ref: WorkRef, item: WorkItem) throws -> String? {
         if ref.isWorktree {
             if let source = try holderSource(item: item) { return source }
-            if item.taintedOrigin { return "outside content" }
+            if item.carriesTaint { return "outside content" }
             if ref.kind == .file {
                 var committed = ref
                 committed.branch = "item/\(item.key)"
@@ -661,7 +663,7 @@ extension Store {
                     // No branch (gone): nothing of it is on one, so it is orphaned; its recorded commits stand in for its
                     // branch. A git failure throws instead (fail closed).
                     let recorded = try recordedItemShas(companyId: companyId, itemId: itemId)
-                        .union(itemRows.map(\.sha).filter { !$0.hasPrefix(TaintedCommit.unrecordedPrefix) })
+                        .union(itemRows.map(\.sha).filter { !PathBytes.hasPrefix($0, TaintedCommit.unrecordedPrefix) })
                     readable.append(item)
                     out[itemId] = OrphanedItem(source: newest.source, commits: recorded, gone: true)
                     continue
@@ -724,7 +726,7 @@ extension Store {
                 let text = "Brahma can't read the branch item/\(item.key) in \(company.name) (\(Store.flat("\(error)", max: 300))), so "
                     + "every item's changes there are treated as outside content until it can. Something may have reset it onto "
                     + "unrelated history; run `git log item/\(item.key)` in \(Store.flat(company.workspacePath, max: 200)) to check."
-                try EngineAlerts.raise(store: self, db: db, text: text, now: Store.now(), reason: reason, companyId: companyId)
+                try EngineAlerts.raise(store: self, db: db, text: text, now: Store.now(), reason: reason, scope: .company(companyId))
             }
         } catch {
             FileHandle.standardError.write(Data("brahma: item/\(item.key) can't be read for the taint check (\(error)); the alert failed too\n".utf8))
@@ -1017,7 +1019,7 @@ extension Store {
         let text = "The commits a session that read outside content made\(key.map { " on \($0)" } ?? "") could not all be recorded: \(what). "
             + (key.map { "\($0) is treated as tainted until it is merged or you vouch for it." } ?? "Check the items this agent worked on.")
         do {
-            try EngineAlerts.raise(store: self, text: text, now: now, reason: "taint-record:\(itemId ?? companyId)", companyId: companyId)
+            try EngineAlerts.raise(store: self, text: text, now: now, reason: "taint-record:\(itemId ?? companyId)", scope: .company(companyId))
         } catch {
             FileHandle.standardError.write(Data("brahma: \(text) (the alert failed too: \(error))\n".utf8))
         }
@@ -1062,7 +1064,7 @@ extension Store {
         guard file.place == .ownLab || file.place == .ownNotes else {
             throw WorkError.forbidden("only files in your own lab or notes are sent as private snapshots")
         }
-        let fileName = workspacePath.split(separator: "/").last.map(String.init) ?? workspacePath
+        let fileName = PathBytes.components(workspacePath).last ?? workspacePath
         var data = try file.readAll()
         // The secret gate, before anything is written: a stored secret's value refuses; a secret pattern in text stores a
         // redacted copy (REDACTED), in a binary refuses (it can't be redacted). C3b (Ruling 41): through `gatedBytes`, so a PDF
@@ -1175,7 +1177,7 @@ enum ArtifactCopyListing {
             throw VaultError.missing
         }
         for name in names {
-            guard !name.isEmpty, !name.contains("/") else { throw VaultError.missing }
+            guard !name.isEmpty, !PathBytes.hasSlash(name) else { throw VaultError.missing }
             var st = stat()
             guard fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) == 0 else { throw VaultError.missing }
             let path = prefix.isEmpty ? name : "\(prefix)/\(name)"

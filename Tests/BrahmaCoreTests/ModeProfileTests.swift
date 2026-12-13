@@ -246,7 +246,8 @@ private let allModes = [quick, standard, deep, deepOpus]
             #expect(env[name] == nil, "\(name)")
         }
         #expect(ChildEnvironment.engineClaudeVars.contains("CLAUDE_CODE_SHELL_PREFIX"))
-        #expect(ChildEnvironment.engineClaudeVars.count == 11, "1b fix round 1 adds CLAUDE_CODE_TMPDIR")
+        #expect(ChildEnvironment.engineClaudeVars.count == 12, "1b fix round 1 adds CLAUDE_CODE_TMPDIR; Plan S S7c (B17) DISABLE_AUTOUPDATER")
+        #expect(env["DISABLE_AUTOUPDATER"] == nil, "only the compiler or the hold sets it")
         // Everything the compiler emits is on the list.
         var d = standard; d.subagents = .forced(model: "haiku", depth: 1, concurrent: 2)
         for name in TurnProfileCompiler.profile(for: request(d, profile: .sandboxed)).environment.keys where name.hasPrefix("CLAUDE_CODE_") {

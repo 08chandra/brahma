@@ -23,9 +23,9 @@ private struct PrefixWorld {
 
     var home: String { layout.agentHome.path }
 
-    func server(_ exe: String) -> ShellPrefix.MCPServer {
+    func server(_ exe: String, git: String? = "/opt/git/bin/git") -> ShellPrefix.MCPServer {
         ShellPrefix.MCPServer(executable: exe, database: paths.database.path, companyId: company.id, agentId: "a1",
-                              ownerHome: "/Users/owner")
+                              ownerHome: "/Users/owner", git: git)
     }
     var cache: String { layout.agentCache.path }
 
@@ -106,6 +106,7 @@ private struct PrefixWorld {
         let text = try ShellPrefix.script(layout: w.layout, paths: w.paths, shell: "/bin/bash", keepNames: ["A_KEY", "B"],
                                           mcpServer: w.server("/opt/brahma/bin/brahma"))
         // Fix round 1: absolute tools (I1); the engine's MCP server by a fixed argv, never `$1` (I2); git keys by digits (M1).
+        // Plan X1 Task 12 (Ruling 64): a gateway turn's claude proxy gives way to the owner's values; every `ANTHROPIC_*` scrubbed.
         #expect(text == """
             #!/bin/sh
             if [ -n "${BRAHMA_TURN_TOKEN:-}" ]; then
@@ -114,16 +115,25 @@ private struct PrefixWorld {
                 if [ "${BRAHMA_SECRET_STORE:-}" = file ]; then set -- "$@" BRAHMA_SECRET_STORE=file; fi
                 if [ -n "${BRAHMA_MCP_REVIEW_ITEM:-}" ]; then set -- "$@" "BRAHMA_MCP_REVIEW_ITEM=$BRAHMA_MCP_REVIEW_ITEM"; fi
                 if [ "${BRAHMA_MCP_AUDIT:-}" = 1 ]; then set -- "$@" BRAHMA_MCP_AUDIT=1; fi
-                exec "$@" '/opt/brahma/bin/brahma' mcp --db '\(w.paths.database.path)' --company 'c1' --agent 'a1';;
+                exec "$@" '/opt/brahma/bin/brahma' mcp --db '\(w.paths.database.path)' --company 'c1' --agent 'a1' --git '/opt/git/bin/git';;
               esac
               echo "brahma: refused" >&2; exit 126
             fi
             if \(ShellPrefix.tools.cat) '\(w.paths.sentinel.path)' >/dev/null 2>&1; then echo "brahma: sandbox is not active; command refused" >&2; exit 126; fi
+            if [ -n "${BRAHMA_CLAUDE_PROXY:-}" ]; then
+              if [ "${HTTPS_PROXY:-}" = "$BRAHMA_CLAUDE_PROXY" ]; then if [ -n "${BRAHMA_BASE_HTTPS_PROXY+x}" ]; then HTTPS_PROXY="$BRAHMA_BASE_HTTPS_PROXY"; export HTTPS_PROXY; else unset HTTPS_PROXY; fi; fi
+              if [ "${HTTP_PROXY:-}" = "$BRAHMA_CLAUDE_PROXY" ]; then if [ -n "${BRAHMA_BASE_HTTP_PROXY+x}" ]; then HTTP_PROXY="$BRAHMA_BASE_HTTP_PROXY"; export HTTP_PROXY; else unset HTTP_PROXY; fi; fi
+              if [ "${https_proxy:-}" = "$BRAHMA_CLAUDE_PROXY" ]; then if [ -n "${BRAHMA_BASE_https_proxy+x}" ]; then https_proxy="$BRAHMA_BASE_https_proxy"; export https_proxy; else unset https_proxy; fi; fi
+              if [ "${http_proxy:-}" = "$BRAHMA_CLAUDE_PROXY" ]; then if [ -n "${BRAHMA_BASE_http_proxy+x}" ]; then http_proxy="$BRAHMA_BASE_http_proxy"; export http_proxy; else unset http_proxy; fi; fi
+              if [ "${NO_PROXY:-}" = '127.0.0.1,localhost' ]; then if [ -n "${BRAHMA_BASE_NO_PROXY+x}" ]; then NO_PROXY="$BRAHMA_BASE_NO_PROXY"; export NO_PROXY; else unset NO_PROXY; fi; fi
+              if [ "${no_proxy:-}" = '127.0.0.1,localhost' ]; then if [ -n "${BRAHMA_BASE_no_proxy+x}" ]; then no_proxy="$BRAHMA_BASE_no_proxy"; export no_proxy; else unset no_proxy; fi; fi
+              unset BRAHMA_CLAUDE_PROXY BRAHMA_BASE_HTTPS_PROXY BRAHMA_BASE_HTTP_PROXY BRAHMA_BASE_https_proxy BRAHMA_BASE_http_proxy BRAHMA_BASE_NO_PROXY BRAHMA_BASE_no_proxy
+            fi
             keep=' A_KEY B '
             for n in $(\(ShellPrefix.tools.env) | LC_ALL=C \(ShellPrefix.tools.sed) -n 's/^\\([A-Za-z_][A-Za-z0-9_]*\\)=.*/\\1/p'); do
               case "$keep" in *" $n "*) continue;; esac
               case "${n#GIT_CONFIG_KEY_}" in "$n"|'') ;; *[!0123456789]*) ;; *) continue;; esac
-              case "$n" in CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY|SSH_AUTH_SOCK|AWS_*|*TOKEN*|*SECRET*|*KEY*|*token*|*secret*|*key*) unset "$n";; esac
+              case "$n" in CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_*|SSH_AUTH_SOCK|AWS_*|*TOKEN*|*SECRET*|*KEY*|*token*|*secret*|*key*) unset "$n";; esac
             done
             export HOME='\(w.home)' XDG_CONFIG_HOME='\(w.home)/.config' XDG_CACHE_HOME='\(w.cache)/xdg'
             export GIT_CONFIG_GLOBAL='\(w.home)/.gitconfig' GIT_CONFIG_NOSYSTEM=1
@@ -167,7 +177,7 @@ private struct PrefixWorld {
                    "BRAHMA_MCP_AGENT": "other", "BRAHMA_HOME": "/agent/home", "BRAHMA_AGENT_ID": "other", "LD_PRELOAD": "/agent/x.so",
                    "BRAHMA_SECRET_STORE": "file", "BRAHMA_MCP_REVIEW_ITEM": "K-1"]
         let expected = """
-            args:mcp --db \(w.paths.database.path) --company c1 --agent a1
+            args:mcp --db \(w.paths.database.path) --company c1 --agent a1 --git /opt/git/bin/git
             BRAHMA_AGENT_ID=a1
             BRAHMA_HOME=\(w.paths.home.path)
             BRAHMA_MCP_REVIEW_ITEM=K-1
@@ -211,6 +221,16 @@ private struct PrefixWorld {
         #expect(throws: SandboxError.self) {
             _ = try ShellPrefix.script(layout: w.layout, paths: w.paths, shell: "/bin/zsh", keepNames: [], mcpServer: odd)
         }
+        // Ruling S5-4 (B9): the engine's git rides in the fixed argv, single-quoted; one that could break out of the quotes (or
+        // is not absolute) refuses the prefix, and an engine with no git passes no `--git` (the server's git then refuses).
+        for bad in ["/opt/gi't/git", "/opt/$(id)/git", "/opt/`id`/git", "git", "/opt/g\u{0}it"] {
+            #expect(throws: SandboxError.self, "\(bad)") {
+                _ = try ShellPrefix.script(layout: w.layout, paths: w.paths, shell: "/bin/zsh", keepNames: [], mcpServer: w.server(exe.path, git: bad))
+            }
+        }
+        let noGit = try ShellPrefix.script(layout: w.layout, paths: w.paths, shell: "/bin/zsh", keepNames: [], mcpServer: w.server(exe.path, git: nil))
+        #expect(!noGit.contains("--git"))
+        #expect(noGit.contains("--agent 'a1';;"))
     }
 
     /// I1: the sentinel check's tools come by absolute path, never through the inherited PATH (a `cat` the agent planted in

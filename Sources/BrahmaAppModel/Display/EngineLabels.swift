@@ -28,6 +28,9 @@ public enum EngineLabels {
     public static let startupNoticeHidden: Shown = .engine("Brahma started with a warning. Its details are hidden until your stored values can be checked.")
     public static let errorHidden: Shown = .engine("Something failed. The details are hidden until your stored values can be checked.")
     public static let sandboxBanner: Shown = .engine("Sandbox check failed or pending — see Inbox")
+    /// X8-51 (Plan G over X8): the narrow row's and the board card's EXTERNAL icon (tooltip and accessibility label);
+    /// `ItemRow.externalHelp` is the same literal.
+    public static let externalHelp: Shown = .engine("External: imported from outside, untrusted")
     public static let fullAccessLabel: Shown = .engine("Full access: Full lets agents do anything your account can, including installing software and reading your files.")
 }
 
@@ -153,6 +156,58 @@ extension MergeStrategy {
         switch self {
         case .ff: .engine("Rebase + fast-forward")
         case .merge: .engine("Rebase + merge commit")
+        }
+    }
+}
+
+// MARK: - Plan G over X1 and X6a: the new engine enums' titles as drawn (each its raw value, a literal)
+
+extension ModelClass {
+    public var shownTitle: Shown {
+        switch self {
+        case .deep: .engine("deep")
+        case .standard: .engine("standard")
+        case .fast: .engine("fast")
+        }
+    }
+}
+
+extension ModelProbeLevel {
+    public var shownTitle: Shown {
+        switch self {
+        case .agent: .engine("agent")
+        case .textOnly: .engine("textOnly")
+        case .unavailable: .engine("unavailable")
+        }
+    }
+}
+
+extension RouteScope {
+    public var shownTitle: Shown {
+        switch self {
+        case .company: .engine("company")
+        case .role: .engine("role")
+        case .agent: .engine("agent")
+        }
+    }
+}
+
+extension BillingMode {
+    public var shownTitle: Shown {
+        switch self {
+        case .subscription: .engine("subscription")
+        case .apiKey: .engine("api-key")
+        case .fallback: .engine("fallback")
+        }
+    }
+}
+
+extension PacingPresetName {
+    public var shownTitle: Shown {
+        switch self {
+        case .conservative: .engine("conservative")
+        case .standard: .engine("standard")
+        case .full: .engine("full")
         }
     }
 }

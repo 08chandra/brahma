@@ -31,7 +31,7 @@ extension Store {
         let workspace = URL(fileURLWithPath: company.workspacePath, isDirectory: true)
         let fs = try SafeFS(workspace: workspace, ownHandle: nil)
         var rows: [BoardRow] = []
-        let read = refHooks.boardRaw ?? { try self.changesRaw(companyId: $0, key: $1, compare: $2) }
+        let read = refHooks.boardRaw ?? { try self.changesRaw(companyId: $0, key: $1, compare: $2, caller: reader) }
         for lease in try leases(companyId: companyId) {
             guard let item = try workItem(id: lease.itemId), item.companyId == companyId,
                   let holder = try agent(id: lease.agentId), holder.companyId == companyId else { continue }

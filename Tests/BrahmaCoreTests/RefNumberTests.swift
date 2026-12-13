@@ -170,7 +170,7 @@ import GRDB
         }
         try pool.close()
 
-        let store = try Store(path: path)
+        let store = try Store(path: path, migrations: .apply)
         let paths = BrahmaPaths(home: root.appending(path: "home"), workspaces: root.appending(path: "ws"))
         func copy(_ c: String) throws -> Int {
             try store.vaultShareCopy(companyId: c, data: Data("x\n".utf8), fileName: "x.txt", sourceDetail: "x.txt", scope: .company,

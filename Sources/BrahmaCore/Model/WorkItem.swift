@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaSafety
 
 /// Why a work operation was refused. The message is shown to the agent or the owner.
 public enum WorkError: Error, Equatable, Sendable {
@@ -76,8 +77,8 @@ public struct CheckSpec: Codable, Equatable, Sendable {
         }
         for p in paths {
             if p.isEmpty { throw WorkError.invalid("a \(what) path is empty") }
-            if p.hasPrefix("/") { throw WorkError.invalid("\(what) path '\(p)' must be relative") }
-            if p.split(separator: "/", omittingEmptySubsequences: false).contains("..") {
+            if PathBytes.isAbsolute(p) { throw WorkError.invalid("\(what) path '\(p)' must be relative") }
+            if PathBytes.components(p, omittingEmpty: false).contains("..") {
                 throw WorkError.invalid("\(what) path '\(p)' must not contain '..'")
             }
         }
@@ -188,6 +189,27 @@ public struct WorkItem: Codable, Equatable, Sendable, FetchableRecord, Persistab
     /// A session that had read outside content created, edited or worked on the item (Task 10 fix round 2, S18): its readers
     /// are tainted, its review frames it as untrusted and it is never auto-approved. Sticky until the item is done.
     public var taintedOrigin: Bool = false
+    /// Plan O (spec §7): the owner client that proposed the item (`Store.proposeItemFromClient`), else nil.
+    public var viaClientId: String? = nil
+    /// Plan O second review item 1: when the owner confirmed the client's proposal (`Store.confirmClientProposal`).
+    public var clientConfirmedAt: Date? = nil
+    /// Plan O second review item 2: proposed by a client while the owner allowed clients on Workspace/Full profiles.
+    public var clientUnauthenticated: Bool = false
+    /// Plan O (M13): the client session's taint, the floor taint source of what it filed (nil: the session had read nothing untrusted).
+    public var clientTaintSource: String? = nil
+    /// Where an imported item came from (Plan X8, `"vX5-pr"`; see `ItemOrigin`): the issue's URL, unique per company, its
+    /// author's login, whether that author was trusted when the snapshot was taken (false for an item created inside Brahma:
+    /// "has an origin" is `originURL != nil`), and the issue number or identifier. Read them through `origin`.
+    public var originURL: String? = nil
+    public var originAuthor: String? = nil
+    public var originTrusted: Bool = false
+    public var originId: String? = nil
+    /// `IssueImport.contentHash` of the issue's title and body as last seen (`"vX5-pr-6"`, Task 7): a later `updated_at` with
+    /// another hash is an edit after import, which only ever narrows trust (`Store.recheckImportedIssue`).
+    public var originHash: String? = nil
+    /// Ruling X8-43 (`"vX5-pr-7"`): the unlisted account whose edit made (or kept) the import untrusted, as the taint source names
+    /// it (`github issue #n by <login> (edited by <editor>)`); nil when trust was never lost to an edit.
+    public var originEditor: String? = nil
 
     /// The id of whoever confirmed the spec, without the role.
     public var specConfirmerId: String? { specConfirmedBy?.split(separator: ":").first.map(String.init) }
@@ -317,6 +339,13 @@ public enum WorkEventKind: String, Codable, CaseIterable, Sendable, DatabaseValu
     /// Plan C Task C5b: the owner left an inline review comment (or a revert request) on the item's diff; the body is the
     /// `commented` event beside it. Wakes the lease holder (else the assignee).
     case reviewComment
+    /// Plan X8 Task 4: GitHub's feedback on the item's pull request (a failing check, a request for changes), written only by
+    /// the engine; its text starts with the source line `github: PR #<n> feedback` (`PRFeedback`). Tainted when any part is
+    /// EXTERNAL. Wakes the item's owner agent (else its holder); never in the activity feed.
+    case prFeedback
+    /// Plan X6a: the item was linked to a landed one (`regression-of` / `revert-of <KEY>`), or the owner removed that link. An
+    /// FYI on the linking item, never waking.
+    case linked, unlinked
 
     /// Events that count as an agent making progress (the watchdog resets on them).
     public static let progress: Set<WorkEventKind> = [
@@ -347,6 +376,14 @@ public struct WorkItemEvent: Codable, Equatable, Sendable, FetchableRecord, Muta
     public var taintedOrigin: Bool = false
     /// Plan C Task C3b: the message a `referenced` event came from.
     public var sourceMessageId: String? = nil
+    /// Plan O (spec §7): the owner client that wrote the comment, else nil.
+    public var viaClientId: String? = nil
+    /// Plan O second review item 1: when the owner confirmed the client's comment.
+    public var clientConfirmedAt: Date? = nil
+    /// Plan O second review item 2: written by a client while the owner allowed clients on Workspace/Full profiles.
+    public var clientUnauthenticated: Bool = false
+    /// Plan O (M13): the client session's taint, the floor taint source of what it filed (nil: the session had read nothing untrusted).
+    public var clientTaintSource: String? = nil
 
     public mutating func didInsert(_ inserted: InsertionSuccess) { id = inserted.rowID }
 }

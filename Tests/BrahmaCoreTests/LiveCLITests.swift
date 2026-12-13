@@ -39,7 +39,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
             owner = try OwnerTestHome()
             let made = try brahma(["company", "create", "Acme", "--goal", "g"], home: owner.url)
             #expect(made.status == 0, "\(made.stderr)")
-            store = try Store(path: ownerPaths(owner.url).database.path)
+            store = try Store(path: ownerPaths(owner.url).database.path, migrations: .apply)
             company = try #require(try store.companies().first)
             agent = try #require(try store.agents(companyId: company.id).first)
         }
@@ -144,7 +144,8 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
     /// `brahma dev release-scenario` (Task 12): with BRAHMA_DEV=1 against a seeded home, the real deploy path (proposeDeploy,
     /// ownerDecide, ReleaseExecutor.advance under the platform sandbox) deploys R-1 to the loopback dev host and leaves R-2
     /// proposed with its deploy ask pending, plus two pending human tasks. Without the flag it is refused and changes nothing.
-    @Test func devReleaseScenario() throws {
+    /// Plan S Task S9b: the smoke goes through the built helper, so it runs where the live helper tests run.
+    @Test(.enabled(if: LiveHelperPlace.outsideClaudeTemp, LiveHelperPlace.skip)) func devReleaseScenario() throws {
         let owner = try OwnerTestHome()
         let home = owner.url
         func run(_ args: [String], env: [String: String] = [:]) throws -> String {
@@ -155,7 +156,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         try run(["company", "create", "Initech", "--goal", "Build a habit tracker", "--agents", "12"])
         try run(["items", "add", "Initech", "--type", "epic", "--title", "Streaks"])
         try run(["items", "add", "Initech", "--type", "task", "--title", "Streak counter", "--parent", "INITE-1"])
-        let store = try Store(path: ownerPaths(home).database.path)
+        let store = try Store(path: ownerPaths(home).database.path, migrations: .apply)
         let company = try #require(try store.companies().first)
         let ws = URL(fileURLWithPath: company.workspacePath, isDirectory: true)
         try "<!doctype html><title>Habit tracker</title><h1>Habit tracker</h1>\n".write(to: ws.appending(path: "index.html"),
@@ -238,7 +239,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         #expect(made.status == 0, "\(made.stderr)")
         #expect(made.stdout == "Created Lumen with 4 agents. Do Inbox task A-1 (hosting account) now; approve the brief and the deploy when they arrive.\n",
                 "\(made.stdout)")
-        let store = try Store(path: ownerPaths(owner.url).database.path)
+        let store = try Store(path: ownerPaths(owner.url).database.path, migrations: .apply)
         let company = try #require(try store.companies().first)
         #expect(company.name == "Lumen")
         #expect(company.goal == "A one-page waitlist site for Lumen: a headline, three benefits and an email field that thanks the visitor (no backend yet).")
@@ -312,13 +313,17 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         #expect(adapter.deployURL(fromOutput: "http://127.0.0.1:1/\n", settings: settings) == nil)
 
         let sandbox = DevHostSandbox(base: UnavailableSandboxRunner(), hostDir: root)
-        let policy = SandboxPolicy(writable: [dir.appending(path: "home"), dir.appending(path: "upload")], readable: [], network: .outbound(allow: []),
-                                   toolchain: true)
+        // Plan S Task S7: the token step's policy is a validated one (its places real, by their resolved paths), and the
+        // widened copy step's is the factory's decision over them plus the host folder.
+        let real = dir.resolvedForSandbox
+        for d in ["home", "upload"] { try FileManager.default.createDirectory(at: real.appending(path: d), withIntermediateDirectories: true) }
+        let policy = ValidatedPolicy.fixture(writable: [real.appending(path: "home"), real.appending(path: "upload")], network: .outbound(allow: []),
+                                             toolchain: true)
         let copy = ShellQuote.joinArgv(["/bin/cp", "-R", "dist/", root.appending(path: "R-1").path], rawRefs: []) + " 2>>/tmp/x"
-        #expect(sandbox.granted(copy, policy).writable.map(\.path) == [dir.appending(path: "home").path, root.resolvedForSandbox.path,
-                                                                        dir.appending(path: "upload").path])
+        #expect(sandbox.granted(copy, policy).validated?.writable == [real.appending(path: "home").path, root.resolvedForSandbox.path,
+                                                                       real.appending(path: "upload").path])
         for other in ["/bin/echo \(ok)", "mkdir -p dist && cp index.html dist/", "/bin/cp -R dist/ /tmp/elsewhere"] {
-            #expect(sandbox.granted(other, policy) == policy, "\(other)")
+            #expect(sandbox.granted(other, policy) == .sandboxed(policy), "\(other)")
         }
     }
 }
