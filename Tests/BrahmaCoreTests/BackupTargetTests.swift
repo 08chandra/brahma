@@ -23,6 +23,24 @@ import GRDB
 
     // MARK: folders
 
+    /// Follow-up (Plan S notes, minor 5): a folder target that is the owner's home folder, or a folder that holds it, is
+    /// refused when set (old backups are never pruned there), with a clear reason; a folder inside the home is fine.
+    @Test func homeFolderTargetRefused() throws {
+        let homes = [try #require(BoundedRemoval.parts("/Users/me"))]
+        for bad in ["/Users/me", "/Users/me/", "/Users", "/"] {
+            let why = try #require(BackupTargets.homeRefusal(path: bad, resolved: bad, homes: homes), "\(bad)")
+            #expect(why == "\(bad) is your home folder (or holds it); old backups could not be pruned there. "
+                    + "Pick a folder for backups only (for example on a drive under /Volumes)")
+        }
+        #expect(BackupTargets.homeRefusal(path: "/link", resolved: "/Users/me", homes: homes) != nil, "resolved through a link")
+        #expect(BackupTargets.homeRefusal(path: "/Users/me/Backups", resolved: "/Users/me/Backups", homes: homes) == nil)
+        #expect(BackupTargets.homeRefusal(path: "/Volumes/drive", resolved: "/Volumes/drive", homes: homes) == nil)
+        // The real home folder, through `validate`.
+        let env = try BackupEnv()
+        let home = NSHomeDirectoryForUser(NSUserName()) ?? NSHomeDirectory()   // raw-temp-api: read-only, the home is only validated, never written
+        #expect(throws: BackupTargetError.self) { try BackupTargets.validate(.folder(path: home), paths: env.paths) }
+    }
+
     @Test func folderTargetMirrorsAndRefusesInsideHome() throws {
         let env = try BackupEnv()
         let acme = try env.company()

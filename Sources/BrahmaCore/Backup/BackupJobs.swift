@@ -56,8 +56,20 @@ enum BackupJobs {
                 return nil
             }
             if !failures.isEmpty { fail(context, "repository backup failed for " + failures.joined(separator: "; ")) }
+            try notePruneRefusals(store: store, results: results, names: names, now: context.now)
         } catch {
             fail(context, "repository backup failed: \(error)")
+        }
+    }
+
+    static let pruneRefusedTitle = "Backup bundles not pruned"
+
+    /// Old bundles a company's folder refused to give up (`BundleResult.pruneRefusal`): one owner notice a day each, so the
+    /// owner learns why bundles pile up.
+    static func notePruneRefusals(store: Store, results: [BackupService.BundleResult], names: [String: String], now: Date) throws {
+        for r in results {
+            guard let why = r.pruneRefusal else { continue }
+            try BackupTargets.noticeOncePerDay(store: store, title: pruneRefusedTitle, body: "\(names[r.companyId] ?? r.companyId): \(why)", now: now)
         }
     }
 

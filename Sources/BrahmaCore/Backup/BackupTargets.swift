@@ -153,6 +153,9 @@ public enum BackupTargets {
                 throw BackupTargetError.invalid("\(path) is inside (or holds) Brahma's own data (\(other.path)); "
                     + "a backup there is not off the machine and agents could reach it")
             }
+            // Old backups are only ever removed strictly below a folder that is not the home folder or one holding it
+            // (`BoundedRemoval`): such a target would fill up unpruned.
+            if let refusal = homeRefusal(path: path, resolved: resolved.path) { throw BackupTargetError.invalid(refusal) }
             return .folder(path: resolved.path)
         case .rclone(let given):
             let remote = normalizedRemote(given)
@@ -166,6 +169,17 @@ public enum BackupTargets {
             }
             return .rclone(remote: remote)
         }
+    }
+
+    /// The refusal for a folder target that is the owner's home folder or a folder that holds it (as given or resolved);
+    /// nil otherwise.
+    static func homeRefusal(path: String, resolved: String, homes: [[[UInt8]]] = BoundedRemoval.homeParts()) -> String? {
+        for form in [path, resolved] {
+            guard let parts = BoundedRemoval.parts(form), BoundedRemoval.holdsHome(parts, homes) else { continue }
+            return "\(path) is your home folder (or holds it); old backups could not be pruned there. "
+                + "Pick a folder for backups only (for example on a drive under /Volumes)"
+        }
+        return nil
     }
 
     static func normalizedRemote(_ text: String) -> String {

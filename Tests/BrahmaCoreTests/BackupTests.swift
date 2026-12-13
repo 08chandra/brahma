@@ -160,6 +160,43 @@ import GRDB
         #expect(stat(env.paths.tmpDir.path, &st) == 0 && st.st_mode & 0o777 == 0o700)
         #expect(!FileManager.default.fileExists(atPath: seen.path))     // and it is gone again
     }
+
+    /// Follow-up (Plan S notes, minor 5): a bundle folder `BoundedRemoval` refuses to prune from (the home folder, or one
+    /// holding it) is reported to the owner, once a day, never silently left to pile up; a working prune keeps 14.
+    @Test func refusedBundlePruneIsReported() throws {
+        let env = try BackupEnv()
+        let acme = try env.company()
+        let dir = env.paths.repoBackups.appending(path: acme.id, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        for day in 1...(BackupService.keepBundles + 2) {
+            try Data("old".utf8).write(to: dir.appending(path: String(format: "201901%02d.bundle", day)))
+        }
+        var service = env.service()
+        service.pruneBundle = { target, root in
+            throw BoundedRemovalError(path: target.path, root: root.path, reason: BoundedRemoval.homeRefusal)
+        }
+        let workspace = { (c: Company) in env.store.gitWorkspace(root: URL(fileURLWithPath: c.workspacePath), companyId: c.id) }
+        let refused = service.bundleRepos(companies: [acme], workspace: workspace)
+        guard case .created = refused[0].outcome else { Issue.record("expected a bundle: \(refused[0].outcome)"); return }
+        let why = try #require(refused[0].pruneRefusal)
+        #expect(why == "the backup folder \(dir.path) is your home folder (or holds it); old bundles aren't pruned", "\(why)")
+        #expect(service.bundles(in: dir).count == BackupService.keepBundles + 3, "nothing was removed")
+        let now = Date()
+        try BackupJobs.notePruneRefusals(store: env.store, results: refused, names: [acme.id: acme.name], now: now)
+        try BackupJobs.notePruneRefusals(store: env.store, results: refused, names: [acme.id: acme.name], now: now)
+        let bodies = try env.store.writer.read { db in
+            try String.fetchAll(db, sql: "SELECT body FROM ownerNotice WHERE title = ?", arguments: [BackupJobs.pruneRefusedTitle])
+        }
+        #expect(bodies == ["Acme: \(why)"], "one notice a day: \(bodies)")
+        // Another refusal says what it is.
+        let other = BackupService.pruneRefusalText(BoundedRemovalError(path: "/a/b", root: "/a", reason: "the root cannot be opened"), dir: dir)
+        #expect(other.hasPrefix("old bundles in \(dir.path) aren't pruned: refusing to remove /a/b"), "\(other)")
+        // The engine's own prune works and reports nothing.
+        _ = try env.commit(acme, file: "b.txt", text: "more")
+        let pruned = env.service().bundleRepos(companies: [acme], workspace: workspace)
+        #expect(pruned[0].pruneRefusal == nil)
+        #expect(env.service().bundles(in: dir).count == BackupService.keepBundles)
+    }
 }
 
 final class SeenPaths: @unchecked Sendable {
