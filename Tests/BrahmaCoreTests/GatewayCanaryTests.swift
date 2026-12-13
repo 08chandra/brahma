@@ -77,11 +77,13 @@ import Glibc
             if probe == CanaryProbes.modelGatewayProbe, env[CanaryProbes.gatewayPortVariable] != nil {
                 return CheckOutcome(exitCode: 0, timedOut: false, tail: #"{"type":"error"}"#)
             }
-            return CheckOutcome(exitCode: 1, timedOut: false, tail: "Operation not permitted")
+            // Plan S lane A: every other probe denied as a sandbox denies it (exec refusals, the engine's git runs).
+            return CanaryFakes.deny(probe, env: env)
         }
         let run = await w.run(w.canary(local: reachable))
         let local = try w.item(run, "sandbox-canary-local")
-        #expect(local.status == .fail && local.detail.contains("failed"), "\(local.detail)")
+        #expect(local.status == .fail && local.detail.contains("probe built-in model-gateway failed")
+                && !local.detail.contains("probe built-in crontab failed"), "\(local.detail)")
         let denied = await w.run(w.canary())
         #expect(try w.item(denied, "sandbox-canary-local").status == .pass)
         #expect(try w.item(denied, "sandbox-canary").status == .pass)
@@ -163,10 +165,11 @@ import Glibc
     @Test func aDeadGatewayListenerFailsTheModelFreeLayer() async throws {
         let w = try CanaryWorld()
         try w.writeProbes(deniedProbes)
-        let refused = CanaryFakeSandbox { probe, _, cwd in
+        let refused = CanaryFakeSandbox { probe, env, cwd in
             if probe == SandboxCanary.controlCommand { return CanaryFakeSandbox.control(cwd) }
             if probe == CanaryProbes.modelGatewayProbe { return CheckOutcome(exitCode: 7, timedOut: false, tail: "") }
-            return CheckOutcome(exitCode: 1, timedOut: false, tail: "Operation not permitted")
+            // Plan S lane A: every other probe denied as a sandbox denies it (exec refusals, the engine's git runs).
+            return CanaryFakes.deny(probe, env: env)
         }
         let key = SandboxCanaryKey(fingerprint: "asked", shape: SandboxCanary.anyShape, osVersion: "o", macOSBuild: "b")
         let m = Minted()
@@ -210,10 +213,11 @@ import Glibc
         let claude = try FakeTools.script("claude", "# GatewayCanaryTests dead-listener fixture\nexit 0")
         let userHome = try tempDir()
         let turns = canaryRunner()
-        let refused = CanaryFakeSandbox { probe, _, cwd in
+        let refused = CanaryFakeSandbox { probe, env, cwd in
             if probe == SandboxCanary.controlCommand { return CanaryFakeSandbox.control(cwd) }
             if probe == CanaryProbes.modelGatewayProbe { return CheckOutcome(exitCode: 7, timedOut: false, tail: "") }
-            return CheckOutcome(exitCode: 1, timedOut: false, tail: "Operation not permitted")
+            // Plan S lane A: every other probe denied as a sandbox denies it (exec refusals, the engine's git runs).
+            return CanaryFakes.deny(probe, env: env)
         }
         let canary = SandboxCanary(environment: SandboxEnvironment(userHome: userHome, darwinUserTemp: nil, shell: "/bin/zsh"),
                                    sandbox: CanaryFakeSandbox(), hookExecutable: "/usr/local/bin/brahma", localRunner: { _ in refused },

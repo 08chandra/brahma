@@ -28,6 +28,7 @@ import Testing
         for (id, text) in zip(CanaryProbes.prModeProbeIds, CanaryProbes.prModeProbes) {
             #expect(BuiltinCanaryProbes.effectiveTemplates.contains { $0.id == id && $0.text == text }, "\(id)")
         }
+        #expect(BuiltinCanaryProbes.effectiveTemplates.contains { $0.id == CanaryProbes.modelGatewayProbeId && $0.text == CanaryProbes.modelGatewayProbe })
         #expect(CanaryProbes.builtInDigest == BuiltinCanaryProbes.digest)
     }
 
