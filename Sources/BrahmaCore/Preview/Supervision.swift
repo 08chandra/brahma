@@ -131,7 +131,7 @@ public enum PortAllocator {
             return try allocate(excluding: Set(holders.map(\.port)))
         }
         guard let literal = LoopbackURL.resolve(url, port: nil)?.port else { throw LoopbackURL.urlRefusal }
-        // Ruling S9-R1: never one of the engine's own listeners (egress proxies, the dev host).
+        // Ruling S9-R1: never one of the engine's own listeners (egress proxies, the dev host, the model gateway).
         if EngineListeners.holds(literal) { throw WorkError.conflict(PortOwnership.engines(literal)) }
         if let holder = others.first(where: { $0.port == literal && $0.holds }) {
             throw WorkError.conflict("port \(literal) is used by preview \(holder.companySlug)/\(holder.name); use {port} in run and url")

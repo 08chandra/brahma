@@ -1,10 +1,10 @@
 import Foundation
 
 /// The loopback ports the engine itself listens on right now (Plan S Task S9 fix round 1, Ruling S9-R1): every egress proxy
-/// (`EgressProxy`) and the dev host (`DevHostServer`) register their port when they start listening and drop it when they
-/// stop. A preview may never name one as its literal port, and no preview request is ever sent to one, so an agent's
-/// readiness, demo or smoke request can never read the engine's own services. Lock-protected; a port registered twice (two
-/// listeners in turn) stays until both dropped it.
+/// (`EgressProxy`), the dev host (`DevHostServer`) and the model gateway (`GatewayServer`) register their port when they
+/// start listening and drop it when they stop. A preview may never name one as its literal port, and no preview request is
+/// ever sent to one, so an agent's readiness, demo or smoke request can never read the engine's own services.
+/// Lock-protected; a port registered twice (two listeners in turn) stays until both dropped it.
 public enum EngineListeners {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var counts: [UInt16: Int] = [:]

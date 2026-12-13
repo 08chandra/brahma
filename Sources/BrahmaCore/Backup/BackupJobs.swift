@@ -40,7 +40,11 @@ enum BackupJobs {
         }
     }
 
-    static func repos(_ context: TimerContext) async throws {
+    typealias PruneNoter = @Sendable (Store, [BackupService.BundleResult], [String: String], Date) throws -> Void
+
+    /// `notePrune` is a test seam (`notePruneRefusals`).
+    static func repos(_ context: TimerContext, notePrune: PruneNoter = { try notePruneRefusals(store: $0, results: $1, names: $2, now: $3) })
+        async throws {
         let store = context.store
         let service = BackupService(paths: context.paths)
         do {
@@ -56,8 +60,23 @@ enum BackupJobs {
                 return nil
             }
             if !failures.isEmpty { fail(context, "repository backup failed for " + failures.joined(separator: "; ")) }
+            // The bundles were made: a notice that could not be recorded is logged on its own, never a failed backup.
+            do { try notePrune(store, results, names, context.now) } catch {
+                fail(context, "could not record the prune notice: \(error)", notify: false)
+            }
         } catch {
             fail(context, "repository backup failed: \(error)")
+        }
+    }
+
+    static let pruneRefusedTitle = "Backup bundles not pruned"
+
+    /// Old bundles a company's folder refused to give up (`BundleResult.pruneRefusal`): one owner notice a day each, so the
+    /// owner learns why bundles pile up.
+    static func notePruneRefusals(store: Store, results: [BackupService.BundleResult], names: [String: String], now: Date) throws {
+        for r in results {
+            guard let why = r.pruneRefusal else { continue }
+            try BackupTargets.noticeOncePerDay(store: store, title: pruneRefusedTitle, body: "\(names[r.companyId] ?? r.companyId): \(why)", now: now)
         }
     }
 
@@ -96,12 +115,14 @@ enum BackupJobs {
         }
     }
 
-    /// A failed job writes activity (every company) and tells the owner.
-    private static func fail(_ context: TimerContext, _ text: String) {
+    /// A failed job writes activity (every company) and tells the owner (`notify`; off for a problem that is not a failed
+    /// backup, which is only logged).
+    private static func fail(_ context: TimerContext, _ text: String, notify: Bool = true) {
         let store = context.store
         let now = Store.now()
         try? store.writer.write { db in
             try Store.logTimerError(db: db, timer: context.timer, text: "\(context.timer.name): \(text)", now: now)
+            guard notify else { return }
             try store.notifyOwner(db: db, companyId: context.timer.companyId, kind: .system, urgency: .normal,
                                   title: "Backup failed", body: text, now: now)
         }
