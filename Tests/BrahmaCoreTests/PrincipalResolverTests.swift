@@ -465,6 +465,7 @@ import GRDB
     /// S6-c1 (TOCTOU to a sandbox bypass): the start reads the surface, then resolves. A setter changed in between must never
     /// give the command it read a decision made for someone else: the preview runs sandboxed or not at all, and a later pass
     /// starts the current surface under its own setter's decision.
+    #if DEBUG   // the hook it drives (`PreviewRunner.setBeforeResolve`) is debug-only
     @Test func s6c1SetterChangedBetweenFetchAndResolve() async throws {
         // Owner -> agent (the brief's case): a Full company whose agent role is Full too.
         do {
@@ -508,6 +509,7 @@ import GRDB
             await x.stop()
         }
     }
+    #endif
 
     /// S6-c1 at every site that holds a record: the held record decides when its stored copy still matches (same members as the
     /// id-based resolution); a changed setter or command, or a record gone, is a denial (the caller runs nothing on it).
@@ -580,6 +582,7 @@ import GRDB
 
     /// S6-c1: the same setter with a changed command, and a surface removed, between the start's read and its resolution: the
     /// start aborts back to idle with a restart requested; no failure is recorded, no setter is told, no B1 line is written.
+    #if DEBUG   // the hook it drives (`PreviewRunner.setBeforeResolve`) is debug-only
     @Test func s6c1PreviewAbortIsQuiet() async throws {
         for removal in [false, true] {
             let x = try PreviewRunnerTests.Fx(profile: .full)
@@ -609,6 +612,7 @@ import GRDB
             await x.stop()
         }
     }
+    #endif
 
     /// S6-c1 (I1): the main smoke decides from the company it claimed. A Full agent re-setting the smoke check after a Workspace
     /// agent's run was claimed never gets that claimed command run unsandboxed: the run is not run on the stale record.
@@ -792,6 +796,7 @@ import GRDB
 
     /// S6-c2 (B3, preview): the owner tightens the profile and drops a domain between the start's read and its resolution: the
     /// preview runs sandboxed, under a policy built from the live company (the dropped domain is not in it).
+    #if DEBUG   // the hook it drives (`PreviewRunner.setBeforeResolve`) is debug-only
     @Test func s6c2PreviewTightenedBetweenFetchAndResolve() async throws {
         let x = try PreviewRunnerTests.Fx(profile: .full)
         let home = try tempDir()
@@ -808,6 +813,7 @@ import GRDB
         #expect(!Self.domains(spawn.policy.network).contains("example.org"), "the policy is the live company's: \(spawn.policy.network)")
         await x.stop()
     }
+    #endif
 
     /// S6-c2 (A1, B4, main smoke): the owner tightens the profile and drops a domain after the run was claimed: the smoke runs
     /// sandboxed under the live company's policy, never under the claimed company's Full decision.
