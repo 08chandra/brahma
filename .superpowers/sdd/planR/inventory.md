@@ -683,7 +683,11 @@ Expected: exit 0 and JSON whose `"result"` contains `ok`. If `err.txt` says `com
 item 5 (§6.4.11): stop and report to the controller before Task 15.** Record: exit code, the `result` text, and
 whether a login prompt or dialog appeared.
 
-### Step 3 — Keychain dialog from a LaunchAgent: **OWNER SPIKE: pending**
+### Step 3 — Keychain dialog from a LaunchAgent: **DONE 2026-12-13 (owner ran it)**
+
+Result: the macOS Keychain dialog **appeared in the owner's session** from the LaunchAgent-run `brahma secret load`, and the owner clicked Allow. The printed output is inconclusive: the wait loop stopped on stderr's `BRAHMA_OWNER_KEY_STORE=file` warning line before `secret load` finished, and `bootout` then ended the job. **Consequence:** interactive Keychain reads from the service work, so Task 19 keeps IPC `LoadSecrets(interactive: true)`. The spike-3 fallback (the app's in-app read plus the `secretsVersion()` signal) stays documented but unused. Task 19's live test must wait for the load result itself, not just for any stderr line. Cleanup was verified: the Keychain item was deleted, the job unloaded, and the demo dir removed.
+
+(Original procedure kept below.)
 
 Not run: it raises a system Keychain dialog in the owner's session and needs the owner to answer it. Demo home only;
 the owner key goes to a file store so only the secret read can prompt. In Terminal:
