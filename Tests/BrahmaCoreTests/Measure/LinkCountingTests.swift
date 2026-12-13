@@ -117,4 +117,32 @@ import GRDB
         let catchRate = try f.store.writer.read { db in try ReviewMetrics.reviewCatch(db, companyId: c, window: MeasureFixtures.window) }
         #expect(catchRate.denominator == 0, "\(catchRate.detail.map(\.display))")
     }
+
+    /// Final fix wave: the nothing-ahead state reached through the real path (`completeIfAlreadyInMain`, as an approval with
+    /// nothing of the item ahead of `main` runs it), not SQL: the item is done with `mergedCommit` set, yet it is no link
+    /// target and an agent's link from it never counts.
+    @Test func completeIfAlreadyInMainIsNotALanding() throws {
+        let store = try Store.inMemory()
+        let company = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: try tempDir())
+        let f = try MeasureFixtures(store: store)
+        let c = company.id
+        try f.linksSince(MeasureFixtures.at(daysAgo: 365))
+        let target = try f.item(c)
+        try f.land(c, [target], at: MeasureFixtures.at(daysAgo: 10))
+        let empty = try f.item(c)
+        try f.exec("UPDATE workItem SET status = 'inReview', mergeState = 'pending' WHERE id = ?", [empty.id])
+        let head = String(repeating: "c", count: 40)
+        try store.completeIfAlreadyInMain(itemId: empty.id, facts: MergeEnqueueFacts(commit: head, ahead: 0, secretFindings: [], mainHead: head),
+                                          now: MeasureFixtures.at(daysAgo: 8))
+        let done = try #require(try store.workItem(id: empty.id))
+        #expect(done.status == .done); #expect(done.mergedCommit == head)
+        #expect(try store.writer.read { try Store.queueLandedAt($0, companyId: c, itemId: empty.id) } == nil)
+        #expect(throws: WorkError.invalid("\(empty.key) has not landed; only landed items can regress or be reverted")) {
+            try store.linkItem(companyId: c, itemKey: target.key, kind: .revertOf, targetKey: empty.key, owner: try OwnerPrincipal.mint())
+        }
+        try f.link(c, empty, .revertOf, target, by: "agent-1", at: MeasureFixtures.at(daysAgo: 9))
+        let revert = try revertRate(f, c)
+        #expect(revert.numerator == 0, "\(revert.detail.map(\.display))")
+        #expect(revert.basis.contains("(1 waiting)"), "\(revert.basis)")
+    }
 }

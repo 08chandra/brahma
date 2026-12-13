@@ -72,20 +72,22 @@ enum LandingMetrics {
         let hasSmoke = try Bool.fetchOne(db, sql: "SELECT smokeCheck IS NOT NULL FROM company WHERE id = ?", arguments: [companyId]) == true
         var measured = 0, green = 0, unmeasured = 0, beforeSmoke = 0
         var detail: [MetricValue] = []
-        // X6a re-review minor 5: a landing from before the smoke check was set had no smoke to run; it is left out, not shown
-        // as "no merge smoke run".
+        // X6a re-review minor 5 and the final fix wave: a landing from before the smoke check was set had no smoke to run. Only
+        // that is waived ("no merge smoke run", "not finished"); its main run is judged like any other, and a failed or
+        // errored merge smoke still keeps it from green.
         let smokeSince = hasSmoke ? try Store.smokeCheckSetAt(db, companyId: companyId) : nil
         for landing in try landings(db, companyId: companyId, window: window) {
             // X6a final review MUST 2: a merge smoke that failed or errored on the landed commit is a red main, whatever the
             // smoke check says now (changed, cleared, or set after the landing): never green and never left out.
             let verdict = try smokeVerdict(db, companyId: companyId, commit: landing.landCommit)
             let red = verdict == Self.smokeFailed || verdict == Self.smokeError
-            if !red, let smokeSince, landing.at < smokeSince { beforeSmoke += 1; continue }
+            let smokeWaived = !red && smokeSince.map { landing.at < $0 } == true
             let runs = try Row.fetchAll(db, sql: """
                 SELECT status, attempt, flaky FROM mergeRun WHERE companyId = ? AND batchId = ? AND kind = 'main' AND candidateCommit = ?
                 """, arguments: [companyId, landing.batchId, landing.landCommit])
             guard !runs.isEmpty || red else { unmeasured += 1; continue }
             measured += 1
+            if smokeWaived { beforeSmoke += 1 }
             var why: [String] = []
             let firstPassed = runs.contains { ($0["attempt"] as Int) == 1 && ($0["status"] as String?) == "passed" && !($0["flaky"] as Bool) }
             if runs.isEmpty {
@@ -93,7 +95,7 @@ enum LandingMetrics {
             } else if runs.contains(where: { $0["flaky"] as Bool }) { why.append("main check flaky") } else if !firstPassed {
                 why.append(runs.contains { ($0["attempt"] as Int) > 1 } ? "main check passed only on a retry" : "main check did not pass")
             }
-            if red || hasSmoke, let verdict { why.append(verdict) }
+            if red || (hasSmoke && !smokeWaived), let verdict { why.append(verdict) }
             if why.isEmpty { green += 1 } else { detail.append(.note(.greenMain, "M-\(landing.number)", why.joined(separator: "; "))) }
         }
         var basis = "landings in the window with a main check run on the landed candidate"
@@ -101,7 +103,7 @@ enum LandingMetrics {
         if hasSmoke { basis += "; a merge smoke that failed, errored, did not finish or never ran is not green" }
         basis += "; a landing whose merge smoke failed or errored is never green and never excluded, whatever the smoke check is now"
         if beforeSmoke > 0 {
-            basis += "; \(beforeSmoke) landing\(beforeSmoke == 1 ? "" : "s") from before the smoke check was set excluded"
+            basis += "; \(beforeSmoke) landing\(beforeSmoke == 1 ? "" : "s") from before the smoke check was set judged on the main run only"
         }
         if hasSmoke, smokeSince == nil { basis += "; the time the smoke check was set is not recorded (set before Plan X6a)" }
         if !hasSmoke { basis += "; no smoke check configured (main run only)" }

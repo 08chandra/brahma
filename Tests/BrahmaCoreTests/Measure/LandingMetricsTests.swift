@@ -209,9 +209,41 @@ import GRDB
         try f.exec("INSERT INTO measureMeta (key, value) VALUES (?, ?)",
                    [Store.smokeCheckSetKey(companyId: c), String(MeasureFixtures.at(daysAgo: 15).timeIntervalSince1970)])
         let v = try metric(f, c, .greenMain)
-        #expect(v.display == "100.0% (20/20)")
+        // Final fix wave: only the missing smoke is waived; they stay in, judged on their (passing) main run.
+        #expect(v.display == "100.0% (25/25)")
         #expect(v.detail.isEmpty)
-        #expect(v.basis.contains("5 landings from before the smoke check was set excluded"), "\(v.basis)")
+        #expect(v.basis.contains("5 landings from before the smoke check was set judged on the main run only"), "\(v.basis)")
+    }
+
+    /// Final fix wave: a smoke check set before Plan X6a (no recorded set time) that an ops agent then changes records no
+    /// set time, and earlier landings' main-run failures stay counted: the set time waives only a missing merge smoke.
+    @Test func changingAPreX6aCheckHidesNoMainRunFailure() throws {
+        let store = try Store.inMemory()
+        let company = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: try tempDir())
+        let ops = try store.hire(companyId: company.id, name: "ops", role: "devops", model: "sonnet")
+        let f = try MeasureFixtures(store: store)
+        let c = company.id
+        try f.exec("UPDATE company SET smokeCheck = ? WHERE id = ?", [try MeasureFixtures.check("curl -f localhost"), c])
+        let early = MeasureFixtures.at(daysAgo: 10), later = MeasureFixtures.at(daysAgo: 9)
+        try f.land(c, [try f.item(c, at: early.addingTimeInterval(-7200))], at: early, mainRun: .passedOnRetry, smoke: "passed")
+        try f.land(c, [try f.item(c, at: later.addingTimeInterval(-7200))], at: later, mainRun: .failedFirstThenNothing)
+        func green() throws -> MetricValue {
+            try store.writer.read { db in try LandingMetrics.greenMain(db, companyId: c, window: MeasureFixtures.window) }
+        }
+        let before = try green().detail.map(\.display)
+        try store.setSmokeCheck(companyId: c, by: ops.id, check: CheckSpec(command: "curl -f 127.0.0.1"), now: MeasureFixtures.at(daysAgo: 1))
+        #expect(try store.writer.read { try Store.smokeCheckSetAt($0, companyId: c) } == nil)
+        let after = try green()
+        #expect(after.detail.map(\.display) == before)
+        #expect(after.detail.map(\.display).contains { $0.contains("main check flaky") }, "\(after.detail.map(\.display))")
+        #expect(after.detail.map(\.display).contains { $0.contains("main check did not pass") }, "\(after.detail.map(\.display))")
+        #expect(after.denominator == 2)
+        // Even with a set time after both, the main runs are still judged; only the missing smoke is waived.
+        try f.exec("INSERT INTO measureMeta (key, value) VALUES (?, ?)",
+                   [Store.smokeCheckSetKey(companyId: c), String(MeasureFixtures.at(daysAgo: 1).timeIntervalSince1970)])
+        let waived = try green()
+        #expect(waived.denominator == 2); #expect(waived.numerator == 0)
+        #expect(waived.detail.map(\.display) == ["main check flaky", "main check did not pass"], "\(waived.detail.map(\.display))")
     }
 
     /// X6a re-review minor 5: setting the smoke check records when; changing it keeps that time; clearing it removes it.
@@ -253,10 +285,10 @@ import GRDB
         try f.exec("INSERT INTO measureMeta (key, value) VALUES (?, ?)",
                    [Store.smokeCheckSetKey(companyId: c), String(MeasureFixtures.at(daysAgo: 15).timeIntervalSince1970)])
         let v = try metric(f, c, .greenMain)
-        #expect(v.display == "87.0% (20/23)", "\(v.detail.map(\.display))")
+        #expect(v.display == "87.5% (21/24)", "\(v.detail.map(\.display))")
         #expect(v.detail.map(\.display).sorted() == ["merge smoke error", "merge smoke failed", "no main check run; merge smoke failed"],
                 "\(v.detail.map(\.display))")
-        #expect(v.basis.contains("1 landing from before the smoke check was set excluded"), "\(v.basis)")
+        #expect(v.basis.contains("1 landing from before the smoke check was set judged on the main run only"), "\(v.basis)")
         // The check cleared: the red landings still count, not green.
         try f.exec("UPDATE company SET smokeCheck = NULL WHERE id = ?", [c])
         let cleared = try metric(f, c, .greenMain)
