@@ -235,7 +235,7 @@ struct ReleaseInspector: View {
         } message: { row in
             Text(shown: row.rollbackAlertMessage)
         }
-        .alert(Text("Link not opened"), isPresented: Binding(get: { openRefusal != nil }, set: { if !$0 { openRefusal = nil } }),
+        .alert("Link not opened", isPresented: Binding(get: { openRefusal != nil }, set: { if !$0 { openRefusal = nil } }),
                presenting: openRefusal) { _ in
             Button("OK", role: .cancel) { openRefusal = nil }
         } message: { why in
