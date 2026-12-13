@@ -269,9 +269,7 @@ public enum EngineFiles {
     /// Throws `UnsafeEngineFile` when the entry is there and cannot be removed, or `url` is not under `root`.
     @discardableResult
     public static func removeNoFollow(_ url: URL, under root: URL) throws -> Removal {
-        let base = lexicalPath(root), target = lexicalPath(url)
-        guard target.hasPrefix(base + "/") else { throw UnsafeEngineFile(path: url.path, problem: "is not under \(base)") }
-        let parts = target.dropFirst(base.count + 1).split(separator: "/").map { Array(String($0).utf8) }
+        guard let parts = partsUnder(root, url) else { throw UnsafeEngineFile(path: url.path, problem: "is not under \(lexicalPath(root))") }
         return try removeNoFollow(parts: parts, under: root, shown: url.path)
     }
 
@@ -280,9 +278,7 @@ public enum EngineFiles {
     /// nothing is lost. The trash directory is created (0700) without following a link.
     @discardableResult
     public static func moveNoFollow(_ url: URL, under root: URL, toDirectory trash: String, name: String) throws -> Removal {
-        let base = lexicalPath(root), target = lexicalPath(url)
-        guard target.hasPrefix(base + "/") else { throw UnsafeEngineFile(path: url.path, problem: "is not under \(base)") }
-        let parts = target.dropFirst(base.count + 1).split(separator: "/").map { Array(String($0).utf8) }
+        guard let parts = partsUnder(root, url) else { throw UnsafeEngineFile(path: url.path, problem: "is not under \(lexicalPath(root))") }
         guard let last = parts.last, isValidName(last), let entryName = String(bytes: last, encoding: .utf8) else {
             throw UnsafeEngineFile(path: url.path, problem: "is not a valid file name")
         }
@@ -388,7 +384,7 @@ public enum EngineFiles {
     /// part of the way to it is a link).
     public static func removeFilesNoFollow(under root: URL, _ relative: String, maxDepth: Int, maxEntries: Int,
                                     enter: (String) -> Bool, shouldRemove: (String, stat) -> Bool) throws -> [String] {
-        let parts = relative.split(separator: "/").map { Array(String($0).utf8) }
+        let parts = byteParts(relative)
         guard case .open(let top) = try openWay(root: root, parts[...], shown: root.appending(path: relative).path) else { return [] }
         var removed: [String] = []
         var budget = maxEntries
@@ -424,23 +420,16 @@ public enum EngineFiles {
     /// this user's). `root` is resolved (the owner may have put it behind a link); every part of `url` under it is opened
     /// without following a link. Nil otherwise, and on a read error part-way.
     public static func readNoFollow(_ url: URL, under root: URL, limit: Int = defaultReadLimit) -> Data? {
-        let base = lexicalPath(root), target = lexicalPath(url)
-        guard target.hasPrefix(base + "/"), let real = resolved(base) else { return nil }
-        let parts = target.dropFirst(base.count + 1).split(separator: "/").map(String.init)
-        guard let name = parts.last, !parts.contains(where: { $0 == "." || $0 == ".." }) else { return nil }
-        var dfd = open(real, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-        guard dfd >= 0 else { return nil }
+        // Split on the byte `/` with every part checked, and the base opened as remove and move open it (`openWay`: `root.path`
+        // resolved): a split on Character keeps `../\u{301}y` or `link/\u{301}y` as one name that `openat` would resolve.
+        guard let parts = partsUnder(root, url), let name = parts.last, parts.allSatisfy(isValidName),
+              case .open(let dfd)? = try? openWay(root: root, parts.dropLast(), shown: url.path) else { return nil }
         defer { close(dfd) }
-        for part in parts.dropLast() {
-            let next = openat(dfd, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-            guard next >= 0 else { return nil }
-            close(dfd); dfd = next
-        }
-        let fd = openat(dfd, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        let fd = withCName(name) { openat(dfd, $0, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC) }
         guard fd >= 0 else { return nil }
         defer { close(fd) }
         var st = stat()
-        guard fstat(fd, &st) == 0, copyIssue(st, openedAt: dfd, name: name) == nil else { return nil }
+        guard fstat(fd, &st) == 0, copyIssue(st, openedAt: dfd, nameBytes: name) == nil else { return nil }
         do {
             return try readAll(fd: fd, limit: limit, shown: url.path)
         } catch {
@@ -455,7 +444,7 @@ public enum EngineFiles {
     /// Throws `UnsafeEngineFile` when a part of the way is a link or not a directory, the file is a link, or it fails
     /// `copyProblem` (not regular, another hard link, another owner). The caller closes the descriptor.
     public static func openFileNoFollow(under root: URL, _ relative: String, flags: Int32) throws -> Int32? {
-        let parts = relative.split(separator: "/").map { Array($0.utf8) }
+        let parts = byteParts(relative)
         guard let name = parts.last, isValidName(name) else {
             throw UnsafeEngineFile(path: root.appending(path: relative).path, problem: "is not a valid file name")
         }
@@ -488,7 +477,7 @@ public enum EngineFiles {
     /// way is missing; throws `UnsafeEngineFile` when a part of the way is a link or not a directory, or the file cannot be
     /// written (it is then removed again).
     public static func createNoFollow(_ data: Data, under root: URL, _ relative: String, mode: mode_t = 0o600) throws -> Bool {
-        let parts = relative.split(separator: "/").map { Array($0.utf8) }
+        let parts = byteParts(relative)
         let shown = root.appending(path: relative).path
         guard let name = parts.last, isValidName(name) else { throw UnsafeEngineFile(path: shown, problem: "is not a valid file name") }
         guard let dfd = try openedWay(root: root, parts.dropLast(), shown: shown) else { return false }
@@ -769,7 +758,7 @@ public enum EngineFiles {
 
     /// Splits a relative path into raw parts; throws for an empty, `.` or `..` part.
     static func parts(_ relative: String, shown: String) throws -> [[UInt8]] {
-        let parts = relative.split(separator: "/", omittingEmptySubsequences: true).map { Array($0.utf8) }
+        let parts = byteParts(relative)
         guard !parts.isEmpty, parts.allSatisfy(isValidName) else { throw UnsafeEngineFile(path: shown, problem: "is not a valid path") }
         return parts
     }
@@ -955,7 +944,7 @@ public enum EngineFiles {
         for (link, target) in systemLinks where path == link || path.hasPrefix(link + "/") {
             path = target + path.dropFirst(link.count)
         }
-        let parts = path.split(separator: "/", omittingEmptySubsequences: true).map { Array($0.utf8) }
+        let parts = byteParts(path)
         guard parts.allSatisfy(isValidName) else { throw UnsafeEngineFile(path: url.path, problem: "is not a valid path") }
         // Part by part through `walkWay` (`openat(O_NOFOLLOW | O_DIRECTORY)` from the one before), from `/` itself.
         let top = try openAnchored(URL(fileURLWithPath: "/", isDirectory: true))
@@ -1028,13 +1017,28 @@ public enum EngineFiles {
     /// leading `/private` from a path that exists and keeps it on one that does not, so an existing root under
     /// `/private/var` (a workspace stored canonical, ruling S15-R6) and a missing entry under it would stop sharing a prefix.
     static func lexicalPath(_ url: URL) -> String {
-        var out: [Substring] = []
-        for part in url.path.split(separator: "/", omittingEmptySubsequences: true) {
-            if part == "." { continue }
-            if part == ".." { if !out.isEmpty { out.removeLast() }; continue }
+        var out: [[UInt8]] = []
+        for part in byteParts(url.path) {
+            if part == [0x2e] { continue }
+            if part == [0x2e, 0x2e] { if !out.isEmpty { out.removeLast() }; continue }
             out.append(part)
         }
-        return "/" + out.joined(separator: "/")
+        return "/" + out.map { String(decoding: $0, as: UTF8.self) }.joined(separator: "/")
+    }
+
+    /// The parts of `text` split on the UTF-8 byte `/`, empty parts dropped. Never a split on Character: `/` followed by a
+    /// combining mark (`/\u{301}`) is one Character, so such a split would keep `../\u{301}y` as a single name.
+    static func byteParts(_ text: String) -> [[UInt8]] {
+        Array(text.utf8).split(separator: 0x2f, omittingEmptySubsequences: true).map(Array.init)
+    }
+
+    /// The parts of `url` under `root` (both by text, `lexicalPath`, compared as bytes), or nil unless `url` lies strictly
+    /// below `root`: at least one part, never `root` itself, never above or beside it. A root of `/` has nothing under it.
+    static func partsUnder(_ root: URL, _ url: URL) -> [[UInt8]]? {
+        let base = Array(lexicalPath(root).utf8), target = Array(lexicalPath(url).utf8)
+        guard base != [0x2f], target.count > base.count + 1, target.starts(with: base + [0x2f]) else { return nil }
+        let parts = target[(base.count + 1)...].split(separator: 0x2f, omittingEmptySubsequences: true).map(Array.init)
+        return parts.isEmpty ? nil : parts
     }
 
     /// Tests only: called with the directory's path and the name of each directory entry about to be removed.
@@ -1068,9 +1072,10 @@ public enum EngineFiles {
         guard fd >= 0 else { throw UnsafeEngineFile(path: workspace.path, problem: "cannot be opened as a directory") }
         var expected = root
         var shown = workspace
-        for part in relative.split(separator: "/", omittingEmptySubsequences: true).map(String.init) {
+        for bytes in byteParts(relative) {
+            let part = String(decoding: bytes, as: UTF8.self)
             shown = shown.appending(path: part, directoryHint: .isDirectory)
-            guard part != ".", part != "..", !part.contains("\0") else {
+            guard isValidName(bytes) else {
                 close(fd)
                 throw UnsafeEngineFile(path: shown.path, problem: "is not a valid directory name")
             }

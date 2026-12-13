@@ -144,6 +144,53 @@ import Foundation
         var fifo = mine; fifo.st_mode = S_IFIFO | 0o644
         #expect(EngineFiles.copyProblem(fifo)?.contains("not a regular file") == true)
     }
+
+    /// A combining mark after `/` makes `/\u{301}` one Character, so a split on Character keeps `../\u{301}y` and
+    /// `link/\u{301}y` as single names that `openat` then resolves through `..` or the link. `readNoFollow` splits the UTF-8
+    /// bytes and checks each part, as remove and move do.
+    @Test func readNoFollowSplitsOnBytesNotCharacters() throws {
+        let fm = FileManager.default
+        let top = try tempDir(), outside = try tempDir()
+        let ws = top.appending(path: "ws")
+        try fm.createDirectory(at: ws, withIntermediateDirectories: true)
+        try Data("PARENT-SECRET".utf8).write(to: top.appending(path: "\u{301}y"))
+        try Data("LINKED-SECRET".utf8).write(to: outside.appending(path: "\u{301}y"))
+        try fm.createSymbolicLink(at: ws.appending(path: "link"), withDestinationURL: outside)
+        let dotdot = URL(fileURLWithPath: ws.path + "/../\u{301}y"), linked = URL(fileURLWithPath: ws.path + "/link/\u{301}y")
+        #expect(EngineFiles.readNoFollow(dotdot, under: ws) == nil)
+        #expect(EngineFiles.readNoFollow(linked, under: ws) == nil)
+        // Remove and move refuse the same two paths and leave both files.
+        #expect(throws: UnsafeEngineFile.self) { try EngineFiles.removeNoFollow(dotdot, under: ws) }
+        if case .blocked = try EngineFiles.removeNoFollow(linked, under: ws) {} else { Issue.record("a link on the way was not refused") }
+        #expect(throws: UnsafeEngineFile.self) { try EngineFiles.moveNoFollow(dotdot, under: ws, toDirectory: ".trash", name: "a") }
+        if case .blocked = try EngineFiles.moveNoFollow(linked, under: ws, toDirectory: ".trash", name: "b") {} else {
+            Issue.record("a link on the way was not refused")
+        }
+        #expect(fm.fileExists(atPath: top.appending(path: "\u{301}y").path) && fm.fileExists(atPath: outside.appending(path: "\u{301}y").path))
+        // A plain decomposed name under the root still reads.
+        try fm.createDirectory(at: ws.appending(path: "d"), withIntermediateDirectories: true)
+        try Data("ok".utf8).write(to: ws.appending(path: "d/\u{301}y"))
+        #expect(EngineFiles.readNoFollow(URL(fileURLWithPath: ws.path + "/d/\u{301}y"), under: ws) == Data("ok".utf8))
+        #expect(try EngineFiles.removeNoFollow(URL(fileURLWithPath: ws.path + "/d/\u{301}y"), under: ws) == .removed)
+        // `openDirectory` (the engine's create walk) refuses `../\u{301}x` and makes nothing beside the root.
+        #expect(throws: UnsafeEngineFile.self) { try EngineFiles.directory(workspace: ws, "../\u{301}x") }
+        #expect(!fm.fileExists(atPath: top.appending(path: "\u{301}x").path))
+    }
+
+    /// `readNoFollow` opens the same base as remove and move (`root.path` resolved), not the root's text with `..` folded:
+    /// for a root spelled `<b>/link/..` with the link to `<a>/inner`, all three act in `<a>`.
+    @Test func readNoFollowResolvesTheSameBaseAsRemoval() throws {
+        let fm = FileManager.default
+        let a = try tempDir(), b = try tempDir()
+        try fm.createDirectory(at: a.appending(path: "inner"), withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: b.appending(path: "link"), withDestinationURL: a.appending(path: "inner"))
+        try Data("A".utf8).write(to: a.appending(path: "f"))
+        try Data("B".utf8).write(to: b.appending(path: "f"))
+        let root = URL(fileURLWithPath: b.path + "/link/..")
+        #expect(EngineFiles.readNoFollow(URL(fileURLWithPath: root.path + "/f"), under: root) == Data("A".utf8))
+        #expect(try EngineFiles.removeNoFollow(URL(fileURLWithPath: root.path + "/f"), under: root) == .removed)
+        #expect(!fm.fileExists(atPath: a.appending(path: "f").path) && fm.fileExists(atPath: b.appending(path: "f").path))
+    }
 }
 
 private final class Flag: @unchecked Sendable {
