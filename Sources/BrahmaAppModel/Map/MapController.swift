@@ -607,7 +607,7 @@ public final class MapController {
         switch hit {
         case .agent(let id):
             appModel.select(.agents)
-            appModel.selectedAgentId = id.raw
+            appModel.selectedAgent = id
         case .stub(let id):
             toggleSubtree(id)
         case .team(let managerId):
