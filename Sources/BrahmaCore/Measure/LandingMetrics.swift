@@ -83,18 +83,28 @@ enum LandingMetrics {
             if runs.contains(where: { $0["flaky"] as Bool }) { why.append("main check flaky") } else if !firstPassed {
                 why.append(runs.contains { ($0["attempt"] as Int) > 1 } ? "main check passed only on a retry" : "main check did not pass")
             }
-            if hasSmoke {
-                let smokeFailed = try Int.fetchOne(db, sql: """
-                    SELECT count(*) FROM mainSmokeRun WHERE companyId = ? AND reason = 'merge' AND "commit" = ? AND status = 'failed'
-                    """, arguments: [companyId, landing.landCommit]) ?? 0
-                if smokeFailed > 0 { why.append("merge smoke failed") }
-            }
+            if hasSmoke, let smoke = try smokeVerdict(db, companyId: companyId, commit: landing.landCommit) { why.append(smoke) }
             if why.isEmpty { green += 1 } else { detail.append(.note(.greenMain, "M-\(landing.number)", why.joined(separator: "; "))) }
         }
         var basis = "landings in the window with a main check run on the landed candidate"
         if unmeasured > 0 { basis += "; \(unmeasured) landing\(unmeasured == 1 ? "" : "s") without a main check run excluded" }
+        if hasSmoke { basis += "; a merge smoke that failed, errored, did not finish or never ran is not green" }
         if !hasSmoke { basis += "; no smoke check configured (main run only)" }
         return .rate(.greenMain, label, numerator: Double(green), denominator: Double(measured), basis: basis, detail: detail)
+    }
+
+    /// Why the landed commit's merge smoke keeps the landing from green, nil when it passed (fix round 2). Only a pass with no
+    /// failed or errored run beside it is green: an error, a run not finished and no run at all are each not green, never
+    /// counted as a pass.
+    static func smokeVerdict(_ db: Database, companyId: String, commit: String) throws -> String? {
+        let statuses = Set(try String.fetchAll(db, sql: """
+            SELECT status FROM mainSmokeRun WHERE companyId = ? AND reason = 'merge' AND "commit" = ?
+            """, arguments: [companyId, commit]))
+        if statuses.contains(MainSmokeStatus.failed.rawValue) { return "merge smoke failed" }
+        if statuses.contains(MainSmokeStatus.error.rawValue) { return "merge smoke error" }
+        if statuses.contains(MainSmokeStatus.passed.rawValue) { return nil }
+        if statuses.isEmpty { return "no merge smoke run" }
+        return "merge smoke not finished"
     }
 
     // MARK: first-pass

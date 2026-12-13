@@ -60,8 +60,9 @@ import GRDB
         try landings(f, c, 2, smoke: "failed")
         let v = try metric(f, c, .greenMain)
         #expect(v.display == "78.3% (18/23)")
-        #expect(v.detail.map(\.display) == ["merge smoke error", "no merge smoke run", "merge smoke not finished",
-                                            "merge smoke failed", "merge smoke failed"])
+        // In landing order: the second failed landing is 1.5 days old, older than the rest of the not-green ones (1 day).
+        #expect(v.detail.map(\.display) == ["merge smoke failed", "merge smoke error", "no merge smoke run", "merge smoke not finished",
+                                            "merge smoke failed"])
         #expect(!v.basis.contains("no smoke check"))
     }
 
