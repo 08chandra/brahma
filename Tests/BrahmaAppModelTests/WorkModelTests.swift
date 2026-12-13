@@ -102,6 +102,15 @@ private let failing = DoctorReport(cliVersion: "2.1.306", items: [DoctorItem(nam
         #expect(SelectTarget("item:acme-3") == .item(key: "ACME-3"))
         #expect(SelectTarget("new-item") == .sheet(.newItem))
         #expect(SelectTarget("item:") == nil)
+        // Plan G13: the map's vacancy sheets have launch flags; the map is opened under them.
+        #expect(SelectTarget("vacancy") == .sheet(.vacancy(managerHandle: nil)))
+        #expect(SelectTarget("vacancy:CTO") == .sheet(.vacancy(managerHandle: "cto")))
+        #expect(SelectTarget("fill-vacancy:Engineer-3") == .sheet(.fillVacancy(handle: EntityID("engineer-3"))))
+        #expect(SelectTarget("fill-vacancy:") == nil)
+        w.model.apply(.sheet(.vacancy(managerHandle: nil)))
+        #expect(w.model.presentedSheet == .vacancy(managerHandle: nil))
+        #expect(w.model.sidebarSelection == .missionControl)
+        w.model.presentedSheet = nil
         w.model.apply(.item(key: item.key))
         #expect(w.model.sidebarSelection == .backlog)
         #expect(w.model.selectedItemKey == item.key)

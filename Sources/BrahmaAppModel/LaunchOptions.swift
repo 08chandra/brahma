@@ -73,6 +73,9 @@ public enum SelectTarget: Equatable, Sendable {
         case "new-item": self = .sheet(.newItem)
         case "hire": self = .sheet(.hire)
         case "new-company": self = .sheet(.newCompany)
+        // Plan G13: the map's vacancy sheets (Mission Control's map is opened under them): `vacancy` adds a seat under the
+        // Board, `vacancy:<handle>` under that agent, `fill-vacancy:<seat>` fills the open seat the map shows as `<seat>`.
+        case "vacancy": self = .sheet(.vacancy(managerHandle: nil))
         case "map": self = .map
         case "changes": self = .changes(key: nil)
         default:
@@ -103,6 +106,8 @@ public enum SelectTarget: Equatable, Sendable {
                 self = .ref(companyId: companyId, canonical: canonical)
             case "find": self = .find(value)
             case "changes": self = .changes(key: value.uppercased())
+            case "vacancy": self = .sheet(.vacancy(managerHandle: value.lowercased()))
+            case "fill-vacancy": self = .sheet(.fillVacancy(handle: EntityID(value.lowercased())))
             default: return nil
             }
         }

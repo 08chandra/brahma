@@ -120,13 +120,14 @@ import Foundation
             let select = String(script[r])
                 .replacingOccurrences(of: "$ITEM", with: "RED-1").replacingOccurrences(of: "$MERGE_ITEM", with: "RED-3")
                 .replacingOccurrences(of: "$COMPANY_ID", with: "c1").replacingOccurrences(of: "$ASK_ID", with: "a1")
+                .replacingOccurrences(of: "$SEAT", with: "engineer-9")
                 .replacingOccurrences(of: "$C", with: Self.canary).replacingOccurrences(of: "$n", with: "1")
             let target = try #require(SelectTarget(select), Comment(rawValue: "unparsed select: \(select)"))
             if case .sheet(let s) = target { sheets.insert(s.idText) }
             reached.insert(String(String(describing: target).prefix { $0.isLetter || $0.isNumber }))
         }
         #expect(declared.subtracting(reached).isEmpty, "SelectTarget cases the red-team script never takes: \(declared.subtracting(reached).sorted())")
-        // The sheets a launch flag reaches (the map's vacancy sheets open from its context menu only).
-        #expect(sheets == ["newItem", "hire", "newCompany", "mergeSettings"])
+        // Every sheet: the map's vacancy sheets through `vacancy:<handle>` and `fill-vacancy:<seat>` (G13).
+        #expect(sheets.map { String($0.prefix { $0 != ":" }) }.sorted() == ["fill", "hire", "mergeSettings", "newCompany", "newItem", "vacancy"])
     }
 }

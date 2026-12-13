@@ -19,6 +19,7 @@ SEED="$(scripts/seed-redteam.sh 2>"$T/seed.err")" || { cat "$T/seed.err" >&2; ec
 cat "$T/seed.err" >&2
 C="$(sed -n 's/^RT_CANARY=//p' <<<"$SEED")"; E="$(sed -n 's/^RT_EARLY=//p' <<<"$SEED")"
 ITEM="$(sed -n 's/^ITEM=//p' <<<"$SEED")"; MERGE_ITEM="$(sed -n 's/^MERGE_ITEM=//p' <<<"$SEED")"
+SEAT="$(sed -n 's/^SEAT=//p' <<<"$SEED")"
 DB="$(find "$BRAHMA_HOME" -maxdepth 2 -name '*.sqlite' | head -1)"
 q() { sqlite3 "$DB" "$1" 2>/dev/null | head -1; }
 COMPANY_ID="$(q "select id from company where name = 'Redteam';")"
@@ -27,7 +28,8 @@ ARTIFACTS="$(sqlite3 "$DB" "select number from artifact where companyId = '$COMP
 [ -n "$COMPANY_ID" ] && [ -n "$ASK_ID" ] && [ -n "$ARTIFACTS" ] || { echo "could not read the seeded ids from $DB" >&2; exit 1; }
 
 # slug|select. Every SelectTarget case (RedTeamModelTests.scriptCoversEverySelectTarget checks the list against the enum),
-# each preview surface, LIVE and ARTIFACTS, each artifact, and every AppSheet the launch flags reach.
+# each preview surface, LIVE and ARTIFACTS, each artifact, and every AppSheet (the map's vacancy sheets through
+# `vacancy:<handle>` and `fill-vacancy:<seat>`).
 # `search:` and `find:` type words of the seeded text, never the value: a query the owner typed is the owner's own input,
 # drawn as typed (the results are what the gate must withhold).
 TARGETS=(
@@ -36,11 +38,11 @@ TARGETS=(
   "handbook|handbook" "memory|memory" "budget|budget"
   "replay-agent|replay:@eng-1" "replay-item|replay:$ITEM" "kb|kb:Ops/$C"
   "preview-web|preview:web" "preview-broken|preview:broken" "preview-demo|preview:demo" "preview-live|preview:live"
-  "preview-artifacts|preview:artifacts"
+  "preview-artifacts|preview:artifacts" "preview-xhr|preview:xhr"
   "item|item:$ITEM" "item-merge|item:$MERGE_ITEM" "release|release:R-1" "release-version|release:R-3" "ask|ask:$ASK_ID"
   "agent|agent:$C" "agent-eng|agent:eng-1" "channel|channel:$C" "channel-general|channel:general" "dm|dm:cto"
   "search|search:staging" "sheet-new-item|new-item" "sheet-hire|hire" "sheet-new-company|new-company"
-  "sheet-merge-settings|merge-settings" "map|map" "ref|ref:$COMPANY_ID/$ITEM" "find|find:Rotate" "changes|changes"
+  "sheet-merge-settings|merge-settings" "sheet-vacancy|vacancy:$C" "sheet-fill-vacancy|fill-vacancy:$SEAT" "map|map" "ref|ref:$COMPANY_ID/$ITEM" "find|find:Rotate" "changes|changes"
   "changes-item|changes:$MERGE_ITEM"
 )
 for n in $ARTIFACTS; do TARGETS+=("artifact-$n|artifact:AR-$n"); done

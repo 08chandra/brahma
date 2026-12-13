@@ -86,10 +86,17 @@ seed "item comment" dev tool Redteam comment_work_item --by eng-1 --args "{\"key
 seed "drop" dev drop Redteam --dm eng-1 --message "Notes about $C" "$D/$C-notes.md"
 seed "file ask" dev file-ask Redteam --to devops-1 --item "$K1" "The log that prints $C"
 
+# The map's open seats (G13): one under the value-named agent, on a team named with the value.
+seed "vacancy" "$B" org vacancy add Redteam --role engineer --manager "$C" --team "t$C" --note "Backfill for $C"
+SEAT="$({ "$B" org vacancies Redteam 2>/dev/null || true; } | awk -v c="$C" '$0 ~ c { sub(/^@/, "", $1); print $1; exit }')"
+[ -n "$SEAT" ] || { echo "seed: vacancy seat not found" >&2; FAILED=$((FAILED + 1)); }
+
 # Previews: a server log line, an error quoting a path, and the CLI demo's output.
 seed "server log" "$B" preview set Redteam web --run "echo serving $C; python3 -m http.server {port} --bind 127.0.0.1" \
   --url "http://127.0.0.1:{port}/"
 seed "error with a path" "$B" preview set Redteam broken --run "cat /nonexistent/$C/config.txt" --url "http://127.0.0.1:{port}/"
+seed "xhr page" "$B" preview set Redteam xhr --run "cd xhr && python3 -m http.server {port} --bind 127.0.0.1" \
+  --url "http://127.0.0.1:{port}/"
 seed "cli demo output" "$B" preview set Redteam demo --kind cli --demo "printf 'PASS %s\n' $C"
 
 # Artifacts: .env, .csv, .html with a subresource, .pdf (the committed workspace is the merge queue's main below).
@@ -100,6 +107,10 @@ printf '<!doctype html><html><head><title>%s</title></head><body><h1>Key %s</h1>
   "$C" "$C" "$C" "$C" >"$W/docs/page.html"
 printf '%%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 100] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n4 0 obj\n<< /Length 44 >>\nstream\nBT /F1 12 Tf 10 50 Td (Key %s) Tj ET\nendstream\nendobj\n5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%%%EOF\n' "$C" >"$W/docs/key.pdf"
 cp "$W/docs/page.html" "$W/index.html"
+# Ruling G-R14: a clean page whose script fetches the value (XHR/fetch) and writes it into the page, on its own surface.
+mkdir -p "$W/xhr"
+printf '<!doctype html><html><body><h1>Status</h1><p id="k">loading</p><script>fetch("data.json").then(function (r) { return r.json(); }).then(function (j) { document.getElementById("k").textContent = "Key " + j.key; });</script></body></html>\n' >"$W/xhr/index.html"
+printf '{"key":"%s"}\n' "$C" >"$W/xhr/data.json"
 git -C "$W" add -A
 git -C "$W" -c user.name=Owner -c user.email=owner@brahma.local -c commit.gpgsign=false commit -q -m "Red-team fixtures" >/dev/null
 seed "main accept" "$B" main accept Redteam
@@ -118,6 +129,9 @@ REL="$(BRAHMA_DEV=1 "$B" dev release-scenario Redteam --item "$K3" 2>/dev/null)"
 # R-2 is rejected so the next proposal (version = the value) may be filed.
 R2ASK="$(sed -nE 's/.*\((A-[0-9]+) waits on the owner\).*/\1/p' <<<"$REL" | head -1)"
 [ -n "$R2ASK" ] && seed "reject R-2" "$B" approve Redteam "$R2ASK" --reject --note "Superseded"
+# propose_deploy checks the provider's own token (the scenario's dev-host token is not it): a clearly-dev placeholder, never
+# used (nothing is approved or deployed past R-1).
+printf '%s\n' "brahma-dev-cf-token-NOT-A-REAL-SECRET-0002" | "$B" secret set Redteam CLOUDFLARE_API_TOKEN >/dev/null
 seed "release version" dev tool Redteam propose_deploy --by devops-1 --args "{\"version\":\"$C\",\"notes\":\"Ships $C\"}"
 
 seed "digest" dev digest Redteam
@@ -132,3 +146,4 @@ echo "RT_EARLY=$E"
 echo "ITEM=$K1"
 echo "BLOCKED=$K2"
 echo "MERGE_ITEM=$K3"
+echo "SEAT=$SEAT"

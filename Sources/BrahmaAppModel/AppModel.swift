@@ -549,7 +549,16 @@ public final class AppModel {
         case .search(let q):
             search.query = q
             Task { await runSearch() }
-        case .sheet(let s): presentedSheet = s
+        case .sheet(let s):
+            // The vacancy sheets act through the live map: it is made and started under them (its seats load on its first
+            // poll), as the map's own menu has it.
+            switch s {
+            case .vacancy, .fillVacancy:
+                select(.missionControl)
+                ensureMapController()?.start()
+            default: break
+            }
+            presentedSheet = s
         case .map:
             select(.missionControl)
             _ = ensureMapController()
