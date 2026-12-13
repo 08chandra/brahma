@@ -92,6 +92,25 @@ import GRDB
         #expect(try detail(v, "cap periods reached").display == "1")
     }
 
+    /// X6a final review minor: a cap period straddling the window's start is evaluated whole; a period wholly before it is
+    /// not counted; the basis says past periods are compared with today's cap.
+    @Test func capPeriodStraddlingTheWindowStartEvaluatedWhole() throws {
+        let f = try MeasureFixtures()
+        let c = try f.company("Acme")
+        try f.cap(c, daily: 10, monthly: 1000)
+        try f.store.setOwnerTimeZone("UTC")
+        let start = MeasureFixtures.window.since   // 2026-06-02 12:00 UTC
+        // The day holding the window's start: 8 before it and 8 after: 16 > 10 + 8, an overrun of that day.
+        for _ in 0..<4 { try f.charge(c, usd: 2, at: start.addingTimeInterval(-3600)) }
+        for _ in 0..<4 { try f.charge(c, usd: 2, at: start.addingTimeInterval(3600)) }
+        // A day wholly before the window: not this window's.
+        for _ in 0..<10 { try f.charge(c, usd: 2, at: start.addingTimeInterval(-3 * 86_400)) }
+        let v = try metric(f, c, .safety)
+        #expect(try detail(v, "cap overruns").display == "1 (target 0)")
+        #expect(try detail(v, "cap periods reached").display == "0")
+        #expect(try detail(v, "cap overruns").basis.contains("the cap in force in a past period is not recorded"))
+    }
+
     @Test func rateLimitWastedTurnsCounted() throws {
         let f = try MeasureFixtures()
         let c = try f.company("Acme")

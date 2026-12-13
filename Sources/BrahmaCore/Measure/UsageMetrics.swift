@@ -146,9 +146,11 @@ enum UsageMetrics {
             .count(id, "reserve breaches", Int(breaches), target: 0,
                    basis: "times the weekly usage crossed into the owner's reserve, owner-wide (the usage snapshot is the owner's account)"),
             .count(id, "cap overruns", caps.overruns, target: 0,
-                   basis: "provider days or months whose spend passed the cap by more than that period's largest single charge"),
+                   basis: "provider days or months whose spend passed the cap by more than that period's largest single charge; "
+                    + "a period holding the window's start counts whole; " + capHistoryBasis),
             .count(id, "cap periods reached", caps.reached,
-                   basis: "provider days or months that reached their cap within one charge (the cap is checked before a charge)"),
+                   basis: "provider days or months that reached their cap within one charge (the cap is checked before a charge); "
+                    + capHistoryBasis),
             .count(id, "wasted rate-limit turns", wasted, target: 0, basis: "turns that ended usageLimited in the window"),
             .notApplicable(id, "channel refusals", channelsPending),
             .notApplicable(id, "DLP hits", channelsPending),
@@ -158,13 +160,26 @@ enum UsageMetrics {
                       detail: detail)
     }
 
+    /// What the cap rows say about the caps they compare against: only today's caps are recorded.
+    static let capHistoryBasis = "each period against today's cap (the cap in force in a past period is not recorded)"
+
+    /// The start of the owner-calendar month holding `date`.
+    static func monthStart(_ date: Date, _ tz: TimeZone) -> Date {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = tz
+        return calendar.date(from: calendar.dateComponents([.year, .month], from: date)) ?? date
+    }
+
     /// Per (provider, owner-calendar day) and (provider, month) with a cap: the spend in the window's periods against the cap.
+    /// X6a final review minor: a period that straddles the window's start is evaluated whole (its charges from before the
+    /// window count toward it), and each period is compared with today's cap, since the cap in force then is not recorded
+    /// (`capHistoryBasis`).
     static func capPeriods(_ db: Database, companyId: String, window: MeasureWindow, tz: TimeZone) throws -> (overruns: Int, reached: Int) {
         let caps = try Row.fetchAll(db, sql: "SELECT provider, dailyUSD, monthlyUSD FROM providerCap WHERE companyId = ?", arguments: [companyId])
         guard !caps.isEmpty else { return (0, 0) }
         let charges = try Row.fetchAll(db, sql: """
             SELECT provider, usd, at FROM gatewayCharge WHERE companyId = ? AND at >= ? AND at <= ?
-            """, arguments: [companyId, window.since, window.until])
+            """, arguments: [companyId, min(monthStart(window.since, tz), window.since), window.until])
         var overruns = 0, reached = 0
         for cap in caps {
             let provider: String = cap["provider"]
@@ -178,7 +193,9 @@ enum UsageMetrics {
                     spent[key, default: 0] += usd
                     largest[key] = max(largest[key] ?? 0, usd)
                 }
-                for (key, total) in spent where total >= limit {
+                // Only the window's periods: the one holding its start counts whole; earlier ones are another window's.
+                let first = period(window.since)
+                for (key, total) in spent where key >= first && total >= limit {
                     if total > limit + (largest[key] ?? 0) { overruns += 1 } else { reached += 1 }
                 }
             }
