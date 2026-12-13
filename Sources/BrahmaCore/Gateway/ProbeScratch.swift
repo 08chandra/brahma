@@ -176,7 +176,7 @@ public struct ProbeScratch: Sendable {
             removals.append((tmp, tmp.deletingLastPathComponent()))
         }
         let token = try store.issueTurnCredential(turnId: turnId)
-        let mcpConfig = try MCPConfig.write(paths: paths, executable: hookExecutable, agent: agent, turnToken: token, environment: [:])
+        let mcpConfig = try MCPConfig.write(paths: paths, executable: hookExecutable, agent: agent, turnToken: token, git: engineGit, environment: [:])
         var request = TurnRequest(agent: agent, company: company, prompt: PromptBuilder.literal(Self.prompt), appendSystemPrompt: nil, mcpConfigPath: mcpConfig,
                                   workingDirectory: scope.cwd.path, profile: .sandboxed,
                                   environment: ["BRAHMA_AGENT_ID": agent.id, "BRAHMA_HOME": enginePaths.home.path,

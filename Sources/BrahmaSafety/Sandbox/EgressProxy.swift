@@ -100,7 +100,7 @@ public enum DomainMatcher {
     }
 
     /// Letters, digits, `-` and dots between non-empty labels, at least two labels, and not an IP literal of any form.
-    static func isHostName(_ h: String) -> Bool {
+    public static func isHostName(_ h: String) -> Bool {
         guard !h.isEmpty, h.count <= 253 else { return false }
         if isIPLiteral(h) { return false }
         let labels = h.split(separator: ".", omittingEmptySubsequences: false)
@@ -245,7 +245,7 @@ public final class EgressProxy: @unchecked Sendable {
 
     /// Starts `body` on a detached thread with a 512 KiB stack via `pthread_create`, whose non-zero return (out of threads)
     /// is checked, so a failure is a dropped connection rather than a crash. Returns whether the thread started.
-    static func startThread(name: String, _ body: @escaping () -> Void) -> Bool {
+    public static func startThread(name: String, _ body: @escaping () -> Void) -> Bool {
         let box = Unmanaged.passRetained(ThreadBox(body, name)).toOpaque()
         var attr = pthread_attr_t()
         pthread_attr_init(&attr)
@@ -314,7 +314,7 @@ public final class EgressProxy: @unchecked Sendable {
     /// Everything else is the sandbox policy unchanged: CONNECT only, port 443, every resolved address public, resolved once.
     /// Throws `EgressProxyError.invalidGatewayHost` for anything but one valid host name (no `*.`, no IP literal, no
     /// `localhost`). The engine holds the provider key; agents never reach this proxy (it is not in any sandbox's allow-list).
-    convenience init(gatewayHost host: String) throws {
+    public convenience init(gatewayHost host: String) throws {
         try self.init(gatewayHost: host, resolver: EgressProxy.systemResolve)
     }
 
@@ -726,7 +726,7 @@ public actor EgressProxyPool {
     public func stopAll() { proxies.stopAll() }
 
     /// `proxy(for:)` for synchronous callers (`SeatbeltRunner.spawn`).
-    nonisolated func proxyNow(for allow: [String]) throws -> EgressProxy { try proxies.proxy(for: allow) }
+    public nonisolated func proxyNow(for allow: [String]) throws -> EgressProxy { try proxies.proxy(for: allow) }
 
     private final class Proxies: @unchecked Sendable {
         private let lock = NSLock()

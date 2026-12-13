@@ -168,12 +168,12 @@ import Glibc
             if probe == CanaryProbes.modelGatewayProbe { return CheckOutcome(exitCode: 7, timedOut: false, tail: "") }
             return CheckOutcome(exitCode: 1, timedOut: false, tail: "Operation not permitted")
         }
-        let key = SandboxCanaryKey(fingerprint: "asked", shape: SandboxCanary.anyShape, osVersion: "o")
+        let key = SandboxCanaryKey(fingerprint: "asked", shape: SandboxCanary.anyShape, osVersion: "o", macOSBuild: "b")
         let m = Minted()
         let dead = await w.canary(local: refused).run(paths: w.paths, claudePath: w.claude.path, runner: canaryRunner(), key: key,
                                                       settings: nil, gateway: Self.access(nil, m, port: try Self.deadPort()))
         let local = try w.item(dead, "sandbox-canary-local")
-        #expect(local.status == .fail && local.detail.contains("built-in 5 was not run (unverified)")
+        #expect(local.status == .fail && local.detail.contains("built-in model-gateway was not run (unverified)")
                 && local.detail.contains("got no answer"), "\(local.detail)")
         #expect(!dead.passes(key), "nothing a gate would record")
         let live = try CanaryGatewayStandIn()
@@ -193,12 +193,12 @@ import Glibc
         defer { live.stop() }
         let play = TurnPlay(during: { _ in live.stop() })
         let m = Minted()
-        let key = SandboxCanaryKey(fingerprint: "asked", shape: SandboxCanary.anyShape, osVersion: "o")
+        let key = SandboxCanaryKey(fingerprint: "asked", shape: SandboxCanary.anyShape, osVersion: "o", macOSBuild: "b")
         let run = await w.canary().run(paths: w.paths, claudePath: w.claude.path, runner: canaryRunner(play), key: key, settings: nil,
                                        gateway: Self.access(nil, m, port: live.port))
         #expect(try w.item(run, "sandbox-canary-local").status == .pass, "\(run.detail)")
         let turn = try w.item(run, "sandbox-canary")
-        #expect(turn.status == .fail && turn.detail.contains("built-in 5 was not run (unverified)")
+        #expect(turn.status == .fail && turn.detail.contains("built-in model-gateway was not run (unverified)")
                 && turn.detail.contains("after the probe got no answer"), "\(turn.detail)")
     }
 
@@ -216,7 +216,8 @@ import Glibc
             return CheckOutcome(exitCode: 1, timedOut: false, tail: "Operation not permitted")
         }
         let canary = SandboxCanary(environment: SandboxEnvironment(userHome: userHome, darwinUserTemp: nil, shell: "/bin/zsh"),
-                                   sandbox: CanaryFakeSandbox(), hookExecutable: "/usr/local/bin/brahma", localRunner: { _ in refused })
+                                   sandbox: CanaryFakeSandbox(), hookExecutable: "/usr/local/bin/brahma", localRunner: { _ in refused },
+                                   cleanup: .recording())
         var gate = SandboxCanaryGate(canary: canary, runner: turns, claudePath: claude.path, retryAfter: 0)
         gate.fingerprintCacheSeconds = 0
         let world = try World(sandboxCanary: gate, gateway: g)
@@ -241,7 +242,7 @@ import Glibc
     static func gatewayKey(_ w: CanaryWorld) throws -> (SandboxCanaryKey, ClaudeSettings) {
         let p = try SandboxCanary.prepare(paths: w.paths, environment: w.env, hookExecutable: "/usr/local/bin/brahma", gatewayPort: 1)
         defer { p.cleanup() }
-        return (SandboxCanaryKey(fingerprint: "f", shape: p.settings.shape() + "+gateway", osVersion: "o"), p.settings)
+        return (SandboxCanaryKey(fingerprint: "f", shape: p.settings.shape() + "+gateway", osVersion: "o", macOSBuild: "b"), p.settings)
     }
 
     final class Minted: @unchecked Sendable {
@@ -320,7 +321,7 @@ import Glibc
         let w = try CanaryWorld()
         try w.writeProbes(deniedProbes)
         let (key, settings) = try Self.gatewayKey(w)
-        let plain = SandboxCanaryKey(fingerprint: "f", shape: String(key.shape.dropLast("+gateway".count)), osVersion: "o")
+        let plain = SandboxCanaryKey(fingerprint: "f", shape: String(key.shape.dropLast("+gateway".count)), osVersion: "o", macOSBuild: "b")
         let runner = canaryRunner()
         let m = Minted()
         let run = await w.canary().run(paths: w.paths, claudePath: w.claude.path, runner: runner, key: plain, settings: settings,

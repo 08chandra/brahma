@@ -30,6 +30,8 @@ import Foundation
         "nested-claude",
         // S5 re-review R3 (hard gate): the engine's git (as `brahma mcp` gets it, and resolved) runs under the turn profile.
         "engine-git", "engine-git-resolved", "engine-git-core",
+        // Plan X1 Task 16 and Plan X8 Task 11 (merged from main): the model gateway on loopback, and GitHub and its push credential.
+        "model-gateway", "pr-github-read", "pr-github-push", "pr-push-token-env", "pr-git-extraheader",
     ]
 
     @Test func everyPromisedCategoryIsPresent() {

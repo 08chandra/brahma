@@ -629,7 +629,7 @@ final class ProbeStepCanary: SandboxCanaryRunning, @unchecked Sendable {
         for _ in 0..<3 { try await rig.cycle() }
         #expect(try rig.store.modelProbeBlocked() != nil, "the hold is recorded")
         let key = try #require(await rig.world.orchestrator.modelProbeCanaryWait)
-        try rig.store.recordCanary(key, detail: "passed for an agent of the same shape")
+        try rig.store.recordCanary(key, cliKey: key.fingerprint, detail: "passed for an agent of the same shape")
         try await rig.cycle()
         #expect(await rig.world.orchestrator.modelProbeCanaryWait == nil)
         #expect(try rig.store.modelProbeBlocked() == nil, "the wait ended, so its recorded reason is cleared")

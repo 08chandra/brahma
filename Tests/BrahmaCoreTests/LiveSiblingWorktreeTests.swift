@@ -22,7 +22,7 @@ struct LiveSiblingWorktreeTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let paths = BrahmaPaths(home: root.appending(path: "data"), workspaces: root.appending(path: "wss"))
         try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
-        let store = try Store(path: paths.database.path)
+        let store = try Store(path: paths.database.path, migrations: .apply)
         let company = try store.createCompany(name: "Probe", goal: "probe", workspacesRoot: paths.workspaces)
         let eng1 = try store.hire(companyId: company.id, name: "eng-1", role: "engineer", model: "haiku")
         let eng2 = try store.hire(companyId: company.id, name: "eng-2", role: "engineer", model: "haiku")

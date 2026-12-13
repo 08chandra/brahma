@@ -248,7 +248,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         let created = try brahma(["company", "create", "Acme", "--goal", "g", "--agents", "0"], home: home)
         try #require(created.status == 0, "\(created.stderr)")
         let paths = ownerPaths(home)
-        let workspace = URL(fileURLWithPath: try #require(try Store(path: paths.database.path).companies().first).workspacePath)
+        let workspace = URL(fileURLWithPath: try #require(try Store(path: paths.database.path, migrations: .apply).companies().first).workspacePath)
         let marker = try tempDir().appending(path: "planted-claude-ran")
         let f = try PluginFixture()
         for dir in [workspace.appending(path: "bin"), workspace.appending(path: ".brahma/labs/eng/bin"), paths.home.appending(path: "bin")] {

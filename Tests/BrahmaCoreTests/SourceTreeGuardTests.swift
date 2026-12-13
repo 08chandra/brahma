@@ -79,7 +79,7 @@ import Foundation
     @Test func createCompanyRefusesAnExistingFolder() throws {
         let dir = try tempDir()
         let ws = dir.appending(path: "ws")
-        let store = try Store(path: dir.appending(path: "db.sqlite").path)
+        let store = try Store(path: dir.appending(path: "db.sqlite").path, migrations: .apply)
         _ = try checkout(ws.appending(path: "acme"))
         try Data("keep\n".utf8).write(to: ws.appending(path: "acme/README"))
         #expect { try store.createCompany(name: "Acme", goal: "g", workspacesRoot: ws) } throws: { error in
@@ -134,7 +134,7 @@ import Foundation
     @Test func createCompanyRefusesCheckoutRootAndCreatesNothing() throws {
         let dir = try tempDir()
         let repo = try checkout(dir.appending(path: "brahma"))
-        let store = try Store(path: dir.appending(path: "db.sqlite").path)
+        let store = try Store(path: dir.appending(path: "db.sqlite").path, migrations: .apply)
         #expect(throws: SourceTreeError.self) { try store.createCompany(name: "Acme", goal: "g", workspacesRoot: repo) }
         #expect(!FileManager.default.fileExists(atPath: repo.appending(path: "acme").path))
         #expect(try store.companies().isEmpty)
@@ -242,7 +242,7 @@ import Foundation
         try FileManager.default.createDirectory(at: ws, withIntermediateDirectories: true)
         let fx = try GitFixture(files: ["a.txt": "a\n"])
         try FileManager.default.createSymbolicLink(at: ws.appending(path: "acme"), withDestinationURL: fx.root)
-        let store = try Store(path: dir.appending(path: "db.sqlite").path)
+        let store = try Store(path: dir.appending(path: "db.sqlite").path, migrations: .apply)
         #expect(throws: WorkspaceFolderExists.self) { try store.createCompany(name: "Acme", goal: "g", workspacesRoot: ws) }
     }
 

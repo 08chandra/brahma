@@ -126,7 +126,7 @@ public enum GatewayConfigDir {
     /// `prepare` with the engine alert for the agent's company (`EngineAlerts.raise`, reason `alertReason`).
     public static func prepare(paths: BrahmaPaths, agent: Agent, store: Store, now: Date = Date()) throws(Refusal) -> Prepared {
         try prepare(paths: paths, agentId: agent.id, agentName: agent.name, now: now) { text in
-            try EngineAlerts.raise(store: store, text: text, now: now, reason: alertReason, companyId: agent.companyId)
+            try EngineAlerts.raise(store: store, text: text, now: now, reason: alertReason, scope: .company(agent.companyId))
         }
     }
 

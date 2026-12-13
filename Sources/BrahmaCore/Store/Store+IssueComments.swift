@@ -203,7 +203,7 @@ extension Store {
                 + "since Brahma's status comment for \(key) was recorded, so Brahma cannot tell whether it already posted it. The "
                 + "comment is held (never posted blind) and read again on a backoff of up to 6 hours until the issue's comments fit "
                 + "again. To drop it: `brahma issues \(slug) skip-comment \(comment.requestId)`, or Skip on the item's inspector."
-            try EngineAlerts.raise(store: self, db: db, text: text, now: now, reason: reason, companyId: comment.companyId)
+            try EngineAlerts.raise(store: self, db: db, text: text, now: now, reason: reason, scope: .company(comment.companyId))
         }
     }
 }

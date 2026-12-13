@@ -173,7 +173,7 @@ import GRDB
         let paths = ownerPaths(home.url)
         let snapshot: URL
         do {
-            let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir)
+            let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir, migrations: .apply)
             snapshot = try BackupService(paths: paths, writer: store.writer).snapshot(reason: .manual)
             try store.close()
         }
@@ -197,7 +197,7 @@ import GRDB
         let snapshot: URL
         let later: Company
         do {
-            let store = try Store(path: side.path, backupsDir: paths.backupsDir)
+            let store = try Store(path: side.path, backupsDir: paths.backupsDir, migrations: .apply)
             _ = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: paths.workspaces)
             snapshot = try BackupService(paths: paths, writer: store.writer).snapshot(reason: .manual)
             later = try store.createCompany(name: "Later", goal: "g", workspacesRoot: elsewhere)
@@ -247,7 +247,7 @@ import GRDB
         let paths = ownerPaths(home.url)
         let snapshot: URL
         do {
-            let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir)
+            let store = try Store(path: paths.database.path, backupsDir: paths.backupsDir, migrations: .apply)
             _ = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: paths.workspaces)
             snapshot = try BackupService(paths: paths, writer: store.writer).snapshot(reason: .manual)
             try store.close()

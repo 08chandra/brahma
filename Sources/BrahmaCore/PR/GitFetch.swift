@@ -173,7 +173,11 @@ public struct GitFetch: Sendable {
             return .refused("the fetch's temporary repository was replaced while git ran; nothing was kept")
         }
         let stderr = GitCredentialCall.shown(result.stderr, token: token, max: Self.maxShownError)
-        if result.oversize || EngineFiles.treeBytes(temp, stopAbove: maxGrowth) > maxGrowth {
+        let grown: Int64
+        do { grown = try EngineFiles.treeBytes(temp, stopAbove: maxGrowth) } catch {
+            return .failed("the fetch's temporary repository could not be measured (\(error)); nothing was kept")
+        }
+        if result.oversize || grown > maxGrowth {
             return .overCap("the fetch of the remote main grew past \(maxGrowth) bytes and was stopped")
         }
         if result.flooded { return .failed("git's output passed \(GitSizeWatch.maxOutputBytes) bytes and the fetch was stopped") }

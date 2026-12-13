@@ -561,7 +561,7 @@ private final class GroupEvents: @unchecked Sendable {
     @Test func stopReportsSourcesItCouldNotRead() throws {
         let owner = try OwnerTestHome()
         let paths = ownerPaths(owner.url)
-        let store = try Store(path: paths.database.path)
+        let store = try Store(path: paths.database.path, migrations: .apply)
         _ = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: paths.workspaces)
         let children = ChildGroups.directory(runDir: paths.runDir)
         try FileManager.default.createDirectory(at: children, withIntermediateDirectories: true)

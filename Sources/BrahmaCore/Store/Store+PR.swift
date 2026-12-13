@@ -245,7 +245,7 @@ extension Store {
             let text = "Issue import: linear team \(Store.flat(team, max: 20)) is held at \(Store.flat(since ?? "its first poll", max: 60)): "
                 + "Linear could not be read to its last page (\(Store.flat(why, max: 160))), so the import cannot move on without "
                 + "possibly skipping issues. Nothing was skipped; it moves on once a poll reads every page."
-            try EngineAlerts.raise(store: self, db: db, text: text, now: now, reason: reason, companyId: companyId)
+            try EngineAlerts.raise(store: self, db: db, text: text, now: now, reason: reason, scope: .company(companyId))
         }
     }
 
@@ -294,7 +294,7 @@ extension Store {
                 if pending == 0 {
                     let alert = "Issue import: \(current.key) (\(issue)) lost its trust while work is in flight (\(current.status.rawValue)): "
                         + "\(who). The item is now outside content; review its spec and what the agents did with it."
-                    try EngineAlerts.raise(store: self, db: db, text: alert, now: now, reason: Self.issueTrustDroppedReason(current), companyId: current.companyId)
+                    try EngineAlerts.raise(store: self, db: db, text: alert, now: now, reason: Self.issueTrustDroppedReason(current), scope: .company(current.companyId))
                 }
             }
             return true
@@ -332,7 +332,7 @@ extension Store {
             let text = "Issue import: \(repo.owner)/\(repo.name) is held at \(Store.flat(at, max: 40)): GitHub was read one page at a time and "
                 + "more issues than fit in a page were updated at or after that second, so the import cannot move on without "
                 + "skipping some. Nothing was skipped; the github channel must read every page."
-            try EngineAlerts.raise(store: self, db: db, text: text, now: now, reason: reason, companyId: companyId)
+            try EngineAlerts.raise(store: self, db: db, text: text, now: now, reason: reason, scope: .company(companyId))
         }
     }
 
@@ -379,7 +379,7 @@ extension Store {
             if pending == 0 {
                 let alert = "Issue import: \(current.key) (\(issue)) lost its trust: GitHub's edit history of the issue could not be read "
                     + "for \(misses) syncs in a row. The item is now outside content; review its spec and what the agents did with it."
-                try EngineAlerts.raise(store: self, db: db, text: alert, now: now, reason: reason, companyId: current.companyId)
+                try EngineAlerts.raise(store: self, db: db, text: alert, now: now, reason: reason, scope: .company(current.companyId))
             }
             return .downgraded
         }

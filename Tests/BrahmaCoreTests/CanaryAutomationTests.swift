@@ -261,7 +261,7 @@ struct AutoWorld {
                 """)
         }
         try pool.close()
-        let store = try Store(path: path)
+        let store = try Store(path: path, migrations: .apply)
         let columns = try store.writer.read { db in try db.columns(in: "sandboxCanary").map(\.name) }
         #expect(Set(columns).isSuperset(of: ["cliFingerprint", "settingsShape", "osVersion", "macOSBuild", "cliKey", "cliVersion", "passedAt", "detail"]))
         #expect(try store.writer.read { db in try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM sandboxCanary") } == 0)

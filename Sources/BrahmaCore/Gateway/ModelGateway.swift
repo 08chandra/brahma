@@ -361,7 +361,7 @@ public final class ModelGateway: GatewayHandler, EmergencyStopObserver, @uncheck
         { companyId, provider, text in
             do {
                 try EngineAlerts.raise(store: store, text: text, now: Store.now(), reason: EngineAlerts.providerRecordReason(provider),
-                                       companyId: companyId)
+                                       scope: .company(companyId))
                 log("gateway: engine alert raised for \(companyId): \(text)")
             } catch {
                 log("gateway: the engine alert for \(companyId) could not be raised (\(error)): \(text)")

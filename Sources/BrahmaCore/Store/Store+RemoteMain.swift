@@ -74,7 +74,7 @@ extension Store {
                                          && Column("status") == AskStatus.pendingOwner.rawValue
                                          && Column("subjectId") == Store.engineAlertKey(reason)).fetchCount(db)
             guard pending == 0 else { return false }
-            try EngineAlerts.raise(store: self, db: db, text: text, now: now, reason: reason, companyId: companyId)
+            try EngineAlerts.raise(store: self, db: db, text: text, now: now, reason: reason, scope: .company(companyId))
             return true
         }
     }

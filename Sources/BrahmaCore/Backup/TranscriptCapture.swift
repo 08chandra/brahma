@@ -93,7 +93,7 @@ public struct TranscriptCapture: Sendable {
                 + "link, which the engine never makes. Something changed the engine's run area; check it."
             do {
                 try EngineAlerts.raise(store: store, text: text, now: now, reason: EngineAlerts.gatewayConfigReason,
-                                       companyId: turn.companyId)
+                                       scope: .company(turn.companyId))
             } catch {
                 note("the alert about a linked gateway config dir could not be raised: \(error)")
             }

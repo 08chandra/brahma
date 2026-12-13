@@ -93,7 +93,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         let f = try Fixture()
         let home = f.base.appending(path: "home")
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
-        let s = try Store(path: home.appending(path: "brahma.sqlite").path)
+        let s = try Store(path: home.appending(path: "brahma.sqlite").path, migrations: .apply)
         let into = f.base.appending(path: "into-home")
         #expect(symlink(home.appending(path: "sub").path, into.path) == 0)
         try FileManager.default.createDirectory(at: home.appending(path: "sub"), withIntermediateDirectories: true)
@@ -217,7 +217,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         let real = URL(fileURLWithPath: SandboxPath.resolve(paths.workspaces.path), isDirectory: true)
         let link = URL(fileURLWithPath: SandboxPath.resolve(home.path)).appending(path: "ws-link")
         #expect(symlink(real.path, link.path) == 0)
-        let store = try Store(path: paths.database.path)
+        let store = try Store(path: paths.database.path, migrations: .apply)
         let c = try #require(try store.companies().first)
         #expect(c.workspacePath == real.appending(path: "acme").path)
         let old = link.appending(path: "acme").path

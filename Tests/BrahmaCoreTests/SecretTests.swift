@@ -314,7 +314,7 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
     /// alert that throws (here: the secrets of this process are not loaded yet) never rolls the flag back.
     @Test func branchMovedFlagSurvivesAFailedAlert() throws {
         let f = try FreshProcess()
-        let owner = try Store(path: f.path)
+        let owner = try Store(path: f.path, migrations: .apply)
         _ = try owner.reloadRedactorIfNeeded(vault: f.inner, force: true)
         var items: [WorkItem] = []
         for title in ["Turn start", "Turn end"] {
@@ -323,7 +323,7 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
                                                     arguments: [String(repeating: "a", count: 40), item.id]) }
             items.append(try #require(try owner.workItem(id: item.id)))
         }
-        let fresh = try Store(path: f.path)
+        let fresh = try Store(path: f.path, migrations: .apply)
         #expect(!fresh.redactor.hasLoaded)
         // The turn-start check (in a transaction of the caller's) and the turn-end flag (a transaction of its own).
         #expect(throws: SecretError.secretsNotLoaded) {

@@ -82,7 +82,7 @@ extension Store {
             let pr = landing.prNumber.map { "PR #\($0)" } ?? "pull request"
             try EngineAlerts.raise(store: self, db: db, text: Self.prHoldAlertText(company: company, item: item, pr: pr, why: why,
                                                                                   remote: landing.holdOrigin == .remote),
-                                   now: now, reason: reason, companyId: company.id)
+                                   now: now, reason: reason, scope: .company(company.id))
             return true
         }
     }
