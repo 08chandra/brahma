@@ -7,7 +7,7 @@ import BrahmaAppModel
 struct FillVacancySheet: View {
     let model: AppModel
     /// The map's cleaned vacancy id.
-    let handle: String
+    let handle: EntityID
     @State private var preview: FillPreview?
     /// The controller `preview` came from: Hire acts on it and nothing else.
     @State private var previewSource: ObjectIdentifier?
@@ -70,15 +70,14 @@ struct FillVacancySheet: View {
         // Plan G7: through the observed gate.
         let gate = model.companyGate
         return VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
-            GatedText(gate.line("Hire @" + MapText.clean(preview.handle, max: 40) + "?"))
+            GatedText(preview.shownQuestion(gate))
                 .font(BrahmaTheme.companyTitle).foregroundStyle(BrahmaTheme.text0)
                 .lineLimit(2)
             KeyValueGrid(rows: [
-                KeyValueRow(label: "Role", value: gate.line(MapText.clean(preview.roleTitle, max: 60))),
-                KeyValueRow(label: "Manager", value: preview.managerHandle.map { gate.line("@" + MapText.clean($0, max: 40)) } ?? .engine("Board"),
-                            mono: true),
-                KeyValueRow(label: "Team", value: gate.line(MapText.clean(preview.team, max: 40))),
-                KeyValueRow(label: "Company", value: gate.line(MapText.clean(preview.companyName, max: 40))),
+                KeyValueRow(label: "Role", value: preview.shownRoleTitle(gate)),
+                KeyValueRow(label: "Manager", value: preview.shownManager(gate), mono: true),
+                KeyValueRow(label: "Team", value: preview.shownTeam(gate)),
+                KeyValueRow(label: "Company", value: preview.shownCompanyName(gate)),
             ])
             Text(shown: FillPreview.shownCostLine)
                 .font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.warning)

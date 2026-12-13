@@ -17,12 +17,12 @@ public struct OrgView: NSViewRepresentable {
     /// The manager handle (raw) the seat goes under; nil for Board.
     public var onAddVacancy: (String?) -> Void
     /// The cleaned vacancy id; opens the confirmation sheet and never fills directly.
-    public var onFill: (String) -> Void
+    public var onFill: (EntityID) -> Void
     /// The agent handle (raw, a lookup key: never show it without `MapText.clean`).
     public var onMessage: (String) -> Void
 
     public init(controller: MapController, appModel: AppModel, hoverPoint: Binding<CGPoint?>,
-                onAddVacancy: @escaping (String?) -> Void, onFill: @escaping (String) -> Void,
+                onAddVacancy: @escaping (String?) -> Void, onFill: @escaping (EntityID) -> Void,
                 onMessage: @escaping (String) -> Void) {
         self.controller = controller
         self.appModel = appModel
@@ -114,14 +114,14 @@ public struct OrgView: NSViewRepresentable {
             }
         }
 
-        private func removeVacancy(_ handle: String) {
+        private func removeVacancy(_ handle: EntityID) {
             let controller = parent.controller
             let appModel = parent.appModel
             Task { @MainActor in
                 do {
                     try await controller.removeVacancy(handle: handle)
                 } catch {
-                    appModel.report("Couldn't remove the vacancy: " + MapText.clean(error.localizedDescription, max: 120))
+                    appModel.report("Couldn't remove the vacancy: " + MapText.errorText(error))
                 }
             }
         }

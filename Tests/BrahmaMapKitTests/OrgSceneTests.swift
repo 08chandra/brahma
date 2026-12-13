@@ -65,7 +65,7 @@ import AppKit
         MapController(source: .synthetic(agents: agents, rate: 0, seed: seed), defaults: TestDefaults.make("orgscene"))
     }
 
-    static func scene(_ model: MapModel, collapsed: Set<String> = []) -> OrgScene {
+    static func scene(_ model: MapModel, collapsed: Set<EntityID> = []) -> OrgScene {
         let scene = OrgScene(size: CGSize(width: 1600, height: 900))
         scene.rebuild(model: model, collapsed: collapsed, gate: Self.openGate)
         return scene
@@ -98,7 +98,7 @@ import AppKit
         return links
     }
 
-    static func defaultCollapsed(_ model: MapModel) -> Set<String> {
+    static func defaultCollapsed(_ model: MapModel) -> Set<EntityID> {
         let active = model.agents.values.filter { $0.state != .killed }.count
         return model.tree.collapsed(defaults: model.tree.defaultCollapsed(activeCount: active), overrides: [:], focus: nil)
     }
@@ -115,7 +115,7 @@ import AppKit
         for a in c.model.agents.values {
             #expect((scene.cardIds.contains(a.id)) == (a.state != .killed), "\(a.handle)")
         }
-        for v in c.model.vacancies { #expect(scene.cardIds.contains("vacancy:\(v.id)")) }
+        for v in c.model.vacancies { #expect(scene.cardIds.contains(OrgTree.vacancyNodeId(v.id))) }
         #expect(scene.stubIds.isEmpty)
         // Rebuilding the same model reuses every node.
         let before = scene.cardIds.compactMap { scene.cardNode($0) }
@@ -162,7 +162,7 @@ import AppKit
             agents[7].state = .blocked; agents[7].paused = true
         }
         let scene = Self.scene(model)
-        func card(_ i: Int) throws -> OrgCardNode { try #require(scene.cardNode(ids[i]), "card \(i)") }
+        func card(_ i: Int) throws -> OrgCardNode { try #require(scene.cardNode(EntityID(ids[i])), "card \(i)") }
         let running = try card(1)
         #expect(Self.hex(running.statusBar.color) == ThemeHex.running)
         #expect(running.statusBar.action(forKey: OrgCardNode.pulseKey) != nil, "running pulses")
@@ -194,8 +194,8 @@ import AppKit
         var ids: [String] = []
         let bare = Self.model(agents: 12) { ids = $0.map(\.id) }
         let bareScene = Self.scene(bare)
-        for id in ids where bare.agents[id] != nil && bare.agents[id]!.state != .killed {
-            let card = try #require(bareScene.cardNode(id))
+        for id in ids where bare.agents[EntityID(id)] != nil && bare.agents[EntityID(id)]!.state != .killed {
+            let card = try #require(bareScene.cardNode(EntityID(id)))
             #expect(card.childNode(withName: ".//trustChip") == nil)
             #expect(card.childNode(withName: ".//perk") == nil)
             #expect(card.childNode(withName: ".//meterBar") == nil)
@@ -212,7 +212,7 @@ import AppKit
             for i in 1...4 { agents[i].state = .ready }
         }
         let scene = Self.scene(model)
-        let t2 = try #require(scene.cardNode(ids[1]))
+        let t2 = try #require(scene.cardNode(EntityID(ids[1])))
         let chip = try #require(t2.childNode(withName: ".//trustChip") as? SKSpriteNode)
         #expect(Self.hex(chip.color) == ThemeHex.success, "T2 chip is success")
         var perks = 0
@@ -223,12 +223,12 @@ import AppKit
         let track = try #require(t2.childNode(withName: ".//meterBar") as? SKSpriteNode)
         #expect(track.size == CGSize(width: 40, height: 3))
 
-        let t0 = try #require(scene.cardNode(ids[2]))
+        let t0 = try #require(scene.cardNode(EntityID(ids[2])))
         #expect(Self.hex((t0.childNode(withName: ".//trustChip") as? SKSpriteNode)?.color) == ThemeHex.warning)
         #expect(Self.hex((t0.childNode(withName: ".//meterFill") as? SKSpriteNode)?.color) == ThemeHex.danger, "0.4 is danger")
-        let mid = try #require(scene.cardNode(ids[3]))
+        let mid = try #require(scene.cardNode(EntityID(ids[3])))
         #expect(Self.hex((mid.childNode(withName: ".//meterFill") as? SKSpriteNode)?.color) == ThemeHex.text1, "0.6 is text1")
-        #expect(try #require(scene.cardNode(ids[4])).childNode(withName: ".//meterBar") == nil, "no fraction, no bar")
+        #expect(try #require(scene.cardNode(EntityID(ids[4]))).childNode(withName: ".//meterBar") == nil, "no fraction, no bar")
     }
 
     @Test func zoomLevelsGateTextAndItems() throws {
@@ -256,7 +256,7 @@ import AppKit
         #expect(scene.hit(at: try #require(scene.cardRect(agent.id)).center) == .agent(agent.id))
         #expect(scene.hit(at: try #require(scene.cardRect("owner")).center) == .owner)
         let vacancy = try #require(c.model.vacancies.first)
-        #expect(scene.hit(at: try #require(scene.cardRect("vacancy:\(vacancy.id)")).center) == .vacancy(vacancy.id))
+        #expect(scene.hit(at: try #require(scene.cardRect(OrgTree.vacancyNodeId(vacancy.id))).center) == .vacancy(vacancy.id))
         #expect(scene.hit(at: CGPoint(x: -5000, y: 5000)) == nil)
 
         // A team band's label strip hits the band's manager; its body does not.
@@ -285,13 +285,13 @@ import AppKit
         // Move the last living leaf under another manager so some card has to travel.
         let tree = before.tree
         let leaf = try #require(tree.order.last { id in
-            id != "owner" && !id.hasPrefix("vacancy:") && (tree.nodes[id]?.childIds.isEmpty ?? false)
+            id != "owner" && !OrgTree.isVacancyNode(id) && (tree.nodes[id]?.childIds.isEmpty ?? false)
                 && before.agents[id]?.state != .killed })
         let newManager = try #require(tree.order.first { id in
             id != "owner" && id != tree.nodes[leaf]?.parentId && tree.nodes[id]?.tier == .manager && !(tree.nodes[id]?.childIds.isEmpty ?? true) })
         var agents = made.agents
-        let index = try #require(agents.firstIndex { $0.id == leaf })
-        agents[index].managerId = newManager
+        let index = try #require(agents.firstIndex { $0.id == leaf.raw })
+        agents[index].managerId = newManager.raw
         let after = model(agents)
         #expect(after.tree != before.tree)
 
@@ -322,12 +322,12 @@ import AppKit
         let scene = Self.scene(before)
         let tree = before.tree
         let leaf = try #require(tree.order.last { id in
-            id != "owner" && !id.hasPrefix("vacancy:") && (tree.nodes[id]?.childIds.isEmpty ?? false)
+            id != "owner" && !OrgTree.isVacancyNode(id) && (tree.nodes[id]?.childIds.isEmpty ?? false)
                 && before.agents[id]?.state != .killed })
         let newManager = try #require(tree.order.first { id in
             id != "owner" && id != tree.nodes[leaf]?.parentId && tree.nodes[id]?.tier == .manager && !(tree.nodes[id]?.childIds.isEmpty ?? true) })
         var agents = made.agents
-        agents[try #require(agents.firstIndex { $0.id == leaf })].managerId = newManager
+        agents[try #require(agents.firstIndex { $0.id == leaf.raw })].managerId = newManager.raw
 
         let node = try #require(scene.cardNode(leaf))
         let oldRect = try #require(scene.cardRect(leaf))
@@ -340,7 +340,7 @@ import AppKit
 
         // The same card gets a current item mid-glide: same layout, new content.
         let contentBefore = node.content
-        scene.rebuild(model: model(agents, items: [leaf: "BRH-9 A fresh item"]), collapsed: [], gate: Self.openGate)
+        scene.rebuild(model: model(agents, items: [leaf.raw: "BRH-9 A fresh item"]), collapsed: [], gate: Self.openGate)
         #expect(node.content != contentBefore, "the card was reconfigured")
         #expect(node === scene.cardNode(leaf))
         _ = try #require(MapSnapshotter.render(scene: scene, size: scene.size, steps: 36))
@@ -360,7 +360,7 @@ import AppKit
             return m
         }
         let scene = Self.scene(model(item: nil))
-        let card = try #require(scene.cardNode(ids[1]))
+        let card = try #require(scene.cardNode(EntityID(ids[1])))
         let bar = card.statusBar
         #expect(bar.action(forKey: OrgCardNode.pulseKey) != nil)
         scene.rebuild(model: model(item: "BRH-1 something"), collapsed: [], gate: Self.openGate)
@@ -380,7 +380,7 @@ import AppKit
                 #expect(!a.value.insetBy(dx: -3, dy: -3).intersects(b.value), "\(a.key) and \(b.key) are less than 6 pt apart")
             }
             // Only the manager's own subtree may lie inside its band.
-            var subtree: Set<String> = [a.key]
+            var subtree: Set<EntityID> = [a.key]
             var walk = model.tree.nodes[a.key]?.childIds ?? []
             while let id = walk.popLast() { subtree.insert(id); walk.append(contentsOf: model.tree.nodes[id]?.childIds ?? []) }
             for id in scene.cardIds where !subtree.contains(id) {
@@ -397,7 +397,7 @@ import AppKit
         var model = MapModel()
         model.apply(MapInputs(agents: made.agents, pack: made.pack, vacancies: [vacancy]), now: 0)
         let scene = Self.scene(model)
-        let card = try #require(scene.cardNode("vacancy:\(vacancy.id)"))
+        let card = try #require(scene.cardNode(OrgTree.vacancyNodeId(vacancy.id)))
         let title = try #require(card.vacancyTitle)
         scene.zoom = 1.0
         #expect(card.itemLine.isHidden); #expect(title.position.y == 0, "the lone title is centered")
@@ -456,7 +456,7 @@ import AppKit
         scene.update(controller: c, events: [], now: 0)
         let tree = c.model.tree
         let leaf = try #require(tree.order.first { id in
-            guard id != "owner", !id.hasPrefix("vacancy:"), tree.nodes[id]?.childIds.isEmpty == true,
+            guard id != "owner", !OrgTree.isVacancyNode(id), tree.nodes[id]?.childIds.isEmpty == true,
                   let parent = tree.nodes[id]?.parentId else { return false }
             return tree.nodes[parent]?.tier == .manager && tree.nodes[parent]?.parentId != nil
         })
@@ -479,7 +479,7 @@ import AppKit
         let scene = OrgScene(size: CGSize(width: 1600, height: 900))
         scene.update(controller: c, events: c.frame(now: 0), now: 0)
         let victim = try #require(c.synthetic!.agents.first { a in
-            a.state != .killed && c.model.tree.nodes[a.id]?.childIds.isEmpty == true && a.managerId != nil
+            a.state != .killed && c.model.tree.nodes[EntityID(a.id)]?.childIds.isEmpty == true && a.managerId != nil
         })
         let index = try #require(c.synthetic!.agents.firstIndex { $0.id == victim.id })
         c.synthetic!.agents[index].state = .killed
@@ -487,14 +487,14 @@ import AppKit
         #expect(!c.model.showFormer)
 
         Self.run(scene, c, from: 0.1, to: 0.8)
-        let node = try #require(scene.cardNode(victim.id), "the card stays while it fades")
-        #expect(scene.leavingIds == [victim.id])
+        let node = try #require(scene.cardNode(EntityID(victim.id)), "the card stays while it fades")
+        #expect(scene.leavingIds == [EntityID(victim.id)])
         #expect(node.alpha < 0.8 && node.alpha > 0.1, "fading: \(node.alpha)")
         Self.run(scene, c, from: 0.8, to: 1.7)
-        #expect(scene.cardNode(victim.id) == nil, "removed after the 1.5 s fade")
+        #expect(scene.cardNode(EntityID(victim.id)) == nil, "removed after the 1.5 s fade")
         #expect(scene.leavingIds.isEmpty)
-        #expect(!scene.cardIds.contains(victim.id))
-        #expect(scene.cardRect(victim.id) == nil, "the layout closed the gap")
+        #expect(!scene.cardIds.contains(EntityID(victim.id)))
+        #expect(scene.cardRect(EntityID(victim.id)) == nil, "the layout closed the gap")
     }
 
     @Test func meetingHullCoversParticipants() throws {
@@ -511,7 +511,7 @@ import AppKit
         Self.run(scene, c, to: 0.2)
         let hull = try #require(scene.meetingHulls["sprint-t"])
         for id in ids {
-            let card = try #require(scene.cardRect(id))
+            let card = try #require(scene.cardRect(EntityID(id)))
             #expect(hull.rect.contains(card), "\(id) inside the hull")
         }
         #expect(hull.title.text == MapText.clean(title, max: 40))
@@ -527,9 +527,9 @@ import AppKit
         let scene = OrgScene(size: CGSize(width: 1600, height: 900))
         scene.update(controller: c, events: c.frame(now: 0), now: 0)
         let id = try #require(c.synthetic!.agents.first { $0.state != .killed && $0.managerId != nil }?.id)
-        c.jump(to: id)
+        c.jump(to: EntityID(id))
         Self.run(scene, c, from: 0.1, to: 0.3)
-        let card = try #require(scene.cardRect(id))
+        let card = try #require(scene.cardRect(EntityID(id)))
         let ring = try #require(scene.highlightRing, "ring while highlighted")
         #expect(ring.contains(card))
         #expect(ring.width - card.width <= 12, "a tight ring")
@@ -576,11 +576,11 @@ import AppKit
         func titles(_ c: MapController, _ hit: MapHit) -> [String] {
             MapMenu.entries(for: c.actions(for: hit), replaying: c.replay != nil, gate: Self.openGate).map(\.title.text)
         }
-        #expect(titles(live, .vacancy(row.handle)) == ["Fill…", "Remove vacancy"])
+        #expect(titles(live, .vacancy(EntityID(row.handle))) == ["Fill…", "Remove vacancy"])
         #expect(titles(live, .vacancy("x-1")).isEmpty)
-        #expect(titles(live, .stub(cto.id)).isEmpty)
+        #expect(titles(live, .stub(EntityID(cto.id))).isEmpty)
         #expect(titles(live, .owner) == ["Add vacancy"])
-        #expect(titles(live, .agent(cto.id)) == ["Message @cto", "Follow", "Add vacancy under @cto"])
+        #expect(titles(live, .agent(EntityID(cto.id))) == ["Message @cto", "Follow", "Add vacancy under @cto"])
         let demo = Self.controller(40)
         let demoVacancy = try #require(demo.model.vacancies.first?.id)
         for hit: MapHit in [.agent(demo.model.agents.keys.sorted()[0]), .owner, .vacancy(demoVacancy), .stub("x"), .team("x")] {
@@ -617,7 +617,7 @@ import AppKit
         let c = Self.controller(40)
         let scene = OrgScene(size: CGSize(width: 1600, height: 900))
         scene.update(controller: c, events: [], now: 0)
-        let ids = c.model.tree.order.filter { $0 != "owner" && !$0.hasPrefix("vacancy:") }
+        let ids = c.model.tree.order.filter { $0 != "owner" && !OrgTree.isVacancyNode($0) }
         let (a, b) = (ids[1], ids[5])
         let events = [
             VisualEvent(id: 1, kind: .message, from: .agent(a), to: .agent(b), count: 3, label: "×3", start: 0, duration: 0.9),
@@ -677,10 +677,10 @@ import AppKit
         let fitZoom = scene.zoom
 
         let id = try #require(c.synthetic!.agents.first { $0.state != .killed && $0.managerId != nil }?.id)
-        c.follow(id)
+        c.follow(EntityID(id))
         scene.update(controller: c, events: [], now: 1.0)
         scene.update(controller: c, events: [], now: 1.15)
-        let rect = try #require(scene.cardRect(id))
+        let rect = try #require(scene.cardRect(EntityID(id)))
         let halfway = camera.position
         #expect(abs(halfway.x - rect.midX) > 0.5 || abs(halfway.y - rect.midY) > 0.5, "0.3 s ease: not there yet at 0.15 s")
         scene.update(controller: c, events: [], now: 1.4)
@@ -688,7 +688,7 @@ import AppKit
         #expect(scene.zoom >= 1.0 - 1e-9)
 
         // While following, the camera tracks the card as it moves.
-        let node = try #require(scene.cardNode(id))
+        let node = try #require(scene.cardNode(EntityID(id)))
         node.position.x += 80
         scene.update(controller: c, events: [], now: 1.5)
         #expect(abs(camera.position.x - node.position.x) < 0.5)
@@ -708,7 +708,7 @@ import AppKit
         let scene = OrgScene(size: CGSize(width: 1600, height: 900))
         scene.update(controller: c, events: [], now: 0)
         let agent = try #require(c.synthetic!.agents.first { $0.state != .killed && $0.managerId != nil })
-        let node = try #require(scene.cardNode(agent.id))
+        let node = try #require(scene.cardNode(EntityID(agent.id)))
         let before = node.content
         let to: AgentState = agent.state == .blocked ? .ready : .blocked
         Self.reapply(c, now: 0.1) { inputs in
@@ -720,14 +720,14 @@ import AppKit
     }
 
     private static func cardEvents(_ id: String, from: AgentState = .ready, to: AgentState = .blocked) -> [VisualEvent] {
-        [VisualEvent(id: 1, kind: .promotion(from: "T1", to: "T2"), from: .agent(id), start: 0.1, duration: 1.2),
-         VisualEvent(id: 2, kind: .stateChange(from: from, to: to), from: .agent(id), start: 0.1, duration: 0.2)]
+        [VisualEvent(id: 1, kind: .promotion(from: "T1", to: "T2"), from: .agent(EntityID(id)), start: 0.1, duration: 1.2),
+         VisualEvent(id: 2, kind: .stateChange(from: from, to: to), from: .agent(EntityID(id)), start: 0.1, duration: 0.2)]
     }
 
     @Test func stateChangeAndPromotionPlayOnFreshContent() throws {
         let (c, scene, id, node, before) = try Self.effectFixture()
         scene.update(controller: c, events: Self.cardEvents(id), now: 0.1)
-        #expect(node === scene.cardNode(id))
+        #expect(node === scene.cardNode(EntityID(id)))
         #expect(node.content != before, "the card is reconfigured before the effects play")
         #expect(node.childNode(withName: "barFlash") != nil, "the bar flashes")
         let chip = try #require(node.childNode(withName: ".//trustChipGroup"), "the new chip exists to be popped")
@@ -745,8 +745,8 @@ import AppKit
         let scene = OrgScene(size: CGSize(width: 1600, height: 900))
         scene.update(controller: c, events: [], now: 0)
         let id = try #require(c.synthetic!.agents.first { $0.state != .killed && $0.managerId != nil }?.id)
-        let node = try #require(scene.cardNode(id))
-        scene.update(controller: c, events: [VisualEvent(id: 3, kind: .hire, from: .agent(id), start: 0.1, duration: 0.4)], now: 0.1)
+        let node = try #require(scene.cardNode(EntityID(id)))
+        scene.update(controller: c, events: [VisualEvent(id: 3, kind: .hire, from: .agent(EntityID(id)), start: 0.1, duration: 0.4)], now: 0.1)
         #expect(abs(node.xScale - 0.6) < 1e-6 && node.alpha == 0, "a hire starts at 60 % and transparent")
         #expect(node.childNode(withName: ".//hireFlash") != nil, "with an accent border flash")
     }
@@ -754,7 +754,7 @@ import AppKit
     @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil, "no Metal device"))
     func cardEffectsSettle() throws {
         let (c, scene, id, node, before) = try Self.effectFixture()
-        scene.update(controller: c, events: Self.cardEvents(id) + [VisualEvent(id: 3, kind: .hire, from: .agent(id), start: 0.1, duration: 0.4)],
+        scene.update(controller: c, events: Self.cardEvents(id) + [VisualEvent(id: 3, kind: .hire, from: .agent(EntityID(id)), start: 0.1, duration: 0.4)],
                      now: 0.1)
         #expect(node.content != before)
         _ = try #require(MapSnapshotter.render(scene: scene, size: scene.size, steps: 60))
@@ -771,9 +771,9 @@ import AppKit
         let fitCenter = CGPoint(x: scene.contentBounds.midX, y: scene.contentBounds.midY)
         let fitZoom = scene.zoom
         let id = try #require(c.synthetic!.agents.first { $0.state != .killed && $0.managerId != nil }?.id)
-        let card = try #require(scene.cardRect(id))
+        let card = try #require(scene.cardRect(EntityID(id)))
 
-        c.follow(id)
+        c.follow(EntityID(id))
         scene.update(controller: c, events: [], now: 1.0)
         scene.update(controller: c, events: [], now: 1.4)
         #expect(abs(camera.position.x - card.midX) < 0.5 && abs(camera.position.y - card.midY) < 0.5)
@@ -786,8 +786,8 @@ import AppKit
         #expect(abs(camera.position.x - (card.midX + 300)) < 0.5)
 
         // Following the same agent again brings the camera back (`camera` is `.agent(id)` both times).
-        c.follow(id)
-        #expect(c.camera == .agent(id))
+        c.follow(EntityID(id))
+        #expect(c.camera == .agent(EntityID(id)))
         scene.update(controller: c, events: [], now: 3.0)
         scene.update(controller: c, events: [], now: 3.4)
         #expect(abs(camera.position.x - card.midX) < 0.5 && abs(camera.position.y - card.midY) < 0.5)
@@ -810,12 +810,12 @@ import AppKit
         #expect(abs(scene.zoom - fitZoom) < 1e-6)
 
         // Jumping to the same agent twice does the same.
-        c.jump(to: id)
+        c.jump(to: EntityID(id))
         scene.update(controller: c, events: [], now: 7.0)
         scene.update(controller: c, events: [], now: 7.4)
         scene.userMovedCamera()
         camera.position = CGPoint(x: card.midX - 400, y: card.midY)
-        c.jump(to: id)
+        c.jump(to: EntityID(id))
         scene.update(controller: c, events: [], now: 8.0)
         scene.update(controller: c, events: [], now: 8.4)
         #expect(abs(camera.position.x - card.midX) < 0.5)
@@ -895,13 +895,13 @@ import AppKit
         }
         c.model.ingest([dm(1, a, b)], now: 0)
         scene.update(controller: c, events: [], now: 0)
-        let key = EdgeKey(.agent(a), .agent(b))
+        let key = EdgeKey(.agent(EntityID(a)), .agent(EntityID(b)))
         let node = try #require(scene.glowShape(key))
         #expect(!node.isHidden)
         // Heavier edges that sort before it arrive: its stroke is still its own, not a neighbour's slot.
         c.model.ingest((2...6).map { dm(Int64($0), x, y) }, now: 0.1)
         scene.update(controller: c, events: [], now: 0.2)
-        #expect(scene.glowShape(EdgeKey(.agent(x), .agent(y))) != nil)
+        #expect(scene.glowShape(EdgeKey(.agent(EntityID(x)), .agent(EntityID(y)))) != nil)
         #expect(scene.glowShape(key) === node)
         #expect(!node.isHidden)
         #expect(scene.glowEdges.count == 2)
@@ -913,10 +913,10 @@ import AppKit
         scene.update(controller: c, events: [], now: 0)
         let tree = c.model.tree
         let manager = try #require(tree.order.first { id in
-            id != "owner" && tree.nodes[id]?.tier == .manager && (tree.nodes[id]?.childIds.filter { !$0.hasPrefix("vacancy:") }.count ?? 0) >= 2
+            id != "owner" && tree.nodes[id]?.tier == .manager && (tree.nodes[id]?.childIds.filter { !OrgTree.isVacancyNode($0) }.count ?? 0) >= 2
         })
-        let members = Array(tree.nodes[manager]!.childIds.filter { !$0.hasPrefix("vacancy:") }.prefix(2))
-        Self.reapply(c) { $0.meetings = [Meeting(id: "m1", kind: .other, title: "SYNC", participantIds: members)] }
+        let members = Array(tree.nodes[manager]!.childIds.filter { !OrgTree.isVacancyNode($0) }.prefix(2))
+        Self.reapply(c) { $0.meetings = [Meeting(id: "m1", kind: .other, title: "SYNC", participantIds: members.map(\.raw))] }
         Self.run(scene, c, to: 0.3)
         #expect(scene.meetingHulls["m1"] != nil)
         // Fold the team: both members stand in as one card, and the hull goes around that card.
@@ -1038,7 +1038,7 @@ import AppKit
                               dotted: [], meetings: meetings, people: people), now: 0)
         let gate = DisplayGate(knownValues: [("K", Self.value)])
 
-        let card = try #require(model.shownAgent(target, gate: gate))
+        let card = try #require(model.shownAgent(EntityID(target), gate: gate))
         #expect(card.handle.isWithheld && card.role.isWithheld && card.item?.isWithheld == true)
         #expect(card.trust?.label.isWithheld == true && card.perks.allSatisfy { $0.isWithheld })
         if let v = model.vacancies.first {
@@ -1060,7 +1060,7 @@ import AppKit
         for s in LabelTextures.shared.drawnStrings {
             #expect(!pieces.contains { s.localizedCaseInsensitiveContains($0) }, "\(s)")
         }
-        guard case .agent(let drawn, _)? = scene.cardNode(target)?.content else { Issue.record("no card"); return }
+        guard case .agent(let drawn, _)? = scene.cardNode(EntityID(target))?.content else { Issue.record("no card"); return }
         #expect(drawn.handle.isWithheld)
     }
 
@@ -1096,17 +1096,17 @@ import AppKit
         let scene = OrgScene(size: CGSize(width: 1600, height: 900))
         scene.update(controller: c, events: c.frame(now: 0), now: 0)
         let victim = try #require(c.synthetic!.agents.first { a in
-            a.state != .killed && c.model.tree.nodes[a.id]?.childIds.isEmpty == true && a.managerId != nil
+            a.state != .killed && c.model.tree.nodes[EntityID(a.id)]?.childIds.isEmpty == true && a.managerId != nil
         })
         let index = try #require(c.synthetic!.agents.firstIndex { $0.id == victim.id })
         c.synthetic!.agents[index].state = .killed
         OrgSceneTests.reapply(c)
         OrgSceneTests.run(scene, c, from: 0.1, to: 0.5)
-        #expect(scene.leavingIds == [victim.id], "fading")
+        #expect(scene.leavingIds == [EntityID(victim.id)], "fading")
         gate = DisplayGate(knownValues: [("V", "Zq7Kp2Lm9Xw4Rt8B")])
         scene.update(controller: c, events: [], now: 0.52)
         #expect(scene.leavingIds.isEmpty)
-        #expect(scene.cardNode(victim.id) == nil, "gone at the token change, not after the 1.5 s fade")
+        #expect(scene.cardNode(EntityID(victim.id)) == nil, "gone at the token change, not after the 1.5 s fade")
         #expect(scene.builtGate.fingerprint == gate.fingerprint)
     }
 
@@ -1118,7 +1118,7 @@ import AppKit
         c.gateLookup = { gate }
         let scene = OrgScene(size: CGSize(width: 1600, height: 900))
         scene.update(controller: c, events: [], now: 0)
-        let ids = c.model.tree.order.filter { $0 != "owner" && !$0.hasPrefix("vacancy:") }
+        let ids = c.model.tree.order.filter { $0 != "owner" && !OrgTree.isVacancyNode($0) }
         let key = "BRH-Zq7Kp2Lm9Xw4"
         scene.update(controller: c, events: [VisualEvent(id: 9, kind: .handoff, from: .agent(ids[1]), to: .agent(ids[5]),
                                                          label: key, start: 0, duration: 1.4)], now: 0.1)

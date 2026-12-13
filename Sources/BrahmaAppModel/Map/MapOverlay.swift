@@ -2,7 +2,8 @@ import Foundation
 
 /// One chip in the map's bottom-left overlay.
 public struct MapChip: Equatable, Sendable {
-    public var text: String
+    /// G12b: drawn through `shown(gate:)`.
+    var text: String
     public var isWarning: Bool
     /// True when the chip has a × (the FOLLOWING chip's stops following).
     public var dismissible: Bool

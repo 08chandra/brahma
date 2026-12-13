@@ -94,7 +94,7 @@ struct AgentMapPanel: View {
         openWindow(id: Self.windowId)
     }
 
-    private func pick(_ id: String, in controller: MapController) {
+    private func pick(_ id: EntityID, in controller: MapController) {
         controller.jump(to: id)
         query = ""
         controller.search("")
@@ -250,11 +250,7 @@ private struct MapChipsOverlay: View {
     }
 
     private func refresh() {
-        // The followed agent's cleaned handle; `chips` strips the "@" and cleans it once more.
-        let handle = controller.follow.flatMap { controller.model.agents[$0]?.handle }
-        let gate = model.companyGate
-        let next = MapOverlay.chips(stats: controller.model.stats, followHandle: handle, now: controller.lastFrameTime ?? 0)
-            .map { $0.shown(gate: gate) }
+        let next = controller.shownChips(gate: model.companyGate)
         guard next != chips else { return }
         withAnimation(BrahmaTheme.fast) { chips = next }
     }

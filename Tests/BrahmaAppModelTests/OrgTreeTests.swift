@@ -65,19 +65,19 @@ import Foundation
         let agents = agentsFromPlan(plan(120, pack: software))
         let t = tree(agents)
         let director = try #require(agents.first { $0.role == "director" })
-        #expect(t.nodes[director.id]?.tier == .director)
-        for a in agents where a.role == "manager" { #expect(t.nodes[a.id]?.tier == .manager) }
-        for a in agents where a.role == "engineer" { #expect(t.nodes[a.id]?.tier == .ic) }
+        #expect(t.nodes[EntityID(director.id)]?.tier == .director)
+        for a in agents where a.role == "manager" { #expect(t.nodes[EntityID(a.id)]?.tier == .manager) }
+        for a in agents where a.role == "engineer" { #expect(t.nodes[EntityID(a.id)]?.tier == .ic) }
         for a in agents where a.role == "qa" || a.role == "designer" || a.role == "architect" {
-            #expect(t.nodes[a.id]?.tier == .ic)
+            #expect(t.nodes[EntityID(a.id)]?.tier == .ic)
         }
         let small = agentsFromPlan(plan(8, pack: software))
         let st = tree(small)
         let merged = try #require(small.first { $0.role == "ceo-cpo" })
-        #expect(st.nodes[merged.id]?.tier == .ceo)
-        #expect(st.nodes["owner"]?.childIds.first == merged.id)
+        #expect(st.nodes[EntityID(merged.id)]?.tier == .ceo)
+        #expect(st.nodes["owner"]?.childIds.first == EntityID(merged.id))
         let ctoArch = try #require(small.first { $0.role == "cto-architect" })
-        #expect(st.nodes[ctoArch.id]?.tier == .csuite)
+        #expect(st.nodes[EntityID(ctoArch.id)]?.tier == .csuite)
         #expect(OrgTier.board < OrgTier.ceo && OrgTier.ceo < OrgTier.csuite && OrgTier.csuite < OrgTier.director
                 && OrgTier.director < OrgTier.manager && OrgTier.manager < OrgTier.ic)
     }
@@ -89,7 +89,7 @@ import Foundation
         let owner = try #require(ft.nodes["owner"])
         #expect(owner.childIds.count == flat.count)
         #expect(owner.childIds.first == "a-ceo")
-        #expect(flat.allSatisfy { ft.nodes[$0.id]?.parentId == "owner" })
+        #expect(flat.allSatisfy { ft.nodes[EntityID($0.id)]?.parentId == "owner" })
         // Tiers then handle: the executives follow the CEO, the ICs end the row.
         let tiers = owner.childIds.map { ft.nodes[$0]!.tier }
         #expect(tiers == tiers.sorted())
@@ -101,12 +101,12 @@ import Foundation
         #expect(!reports.isEmpty)
         let kt = tree(agents)
         #expect(kt.nodes["a-mgr-1"] == nil)
-        for r in reports { #expect(kt.nodes[r.id]?.parentId == "owner") }
+        for r in reports { #expect(kt.nodes[EntityID(r.id)]?.parentId == "owner") }
         #expect(kt.nodes["a-cto"]?.childIds.contains("a-mgr-1") == false)
         // With former agents shown, the killed manager appears but its reports still hang under Board.
         let st = tree(agents, showFormer: true)
         #expect(st.nodes["a-mgr-1"]?.parentId == "a-cto")
-        for r in reports { #expect(st.nodes[r.id]?.parentId == "owner") }
+        for r in reports { #expect(st.nodes[EntityID(r.id)]?.parentId == "owner") }
     }
 
     @Test func boardRootsOrderedByTierThenHandleNotReports() throws {
@@ -212,21 +212,21 @@ import Foundation
         let collapsed = t61.defaultCollapsed(activeCount: 61)
         // Every manager with reports, and every director whose children are all ICs or vacancies (it acts as a manager).
         func leadsOnlyICs(_ id: String) -> Bool {
-            guard let node = t61.nodes[id], !node.childIds.isEmpty else { return false }
+            guard let node = t61.nodes[EntityID(id)], !node.childIds.isEmpty else { return false }
             return node.childIds.allSatisfy { t61.nodes[$0]?.tier == .ic }
         }
-        let managersWithReports = sixtyOne.filter { a in a.role == "manager" && !(t61.nodes[a.id]?.childIds.isEmpty ?? true) }
+        let managersWithReports = sixtyOne.filter { a in a.role == "manager" && !(t61.nodes[EntityID(a.id)]?.childIds.isEmpty ?? true) }
         let icDirectors = sixtyOne.filter { $0.role == "director" && leadsOnlyICs($0.id) }
         #expect(!managersWithReports.isEmpty)
         #expect(!icDirectors.isEmpty, "the 61-agent plan has directors that lead only ICs")
-        #expect(collapsed == Set((managersWithReports + icDirectors).map(\.id)))
+        #expect(collapsed == Set((managersWithReports + icDirectors).map { EntityID($0.id) }))
         // Directors with manager children, executives and Board never collapse.
         let managingDirectors = sixtyOne.filter { a in
-            a.role == "director" && (t61.nodes[a.id]?.childIds.contains { t61.nodes[$0]?.tier == .manager } ?? false)
+            a.role == "director" && (t61.nodes[EntityID(a.id)]?.childIds.contains { t61.nodes[$0]?.tier == .manager } ?? false)
         }
-        for a in managingDirectors { #expect(!collapsed.contains(a.id)) }
-        for a in sixtyOne where t61.nodes[a.id]?.tier == .csuite || a.role == "ceo" {
-            #expect(!collapsed.contains(a.id))
+        for a in managingDirectors { #expect(!collapsed.contains(EntityID(a.id))) }
+        for a in sixtyOne where t61.nodes[EntityID(a.id)]?.tier == .csuite || a.role == "ceo" {
+            #expect(!collapsed.contains(EntityID(a.id)))
         }
         #expect(!collapsed.contains("owner"))
         // A manager without reports is never collapsed.
@@ -249,11 +249,11 @@ import Foundation
         let bt = tree(big)
         let defaults = bt.defaultCollapsed(activeCount: 120)
         let eng7 = try #require(big.first { $0.name == "eng-7" })
-        let manager = try #require(eng7.managerId)
+        let manager = EntityID(try #require(eng7.managerId))
         #expect(defaults.contains(manager))
-        let focused = bt.collapsed(defaults: defaults, overrides: [:], focus: eng7.id)
+        let focused = bt.collapsed(defaults: defaults, overrides: [:], focus: EntityID(eng7.id))
         #expect(!focused.contains(manager))
-        for ancestor in bt.ancestors(eng7.id) { #expect(!focused.contains(ancestor)) }
+        for ancestor in bt.ancestors(EntityID(eng7.id)) { #expect(!focused.contains(ancestor)) }
         #expect(focused.isSubset(of: defaults))
         #expect(focused.count == defaults.count - 1)
         // Overrides win over defaults in both directions.
@@ -268,19 +268,19 @@ import Foundation
         #expect(c == ["a-mgr-2"])
         // Focus beats an override on an ancestor: the focused agent is always reachable.
         let eng = try #require(small.first { $0.managerId == "a-mgr-2" })
-        #expect(st.collapsed(defaults: [], overrides: ["a-mgr-2": false], focus: eng.id).isEmpty)
+        #expect(st.collapsed(defaults: [], overrides: ["a-mgr-2": false], focus: EntityID(eng.id)).isEmpty)
 
         // visibleAncestor: the topmost collapsed ancestor, or the node itself.
-        #expect(st.visibleAncestor(eng.id, collapsed: c) == "a-mgr-2")
-        #expect(st.visibleAncestor(eng.id, collapsed: []) == eng.id)
+        #expect(st.visibleAncestor(EntityID(eng.id), collapsed: c) == "a-mgr-2")
+        #expect(st.visibleAncestor(EntityID(eng.id), collapsed: []) == EntityID(eng.id))
         #expect(st.visibleAncestor("a-mgr-2", collapsed: c) == "a-mgr-2")
-        #expect(st.visibleAncestor(eng.id, collapsed: ["a-mgr-2", "a-cto"]) == "a-cto")
-        #expect(st.ancestors(eng.id) == ["a-mgr-2", "a-cto", "a-ceo", "owner"])
+        #expect(st.visibleAncestor(EntityID(eng.id), collapsed: ["a-mgr-2", "a-cto"]) == "a-cto")
+        #expect(st.ancestors(EntityID(eng.id)) == ["a-mgr-2", "a-cto", "a-ceo", "owner"])
         #expect(st.ancestors("owner").isEmpty)
-        #expect(st.path(eng.id, "a-cpo") == [eng.id, "a-mgr-2", "a-cto", "a-ceo", "a-cpo"])
-        #expect(st.path(eng.id, eng.id) == [eng.id])
-        #expect(st.path("a-ceo", eng.id) == ["a-ceo", "a-cto", "a-mgr-2", eng.id])
-        #expect(st.path(eng.id, "nope").isEmpty)
+        #expect(st.path(EntityID(eng.id), "a-cpo") == [EntityID(eng.id), "a-mgr-2", "a-cto", "a-ceo", "a-cpo"])
+        #expect(st.path(EntityID(eng.id), EntityID(eng.id)) == [EntityID(eng.id)])
+        #expect(st.path("a-ceo", EntityID(eng.id)) == ["a-ceo", "a-cto", "a-mgr-2", EntityID(eng.id)])
+        #expect(st.path(EntityID(eng.id), "nope").isEmpty)
     }
 
     @Test func teamLabelsFromManagers() throws {
@@ -294,7 +294,7 @@ import Foundation
         var long = agent("mgr-9", role: "manager", manager: "ceo", team: String(repeating: "ß", count: 40))
         long.team = String(repeating: "ß", count: 40)
         let lt = tree([agent("ceo", role: "ceo", manager: nil), long])
-        let label = try #require(lt.teamLabel(long.id, agents: [long.id: long]))
+        let label = try #require(lt.teamLabel(EntityID(long.id), agents: [long.id: long]))
         #expect(label.count <= 32)
         #expect(label.hasPrefix("SS"))
     }
@@ -314,7 +314,7 @@ import Foundation
         // Role-only matches come after handle matches.
         let byRole = t.search("engineer", handles: handles, roles: roles)
         #expect(byRole.count == agents.filter { $0.role == "engineer" }.count)
-        #expect(byRole.allSatisfy { roles[$0] == "engineer" })
+        #expect(byRole.allSatisfy { roles[$0.raw] == "engineer" })
         let mixed = t.search("mgr", handles: handles, roles: roles)
         #expect(mixed == ["a-mgr-1", "a-mgr-2", "a-mgr-3"])
         #expect(t.search("", handles: handles, roles: roles).isEmpty)
@@ -432,13 +432,13 @@ import Foundation
         let layout = OrgLayout.make(tree: t, collapsed: [])
         let team = agents.filter { $0.managerId == "a-mgr-1" && $0.role == "engineer" }
         let (a, b) = (team[0].id, team[1].id)
-        let same = layout.route(a, b, tree: t, collapsed: [])
-        #expect(same.first == layout.cards[a]?.mid)
-        #expect(same.last == layout.cards[b]?.mid)
+        let same = layout.route(EntityID(a), EntityID(b), tree: t, collapsed: [])
+        #expect(same.first == layout.cards[EntityID(a)]?.mid)
+        #expect(same.last == layout.cards[EntityID(b)]?.mid)
         #expect(same.contains(layout.cards["a-mgr-1"]!.mid))
         #expect(same.count > 3)
         // A route is one polyline; the elbows between card mids come from the connectors.
-        let up = try #require(layout.connectors.first { $0.to == a })
+        let up = try #require(layout.connectors.first { $0.to == EntityID(a) })
         for p in up.points { #expect(same.contains(p)) }
 
         // Designer under the CPO to an engineer deep under the CTO: more than six hops → a straight line.
@@ -447,19 +447,19 @@ import Foundation
         let bl = OrgLayout.make(tree: bt, collapsed: [])
         let designer = try #require(big.first { $0.role == "designer" })
         let eng = try #require(big.first { $0.role == "engineer" })
-        #expect(bt.path(designer.id, eng.id).count - 1 > OrgLayout.maxTreeHops)
-        let far = bl.route(designer.id, eng.id, tree: bt, collapsed: [])
-        #expect(far == [bl.cards[designer.id]!.mid, bl.cards[eng.id]!.mid])
+        #expect(bt.path(EntityID(designer.id), EntityID(eng.id)).count - 1 > OrgLayout.maxTreeHops)
+        let far = bl.route(EntityID(designer.id), EntityID(eng.id), tree: bt, collapsed: [])
+        #expect(far == [bl.cards[EntityID(designer.id)]!.mid, bl.cards[EntityID(eng.id)]!.mid])
 
         // A collapsed end maps to the collapsed manager's card.
-        let collapsed: Set<String> = ["a-mgr-1"]
+        let collapsed: Set<EntityID> = ["a-mgr-1"]
         let cl = OrgLayout.make(tree: t, collapsed: collapsed)
-        let toCEO = cl.route(a, "a-ceo", tree: t, collapsed: collapsed)
+        let toCEO = cl.route(EntityID(a), "a-ceo", tree: t, collapsed: collapsed)
         #expect(toCEO.first == cl.cards["a-mgr-1"]?.mid)
         #expect(toCEO.last == cl.cards["a-ceo"]?.mid)
         // Both ends under the same collapsed manager: one point, the manager.
-        #expect(cl.route(a, b, tree: t, collapsed: collapsed) == [cl.cards["a-mgr-1"]!.mid])
-        #expect(layout.route(a, "ghost", tree: t, collapsed: []).isEmpty)
+        #expect(cl.route(EntityID(a), EntityID(b), tree: t, collapsed: collapsed) == [cl.cards["a-mgr-1"]!.mid])
+        #expect(layout.route(EntityID(a), "ghost", tree: t, collapsed: []).isEmpty)
     }
 
     @Test func emptyAndSingle() throws {

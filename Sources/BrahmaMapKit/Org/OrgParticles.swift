@@ -47,6 +47,12 @@ struct GlowEdge: Equatable {
     var alpha: CGFloat
 }
 
+/// A cached route's ends.
+struct RouteKey: Hashable {
+    var a: EntityID
+    var b: EntityID
+}
+
 private struct HullSignature: Equatable {
     var version: Int
     var meetings: [Meeting]
@@ -93,8 +99,8 @@ final class MotionParticle {
     private(set) var label: SKSpriteNode?
     private(set) var kind = Kind.dot
     var event = VisualEvent(id: 0, kind: .message, from: .owner, start: 0, duration: 1)
-    var from = ""
-    var to: String?
+    var from = OrgTree.boardId
+    var to: EntityID?
     var route: MotionRoute?
     var routeVersion = -1
 
@@ -103,7 +109,7 @@ final class MotionParticle {
     /// G re-review minor: the gate token `handoffLabel` was gated under; a new token re-gates it in flight (`regate`).
     private(set) var labelGate = ""
 
-    func configure(event: VisualEvent, label: Shown?, gate: String, from: String, to: String?, route: MotionRoute, version: Int) {
+    func configure(event: VisualEvent, label: Shown?, gate: String, from: EntityID, to: EntityID?, route: MotionRoute, version: Int) {
         self.event = event
         handoffLabel = label
         labelGate = gate
@@ -216,12 +222,12 @@ final class MotionState {
     var free: [MotionParticle] = []
     var used: [Int: MotionParticle] = [:]
     var created = 0
-    var routes: [String: MotionRoute] = [:]
+    var routes: [RouteKey: MotionRoute] = [:]
     var routesVersion = -1
 
     // Card animations.
     var waiting: [VisualEvent] = []
-    var leaving: [String: (start: TimeInterval, duration: TimeInterval)] = [:]
+    var leaving: [EntityID: (start: TimeInterval, duration: TimeInterval)] = [:]
 
     // Comm-edge glow.
     var glow: [GlowShape] = []
@@ -232,7 +238,7 @@ final class MotionState {
 
     // Meeting hulls.
     fileprivate var hullSignature: HullSignature?
-    var hulls: [String: MeetingHull] = [:]
+    var hulls: [EntityID: MeetingHull] = [:]
 
     // Highlight ring.
     let ring = SKNode()
@@ -378,8 +384,8 @@ extension OrgScene {
     func particleHandoffLabel(_ eventId: Int) -> Shown? { motion.used[eventId]?.handoffLabel }
     /// Where a particle is heading now: the last point of its route, in scene coordinates.
     func particleTarget(_ eventId: Int) -> CGPoint? { motion.used[eventId]?.route?.end }
-    var leavingIds: Set<String> { Set(motion.leaving.keys) }
-    var meetingHulls: [String: MeetingHull] { motion.hulls }
+    var leavingIds: Set<EntityID> { Set(motion.leaving.keys) }
+    var meetingHulls: [EntityID: MeetingHull] { motion.hulls }
     var highlightRing: CGRect? { motion.ringRect }
     func glowShape(_ key: EdgeKey) -> SKShapeNode? { motion.glowByEdge[key]?.node }
     var glowEdges: [GlowEdge] {
@@ -388,22 +394,22 @@ extension OrgScene {
 
     // MARK: Routes
 
-    static func nodeId(_ endpoint: MapEndpoint) -> String {
+    static func nodeId(_ endpoint: MapEndpoint) -> EntityID {
         switch endpoint {
-        case .owner: "owner"
+        case .owner: OrgTree.boardId
         case .agent(let id): id
         }
     }
 
     /// The path between two nodes as the layout draws it now; ends inside a collapsed subtree move to the collapsed node.
     /// Cached until the layout changes.
-    func motionRoute(_ a: String, _ b: String) -> MotionRoute? {
+    func motionRoute(_ a: EntityID, _ b: EntityID) -> MotionRoute? {
         let m = motion
         if m.routesVersion != layoutVersion || m.routes.count > 4096 {
             m.routes = [:]
             m.routesVersion = layoutVersion
         }
-        let key = a + "\u{0}" + b
+        let key = RouteKey(a: a, b: b)
         if let hit = m.routes[key] { return hit }
         guard let tree = builtTree, let route = MotionRoute(layoutPoints: layout.route(a, b, tree: tree, collapsed: builtCollapsed)) else {
             return nil
@@ -461,7 +467,7 @@ extension OrgScene {
         }
     }
 
-    private func playCardEffect(_ e: VisualEvent, on id: String) -> Bool {
+    private func playCardEffect(_ e: VisualEvent, on id: EntityID) -> Bool {
         guard let node = cards[id] else { return true }
         switch e.kind {
         case .stateChange: node.flashStatusBar()
@@ -622,7 +628,7 @@ extension OrgScene {
         let pad: CGFloat = 6, labelBand: CGFloat = 14
         for meeting in model.meetings {
             var rects: [CGRect] = []
-            var seen = Set<String>()
+            var seen = Set<EntityID>()
             for id in meeting.participantIds {
                 let visible = tree.visibleAncestor(id, collapsed: builtCollapsed)
                 if seen.insert(visible).inserted, let r = layout.cards[visible] { rects.append(Self.sceneRect(r)) }
@@ -685,7 +691,7 @@ extension OrgScene {
     }
 
     /// A card's rect as it is drawn now (mid-glide included), else where the layout puts it.
-    func currentCardRect(_ id: String) -> CGRect? {
+    func currentCardRect(_ id: EntityID) -> CGRect? {
         if let node = cards[id] {
             return CGRect(x: node.position.x - node.cardSize.width / 2, y: node.position.y - node.cardSize.height / 2,
                           width: node.cardSize.width, height: node.cardSize.height)

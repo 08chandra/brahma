@@ -87,11 +87,11 @@ public final class MapSKView: SKView {
     /// space a SwiftUI overlay uses. Called at most 30 times a second; nil, nil when the pointer leaves.
     public var onHover: ((MapHit?, CGPoint?) -> Void)?
     public var onMessage: ((String) -> Void)?
-    public var onFollow: ((String) -> Void)?
+    public var onFollow: ((EntityID) -> Void)?
     public var onAddVacancy: ((String?) -> Void)?
     /// Opens the confirmation; nothing fills from here.
-    public var onFill: ((String) -> Void)?
-    public var onRemoveVacancy: ((String) -> Void)?
+    public var onFill: ((EntityID) -> Void)?
+    public var onRemoveVacancy: ((EntityID) -> Void)?
 
     private var hoverThrottle = HoverThrottle()
     /// The latest hover the throttle held back (view point, and the event time it is due at).

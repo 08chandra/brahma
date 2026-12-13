@@ -9,7 +9,7 @@ public enum AppSheet: Identifiable, Hashable, Sendable {
     /// The owner adds an open seat under `managerHandle`, or under the Board when nil (Plan 4b, the map's context menu).
     case vacancy(managerHandle: String?)
     /// The owner fills the open seat `handle` (the map's cleaned vacancy id), after the paid-agent preview.
-    case fillVacancy(handle: String)
+    case fillVacancy(handle: EntityID)
     /// Work › Merge queue › Settings (Plan 4a): batch size, strategy and the main check.
     case mergeSettings
 
@@ -21,7 +21,7 @@ public enum AppSheet: Identifiable, Hashable, Sendable {
         case .hire: "hire"
         case .newItem: "newItem"
         case .vacancy(let managerHandle): "vacancy:\(managerHandle ?? "board")"
-        case .fillVacancy(let handle): "fill:\(handle)"
+        case .fillVacancy(let handle): "fill:\(handle.raw)"
         case .mergeSettings: "mergeSettings"
         }
     }

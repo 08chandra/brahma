@@ -25,17 +25,9 @@ struct VacancySheet: View {
     private var company: Company? { model.selectedCompany?.company }
     private var pack: IndustryPack? { company.flatMap { model.store.catalog.pack($0.packId) } }
 
-    /// Living agents, by handle; the Board is the nil choice.
-    private var managers: [Agent] {
-        model.snapshot.agents.filter { $0.state != .killed }.sorted { ($0.name, $0.id) < ($1.name, $1.id) }
-    }
-
     private var validation: String? {
         if let message = form.validate(pack: pack, packId: company?.packId ?? "") { return message }
-        if let handle = form.managerHandle, !managers.contains(where: { $0.name == handle }) {
-            return "Pick a manager who is with the company"
-        }
-        return nil
+        return form.managerProblem(agents: model.snapshot.agents)
     }
 
     /// A replay is open on the map this sheet writes through: adding waits for LIVE (the controller refuses it too).
@@ -67,11 +59,11 @@ struct VacancySheet: View {
                     .labelsHidden()
                 }
                 field("Manager") {
-                    Picker("Manager", selection: $form.managerHandle) {
-                        Text(shown: .engine("Board")).tag(String?.none)
-                        // A manager handle from the menu that is no longer seated stays selectable, so the error names it.
-                        ForEach(managers, id: \.id) { agent in
-                            Text(shown: gate.line("@" + MapText.clean(agent.name, max: 40))).tag(String?.some(agent.name))
+                    Picker("Manager", selection: $form.manager) {
+                        Text(shown: .engine("Board")).tag(EntityID?.none)
+                        // Living agents, by handle; the Board is the nil choice.
+                        ForEach(VacancyForm.managerChoices(agents: model.snapshot.agents, gate: gate)) { choice in
+                            Text(shown: choice.shown).tag(EntityID?.some(choice.id))
                         }
                     }
                     .labelsHidden()
@@ -140,7 +132,7 @@ struct VacancySheet: View {
             do {
                 let team = form.team.trimmingCharacters(in: .whitespacesAndNewlines)
                 try await controller.addVacancy(role: form.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-                                                managerHandle: form.managerHandle, team: team.isEmpty ? nil : team,
+                                                manager: form.manager, team: team.isEmpty ? nil : team,
                                                 note: form.note)
                 model.presentedSheet = nil
             } catch {

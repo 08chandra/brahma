@@ -271,10 +271,10 @@ import Foundation
         let manager = agents[1]
         let a = agents[10].id, b = agents[11].id
         m.ingest([dm(a, [b])], now: t0)
-        let spawned = m.step(now: t0, resolve: { _ in .agent(manager.id) })
+        let spawned = m.step(now: t0, resolve: { _ in .agent(EntityID(manager.id)) })
         try #require(spawned.count == 1)
         #expect(spawned[0].kind == .broadcast)
-        #expect(spawned[0].from == .agent(manager.id))
+        #expect(spawned[0].from == .agent(EntityID(manager.id)))
         #expect(spawned[0].to == nil)
     }
 
