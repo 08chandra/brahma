@@ -72,4 +72,14 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         #expect(r.status != 0)
         #expect(r.stderr.contains("brahma: no company named 'Nope'"))
     }
+
+    /// Plan X6a Task 6: `--verify-landings` audits first-parent main. A new company's main holds only its first commit, which
+    /// counts as the import: nothing unverified, exit 0.
+    @Test func verifyLandings() throws {
+        let owner = try OwnerTestHome(); defer { withExtendedLifetime(owner) {} }
+        #expect(try brahma(["company", "create", "Acme", "--goal", "g", "--agents", "0"], home: owner.url).status == 0)
+        let r = try brahma(["measure", "Acme", "--verify-landings"], home: owner.url)
+        #expect(r.status == 0, "\(r.stdout)\(r.stderr)")
+        #expect(r.stdout.hasPrefix("landings verified: none to verify (0/0); owner-accepted 0; imported 1"), "\(r.stdout)")
+    }
 }

@@ -46,6 +46,23 @@ Marked **controller's call** below: a definition this plan chose where the spec 
 | **model ranking per role** (`modelRanking`) | per (role, model): each landed item goes to its owner's role (`itemFact.ownerId` → `agent.role`) and to the model that ran most of its work turns (`provider/routedModel` on the gateway, else the first of `modelsUsed`; a tie goes to the earlier model; no turns: the agent's model). Per pair: first-pass rate, rework rounds, review rejections, $LE and $ per item, with n; pairs under 20 items are insufficient | — | `itemFact`, `turn`, `agent` |
 | **idle-while-actionable** (`idleActionable`) | counter `idleActionableSeconds`: company-active seconds of a running company with no running turn while an agent was blocked by a usage limit or a cap closure, or a ready agent was held by the usage gate or pacing | counter `activeSeconds` (the running company's active seconds), both recorded each tick by `MeasureRecorder` (last in the tick) since it began | `measureCounter` (**controller's call**) |
 
+## Landing audit (`brahma measure <co> --verify-landings`)
+
+Walks `main`'s first-parent history, newest first, to the company's first commit: `company.importedCommit`, or else the
+root commit. It reads at most `LandingAudit.maxCommits` (50 000) commits and says so when it stops there. `--since`
+bounds the walk only when given. Each commit is classified as one of:
+
+- **verified**: a candidate of a landed request (`mergeBatch.candidates[landedIds]`) or the batch's `landCommit`, from a
+  batch at a landed step with a `passed` `mergeRun`;
+- **owner-accepted**: the head recorded by `main adopted at <sha7> by the owner` or `the owner accepted … into main at
+  <sha7>`, matched by the activity record's short sha. The engine's re-affirmation of a recorded head is not one;
+- **imported**: the import commit, or the root of a company Brahma created;
+- **unverified**: anything else, listed with its subject.
+
+The command prints `landings verified: <verified>/<verified + unverified>; owner-accepted <n>; imported <n>`, then each
+unverified commit and each restore that moved `main` back (`restoreEpoch`, `restoreMain`). It exits 1 when any commit is
+unverified. PR-mode landings merged on GitHub (a merge commit GitHub made) are not matched yet: they show as unverified.
+
 ## Item links and counters (`vX6a-measure`)
 
 - `workItemLink(itemId, kind, targetId)`: `regressionOf` (this item fixes a defect that landed with the target) and `revertOf`

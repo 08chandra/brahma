@@ -17,6 +17,7 @@ struct MeasureCommand: ParsableCommand {
               brahma measure acme
               brahma measure acme --since 2026-11-01
               brahma measure acme --since all --format json
+              brahma measure acme --verify-landings
             """)
 
     enum Format: String, ExpressibleByArgument, CaseIterable { case md, json }
@@ -26,6 +27,8 @@ struct MeasureCommand: ParsableCommand {
                                valueName: "date|all"))
     var since: String?
     @Option(help: "Output format: md or json.") var format: Format = .md
+    @Flag(help: "Check that every commit on main was landed by the verified merge queue, accepted by you or imported; exit 1 if not.")
+    var verifyLandings = false
 
     func run() throws {
         try refuseInsideAgentTurn()  // first: inside a turn nothing else is checked (Ruling 21)
@@ -35,6 +38,24 @@ struct MeasureCommand: ParsableCommand {
         let window: MeasureWindow
         do { window = try MeasureWindow.parse(since, now: now, companyCreated: c.createdAt, tz: cliTimeZone) } catch {
             throw fail("\(error)")
+        }
+        if verifyLandings {
+            // `--since` bounds the walk only when given; the default 28-day window does not apply to the audit.
+            let result: LandingAuditResult
+            do {
+                result = try LandingAudit.run(store: store, companyId: c.id, since: since == nil ? nil : window.since)
+            } catch let e as MeasureError { throw fail(e.description) } catch {
+                throw fail("the landing audit could not read main: \(error)")
+            }
+            switch format {
+            case .md: for line in result.summary { print(safe(line)) }
+            case .json:
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                print(String(decoding: try encoder.encode(result), as: UTF8.self))
+            }
+            if !result.passed { throw ExitCode(1) }
+            return
         }
         let report: MeasureReport
         do { report = try Measure.report(store: store, companyId: c.id, window: window, now: now) } catch let e as MeasureError {
