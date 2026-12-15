@@ -1,34 +1,6 @@
 import Foundation
 import GRDB
 
-/// How the queue lands a candidate on `main` (Plan 4a): both rebase the item's commits onto `main` first.
-public enum MergeStrategy: String, Codable, CaseIterable, Sendable, DatabaseValueConvertible {
-    case ff, merge
-
-    public var title: String {
-        switch self {
-        case .ff: "Rebase + fast-forward"
-        case .merge: "Rebase + merge commit"
-        }
-    }
-}
-
-/// A company's merge settings, as the queue reads them.
-public struct MergeSettings: Equatable, Sendable {
-    /// The check run on every candidate besides the item's own pinned check; nil: none.
-    public var mainCheck: CheckSpec?
-    public var batchSize: Int
-    public var strategy: MergeStrategy
-    public static let batchRange = 1...8
-    public static let defaultBatchSize = 1
-    /// PR mode (Plan X8) takes one request per batch whatever `batchSize` says: each item is its own pull request.
-    public static let prBatchSize = 1
-
-    public init(mainCheck: CheckSpec? = nil, batchSize: Int = MergeSettings.defaultBatchSize, strategy: MergeStrategy = .ff) {
-        self.mainCheck = mainCheck; self.batchSize = batchSize; self.strategy = strategy
-    }
-}
-
 public enum MergeRequestStatus: String, Codable, CaseIterable, Sendable, DatabaseValueConvertible {
     /// `handedToPR` (Plan X8): checked and handed to the PR landing machine; it becomes `merged` when the fetched remote `main`
     /// carries it (through `recordLanded`), or goes back to its holder. Still open: the queue never takes it again.

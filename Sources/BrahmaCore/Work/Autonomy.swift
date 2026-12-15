@@ -1,19 +1,6 @@
 import Foundation
 import GRDB
 
-/// How much the owner wants to be asked.
-public enum AutonomyPreset: String, Codable, CaseIterable, Sendable, DatabaseValueConvertible {
-    case everything, important, auto
-
-    public var title: String {
-        switch self {
-        case .everything: "Ask me everything"
-        case .important: "Ask me what matters"
-        case .auto: "Auto"
-        }
-    }
-}
-
 /// What the owner does with an ask: approve it, or only be told (FYI).
 public enum OwnerRole: String, Sendable, Equatable { case approve, fyi }
 

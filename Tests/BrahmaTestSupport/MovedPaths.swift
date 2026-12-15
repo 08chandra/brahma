@@ -8,7 +8,14 @@
 public enum MovedPaths {
     /// Old path → new path, one row per `git mv` of Plan R (a file, or a whole directory without its trailing `/`). Rows chain:
     /// a file moved into a directory that moves later resolves through both. Empty until SVC-2 (Task 1b).
-    public static let table: [String: String] = [:]
+    public static let table: [String: String] = [
+        // SVC-2, Task 1b group 2: files pulled down into Model/ (in place, still BrahmaCore).
+        "Sources/BrahmaCore/Turns/TurnTokenFormat.swift": "Sources/BrahmaCore/Model/TurnTokenFormat.swift",
+        "Sources/BrahmaCore/MCP/JSONValue.swift": "Sources/BrahmaCore/Model/JSONValue.swift",
+        // `LandingMode` went to Model/LandingMode.swift; the file keeps `LandingSwitch` and its grant types (one module may not
+        // hold two files of one name).
+        "Sources/BrahmaCore/PR/LandingMode.swift": "Sources/BrahmaCore/PR/LandingSwitch.swift",
+    ]
 
     /// Where `oldPath` lives now: the longest `table` key that is the path itself, or a directory above it, is replaced by its
     /// value, until no key applies. A path no move touched comes back unchanged.
