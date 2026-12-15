@@ -7,6 +7,8 @@ import Darwin
 import Glibc
 #endif
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan L Task 8: the owner's rollback runs the recorded rollback commands once (claimed in one write, never retried by the
 /// engine), crash recovery never runs a step again, and the owner's stop interrupts deploys and rollbacks. The Task 7 rig

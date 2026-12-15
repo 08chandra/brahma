@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 @Suite(.scratch) struct DigestTests {
     private static func date(_ iso: String) -> Date { ISO8601DateFormatter().date(from: iso)! }

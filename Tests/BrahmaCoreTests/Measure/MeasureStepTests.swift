@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X6a Task 5: the engine-side recorders (`MeasureRecorder`, run by `Orchestrator.measureTick`, last in the tick):
 /// idle-while-actionable seconds per company and owner-wide reserve breaches. There is no pinned tick order on this tree

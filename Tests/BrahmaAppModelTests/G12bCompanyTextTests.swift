@@ -2,6 +2,8 @@ import Testing
 import Foundation
 @testable import BrahmaAppModel
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan G12b (ruling G-R11): a row's company text reaches a view as `CompanyText`, which shows nothing of itself and is drawn
 /// only through a gate; the editors a card opens get the text redacted; the secret sheet's default name is withheld with it.

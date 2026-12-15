@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan C Task C4c: cited answers, checked by plain code.
 @Suite(.scratch) struct CitationTests {

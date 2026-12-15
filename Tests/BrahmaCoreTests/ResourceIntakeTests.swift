@@ -6,6 +6,8 @@ import Darwin
 import Glibc
 #endif
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 @Suite(.scratch) struct ResourceIntakeTests {
     private let fm = FileManager.default

@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan O Task O4 (`ClientTextRelayedToAgents`, `ConfirmSetsConfirmedAt`; O19 fix round 1 item 9): everywhere an agent is shown
 /// what the owner's client wrote (an item's title and description, a comment) it is behind the relayed prefix and inside an

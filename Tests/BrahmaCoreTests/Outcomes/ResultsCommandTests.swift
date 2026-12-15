@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan O Task O17 (spec §6.8, §8): `brahma results`, run as the CLI. Golden lines; owner shell only; the JSON parses.
 @Suite(.scratch) struct ResultsCommandTests {

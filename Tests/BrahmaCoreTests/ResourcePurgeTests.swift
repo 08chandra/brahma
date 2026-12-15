@@ -7,6 +7,8 @@ import Darwin
 import Glibc
 #endif
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan ML Task 6c: vouch, scope changes with the folder cascade, the secure purge (bytes, index, freed pages and WAL; the
 /// backups and transcripts that still hold it), the `.brahma/resources` mirror repair sweep, the owner CLI and the export.

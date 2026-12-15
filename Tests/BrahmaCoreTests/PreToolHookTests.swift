@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// `brahma hook pre-tool` (design §4.2): the engine's PreToolUse hook on `Agent|Task|Workflow`.
 @Suite(.scratch) struct PreToolHookTests {

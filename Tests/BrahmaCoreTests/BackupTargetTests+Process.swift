@@ -6,6 +6,8 @@ import Darwin
 import Glibc
 #endif
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan P Task 4: the stale-litestream scenario with real processes (process tier). The unit siblings are `WALReapTests`
 /// (the TERM, grace, KILL order and every left-alone case on a fake process table).

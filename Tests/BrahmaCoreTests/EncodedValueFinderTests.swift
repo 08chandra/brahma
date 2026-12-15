@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan O gate fix round 2: where a text spells a stored value (`EncodedValueFinder`), and what is taken out of a stored text
 /// (`TextGate.withholdingEncoded`): the smallest span, never the line or the text around it.

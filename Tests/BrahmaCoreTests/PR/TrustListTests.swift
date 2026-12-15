@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// The owner's trust list as it decides commits arriving on the remote `main` (Plan X8 Task 6, owner decision 18, spec §8.5.3):
 /// trusted only by (a) a GitHub-verified signature of a listed login, (b) a PR merged into the default branch that a listed login

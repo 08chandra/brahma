@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// Plan G3 (spec §6.6.1): log and terminal tails gated line by line; a value split across lines withholds the whole tail.

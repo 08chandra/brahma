@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// The shared `#!/bin/sh` script standing in for `claude` (one per body per process), and a working directory for the turn.
 private func fakeClaude(_ body: String) throws -> (script: URL, dir: URL) {

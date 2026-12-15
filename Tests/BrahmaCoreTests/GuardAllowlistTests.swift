@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 import BrahmaTestSupport
 
 /// Plan R Task 1 (SVC-1): the static guards' allowlists and the lint baselines are pinned at their size before any move

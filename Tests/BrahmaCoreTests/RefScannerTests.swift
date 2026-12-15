@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan C Task C1b: `RefScanner` finds candidates in prose; a caller keeps one only when it resolves to anything but
 /// `.missing`.

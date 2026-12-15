@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// Fix round 1, I-3: the app's start-up error restore goes through `StartupRestore`, which hands the restore a redactor built from

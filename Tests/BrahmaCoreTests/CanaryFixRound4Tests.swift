@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaSafety
 
 // Plan S Task S7b fix round 4 (Ruling S7b-R8, a narrow refinement of controller ruling S7b-c2 rule 1). The CLI reports an API

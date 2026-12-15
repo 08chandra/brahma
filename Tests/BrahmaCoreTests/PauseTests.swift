@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 private func makeAgent(_ s: Store, state: AgentState) throws -> Agent {
     let c = try s.createCompany(name: "Acme", goal: "g", workspacesRoot: try tempDir())

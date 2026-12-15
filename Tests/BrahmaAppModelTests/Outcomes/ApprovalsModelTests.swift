@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// Plan O Task O12 (spec §6.5, §9, E3): the approvals page as drawn. Grant values and phrases are gated lines; engine words

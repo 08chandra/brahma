@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan O Task O15 (spec §6.7, decision 9): the setup checklist, derived from the store on every read. Six stages, each
 /// done or not by the table in §6.7; the first not done is next; a stage done out of order shows done.

@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// O19 final review (MUST, regression from f5811acb): the engine's DM that hands a tainted ask to an agent approver carries the
 /// ask's taint, so reading it taints the approver's session, and `decide` is high risk. The ruling: the S22 exemption, as narrow.

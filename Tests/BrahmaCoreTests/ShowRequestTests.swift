@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan C Task C4c: owner show requests: the lifecycle, the `show` tool, auto-open, `.show` turns and the queue.
 @Suite(.scratch) struct ShowRequestTests {

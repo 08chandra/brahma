@@ -6,6 +6,8 @@ import Darwin
 import Glibc
 #endif
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaSafety
 
 /// Plan S Task S9 (spec §6.4.4; B4, B6): a preview's readiness, demo and smoke requests go through `brahma-helper`'s

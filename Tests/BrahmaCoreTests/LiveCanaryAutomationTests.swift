@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaSafety
 
 // Plan S Task S7b, Step 5 (probe first, live, once): the production canary against the real sandbox and the real CLI, on a

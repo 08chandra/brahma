@@ -7,6 +7,8 @@ import Darwin
 import Glibc
 #endif
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X1 Task 14: gateway turns in the live engine — an in-process orchestrator (`World`, the fake turn runner) with a real
 /// `ModelGateway` bound on loopback in front of a `FakeUpstream` (no network, no real `claude`). A held turn's `claude` is played

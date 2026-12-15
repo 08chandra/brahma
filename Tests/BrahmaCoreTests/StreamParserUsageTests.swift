@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 private func fixtureLines(_ name: String) throws -> [String] {
     let url = try #require(Bundle.module.url(forResource: name, withExtension: "jsonl", subdirectory: "Fixtures"))

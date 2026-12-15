@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X6a Task 7: `SoakVerify` over store fixtures, with the repository's answers given as values (`FakeSoakGit`), except
 /// `realRepositoryAnswers`, which runs git through the workspace's own `GitWorkspace`.

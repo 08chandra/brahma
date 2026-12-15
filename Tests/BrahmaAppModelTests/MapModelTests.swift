@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// The map's live state: org diffs, comm edges, sprint meetings and the hover and team cards. Pure value code over a

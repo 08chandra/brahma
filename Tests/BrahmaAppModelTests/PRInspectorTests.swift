@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// Task 10 fix round 1 (X8-51, X8-53): the item inspector and the backlog mark outside content, and draw imported text through

@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan C Task C3b: per-reader rendering of a message's refs in the inbox digest (`DigestRefs`), the tainted-session framing,
 /// backlinks and `referenced` item events, the review digest's tainted-commit line and the role prompt's owner line.

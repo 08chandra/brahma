@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X6a Task 4, Review Focus 5 (git leg): `measure acme` reads only acme's workspace repository. Spawns git (the plan's
 /// `.processTier`; Ruling X6a-R1).

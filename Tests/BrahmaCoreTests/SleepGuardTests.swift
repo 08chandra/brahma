@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// A caffeinate stand-in: alive until terminated or ended.
 private final class FakeCaffeinate: SandboxedProcess, @unchecked Sendable {

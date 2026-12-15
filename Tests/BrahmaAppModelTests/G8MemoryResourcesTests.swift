@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// Plan G8 (D1): the memory browser, the resources library, the pending drops and the Handbook's residue draw only gated

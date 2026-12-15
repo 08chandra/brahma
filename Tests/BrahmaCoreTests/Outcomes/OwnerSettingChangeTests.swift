@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan O Task O1 (owner decision 11): every owner setter writes `ownerSettingChange` in its own transaction, from now on.
 @Suite(.scratch) struct OwnerSettingChangeTests {

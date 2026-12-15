@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Fixtures under `Fixtures/openai/`, and the provider they speak for.
 enum OpenAIFixture {

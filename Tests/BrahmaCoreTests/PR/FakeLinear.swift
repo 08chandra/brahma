@@ -1,5 +1,7 @@
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// An in-memory Linear for the issue import's tests (Plan X8 Task 8): one workspace (`acme`, renamable), teams by key, issues
 /// with a workflow state type and an `updatedAt`, and the key's `viewer`. `issues(team:cursor:after:first:)` answers the

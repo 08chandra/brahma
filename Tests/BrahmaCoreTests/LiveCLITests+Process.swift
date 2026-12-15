@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan P Task 3: the dev host over real TCP and URLSession (process tier). The unit sibling is
 /// `LiveCLITests.devHostServesOnlyItsFolderAndGrantsOnlyTheCopy` (the same answers over a socket pair).

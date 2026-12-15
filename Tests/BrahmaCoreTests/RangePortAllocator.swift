@@ -1,5 +1,7 @@
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// A test process's own slice of the preview range (Plan P Task 1): ten ports picked by pid, so two test processes (two
 /// worktrees) rarely share one, and a test never takes a port another process's test is about to bind.

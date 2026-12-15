@@ -5,6 +5,8 @@ import Darwin
 import Glibc
 #endif
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaSafety
 
 /// A `SandboxedRunner` that runs commands unsandboxed (`/bin/sh -c`) through 3a's process-group helpers (`GroupRun` for

@@ -4,6 +4,8 @@ import SpriteKit
 import Metal
 import AppKit
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 @testable import BrahmaMapKit
 

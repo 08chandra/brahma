@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Ruling G-R8 (bench): the ASCII fast paths of the display pipeline, the slug and the `kb:` scan give the general paths'
 /// answers, on fuzzed ASCII (controls, white space, quotes, brackets, `kb:` in every case) and on non-ASCII text.

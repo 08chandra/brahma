@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 @Suite(.scratch) struct ClockTests {
     private func make() throws -> (Store, Company, Date) {

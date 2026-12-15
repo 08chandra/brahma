@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan S Task S4 (spec §6.7, B8): `EngineAlerts.raise` takes a required `AlertScope`. `.company(id)` files the DM, the
 /// activity line and the `engineAlert` ask in that company only (an unknown id throws); `.allCompanies(<named reason>)`

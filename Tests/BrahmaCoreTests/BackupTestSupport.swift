@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// A file-backed store on a throwaway data home (`<root>/home`), the way the CLI and the app open it.
 struct BackupEnv {

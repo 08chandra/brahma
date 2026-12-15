@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Final wave B4 item 7 (owner decision 11/22): a stored value shorter than `Redactor.minLength` is not gated unless the owner opted
 /// in per secret (`protectShort`); an opted-in value is gated as an exact whole token (not a letter, digit or `_` on either side) on

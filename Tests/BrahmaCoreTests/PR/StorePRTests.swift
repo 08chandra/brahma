@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// The `"vX5-pr"` schema (Plan X8 Task 1): landing mode on the company, `prLanding`, `trustedLogin`, `issueLink` and the
 /// item's origin columns, through the Store API.

@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 @Test(.scratch) func secondOrchestratorLockFailsUntilFirstIsReleased() throws {
     let root = try tempDir()

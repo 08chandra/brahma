@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Token and cost accounting, per-item budgets, the tier model and the turn-level assertions (Task 14a).
 @Suite(.scratch) struct BudgetTests {

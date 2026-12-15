@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X1 Task 17: `brahma why <co>` names what holds each waiting agent's gateway turns — its route's model (unprobed, probed
 /// text-only with the tool score, unpriced), the route's provider cap, the api-key billing's missing Anthropic cap — and the CLI

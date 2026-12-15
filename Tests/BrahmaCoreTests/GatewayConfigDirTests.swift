@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 // Plan X1 Ruling 63 (X1-39): the gateway turn's config dir is checked before every gateway turn (`GatewayConfigDir.prepare`,
 // which Task 14's launcher calls): anything but the CLI's own state gets it quarantined and a fresh one started with an alert;

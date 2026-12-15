@@ -1,5 +1,7 @@
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X8 Task 11: a test-only `GitHubAPI` over GitHub's REST v3 (and GraphQL for `issueEdits`), for the owner-run live tests
 /// (`LivePRTests`, `LiveIssuesTests`; `BRAHMA_LIVE=1`). Production has no conformer on this tree — X4's channel core supplies

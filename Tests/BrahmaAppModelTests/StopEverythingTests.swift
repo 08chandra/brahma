@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// STOP EVERYTHING goes through the one stop every path shares (Task 9c fix round 1, controller ruling 1):

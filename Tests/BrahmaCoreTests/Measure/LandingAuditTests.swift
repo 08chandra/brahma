@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X6a Task 6: `LandingAudit.run` over a real repository's first-parent `main` (spawns git: the plan's `.processTier`;
 /// Ruling X6a-R1), with the merge queue's records built by `MeasureFixtures`.

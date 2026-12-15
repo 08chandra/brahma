@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Work modes end to end through the orchestrator (Task 14c): the decision on the request and the turn, the no-launch rule,
 /// escalation, the review spend cap and the floor reset.

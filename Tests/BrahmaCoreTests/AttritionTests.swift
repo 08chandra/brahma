@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Org integrity when an agent leaves (Task 12): asks and reviews re-routed, hand-offs, reparenting, the acting CEO.
 @Suite(.scratch) struct AttritionTests {

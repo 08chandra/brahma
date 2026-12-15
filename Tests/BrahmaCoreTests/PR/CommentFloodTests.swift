@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Task 10 fix round 1 (X8-54): an issue flooded past the comment read cap (Ruling X8-49 (d)) is read again on a backoff that
 /// doubles up to `PRLandingMachine.commentFloodMaxBackoff`, not on every pass; the owner is told once per comment for good

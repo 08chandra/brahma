@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 extension Tag {
     /// Spawns real processes (git, a loopback HTTP server): the process tier of Plan P, which this tree does not have yet.

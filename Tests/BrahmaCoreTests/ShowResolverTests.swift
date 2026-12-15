@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan C Task C4a's resolver world (on `RefFixture`): ENG-142 leased by @eng-3 with a dirty worktree, the `web` preview with
 /// smoke path `/checkout`, artifact AR-4 published by a designer (and AR-5 by an engineer), ask A-7 pending, run 551 failed on

@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// The PR landing machine (Plan X8 Task 3): push → open through the one gate, the open-pr request GitHub gets, reconciling an
 /// unknown push or open by reading GitHub back, a PR closed upstream, and the owner card for an ask (Ruling 26).

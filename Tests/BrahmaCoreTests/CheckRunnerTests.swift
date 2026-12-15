@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 @Suite(.scratch, .serialized) struct CheckRunnerTests {
     private let runner = ProcessCheckRunner()

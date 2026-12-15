@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan O post-merge ruling O-R1 (spec §18): what a restore does with Plan O's tables. The live pairing state wins (a revoked or
 /// unpaired client never comes back); the call log, session taint and setting log are carried forward; the "what next" counter

@@ -7,6 +7,8 @@ import Darwin
 import Glibc
 #endif
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan C Task C2a: what a share keeps — `@worktree` files as git blobs under `refs/brahma/shares/<id>`, worktree diffs as
 /// vault snapshots, committed diffs in the vault's diff cache, and private lab files as `F-<n>` snapshots with fixed readers.

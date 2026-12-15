@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 // Plan X1 Task 3: the Claude adapter behind the runtime seam. Its compile is proven byte-identical by `ClaudeParityGoldenTests`
 // (which now compiles through `ClaudeRuntime.compile`); these tests pin the rest of the adapter: its parser is today's parser,

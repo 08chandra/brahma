@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan C Task C1b: `Store.resolveRef` (per reader, blanked unless `.full`, engine-derived titles) and `Store.pinRef`.
 @Suite(.scratch) struct RefResolverTests {

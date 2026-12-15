@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// The `push-branch` flow end to end (Plan X8 Task 2): the token's path (Review Focus 4, Ruling X8-17), the fresh visibility
 /// read, the scans before any request, and an unknown push reconciled by the branch head.

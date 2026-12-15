@@ -7,6 +7,8 @@ import PDFKit
 import Compression
 #endif
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaSafety
 
 /// Builds real PDFs for the gate's tests: objects numbered from 1 with a classic cross-reference table whose offsets are

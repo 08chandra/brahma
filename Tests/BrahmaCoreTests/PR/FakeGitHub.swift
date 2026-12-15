@@ -1,5 +1,7 @@
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// An in-memory GitHub for PR mode's tests (Plan X8): repositories with visibility, a default branch and branch protection;
 /// branches; pull requests whose `mergeable_state` follows the protection (`blocked`, `unstable`, `behind`, `clean`); check

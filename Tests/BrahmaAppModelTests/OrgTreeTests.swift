@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// The org tree and its chart layout: pure value code over `agentsFromPlan` and the software pack. Nothing here touches

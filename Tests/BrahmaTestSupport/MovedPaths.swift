@@ -15,6 +15,13 @@ public enum MovedPaths {
         // `LandingMode` went to Model/LandingMode.swift; the file keeps `LandingSwitch` and its grant types (one module may not
         // hold two files of one name).
         "Sources/BrahmaCore/PR/LandingMode.swift": "Sources/BrahmaCore/PR/LandingSwitch.swift",
+        // SVC-2, Task 2: BrahmaFoundation and BrahmaModel leave BrahmaCore (whole directories where a directory moves).
+        "Sources/BrahmaCore/Util": "Sources/BrahmaFoundation/Util",
+        "Sources/BrahmaCore/Platform": "Sources/BrahmaFoundation/Platform",
+        "Sources/BrahmaCore/Paths.swift": "Sources/BrahmaFoundation/Paths.swift",
+        "Sources/BrahmaCore/TerminalText.swift": "Sources/BrahmaFoundation/TerminalText.swift",
+        "Sources/BrahmaCore/OrchestratorLock.swift": "Sources/BrahmaFoundation/EngineLock.swift",
+        "Sources/BrahmaCore/Model": "Sources/BrahmaModel",
     ]
 
     /// Where `oldPath` lives now: the longest `table` key that is the path itself, or a directory above it, is replaced by its

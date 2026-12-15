@@ -2,6 +2,8 @@ import Foundation
 import GRDB
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan O gate fix round 2: the paths a stored value in an encoded form still got through: dropped files and their mirror, the
 /// merge and push scans, the provider probe's cut output, rows stored before the gate, a preview's OpenAPI copy, `kb_write`.

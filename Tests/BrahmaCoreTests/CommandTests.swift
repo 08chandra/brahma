@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 private func makeAgent(started: Bool, name: String = "ceo", role: String = "ceo") -> Agent {
     Agent(id: "a1", companyId: "c1", name: name, role: role, model: "opus",

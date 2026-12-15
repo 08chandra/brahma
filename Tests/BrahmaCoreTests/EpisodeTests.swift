@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan ML Task 2: engine-recorded episodes at turn end and item completion.
 @Suite(.scratch, .serialized) struct EpisodeTests {

@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaSafety
 
 // Plan S Task S7b: the built-in canary probes (spec controller addendum §2, the R3 engine-git hard gate). Every probe text

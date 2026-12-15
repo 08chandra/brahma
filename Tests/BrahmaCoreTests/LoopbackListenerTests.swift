@@ -6,6 +6,8 @@ import Darwin
 import Glibc
 #endif
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X1 Task 7: the gateway's listening socket is IPv4 loopback only, on an ephemeral port, close-on-exec, without
 /// SO_REUSEADDR, and `accept` refuses any peer that is not 127.0.0.1. Local sockets only (Ruling 40: no process tier here).

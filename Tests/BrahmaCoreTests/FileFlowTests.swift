@@ -7,6 +7,8 @@ import Darwin
 import Glibc
 #endif
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan C Task C5: owner drops (ML's pipeline, the announcement as the drop's one `kind = share` message), thread drops, the
 /// owner's file asks, agents' file requests in the Inbox and the ML contract tests the drops rely on.

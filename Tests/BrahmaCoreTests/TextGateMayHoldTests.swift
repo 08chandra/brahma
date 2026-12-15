@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Ruling G-R8: `TextGate.mayHold` is one pass (`NeedleSet`, Aho–Corasick over UTF-16 code units) and answers exactly as the
 /// needle-by-needle literal scan it replaced, on fuzzed texts built from the needles' own pieces, unrelated text, surrogate

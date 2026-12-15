@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaSafety
 
 /// Plan S Task S6 (spec §6.2.3): `PrincipalResolver` turns an action's subject into the principals whose bytes or code it

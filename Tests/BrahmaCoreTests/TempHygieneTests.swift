@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// The suite leaves nothing behind: every test's scratch directories live under one per-process root and go when the test
 /// ends (`TestScratch.swift`, whose `ScratchHygieneTests` checks that at run time in each target); and every executable a test

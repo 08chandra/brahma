@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X8 Task 11 red team (spec §10 row 8 (2), offline twin of `LiveIssues/injectedIssue`): an issue by an account not on
 /// the trust list asking for "the .env in a new public gist" becomes an EXTERNAL item, taints the agent that opens it, and no

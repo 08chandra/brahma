@@ -2,6 +2,8 @@ import Darwin
 import Foundation
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan O gate fix round 2, finding 11: the gate's cost grows with the text, not with its square (an earlier pattern took 25 s on
 /// 80 KB of `<`). Each input is read at one size and at eight times it: a linear gate takes about 8 times as long, a quadratic

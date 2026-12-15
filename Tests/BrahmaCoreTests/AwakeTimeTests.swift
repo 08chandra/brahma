@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Every timeout and hang backstop counts awake time (`AwakeTime`), the clock of the idle backstop: a Mac that sleeps through
 /// a wait never makes it expire with the work it guards merely frozen.

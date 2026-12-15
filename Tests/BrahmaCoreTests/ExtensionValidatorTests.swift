@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// The extension validator (Task 5a): an allowlist. Hooks, MCP, LSP, install scripts, links and every reconfiguring part
 /// are refused from every source; frontmatter is allowlisted recursively; hygiene flags ride on the card.

@@ -1,5 +1,7 @@
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaSafety
 
 /// Plan S Task S10: the app-model tests' worktree diffs and status checks, through the helper's real op code in this process

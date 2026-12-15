@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X6a Task 7: the soak harness end to end against a real engine (`brahma run`, this tree's engine): checkpoint, SIGKILL
 /// of the engine's own pid only, a second engine, verify. Settle is lowered through `BRAHMA_SOAK_SETTLE` (DEBUG builds only).

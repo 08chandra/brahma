@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// Plan G6 (D1): work, merge and release screens draw only gated `Shown` fields. Each test writes the text first, then stores

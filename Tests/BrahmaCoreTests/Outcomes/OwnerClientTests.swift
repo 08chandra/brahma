@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 import BrahmaKeychain
 
 /// Plan O Task O2 (spec §6.1.1, §6.1.4 checks 1, 3, 4, 7; M3, M9; second review item 2): pairing, the Keychain-only token with

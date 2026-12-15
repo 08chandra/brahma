@@ -977,3 +977,30 @@ Core; everything not in `Util/`, `Platform/`, `Model/` or the three root files m
   and `Sources/BrahmaAppModel/Engine/ToolLocator.swift` (SafetyLintTests, baseline).
 - Lock sites re-read: unchanged set of 10; `Store+Taint.swift` callers at `:721`/`:733`, `engineLock` at `:743`;
   `ProviderProbe.swift:111`. `Orchestrator.swift` 2,896 lines; `shutdown(bound:)` at `:701`, `held` at `:767`.
+
+## SVC-2 (Tasks 1b, 2, 3) as built, `planR` on 6803ca2c
+
+- **Targets.** `BrahmaFoundation` (→ BrahmaSafety): `Util/{Blocking,EngineGitGuard,OwnerKey,StableHash,TurnEnvironment}.swift`,
+  `Platform/Quarantine.swift`, `Paths.swift`, `TerminalText.swift`, `EngineLock.swift` (was `OrchestratorLock.swift`; the
+  class is `EngineLock`, `public typealias OrchestratorLock = EngineLock`, `OrchestratorLockError` kept). `BrahmaModel`
+  (→ BrahmaFoundation, BrahmaSafety, GRDB): all of `Model/**` (18 entries), including Group 2's `AutonomyPreset`,
+  `LandingMode`, `MergeSettings`, `MergeStrategy`, `PlanTier`, `UltraCaps`, `TurnTokenFormat`, `JSONValue`.
+- **Type moves (Task 1b).** Group 1: the turn variables' values → `TurnEnvironment` (Foundation); `OwnerShellGuard`,
+  `TurnContainment`, `MCPConfig` keep forwarders. Group 2: the six types above split one per file into `Model/` in place;
+  `TurnTokenFormat`, `JSONValue` moved whole; `roleWeight` moved up to `Org/RoleWeight.swift` (the inversion);
+  `PR/LandingMode.swift` renamed `PR/LandingSwitch.swift` (two `LandingMode.swift` in one module are not allowed).
+- **Access.** `internal` → `package` only where a source target needed it (compiler-driven): `Blocking` and its members,
+  `EngineGitGuard` and `engine`/`willRunGit`/`takeViolations`, `ChannelMember` and its members, `Sender.id`,
+  `Ask.clientSource`/`taintedByClientAlone`, `JSONValue`'s five `*Value` accessors and `from(_:)`, `WorkItem.validatePaths`, the
+  `WorkItemPatch.touches*` flags, `WorkEventKind.feed`, `Sprint.day`, `Blocking.init`. **Explicit `package init`s** (memberwise, same
+  labels, order and defaults): the synthesized memberwise init is `internal`, and BrahmaCore builds these across the module
+  boundary: `Turn`, `WorkItem`, `WorkItemEvent`, `WorkNotice`, `Ask`, `Channel`, `ChannelMember`, `Message`, `InboxItem`,
+  `Company`, `Sprint`, `SprintProgress`, `BrahmaPaths.ExtensionDirs`. Not `public`, so the surface golden does not move.
+- **Public surface.** The one accepted diff: `class OrchestratorLock` → `class EngineLock` (its five members re-qualified)
+  plus `typealias OrchestratorLock`.
+- **depscan `--graph L`.** 0 upward edges before the move (Group 2). After it the script, which reads `Sources/BrahmaCore`
+  only, has nothing left to count; the compiler holds the layering from here (Foundation and Model cannot import Core).
+- **Task 3.** `ModuleGraphTests.kernelBoundary` reads the manifest: `BrahmaSafety` → `CSandboxCheck` only, `brahma-helper` →
+  `BrahmaSafety` only, no target below BrahmaCore reaches it, and BrahmaModel's closure is Foundation, Safety, CSandboxCheck,
+  GRDB. The `Safety/` files S left in BrahmaCore **stay in BrahmaCore** under rev 4: 18 today, the 17 of (S) plus
+  `InvisibleMarkers.swift` (6b012634, 2026-12-15). Only `TurnEnvironment`'s values moved down (Group 1).

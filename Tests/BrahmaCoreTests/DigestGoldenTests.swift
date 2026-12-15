@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan S Task S13, step 1 (spec §6.6.4): golden renders of every digest family over the fixtures the digest tests use, plus
 /// one hostile fixture (a title imitating the engine's quote framing with ESC and RLO, 1 MB of acceptance criteria, tainted

@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan ML Task 5: the engine-rendered handbook pages (org chart, roster, decisions log, release history, sprint summaries).
 @Suite(.scratch) struct AutoPagesTests {

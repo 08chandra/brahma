@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaSafety
 
 /// Plan S Task S10b, step 1: the commit-staging parity matrix (spec §10.3 "Commit"), captured from the in-engine walker before

@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaSafety
 
 /// Ruling C5b-8 (FW-B2 items 5, 23): the live reader set (C5b-5: the lease holder, else the assignee, plus the reviewer) holds

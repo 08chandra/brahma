@@ -6,6 +6,8 @@ import Darwin
 import Glibc
 #endif
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaSafety
 
 /// Plan P extra flake: the gateway's accept loop on a real loopback listener (process tier). The unit siblings are the rest of

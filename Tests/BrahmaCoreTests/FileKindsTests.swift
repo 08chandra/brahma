@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Hand-built zip archives for the archive checks: stored entries whose central-directory records can claim any
 /// uncompressed size or carry a symlink mode, so a "bomb" is a few hundred bytes on disk and nothing is ever inflated.

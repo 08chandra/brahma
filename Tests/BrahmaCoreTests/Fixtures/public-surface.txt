@@ -1353,6 +1353,7 @@ class DispatchMemoryPressureSource
 class EgressProxy
 class EgressProxy.Budget
 class EngineFiles.OpenDirectory
+class EngineLock
 class GatewayMeter
 class GatewayPrefixArea
 class GatewayReply
@@ -1368,7 +1369,6 @@ class InMemoryOwnerKeyStore
 class MCPServer
 class MemoryVault
 class ModelGateway
-class OrchestratorLock
 class OwnerLane
 class OwnerTools
 class PackageRoot
@@ -2463,6 +2463,10 @@ func EngineLayout.releaseDir
 func EngineListeners.holds
 func EngineListeners.register
 func EngineListeners.unregister
+func EngineLock.acquire
+func EngineLock.acquireForEngine
+func EngineLock.holder
+func EngineLock.holderStart
 func EngineRoute.send
 func EngineShutdown.force
 func EngineShutdown.killEngineProcesses
@@ -3077,10 +3081,6 @@ func Orchestrator.stopWALShipping
 func Orchestrator.tick
 func Orchestrator.ultraStatus
 func Orchestrator.waitUntilIdle
-func OrchestratorLock.acquire
-func OrchestratorLock.acquireForEngine
-func OrchestratorLock.holder
-func OrchestratorLock.holderStart
 func OrgGenerator.generate
 func OrgGenerator.staff
 func OrgIssueRecord.didInsert
@@ -5596,6 +5596,7 @@ let EngineHealth.networkWindow
 let EngineHealth.probeInterval
 let EngineHold.databaseTableName
 let EngineLayout.workspace
+let EngineLock.engineRetryDelay
 let EngineShutdown.bound
 let EngineStopRow.databaseTableName
 let EngineTimer.databaseTableName
@@ -6195,7 +6196,6 @@ let Orchestrator.mergeQueue
 let Orchestrator.releaseExecutor
 let Orchestrator.smokeSlots
 let Orchestrator.tools
-let OrchestratorLock.engineRetryDelay
 let OrgGenerator.maxReports
 let OrgGenerator.range
 let OrgIssueRecord.databaseTableName
@@ -7687,6 +7687,7 @@ typealias HTTPSProbeOp.Runner
 typealias HelperGitRunner
 typealias HostingAdapters.Lookup
 typealias MemoryScope
+typealias OrchestratorLock
 typealias ProcessGroupChild.Observer
 typealias ReleaseExecutor.Smoke
 typealias RestoreHooks.Handler

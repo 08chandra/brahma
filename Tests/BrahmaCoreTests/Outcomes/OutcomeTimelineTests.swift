@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan O Task O17 (spec §6.8, decision 11): the Results timeline: daily buckets in the owner's zone and the turning points.
 @Suite(.scratch) struct OutcomeTimelineTests {

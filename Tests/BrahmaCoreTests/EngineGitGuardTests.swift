@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 import BrahmaTestSupport
 
 /// Engine git runs only in `Blocking` bodies, never on the orchestrator's actor or the cooperative pool. Two guards:

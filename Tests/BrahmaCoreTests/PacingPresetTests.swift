@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X1 Task 15: the pacing presets' pinned numbers, their effective values (they narrow, never widen; `standard` is today's
 /// behaviour exactly) and the daily share (closes at its share, no catch-up, the owner's midnight).

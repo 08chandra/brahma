@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan 4b Task 1a: the read-only, company-scoped feeds the live map polls (messages, hand-offs, activity events).
 /// Coverage of `message.kind` values and thread replies (`kindsAndThreadRepliesAreDrawn`, the kind = 'system' half of

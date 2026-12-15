@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan C Task C4c: who answers an Ask (`ShowRouting`), and the candidates a target is given (`ShowCandidates`).
 @Suite(.scratch) struct ShowRoutingTests {

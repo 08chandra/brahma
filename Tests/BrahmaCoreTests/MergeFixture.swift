@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// A company with a real workspace repository, a reviewer and engineers, driven through the real tools (Plan 4a). Builds on
 /// 3a's `World` and `GitFixture`; checks run on `World`'s fake runner.

@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan O Task O6 (spec §6.2.2, owner decision 5 revised): which asks may carry Approve and Deny on a notification. An
 /// allowlist: every clause that fails gives `.openOnly` with its own reason, and the first failing clause wins.

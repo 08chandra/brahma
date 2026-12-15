@@ -1,6 +1,8 @@
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X6a: store-only builders for `measure` tests (companies, items, landings, runs, facts, events, audits). Every row is
 /// written with plain SQL at fixed times, so a test states exactly the history it measures. No git, no process.

@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// Plan C Task C6b's world: `RefWorld` with ENG-1 leased by @eng-1, its worktree in place (`item/ENG-1`), two check runs

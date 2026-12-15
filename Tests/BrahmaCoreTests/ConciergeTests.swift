@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan C Task C4c: the concierge: its profile, its MCP surface, its prompt, its owner lane and its cited answers.
 @Suite(.scratch) struct ConciergeTests {

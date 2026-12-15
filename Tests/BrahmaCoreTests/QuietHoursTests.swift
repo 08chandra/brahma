@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 @Suite(.scratch) struct QuietHoursTests {
     let ny = TimeZone(identifier: "America/New_York")!

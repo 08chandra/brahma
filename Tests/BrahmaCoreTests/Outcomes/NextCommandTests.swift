@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan O Task O13 (spec §6.6, §8): `brahma next` and `brahma inbox choose`, run as the CLI. Owner shell only; the existing
 /// `brahma inbox` output is pinned by O0's golden.

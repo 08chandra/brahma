@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// The merge (Plan X8 Task 5; spec §8.5.1 step 6, §8.4.5 rule 4, §9.3.4): by default a human merges on GitHub and the landing
 /// waits for GitHub to report `merged`; with `--engine-merge` the engine files a `merge-pr` request that always asks the owner

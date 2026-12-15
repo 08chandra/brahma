@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 import BrahmaTestSupport
 
 /// Plan R Task 1 (SVC-1): S's safety lint keeps covering code that Plan R moves or adds. `SafetyLint.scanned` is computed

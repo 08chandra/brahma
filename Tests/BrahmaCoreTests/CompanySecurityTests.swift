@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// S35: every stored property of `Company` is classified for restores, either security-relevant (with a strictness order,
 /// `CompanySecurity.fields`) or not (`CompanySecurity.notSecurityRelevant`, with a reason). A new property in neither list

@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// Plan X8 Task 10: Company › Settings › LANDING and ISSUES, and the item inspector's PR and ORIGIN lines. Every write goes

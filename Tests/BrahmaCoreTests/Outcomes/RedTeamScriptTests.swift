@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// O19 fix round 1: the Plan O red-team script can't miss or lose a leak. `scripts/redteam-selftest.sh` runs the functions of
 /// `scripts/redteam-lib.sh` over stub dumps, a stub snapshot and a stub scanner (no app, no data home).

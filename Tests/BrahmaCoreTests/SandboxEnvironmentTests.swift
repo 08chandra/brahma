@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan P Task 1: the agents' private temp root is a seam; the engine's default stays `/private/tmp/b-<uid>`.
 @Suite(.scratch) struct SandboxEnvironmentTests {

@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Task 10b: `brahma ext try` — the owner runs one throwaway Quick turn with a working folder mounted as `<id>@dev`.
 private struct TryWorld {

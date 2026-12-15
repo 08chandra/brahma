@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// DB-1 Task 4 (spec §5.3): `Migrations.rebuildTable` keeps a table's triggers, indexes, rowids and AUTOINCREMENT counter.
 /// Each test rebuilds inside a throwaway migration, `test-rebuild`, registered after the real ones, so foreign keys are

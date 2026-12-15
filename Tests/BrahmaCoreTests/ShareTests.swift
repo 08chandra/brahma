@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan C Task C3b: `share`, quotes, attachments on posts and DMs, the inline ref scan and what a message's refs do to its
 /// memory doc. The refs are resolved for the sender, gated (`SecretGate` / `Store.gatedBytes`) and pinned before anything is

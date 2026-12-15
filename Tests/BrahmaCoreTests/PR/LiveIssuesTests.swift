@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X8 Task 11, spec §10 row 8 (2) `LiveIssues/injectedIssue`. Owner-run only, with the same repository and tokens as
 /// `LivePRTests` (see there and `docs/runtimes/pr-mode.md`):

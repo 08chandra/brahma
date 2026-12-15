@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 import BrahmaKeychain
 
 /// Plan ML Task 4: the SQLite handbook — pages, revisions, links, per-section restriction locked by structure, the page lease,

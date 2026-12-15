@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Task 3: owner commands never run from inside a turn (environment, then process ancestry against the turns the engine has
 /// in flight), and the data home can never sit where an agent could reach it (`DataHomeGuard`).

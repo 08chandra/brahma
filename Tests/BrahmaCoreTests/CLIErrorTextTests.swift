@@ -3,6 +3,8 @@ import Foundation
 import GRDB
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// F1 follow-up: an agent's shell never opens the vault to print company text, and an error line never prints a database row or,
 /// while a stored secret can't be read, company text.

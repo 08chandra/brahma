@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaSafety
 
 /// `SafeRead.smallText` (spec §6.9 item 2): the one bounded no-follow reader for small engine-verified files. Every component

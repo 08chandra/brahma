@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 @Suite(.scratch) struct BackupTargetTests {
     /// The shared directory of fake executables (shell scripts) for these bodies, used as the tools' search path. A script that

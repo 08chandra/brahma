@@ -6,6 +6,8 @@ import Darwin
 import Glibc
 #endif
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaSafety
 
 /// Plan S Task S9 fix round 1 (Ruling S9-R1): a literal port in a surface's URL is the agent's choice, so no readiness, demo

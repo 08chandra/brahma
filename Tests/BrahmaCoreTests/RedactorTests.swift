@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 @Suite(.scratch) struct RedactorTests {
     private func redactor(_ values: [(name: String, value: String)], version: String = "v1") -> Redactor {

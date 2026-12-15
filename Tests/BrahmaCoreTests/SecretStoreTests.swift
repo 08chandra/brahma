@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaKeychain
 
 /// The secret store choice (`PlatformSecretVault`), the dev/demo `FileVault`, and the trusted-application list the

@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X1 Task 15: `brahma settings pacing [conservative|standard|full]` shows the preset with its effective numbers and sets
 /// it (owner shell); `full` prints the terms reminder; both forms refuse inside an agent turn (Ruling 21). The doctor's `pacing`

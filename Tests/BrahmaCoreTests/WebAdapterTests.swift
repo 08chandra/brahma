@@ -6,6 +6,8 @@ import Darwin
 import Glibc
 #endif
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// One start of a web preview (`WebAdapter.startServer`): build, spawn, readiness, the loopback check. FakeSandbox (real
 /// processes in their own group, unsandboxed) and fake probes; one test runs a real server under the real Seatbelt runner.

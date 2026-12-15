@@ -1,5 +1,7 @@
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Scripted `CheckRunning` for orchestrator tests. Outcomes are taken from the queue (a pass when it is empty) unless the
 /// hook returns one; every call is recorded. `gate(true)` holds runs until `gate(false)`.

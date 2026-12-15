@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// Plan G9 (spec §6.8, D7): a desktop notice is gated at the moment of posting; a title or body that is withheld posts the

@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 import BrahmaSafety
 
 /// Doctor `mode-canary` (design §6.4): each mode's compiled argv is started with `--input-format stream-json` and asked

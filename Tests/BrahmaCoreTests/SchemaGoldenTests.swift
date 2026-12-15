@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// DB-1 Task 1 (spec §5.1): a normalized dump of a fresh migrated database, rendered for the golden file.
 enum SchemaDump {

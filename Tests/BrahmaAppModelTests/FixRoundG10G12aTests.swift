@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// G10–G12a fix round 1: the engine's banners draw while values can't be read (MUST 1); a value stored while an editor is

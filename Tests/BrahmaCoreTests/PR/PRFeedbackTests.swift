@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// What GitHub says about a pull request, brought back to the item's owner agent (Plan X8 Task 4, spec §8.5.1 step 4, §9.4):
 /// check output is always EXTERNAL, redacted and capped; a review is owner-trusted text only from a login on the owner's trust

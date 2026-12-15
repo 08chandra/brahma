@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan ML Task 9: the owner-only replay of an agent's day or an item's history, computed on read from existing tables, and
 /// `brahma replay`.

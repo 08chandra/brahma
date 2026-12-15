@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan ML Task 5: the owner's Markdown export of the handbook, the agent-readable `.brahma/kb` mirror and `brahma kb`.
 @Suite(.scratch) struct HandbookExportTests {

@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// A reader that hands back the members it was built with (what a real unzip would have inflated), for archives whose stored
 /// bytes hold none of them: the gate must find a secret in a member, not in the archive's raw bytes.

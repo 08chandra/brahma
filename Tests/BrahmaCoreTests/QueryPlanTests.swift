@@ -3,6 +3,8 @@ import Foundation
 import GRDB
 import SQLite3
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// The SQL a Store call really runs (GRDB statement trace on the in-memory store's single connection), each statement with
 /// its `EXPLAIN QUERY PLAN` details. Parameters stay unbound: the plan does not depend on their values.

@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// Plan G5 (H7): every memory search is matched on the visible text (FW-B6-10 (N2)) and drawn through the gate; a hit that

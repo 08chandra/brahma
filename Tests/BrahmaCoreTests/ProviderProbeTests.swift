@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// The owner-run live provider probe (Plan L Task 15, builder-check 9; `brahma hosting probe <company>`), against the fake
 /// adapter and FakeSandbox only: nothing here contacts a provider. The real run needs the owner's Vercel token and is never

@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// Plan O Task O16 (spec §6.7, E2): the setup card as drawn. Stage titles, actor tags and state tags are engine text; a

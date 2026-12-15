@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// The notice store contract, the delivery plan (quiet hours, urgency, batching) and the per-agent ask quota.
 @Suite(.scratch) struct NoticeDeliveryTests {

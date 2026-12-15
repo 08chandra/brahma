@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// The helper's path from its `credential.helper=!'<path>'` argument (single quotes undone), nil for any other argument.
 func pushHelperPath(_ arg: String) -> String? {

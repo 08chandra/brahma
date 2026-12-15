@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan ML Task 2: auto-ingest of messages, items, asks, decisions, hand-offs and retros from restore-safe cursors.
 @Suite(.scratch) struct MemoryIngestTests {

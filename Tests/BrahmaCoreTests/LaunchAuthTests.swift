@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X1 Task 14: `LaunchAuth.decide`, one test per row of the table and per deny reason, plus the fallback, text-only, canary
 /// and no-subscription-path properties.

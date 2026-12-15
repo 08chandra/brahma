@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X1 Task 14: `brahma billing <co> [subscription|api-key|fallback] [--monthly-cap] [--daily-cap]`, `brahma billing <co>
 /// caps <provider> --monthly-cap [--daily-cap]`, `brahma settings provider-policy subscription on|off` and `brahma company set

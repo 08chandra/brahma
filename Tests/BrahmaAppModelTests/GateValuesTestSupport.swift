@@ -1,5 +1,7 @@
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// Ruling G-R (a): the app's render, card and sharing paths take the company's `DisplayGate` (which carries the values

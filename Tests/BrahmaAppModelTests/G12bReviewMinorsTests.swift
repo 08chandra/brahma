@@ -2,6 +2,8 @@ import Testing
 import Foundation
 @testable import BrahmaAppModel
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// G12b review minors: ruling G-R13 at draw time, `EntityID` reflection, inert alternate descriptions, and the send and
 /// show-bar errors under an unread gate.

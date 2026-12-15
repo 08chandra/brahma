@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan ML Task 1: the company-memory index (`Store.ingest`, `MemoryIndex.search/document`, `MemoryQuery`, `MemoryRefs`).
 @Suite(.scratch) struct MemoryIndexTests {

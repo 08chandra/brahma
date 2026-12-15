@@ -1,6 +1,8 @@
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X1 Task 16 (test support): where a provider key could be left after a gateway turn. `scan` looks for `needle` (raw,
 /// and in the forms a redactor knows: percent-encoded and JSON-escaped) in every regular file under each root (never

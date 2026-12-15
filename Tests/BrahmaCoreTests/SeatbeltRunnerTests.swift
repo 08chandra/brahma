@@ -6,6 +6,8 @@ import Darwin
 import Glibc
 #endif
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaSafety
 
 /// The Seatbelt backend, run for real: only where `/usr/bin/sandbox-exec` exists. Every test works in `~/.brahma-test-<pid>/<n>`

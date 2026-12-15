@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaSafety
 
 /// Task 1b Step 1: one real haiku turn (at most $0.05) on the real compiled sandboxed argv and settings file, the real shell

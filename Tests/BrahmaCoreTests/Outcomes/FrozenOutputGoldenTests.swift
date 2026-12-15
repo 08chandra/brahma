@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan O Task O0: the existing CLI output is frozen. `brahma status`, `brahma replay <co> INITE-1` and `brahma inbox <co>`
 /// are pinned byte-for-byte against checked-in fixtures; `brahma doctor` is prefix-preserving (every fixture line still

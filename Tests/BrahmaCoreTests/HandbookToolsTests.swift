@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan ML Task 4: `kb_read`, `kb_write` and `search_kb` as an agent sees them, and the six memory and handbook tool specs'
 /// prompt budget.

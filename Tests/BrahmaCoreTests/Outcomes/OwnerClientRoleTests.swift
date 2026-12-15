@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 import BrahmaTestSupport
 
 /// Plan O Task O2 (spec §6.1.3, M4): `ProcessRole.ownerClient` is sticky, can never mint an `OwnerPrincipal`, and every

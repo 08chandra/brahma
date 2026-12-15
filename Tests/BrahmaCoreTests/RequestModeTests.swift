@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Who may ask for more (design §3.5). `nextTurnOnly` and `assigneeRequestCappedAtR2` live in InboxTests
 /// (`requestModeNextTurnOnly`, `assigneeRequestCappedAtR2`, Task 11a) and `schemasCannotSetIntensityOrFloor` in WorkItemTests

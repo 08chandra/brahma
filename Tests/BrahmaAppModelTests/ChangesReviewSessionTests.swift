@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// Plan C Task C7c fix round 1: the inline review in progress lives in the CHANGES model (I-1) — it survives live yields, a

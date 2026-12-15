@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan O second review item 3 (spec M8, E10): a merge that changes `.mcp.json` or `.claude/**` is held for the owner; one
 /// that changes `CLAUDE.md` or `AGENTS.md` lands with one alert per batch.

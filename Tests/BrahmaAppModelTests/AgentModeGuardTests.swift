@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// C6 fix round 3, controller Rulings C6-3 (I-1) and C6-4: agent mode binds `mint` whatever its arguments, and every public owner

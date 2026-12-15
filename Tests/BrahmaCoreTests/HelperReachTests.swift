@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaSafety
 
 /// Plan S Task S8 (S7 fix re-review m3, spec §6.4.4): the engine builds an agent's helper reach with the WHOLE deny set: the

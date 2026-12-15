@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Per-item outcome facts and `brahma perf facts` (Task 14b).
 @Suite(.scratch, .serialized) struct FactsTests {

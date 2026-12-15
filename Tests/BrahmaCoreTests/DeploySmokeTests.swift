@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 import BrahmaSafety
 
 /// The deployed site's smoke check (Plan L Task 7): rounds of the hosting's smoke requests until all pass or 6 rounds ran,

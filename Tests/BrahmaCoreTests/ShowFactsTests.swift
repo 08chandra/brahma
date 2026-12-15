@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan C Task C4b's world (on `CollabFixture`: company C, prefix ENG, `@cto`, `@eng-1`, `@qa-2`, `@eng-3`, `#eng` {eng-1}):
 /// turns with `costLE` this week and last week, the 5H/7D usage, two blocked items with reasons and a blocked agent (`@cto`,

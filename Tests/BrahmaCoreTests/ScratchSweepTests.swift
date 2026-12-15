@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan P Task 1: the startup sweep removes only this checkout's dead roots (its `.owner` marker), so a second worktree's
 /// test run never deletes the first's scratch.

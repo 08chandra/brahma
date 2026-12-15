@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan ML Task 1: the two-stage access engine (`MemoryAccess.level`) and the reader context it reads (`ReaderContext.load`).
 @Suite(.scratch) struct MemoryAccessTests {

@@ -1,5 +1,7 @@
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// Map test fixtures. `@testable import BrahmaCore` reaches the internal memberwise inits of `Agent` and `Sprint`.

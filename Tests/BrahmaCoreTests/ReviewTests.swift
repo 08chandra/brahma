@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Clean-context review turns (Task 9a): the digest, the review turn, `Store.review`, the engine-owned approval and the
 /// refs / main-commit hardening carried from Task 8, and (9b) the engine merge into `main`, merge safety and the completion hook.

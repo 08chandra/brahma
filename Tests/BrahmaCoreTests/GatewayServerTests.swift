@@ -6,6 +6,8 @@ import Darwin
 import Glibc
 #endif
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 // MARK: - Test plumbing shared by the gateway suites (socketpair peers, a recording handler, a manual awake clock)
 

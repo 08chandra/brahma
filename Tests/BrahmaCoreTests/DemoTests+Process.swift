@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan P extra flakes: the owner's stop against demos running real shell commands, measured on the wall (process tier). The
 /// unit siblings are the rest of `DemoTests` (the stop flag, the kill switch, the start phase).

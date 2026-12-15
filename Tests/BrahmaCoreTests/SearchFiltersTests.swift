@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan C Task C4a: the Show bar's filters, parsed by plain code from the stripped query. Now is Wednesday 2026-10-21 15:00
 /// in the owner's `America/Los_Angeles`.

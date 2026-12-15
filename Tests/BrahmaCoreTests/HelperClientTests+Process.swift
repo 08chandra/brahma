@@ -6,6 +6,8 @@ import Darwin
 import Glibc
 #endif
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaSafety
 
 /// Plan P extra flakes: the helper's wall-clock bounds against a real Seatbelt helper, under a starved pool (process tier,

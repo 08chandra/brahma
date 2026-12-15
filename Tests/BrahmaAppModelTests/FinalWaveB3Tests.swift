@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// Final wave B3: the refusal state is never LIVE (item 15, R2-4 with C7a m-2 and C7c m-1), a background show-answer auto-open

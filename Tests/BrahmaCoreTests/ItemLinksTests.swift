@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X6a Task 2: `regressionOf`/`revertOf` links (target: a landed item of the same company, never itself) and daily
 /// measure counters (`vX6a-measure`).

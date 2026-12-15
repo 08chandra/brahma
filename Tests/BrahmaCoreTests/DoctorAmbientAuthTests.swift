@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 // Plan X1 Task 4 (spec §8.2.2): the doctor names a Claude auth variable in the engine's own environment, which turns now ignore.
 // The environment is injected: these tests never read the real process environment.

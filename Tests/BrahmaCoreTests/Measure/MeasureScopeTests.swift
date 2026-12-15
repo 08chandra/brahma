@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X6a Task 1, Review Focus 5: `measure acme` never counts another company's rows. Two companies with the same history,
 /// `zeta`'s doubled: every metric of `acme` equals the run over a store that holds `acme` alone. Store-only (git-derived

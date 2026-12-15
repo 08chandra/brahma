@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X1 Task 6: the pinned price book, owner rows over pinned ones, exact-key lookup (spec §8.2.3), the cost of a usage at
 /// the cache rates, and `GatewayUsage`'s per-field clamp (Rulings 11, 36).

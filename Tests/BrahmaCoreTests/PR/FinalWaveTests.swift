@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X8 final wave: the landing machine enforces `GitHubRules` under any gate (`GitHubRulesFloor`); a resubmit after a landing
 /// ended never leaves its request stuck `handedToPR` (a fresh landing on a fresh branch, Ruling X8-59, or a refusal up front).

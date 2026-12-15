@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan O gate fix round: the paths that redact without the shared gate (`Store.redact`, `Redactor`, `ContentScan.redact`)
 /// withhold a line that still holds a stored value in an encoded form, wherever the text reaches an agent, a client, the owner,

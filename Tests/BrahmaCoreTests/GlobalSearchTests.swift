@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan C Task C4a's search world: `CollabFixture` (company C, prefix ENG; company D beside it) with one object per
 /// `SearchKind` in C whose text holds the token `zebra42`, and the same token in D's message, item, file and activity.

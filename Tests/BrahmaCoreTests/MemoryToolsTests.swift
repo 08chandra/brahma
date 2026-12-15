@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 import BrahmaKeychain
 
 /// Plan ML Task 3: `remember`, `search_memory` and `recall`; owner delete and inherit; the memory CLI.

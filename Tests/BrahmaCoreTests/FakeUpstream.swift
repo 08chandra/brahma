@@ -7,6 +7,8 @@ import Darwin
 import Glibc
 #endif
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// The gateway's upstream in tests (Plan X1 Task 8): records every request and replays scripted responses. Never touches the
 /// network. A response may hold its stream open after its chunks (`hold`), so a test can watch the gateway stop it.

@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// One session per (agent, item), warm-only resume, the session-not-found fallback, no empty turns, byte-stable system
 /// prompt, plan turns and the session-model rule (Task 10).

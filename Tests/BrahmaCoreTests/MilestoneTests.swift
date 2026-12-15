@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan L Task 13: the scorecard (`CompanyMilestones`) is computed from existing rows — the company, gate asks, item events,
 /// preview activity, releases, human tasks, turns and owner messages — with no table of its own.

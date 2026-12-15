@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// The orchestrator's sandboxed turns (Task 1b): the company's profile per turn, the scope, the settings file, the shell
 /// prefix, and what happens when the scope is refused.

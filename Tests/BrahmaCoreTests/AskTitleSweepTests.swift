@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Final wave B4, item 6 (the ask-title display sweep; C5 re-review 3, Rulings 53-56): every owner and company surface shows an
 /// ask's title as `Store.ownerShownTitle` builds it — one line, gated against the company's stored values as this process has

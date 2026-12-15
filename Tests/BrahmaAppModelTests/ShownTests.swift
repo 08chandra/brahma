@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// Plan G1 (spec §6.2): `Shown` and `DisplayGate`. Nothing a gate shows holds a stored value, in any spelling the gate checks;

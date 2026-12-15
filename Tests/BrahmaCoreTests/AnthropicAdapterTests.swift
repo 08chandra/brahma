@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X1 Task 8: the canonical request and the `anthropic` adapter — the key swap, the body pass-through (only `model` for an
 /// alias and `metadata.user_id` ever change), the upstream header allowlist (Ruling 43), the usage tap and redacted errors.

@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// No turn runs without an exact-start record (Task 9c fix rounds 3 and 4): a start time that cannot be read right after the
 /// spawn kills the child at once (the runner's own unreaped child), the turn ends `startNotRecorded`, and the engine books it as

@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X6a Task 6 (unit tier): the landing audit's classification of first-parent `main` commits against store records, the
 /// commits given as values (no git).

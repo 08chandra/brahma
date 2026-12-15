@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Runs the built `brahma` binary against a throwaway data home.
 private func brahma(_ args: [String], home: URL? = nil, env: [String: String] = [:]) throws

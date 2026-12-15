@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// The merge queue's schema, store writes and the enqueue at approval (Plan 4a Task 1a).
 @Suite(.scratch, .serialized) struct MergeStoreTests {

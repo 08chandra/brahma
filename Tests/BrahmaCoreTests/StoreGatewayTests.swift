@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X1 Task 5: migration `"vX1-gateway"` and the gateway's store API — providers, caps, charges, routes, probes, prices,
 /// billing mode, pacing preset, the provider-policy switch and the unattended-subscription opt-in (Rulings 7′, 12, 13, 34).

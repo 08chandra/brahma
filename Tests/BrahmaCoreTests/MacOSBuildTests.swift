@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import BrahmaSafety
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan S Task S7c (addendum §5): the macOS build joins the canary key. `MacOSBuild.current()` reads `kern.osversion` once per
 /// process, with no spawn; it must equal what `sw_vers -buildVersion` prints.

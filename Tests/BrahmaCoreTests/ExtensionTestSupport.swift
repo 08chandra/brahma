@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 // Shared fixtures for the extension suites (Task 5a): a plugin folder on disk, and a World with a company and an engineer.
 

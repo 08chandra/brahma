@@ -6,6 +6,8 @@ import Darwin
 import Glibc
 #endif
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan P Task 3: a real python server under the real Seatbelt runner (process tier), on this process's own port slice
 /// (`RangePortAllocator`). The unit siblings are the rest of `WebAdapterTests` (fake sandbox and probes) and

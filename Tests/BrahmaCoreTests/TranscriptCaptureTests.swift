@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Task 13a: per-turn transcript capture. The source directory is always a temp dir: the owner's real `~/.claude` is never read.
 @Suite(.scratch) struct TranscriptCaptureTests {

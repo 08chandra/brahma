@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan O Task O17 (spec §6.8, decision 12): the Results numbers, from local tables only.
 @Suite(.scratch) struct OutcomeSummaryTests {

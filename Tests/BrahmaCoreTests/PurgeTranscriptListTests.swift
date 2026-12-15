@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Final-review I-3: a purge lists, conservatively, every captured transcript of a turn by an agent in the resource's reader
 /// set that ran while it existed (reads of the mirror or the vault through a shell leave no record), besides the reads it

@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaSafety
 
 // Plan X1 Task 12: a `claude` turn compiled for the model gateway (`ClaudeGatewayCompile`, through `ClaudeRuntime.compile`). The

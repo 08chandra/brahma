@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// The engine-owned pre-commit hook (Task 5a): installed through `GitCommand`, advisory for agents' plain git, never run by
 /// engine git (which passes `core.hooksPath=/dev/null`).

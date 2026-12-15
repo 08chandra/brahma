@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan C Task C4a fix round 4 (Ruling 57, R4-1 and R4-2): company memory is matched, ranked and cut into snippets only on
 /// its vault-blanked shadow, for global search and for the agent-facing memory tools (`search_memory`, `recall(query:)`,

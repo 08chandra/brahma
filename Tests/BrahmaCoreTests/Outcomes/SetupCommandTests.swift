@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan O Task O15 (spec §6.7, decision 9): `brahma setup`, run as the CLI. Six golden lines; --dismiss and --restore are
 /// owner-shell only.

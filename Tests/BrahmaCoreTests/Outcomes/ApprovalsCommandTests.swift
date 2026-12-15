@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan O Task O11 (spec §6.5, §8): `brahma approvals <company> [--json]`, owner shell only, its text golden-pinned.
 @Suite(.scratch) struct ApprovalsCommandTests {

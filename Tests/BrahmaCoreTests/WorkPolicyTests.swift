@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 @Suite(.scratch) struct WorkPolicyTests {
     // Actors: the assignee, the author, the reviewer, a manager and a stranger. "owner" and "system" are privileged.

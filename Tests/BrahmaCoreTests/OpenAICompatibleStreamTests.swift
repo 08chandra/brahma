@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X1 Task 10: `OpenAICompatibleStream`, the state machine from Chat Completions SSE chunks to Messages stream events —
 /// tool calls accumulated by index, usage only from the final chunk (Ruling X1-37), every bound enforced (Review Focus 3),

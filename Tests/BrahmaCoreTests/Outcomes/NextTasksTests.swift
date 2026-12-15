@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 import BrahmaTestSupport
 
 /// Plan O Task O13 (spec §6.6, owner decision 8): What next. The concierge answers only with `propose_next`; the engine files

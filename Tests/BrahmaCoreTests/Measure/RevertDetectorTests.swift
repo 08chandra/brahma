@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X6a Task 4: exact-inverse revert detection over a real repository (git spawns: the plan's `.processTier`; this tree
 /// has no tiers, Ruling X6a-R1). Each case has a pure sibling in `PatchIdPairingTests` (PatchIdPairingTests.swift).

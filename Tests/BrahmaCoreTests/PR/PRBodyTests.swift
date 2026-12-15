@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// The engine-written PR body (Plan X8 Task 3, spec §8.5.1 step 4; Ruling X8-22): fixed sections in a fixed order,
 /// deterministic, and no agent text where GitHub parses anything: the notes are one fenced block in a quote (at most 4 KiB

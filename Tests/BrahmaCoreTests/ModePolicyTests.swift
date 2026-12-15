@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// The work-mode selection policy as a pure table (design §3.2–§3.4; Task 14c).
 @Suite(.scratch) struct ModePolicyTests {

@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaSafety
 
 // Plan S Task S7b fix round 1 (controller ruling S7b-c1; review C1–C3, I1–I6, M3, M11): the canary never reads a real

@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// The engine's fresh, `.git`-free export of a commit (builder-check 1), a thin wrapper over 3a's `addEngineExport` (PR-2):
 /// the commit is fetched by SHA into the engine repository and archived from there, never read through a tree's `.git`.

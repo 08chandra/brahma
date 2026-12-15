@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Task 9: the two access presets. Both are off by default and never approve a medium or higher risk or a reserved matter.
 @Suite(.scratch) struct PresetTests {

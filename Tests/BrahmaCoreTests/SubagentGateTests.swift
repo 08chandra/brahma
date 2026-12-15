@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// A canary that passes every key it is asked about (or none), recording the keys' shapes.
 final class PassingCanary: SandboxCanaryRunning, @unchecked Sendable {

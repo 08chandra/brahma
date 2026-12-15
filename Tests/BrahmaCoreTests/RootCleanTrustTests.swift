@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan S combine (final review, should-fix 4): the helper's "clean" is never the only thing between the owner's uncommitted
 /// work in a company root and a `reset --hard` + `clean -fd` of it. A helper that lies "clean" loses nothing: the engine

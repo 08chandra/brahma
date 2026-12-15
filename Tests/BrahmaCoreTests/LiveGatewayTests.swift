@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X1 Task 16: the owner-run live gateway acceptance tests (Review Focus 1; spec §10 rows 1 (2) and 12 (1)). They run the
 /// real `claude` (on PATH, or `BRAHMA_LIVE_CLAUDE`) through the engine's real gateway to the real provider hosts, on keys the

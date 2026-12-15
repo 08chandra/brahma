@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 import BrahmaTestSupport
 
 /// DB-1 Task 2 (spec §5.2): a registered migration is frozen, so it may call no live code, whose later changes would

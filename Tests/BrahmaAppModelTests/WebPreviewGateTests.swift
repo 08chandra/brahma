@@ -2,6 +2,8 @@ import Darwin
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// Ruling G-R14 (Plan G13b): the live WEB preview reaches WebKit only through the engine's gated path. Every response body,

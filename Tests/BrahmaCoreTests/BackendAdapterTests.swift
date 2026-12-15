@@ -6,6 +6,8 @@ import Darwin
 import Glibc
 #endif
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// A backend preview (Plan 4a Task 5): L's server start, then the surface's smoke requests against the preview's own loopback
 /// origin, and the engine's confined copy of its OpenAPI file. FakeSandbox (real processes, unsandboxed) and fake probes.

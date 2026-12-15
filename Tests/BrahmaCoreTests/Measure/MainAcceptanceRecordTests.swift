@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X6a T5–T8 fix round 1 (MUST 1): adopting or accepting `main` records the full commit id in `mainAcceptance`, in the
 /// same transaction as the record; the landing audit matches it exactly.

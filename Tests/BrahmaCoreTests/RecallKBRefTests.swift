@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Final-review M-5: `recall(ref: "kb:…")` finds a page the way every other page lookup does: the path is normalized and
 /// matched case-insensitively against the stored page, and a `#section` by its slug. Unreadable stays like missing.

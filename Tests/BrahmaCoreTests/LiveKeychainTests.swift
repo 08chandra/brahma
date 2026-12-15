@@ -3,6 +3,8 @@ import Foundation
 import Testing
 import Security
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 import BrahmaKeychain
 
 /// The only test that touches the real login Keychain. A rebuilt binary has a new ad-hoc signature, so macOS asks for

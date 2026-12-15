@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Live Ultra probes U-1…U-10 (Task 14u; haiku workers forced through FORCE, each run at most $0.05). They use subscription
 /// quota and need the owner's approval to run. Run with: BRAHMA_LIVE=1 swift test --filter LiveUltraTests

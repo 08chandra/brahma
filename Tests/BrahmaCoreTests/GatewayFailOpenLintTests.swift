@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X1 Ruling 2: the runtime seam and the gateway never fail open. Under `Sources/BrahmaCore/Runtime` (must exist),
 /// `Sources/BrahmaCore/Gateway` and `Sources/BrahmaCore/Net` (the gateway's loopback listener, Ruling 40) no `try?`, no `?? true`,

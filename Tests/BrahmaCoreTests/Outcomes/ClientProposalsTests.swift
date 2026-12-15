@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan O Task O4 (spec §6.1.1 propose tools, §6.1.3; decision 3; second review item 1): what the owner's client may file, and
 /// how it reaches agents and the owner.

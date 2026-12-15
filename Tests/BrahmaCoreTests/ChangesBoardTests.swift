@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan C Task C5b: `Store.changesBoard` — every active lease with a worktree, scoped per reader, sorted by last edit.
 @Suite(.scratch) struct ChangesBoardTests {

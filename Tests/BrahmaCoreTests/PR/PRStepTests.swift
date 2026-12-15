@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// The PR step (Plan X8 Task 4, spec §8.5.1 step 4): every `PRStep.interval` it reads each open landing's pull request, its
 /// check runs and its reviews; `clean` → `mergeable`; a failing check or a request for changes returns the item to its owner

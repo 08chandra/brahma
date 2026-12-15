@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Controller Ruling 48 (C3b fix round 2): inside a turn, `brahma mcp` never runs the archive or PDF helpers. When the gate
 /// needs one, the tool queues a `gateRequest` naming only the ref (no bytes, no path the tool chose), authenticated by the

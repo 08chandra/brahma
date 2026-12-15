@@ -7,6 +7,8 @@ import Darwin
 import Glibc
 #endif
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan C Task C5b's world on top of `CollabFixture`: ENG-1 leased by eng-1 with reviewer qa-2, two check runs (r1 = the
 /// branch's first commit, r2 = a commit made in the worktree) and, unless `edits` is false, uncommitted edits in the worktree.

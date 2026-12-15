@@ -3,6 +3,8 @@ import Foundation
 import GRDB
 import Observation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// Plan G2 (spec §6.4): one observed display gate per company, fresh on every value change; no values read withholds all.

@@ -7,6 +7,8 @@ import Darwin
 import Glibc
 #endif
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan C Task C5 (named apart from the handbook's `ExportTests`): the owner's Save As (`Store.exportRef`): owner-chosen
 /// folders only, the secret gate again, the download mark, sanitized names, and the activity and read records.

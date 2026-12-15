@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X1 Task 16, Review Focus 5 and spec §10 row 12 (3): a provider key never leaves the vault and the gateway's memory. One
 /// gateway turn of an api-key company runs through the real `ClaudeProcessRunner` with `scripts/fake-claude.sh` as `claude`

@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// X6a fix round 1, should-fix 2: which links count. An agent's link counts once its own item has landed (an agent cannot
 /// mark landed work as escaped or reverted on its say-so alone); a linked revert counts only within 14 days of the target's

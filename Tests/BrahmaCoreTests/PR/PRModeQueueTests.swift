@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// The merge queue in PR mode (Plan X8 Task 2, spec §8.5.1): one request per batch, rebased and checked onto the fetched remote
 /// `main`, the checked commit handed to the PR landing machine, local `main` never moved, the journal ending

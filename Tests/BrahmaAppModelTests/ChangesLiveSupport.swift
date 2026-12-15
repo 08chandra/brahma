@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// Final wave B5 (item 14, C6b-3): the live-changes engine of the CHANGES tests with nothing on a wall clock. The loop's cadence

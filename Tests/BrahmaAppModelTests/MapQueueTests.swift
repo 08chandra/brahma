@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// The throttled event queue (`MapModel.step`), the synthetic company and its traffic. Pure value code; nothing here

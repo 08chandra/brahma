@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaSafety
 
 /// Plan S Task S7b fix round 2 (B19, Ruling S7b-R3, controller confirmation 12/04): against Claude Code's REAL sandbox, an

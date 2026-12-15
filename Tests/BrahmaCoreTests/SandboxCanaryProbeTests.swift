@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 // The owner-written canary probe file and the two canary layers. Every probe line here is a benign fake that lives only in
 // the test target: each is expected to be DENIED (or, on purpose, to succeed or print the dummy token, proving the canary

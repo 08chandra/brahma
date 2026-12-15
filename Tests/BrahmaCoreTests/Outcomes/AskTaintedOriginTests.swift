@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan O Task O1 (review item 3): `ask.taintedOrigin` is set when the ask is filed, from the requester's session taint and
 /// the ask's item at that moment, on every filing path, and a later change of either never rewrites it.

@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 import BrahmaTestSupport
 
 /// A PDF reader whose helper found a structural anomaly but read everything it could (`UnverifiedPDF`): the parts it read.

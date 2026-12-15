@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan ML Task 4: the handbook's Markdown structure — sections outside code fences, restriction markers, links, section
 /// replacement, the single-section check and the diff summary.

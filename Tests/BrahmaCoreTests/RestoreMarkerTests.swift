@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Task 12 fix round 1 (S1, M1): the restore marker only re-adopts `main` through a DB-recorded restore event.
 @Suite(.scratch) struct RestoreMarkerTests {

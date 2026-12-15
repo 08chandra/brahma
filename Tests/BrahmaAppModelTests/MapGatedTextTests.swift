@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// Plan G12b (ruling G-R11), the map: ids are `EntityID`s, the drawn text is internal and reaches a view only as `Shown`.

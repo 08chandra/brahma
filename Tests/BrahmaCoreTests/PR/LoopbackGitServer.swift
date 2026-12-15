@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// A plain-HTTP git server on 127.0.0.1 (git's own `http-backend` as CGI behind python3's `http.server`) serving bare
 /// repositories under `root` at `/<owner>/<repo>.git`. Every request must carry Basic credentials `x-access-token:<token>`

@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan C Task C2b: the owner's purge of shared content (`Store.purge`) — vault bytes through `Vault` and ML's
 /// `purgeResource`, share refs and their objects through `SafeGit` (`deleteShareRef`, `expireAndPrune`), a tombstone that

@@ -5,6 +5,8 @@ import GRDB
 import FoundationNetworking
 #endif
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// A channel that records what it was asked to send and answers from a script (default: 200). Nothing here touches the network.
 final class FakePushChannel: PushChannel, @unchecked Sendable {

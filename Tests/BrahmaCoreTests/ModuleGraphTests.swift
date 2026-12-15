@@ -159,6 +159,29 @@ enum PackageManifest {
         }
     }
 
+    /// Plan R Task 3: the kernel boundary, read from the manifest itself (not the allowed graph). `BrahmaSafety` links
+    /// `CSandboxCheck` alone; the helper links the kernel alone (`KernelBoundaryTests.helperDependsOnlyOnKernel` also pins
+    /// it); and no target below BrahmaCore reaches BrahmaCore, directly or through another target.
+    @Test func kernelBoundary() throws {
+        let targets = try PackageManifest.targets()
+        let deps = Dictionary(uniqueKeysWithValues: targets.map { ($0.name, $0.dependencies) })
+        #expect(deps["BrahmaSafety"] == ["CSandboxCheck"])
+        #expect(deps["brahma-helper"] == ["BrahmaSafety"])
+        func closure(_ start: String) -> Set<String> {
+            var seen: Set<String> = []
+            var todo = deps[start] ?? []
+            while let n = todo.popLast() {
+                if seen.insert(n).inserted { todo += deps[n] ?? [] }
+            }
+            return seen
+        }
+        let below = ["CSandboxCheck", "BrahmaSafety", "BrahmaFoundation", "BrahmaModel", "BrahmaEngineClient", "brahma-helper"]
+        for name in below where deps[name] != nil {
+            #expect(!closure(name).contains("BrahmaCore"), "\(name) reaches BrahmaCore")
+        }
+        #expect(closure("BrahmaModel") == ["BrahmaFoundation", "BrahmaSafety", "CSandboxCheck", "GRDB"])
+    }
+
     @Test func violationsAreReported() throws {
         let t = [PackageManifest.Target(name: "BrahmaModel", kind: .regular, path: nil, dependencies: ["BrahmaCore", "GRDB"]),
                  PackageManifest.Target(name: "BrahmaEngineClient", kind: .regular, path: nil, dependencies: ["BrahmaCore"]),

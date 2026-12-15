@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaSafety
 
 /// Plan S Task S10: live worktree diffs and status checks run in the helper (`worktreeDiff`, `worktreeStatus`) with a fresh index

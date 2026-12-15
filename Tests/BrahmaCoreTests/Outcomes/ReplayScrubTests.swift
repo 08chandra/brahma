@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan O Task O8 (spec §6.4.2, owner decision 7): every line of a shareable replay passes taint, stored values, paths,
 /// personal data and hidden characters, in that order. Fail closed: a nil gate withholds every line.

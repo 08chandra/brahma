@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// A model behind the gateway's upstream, scripted by behaviour rather than by order (Plan X1 Task 13): it reads each request
 /// the gateway sends (the Anthropic body, or the chat-completions body the openai-compatible adapter made) and answers the

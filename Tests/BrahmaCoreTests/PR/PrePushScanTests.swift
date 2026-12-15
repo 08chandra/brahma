@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// The engine-side scans that run before every push (Plan X8 Task 2, spec §9.4): the secret scan over `remote-main..sha`, the
 /// blob-pointer check over the tree at `sha`; any hit refuses with the offending paths; a clean change becomes the payload the

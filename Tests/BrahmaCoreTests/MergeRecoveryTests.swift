@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// The merge journal and recovery (Plan 4a Task 2): every batch is written step by step (`mergeBatch`); a crash or the owner's
 /// stop leaves it at its last step and `MergeQueue.recover` finishes or abandons it.

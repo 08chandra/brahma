@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// X6a fix round 1, should-fix 4: the escape and revert rates divide by items landed in the window after links began, and
 /// count only escapes and reverts of those items, so neither can pass 100%.

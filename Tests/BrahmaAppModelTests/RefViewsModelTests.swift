@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// Plan C Task C7a: the small model seams the views need (a card's ref to open, the Inbox file request card, the SHARING rows,

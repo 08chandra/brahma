@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X6a Task 3: green-main, first-pass and queue health (and X8's PR first-push CI pass rate) over the window's landings.
 @Suite(.scratch) struct LandingMetricsTests {

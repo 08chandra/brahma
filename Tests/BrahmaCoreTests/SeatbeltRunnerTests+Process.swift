@@ -6,6 +6,8 @@ import Darwin
 import Glibc
 #endif
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaSafety
 
 /// Plan P Task 3: the Seatbelt tests that bind real ports or run whole toolchain builds (process tier, serialized). Security

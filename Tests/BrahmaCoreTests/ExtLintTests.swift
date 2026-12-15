@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// `brahma ext new` / `brahma ext lint` (the SDK, part 1), the owner's `ext add` through the binary, and Claude's own
 /// checks running only on the allowlisted copy under the sandboxed runner.

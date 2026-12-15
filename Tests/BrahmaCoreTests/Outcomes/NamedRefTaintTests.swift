@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// O19 fix round 3: the refs that used to read clean whatever made them. A check's run takes its item's taint (its output comes
 /// from the item's branch); a release, a sprint and a preview take the taint their author had when it wrote them.

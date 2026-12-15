@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan S Task S2 (spec §7.1, B1/B2): the engine's routing of checks and previews fails closed. A check or preview whose
 /// author the engine cannot confirm (no holder, an unknown agent, a lookup that throws) runs sandboxed in a Full company,

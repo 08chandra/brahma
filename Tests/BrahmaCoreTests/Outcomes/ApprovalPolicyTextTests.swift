@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan O Task O11 (spec §6.5, §11 "Policy parity"): the approvals page is generated from `AutonomyPolicy.ownerRole`, the
 /// grant ledger and `TierBudget`, and every cell it shows matches the policy.

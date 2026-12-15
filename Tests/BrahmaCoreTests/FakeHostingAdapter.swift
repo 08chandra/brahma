@@ -1,5 +1,7 @@
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// A hosting provider for tests. Its CLI is `fake` (`cli` `fake@1`, installed by the fake `npm` of `FakeHostingAdapter.tools`
 /// as a hard link of the shared FakeTools script, never a new executable): `fake deploy <R-n>` copies the upload into

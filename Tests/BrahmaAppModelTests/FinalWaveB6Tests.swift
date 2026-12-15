@@ -3,6 +3,8 @@ import Foundation
 import GRDB
 import Observation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// Final wave B6, item 18 (C7a completeness): the model data the ref views draw from — diff folds (the engine's wider context),

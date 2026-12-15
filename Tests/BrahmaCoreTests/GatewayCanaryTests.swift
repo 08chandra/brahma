@@ -7,6 +7,8 @@ import Darwin
 import Glibc
 #endif
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X1 Task 16 (spec §9.2): the model gateway is unreachable from Sandboxed agent Bash (the canary's built-in
 /// `model-gateway` probe), and a `+gateway` canary key is verified only by a canary turn run through the gateway on the

@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// G fix round 1 re-review minors: multi-line value pieces on every path (1), combining marks (2), the version re-check

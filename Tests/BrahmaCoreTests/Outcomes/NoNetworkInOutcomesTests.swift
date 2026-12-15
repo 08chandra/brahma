@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan O Global Constraints: no network listener, no outbound request, no telemetry. Every file under
 /// `Sources/BrahmaCore/Outcomes/`, the owner MCP server's tools and its command are scanned (comments blanked) for the APIs

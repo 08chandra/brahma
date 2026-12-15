@@ -1,5 +1,7 @@
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan S Task S13: tests read a turn's typed prompt (`RenderedPrompt`) as its text. Test-only conveniences; production code
 /// reads `.text` explicitly.

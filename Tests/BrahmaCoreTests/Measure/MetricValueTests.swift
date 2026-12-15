@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X6a Task 1: a number is never shown without its denominator; a rate below 20 events is insufficient; counts never are.
 @Suite(.scratch) struct MetricValueTests {

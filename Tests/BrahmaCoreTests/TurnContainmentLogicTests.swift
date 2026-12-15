@@ -6,6 +6,8 @@ import Darwin
 import Glibc
 #endif
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan P Task 4: the turn-containment logic that needs no real process (unit tier): the registry's waits on a manual clock,
 /// records, sweeps over a given table, and the self-test's backoff. The real-process containment tests (escapees, sessions,

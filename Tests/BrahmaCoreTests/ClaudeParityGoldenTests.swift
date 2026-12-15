@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 // Plan X1 Task 1: the Claude turn-shape parity goldens, recorded on the code BEFORE the runtime seam (Tasks 2-4) moves anything.
 // One golden per shape the compiler can produce today, each `{ argv, settings, envNames, env, mcpConfig, shape }`, compiled through

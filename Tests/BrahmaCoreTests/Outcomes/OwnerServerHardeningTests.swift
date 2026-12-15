@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan O Task O5 (spec M1, M3): the owner's server is never in an agent turn's config, and the weak-profile doctor item warns
 /// only when a client is paired.

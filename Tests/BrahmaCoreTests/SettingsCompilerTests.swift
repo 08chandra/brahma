@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// A company on a file-backed store whose data home, workspaces root, "owner's home" and Darwin temp dir all sit in one
 /// resolved temp dir, so every compiled path is known and can be written as a placeholder.

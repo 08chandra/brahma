@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// Plan G12a (Ruling G-R12): the `modifier` rule sees `Shown` arguments, and the G12a rules are zero over their whole scope.

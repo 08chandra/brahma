@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X6a Task 4: review catch, escape and revert rates (unit tier: store fixtures, git-derived pairs given as values).
 @Suite(.scratch) struct ReviewMetricsTests {

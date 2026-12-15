@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan O Task O9 (spec §6.4.3, §8): `brahma replay-export`, run as the CLI. Each refusal is pinned before the success leg.
 @Suite(.scratch, .processTier) struct ReplayExportCommandTests {

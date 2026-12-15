@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// GitHub issue import (Plan X8 Task 7; spec §8.5.2, §9.4, decision 18): every imported issue becomes a backlog item whose
 /// title and body are EXTERNAL text, bounded by `IssueImport.limits`, carrying its origin (URL, author, number) and the trust

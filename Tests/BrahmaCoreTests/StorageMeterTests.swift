@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan ML Task 9: the per-company storage meter. Sizes only (never contents), links never followed.
 @Suite(.scratch) struct StorageMeterTests {

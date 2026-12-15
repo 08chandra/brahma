@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan O gate fix round 3, items 1 and 2: a value written in escapes that white space breaks, inside an escape (`%6 8`) or
 /// between two of them (`%5A\n%71`), whatever spaces the value itself holds. Seeded: the same cases every run.

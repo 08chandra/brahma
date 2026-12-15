@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaSafety
 
 // Plan S Task S9b (review minors of fix round 2): the canary's model-free policy keeps a missing writable scope entry only

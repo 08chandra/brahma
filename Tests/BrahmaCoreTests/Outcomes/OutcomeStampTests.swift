@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan O Task O18 (review minor): the stamp the app's polls compare before they recompute the Results. Which change moves it
 /// is tested through the app (`ResultsModelTests.changedDataRefreshes`).

@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// A CLI preview (Plan 4a Task 5): the optional build, then the demo, each run to completion through the sandbox runner in the
 /// fresh export; the engine captures the demo's output (redacted, capped at 1 MB) and the result is `ran`. FakeSandbox runs

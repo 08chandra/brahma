@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 // Shared fakes of the sandbox canary tests (moved out of SandboxCanaryProbeTests.swift in Plan S Task S7b, so the probe-set
 // suites use the same ones). Every probe line here is a benign fake that lives only in the test target. Nothing here runs a

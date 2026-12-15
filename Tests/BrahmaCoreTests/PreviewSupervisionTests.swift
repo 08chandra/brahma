@@ -6,6 +6,8 @@ import Darwin
 import Glibc
 #endif
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// The supervision helpers, with real processes (FakeSandbox: unsandboxed, its own process group).
 @Suite(.scratch) struct PreviewSupervisionTests {

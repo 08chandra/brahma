@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// Plan O Task O14 (spec §6.6, E4): the What next button and the Inbox card of a `next` ask, as drawn. Option text is gated;

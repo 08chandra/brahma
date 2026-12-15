@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaSafety
 
 /// Plan S combine (final review, should-fix 6): synchronous helper callers (`runBlocking`: the ref resolution, the changes

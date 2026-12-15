@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan C Ruling C7a-1: `concierge`, `brahma` and `owner` name the engine's own speakers, so no agent may take them — in any
 /// case, width, accent or lookalike spelling (Cyrillic/Greek letters, digits for letters, `rn` for `m`, separators).

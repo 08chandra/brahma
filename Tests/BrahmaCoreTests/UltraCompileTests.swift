@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// A sandboxed world with a real scope, so Ultra compiles the way an orchestrator turn does.
 private struct UltraCompileWorld {

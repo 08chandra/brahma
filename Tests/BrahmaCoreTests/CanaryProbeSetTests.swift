@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 // Plan S Task S7b: the probe set the canary runs (built-in, generated, owner extras) through both layers, with the sandboxes
 // and the model faked. Owner decision B13: a missing or comment-only probe file no longer blocks; a refused one still does.

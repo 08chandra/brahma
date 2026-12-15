@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 private struct RouterWorld {
     let store: Store; let router: MessageRouter; let company: Company

@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan O Task O1: `vO-outcomes` is additive. A database migrated to the migration before it, holding a row in every table
 /// it touches, migrates; every existing column of every row reads back unchanged; the new columns hold their defaults.

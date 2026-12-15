@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X6a Task 5: usage per landed item, owner touches, safety, non-code, model ranking per role and idle-while-actionable,
 /// over store rows only (unit tier: no git, no process).

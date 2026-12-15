@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Structured hand-offs (Task 10): the file, who may write one, the recipient's notice, the progress file.
 @Suite(.scratch, .serialized) struct HandoffTests {

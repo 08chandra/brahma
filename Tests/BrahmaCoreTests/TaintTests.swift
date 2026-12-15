@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Task 10: the prompt-injection taint rule. A session that read outside content loses its high-risk company tools until a
 /// fresh session; the PostToolUse hook records the taint (fail closed), the orchestrator's stream is the backup.

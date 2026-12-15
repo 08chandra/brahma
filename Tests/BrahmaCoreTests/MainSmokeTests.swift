@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// The smoke check on main (Plan L Task 5): a run per new engine-accepted main, in a fresh `.git`-free export under the data
 /// home, through the sandbox with a check-shaped policy; the red-main bug; superseding; `mainIsGreen`; who may set it and who

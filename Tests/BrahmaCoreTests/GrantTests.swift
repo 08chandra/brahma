@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaSafety
 
 /// Task 9: access asks (`request_access`), the owner's scoped grants, how they compile into a sandboxed turn, the ledger,

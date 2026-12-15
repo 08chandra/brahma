@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaSafety
 
 // Plan S Task S7b fix round 2 (controller rulings S7b-R3/B19, S7b-c2, S7b-R4, S7b-R5/B20; re-review I-a, M-a..M-e): the

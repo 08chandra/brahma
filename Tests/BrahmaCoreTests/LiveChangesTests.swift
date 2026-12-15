@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan C Task C5b: `LiveChanges` — recomputes on the refresh interval while observed, yields only on change, one recompute
 /// per interval per (item, compare) across observers and nudges, the idle interval when the holder isn't running, and

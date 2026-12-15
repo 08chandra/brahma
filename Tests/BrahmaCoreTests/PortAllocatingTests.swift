@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan P Task 1: the port seam. The engine's default range is unchanged; a test's range allocator stays in its slice.
 @Suite(.scratch) struct PortAllocatingTests {

@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// C2b-carry (c), controller Ruling 42: vouching a PDF whose structure couldn't be verified never lets hidden content out.
 /// What is pinned, shared or served for it is a FLATTENED COPY the sandboxed `brahma-pdf` helper re-renders (vector) from

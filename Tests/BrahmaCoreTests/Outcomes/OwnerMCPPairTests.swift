@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan O Task O2 (spec §6.1.1, §8): `brahma owner-mcp pair | list | revoke | allow-weak-profiles`, run as the CLI. The token
 /// is never printed and never in the config line. (These homes use `BRAHMA_OWNER_KEY_STORE=file`, so the token lives in the

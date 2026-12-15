@@ -2,6 +2,8 @@ import Foundation
 import GRDB
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X1 Task 15: the pacing preset in the tick — the concurrency ceiling over every company, the daily share under
 /// `conservative` (weekly-only accounts included), idle audits skipped, and `standard` as today's behaviour. `World` pins

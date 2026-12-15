@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Inputs that pass every hard gate for Ultra-small on max5x in the Max usage mode.
 func passingUltraGates() -> UltraGateInputs {

@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// A company on a file-backed store whose data home, workspaces root and "owner's home" all sit in one resolved temp dir.
 private struct SandboxWorld {

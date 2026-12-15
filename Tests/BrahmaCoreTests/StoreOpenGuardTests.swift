@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// DB-1 Task 3 (spec §4): every process refuses a database a newer build migrated, and the processes that open the database
 /// without a pre-migration snapshot (`brahma mcp`, the hooks) refuse to migrate a database that holds data.

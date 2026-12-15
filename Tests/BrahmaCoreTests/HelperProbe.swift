@@ -1,5 +1,7 @@
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// C2b fix round 4 (R4-4): a stand-in for the `brahma-pdf` helper, compiled from C once per test process, that tries what
 /// the helper's sandbox must deny. The PDF reader runs its helper directly (no shell), so a script can't stand in for it any

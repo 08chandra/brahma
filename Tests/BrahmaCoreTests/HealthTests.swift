@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 private final class StubProbe: ConnectivityProbe, @unchecked Sendable {
     private let lock = NSLock(); private var _online = false; private var _calls = 0

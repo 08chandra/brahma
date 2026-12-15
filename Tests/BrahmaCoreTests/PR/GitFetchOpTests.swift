@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// A `GitPushRunning` for the fetch op that runs nothing: it records every call (argv, environment, credential, the size watch,
 /// the helper's bytes during the call) and answers `fetch` with `fetchResult` and `rev-parse` with `tip`.

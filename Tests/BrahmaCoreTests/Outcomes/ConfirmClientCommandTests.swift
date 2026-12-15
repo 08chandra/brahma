@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// O19 fix round 3: `brahma items confirm-client` prints the exact text it confirms, and confirms no other: it asks on a terminal,
 /// and without one it takes `--digest`, the digest it printed with the text.

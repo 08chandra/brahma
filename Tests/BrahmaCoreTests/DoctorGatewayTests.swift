@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X1 Task 17: the doctor's `gateway` item (the running engine's loopback port and each provider's key count; `fail` when
 /// the engine runs without its gateway) and `model-prices` (every model refused as unpriced, or reported by a gateway turn's

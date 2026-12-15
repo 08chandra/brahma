@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// C6 fix round 1: the review's findings on the render path (I1, I2/M7, I3, I4, I5, I6, M2, M4, M5, M6, M10, M12) and the

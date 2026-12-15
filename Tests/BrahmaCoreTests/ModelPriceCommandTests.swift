@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X1 Task 6: `brahma settings model-price` sets an owner price and lists the pinned and owner rows; it refuses bad
 /// values, zero prices (no `local` adapter yet, Ruling 36) and any use inside an agent turn (Ruling 21).

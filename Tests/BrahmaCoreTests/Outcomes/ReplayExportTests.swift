@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan O Task O9 (spec §6.4, owner decision 7): the export document, its HTML and the second gate.
 @Suite(.scratch) struct ReplayExportTests {

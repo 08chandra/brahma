@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// A workspace with an agent layout and a data home, both in one resolved temp dir. The prefix is run with `/bin/sh <file>`
 /// (a system binary), the way Claude Code runs `CLAUDE_CODE_SHELL_PREFIX` with the command as its one argument.

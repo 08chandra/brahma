@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// O19 fix round 2 item 2: an ask filed in a tainted state (a client's always is) is outside content to whoever reads it: its
 /// title is withheld from every listing (Ruling 44), its text is blocked, and reading it taints the reader. The engine's own

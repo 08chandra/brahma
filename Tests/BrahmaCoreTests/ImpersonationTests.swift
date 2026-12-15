@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Task 10: agent text that claims to be the owner is flagged, prefixed in the recipient's digest, logged and chipped in the
 /// app; it never changes an ask. Owner and engine text is never flagged.

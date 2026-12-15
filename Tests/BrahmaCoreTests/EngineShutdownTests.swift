@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// A preview adapter whose start ignores nothing but ends only on the test's say-so (Task 9c: a slow preview start at
 /// shutdown). `start` opens `entered`, waits until its task is cancelled (the runner's `stopAll` cancels every start), opens

@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// Plan G12a: the styled-text primitives the views draw through instead of `Text(verbatim:)`: a `Shown` cut into pieces

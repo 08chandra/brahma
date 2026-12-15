@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 import BrahmaTestSupport
 
 /// The main guard (Plan 4a Task 3): only the merge queue moves `main`. Every tick compares `refs/heads/main` with the engine's

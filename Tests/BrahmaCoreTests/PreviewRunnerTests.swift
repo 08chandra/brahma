@@ -7,6 +7,8 @@ import Darwin
 import Glibc
 #endif
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaSafety
 
 /// The engine's preview runner: fresh exports of `main`, restarts on merges (debounced), on changes and on the owner's flag,

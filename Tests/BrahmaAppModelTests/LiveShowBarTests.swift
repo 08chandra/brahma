@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// Plan C Task C7b: the Show bar, cited answers and the CHANGES tab end to end, over real haiku turns and concierge runs

@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X8 Task 11, spec §10 row 8 (1) `LivePR/branchProtection`. Owner-run only, against the owner's own test repository —
 /// never by the test scripts, never by an agent:

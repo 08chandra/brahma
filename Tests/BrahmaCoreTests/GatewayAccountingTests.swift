@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X1 Task 14: the turn-end accounting of gateway turns. A gateway turn's cost is the gateway's charges (`meteredUSD`), never
 /// the CLI's list-equivalent figure (`costLE`/`costUSD` nil), and it never feeds the subscription's calibration or the mode-cost

@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Batches of the merge queue (Plan 4a Task 2): a batch of up to `mergeBatchSize` requests is rebased onto each other, checked
 /// as a whole and bisected to the culprit when the check fails; the blame rules decide who is told. Checks are the fake runner's;

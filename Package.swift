@@ -20,9 +20,13 @@ let package = Package(
         // The safety kernel (Plan S): the path layer, the process primitives and the Seatbelt runtime. No GRDB, no engine types;
         // `CSandboxCheck` for `SandboxCheck` (what another process's sandbox allows). BrahmaCore re-exports it (`Exports.swift`).
         .target(name: "BrahmaSafety", dependencies: ["CSandboxCheck"]),
+        // Plan R Task 2 (light split): the layers below BrahmaCore. BrahmaFoundation holds the paths, the engine lock, the turn
+        // variables and the small utilities; BrahmaModel the model values (GRDB records). BrahmaCore re-exports both.
+        .target(name: "BrahmaFoundation", dependencies: ["BrahmaSafety"]),
+        .target(name: "BrahmaModel", dependencies: ["BrahmaFoundation", "BrahmaSafety", .product(name: "GRDB", package: "GRDB.swift")]),
         .target(
             name: "BrahmaCore",
-            dependencies: [.product(name: "GRDB", package: "GRDB.swift"), "BrahmaSafety"]
+            dependencies: [.product(name: "GRDB", package: "GRDB.swift"), "BrahmaSafety", "BrahmaFoundation", "BrahmaModel"]
         ),
         // Platform owner-key hash store (macOS Keychain); kept out of BrahmaCore so the core stays portable.
         .target(name: "BrahmaKeychain", dependencies: ["BrahmaCore"]),
@@ -50,10 +54,10 @@ let package = Package(
         .testTarget(name: "BrahmaSafetyTests", dependencies: ["BrahmaSafety"]),
         .testTarget(
             name: "BrahmaCoreTests",
-            dependencies: ["BrahmaCore", "BrahmaSafety", "BrahmaKeychain", "BrahmaTestSupport"],
+            dependencies: ["BrahmaCore", "BrahmaModel", "BrahmaFoundation", "BrahmaSafety", "BrahmaKeychain", "BrahmaTestSupport"],
             resources: [.copy("Fixtures")]
         ),
-        .testTarget(name: "BrahmaAppModelTests", dependencies: ["BrahmaAppModel", "BrahmaKeychain", "BrahmaTestSupport"]),
-        .testTarget(name: "BrahmaMapKitTests", dependencies: ["BrahmaMapKit", "BrahmaKeychain"]),
+        .testTarget(name: "BrahmaAppModelTests", dependencies: ["BrahmaAppModel", "BrahmaModel", "BrahmaFoundation", "BrahmaKeychain", "BrahmaTestSupport"]),
+        .testTarget(name: "BrahmaMapKitTests", dependencies: ["BrahmaMapKit", "BrahmaModel", "BrahmaFoundation", "BrahmaKeychain"]),
     ]
 )

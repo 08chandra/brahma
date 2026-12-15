@@ -1,5 +1,7 @@
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// A throwaway workspace directory with an engine-initialized repo, plus plain `git` for building fixtures and
 /// checking results (the engine's own calls always go through `GitWorkspace`).

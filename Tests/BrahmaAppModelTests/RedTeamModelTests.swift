@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// Plan G13 (spec §11), the model half of the red-team run: the surfaces `scripts/seed-redteam.sh` seeds are written with a

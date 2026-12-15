@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// C2b fix round 5 (controller Ruling 37, R5-1; Ruling 35 (b), R5-2): every revision of a PDF is opened and walked by the
 /// sandboxed `brahma-pdf` helper, or the file is refused as unverifiable, unless it is positively a linearized file (whose

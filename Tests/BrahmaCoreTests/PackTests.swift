@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 @Suite(.scratch) struct PackTests {
     private func encoded(_ p: IndustryPack) throws -> Data { try JSONEncoder().encode(p) }

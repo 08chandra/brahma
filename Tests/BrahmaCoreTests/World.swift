@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// The in-turn stop poll's sleeper for orchestrator tests (Task 7c fix round 1, I2): a wait ends only when a test calls
 /// `step()` (one waiter per step) or the wait is cancelled, so no World test runs a wall-clock poll. `waiting` lets a test

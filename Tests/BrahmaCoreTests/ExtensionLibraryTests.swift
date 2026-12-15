@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// The install pipeline and the per-role mounts (Task 5a): one pending ask per install, read-only materialization, the
 /// publisher set by the installer, the pack and override resolver, rehash on mount, the profile gate and the session freeze.

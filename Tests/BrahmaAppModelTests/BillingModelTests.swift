@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// Plan X1 Task 18: the BILLING, MODELS and PACING panels' model. Every write goes through the CLI's own calls

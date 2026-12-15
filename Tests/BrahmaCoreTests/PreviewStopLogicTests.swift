@@ -6,6 +6,8 @@ import Darwin
 import Glibc
 #endif
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan P Task 3: the unit sibling of `PreviewSupervisionProcessTests.stopKillsProcessGroup`. `GroupStop` (the logic of every
 /// group child's stop) on a manual clock: SIGTERM, the grace, then SIGKILL; nothing more than needed.

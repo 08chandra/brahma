@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// Plan G4 (H4, spec §6.6.2): the ARTIFACTS tab renders only what the `AR-<n>` ref renders (the bytes through

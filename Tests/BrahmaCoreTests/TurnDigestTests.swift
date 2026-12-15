@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// The turn-start orientation (Task 10): layout, re-read role card, quoting of agent text, bounds, time zone.
 @Suite(.scratch, .serialized) struct TurnDigestTests {

@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import WebKit
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// Plan 4a final review C1, I1: an agent's, an outside or a tainted HTML artifact runs without scripts until the owner turns

@@ -6,6 +6,8 @@ import Darwin
 import Glibc
 #endif
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan P Task 3: the preview stop on a real process group (process tier). The unit sibling is
 /// `PreviewStopLogicTests.stopTerminatesThenKills` (the TERM, grace, KILL order on a manual clock).

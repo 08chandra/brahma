@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Linear issue import (Plan X8 Task 8; spec §8.5.2, §8.4.11, §9.4, decision 18): a read-only, non-admin key (refused at
 /// connect when `viewer.admin`), the pinned GraphQL query, at most 50 issues per poll, and items created exactly as Task 7's

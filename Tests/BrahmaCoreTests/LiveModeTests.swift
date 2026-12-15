@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Live work-mode probes (design §7; haiku, tiny prompts, `--max-budget-usd` ≤ 0.05). They use subscription quota.
 /// Run with: BRAHMA_LIVE=1 swift test --filter LiveModeTests

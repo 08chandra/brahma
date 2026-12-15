@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// Plan G7 (D1): chat, activity, the sidebar, people, replay, the map and the turn stream draw only gated `Shown` text; a

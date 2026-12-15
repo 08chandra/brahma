@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Task 10b: an agent proposes an extension it built in its lab (`propose_extension`), with lab provenance; the built-in
 /// `extension-authoring` skill and `brahma-workers` agents.

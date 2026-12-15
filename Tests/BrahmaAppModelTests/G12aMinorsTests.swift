@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// G10–G12a review minors: the draw-time gates of styled text see through the markers drawn before them, Markdown keeps no

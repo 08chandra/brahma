@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 // Plan X1 Task 4 (spec §8.2.2): a turn never inherits Claude auth from the engine's environment; the gateway's variables reach a
 // child only through `make(gateway:)` (Ruling 32), and its turn token must be well formed.

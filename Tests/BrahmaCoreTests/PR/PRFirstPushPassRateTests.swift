@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X8 Task 11 (spec §10 row 8 (3)): the PR first-push CI pass rate — landings whose first push's checks all passed over
 /// landings with a judged first push, with n. The plan's `UsageMetricsTests.prFirstPushPassRate` (X6a's `UsageMetrics` is not

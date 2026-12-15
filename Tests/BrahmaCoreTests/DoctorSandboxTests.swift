@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// A canary whose verdict the test sets: every item passes, or `sandbox-canary` fails. Records the shapes it was asked about
 /// (and whether it was given the asking turn's settings). It verifies the key it was asked about, or, with `verifiedShape`

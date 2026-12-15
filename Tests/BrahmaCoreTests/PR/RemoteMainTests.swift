@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// A working clone of the "GitHub" side of a test: commits made with plain git, pushed to the loopback server's bare repository.
 final class Upstream {

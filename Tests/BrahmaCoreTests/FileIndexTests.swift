@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan C Task C4a: the fuzzy file index (fzf-style scoring over lowercase ASCII-folded paths), its caps and its cache.
 @Suite(.scratch) struct FileIndexTests {

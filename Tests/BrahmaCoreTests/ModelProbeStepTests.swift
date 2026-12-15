@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// A switchable CLI fingerprint: the probe record's `claude` version key.
 final class CLIVersion: @unchecked Sendable {

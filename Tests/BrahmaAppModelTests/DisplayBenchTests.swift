@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// Plan G (spec §9): the display gate's budgets (`DisplayBudgets`). Run with `BRAHMA_BENCH=1` (release build for the pinned

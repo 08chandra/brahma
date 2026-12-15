@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Release records and the owner-only `deploy` ask (Plan L Task 6): `Store.proposeDeploy` composes the exact deploy and
 /// rollback plans through an injected adapter (`FakeHostingAdapter`, PR-25), and only the owner's decision moves a release.

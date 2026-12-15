@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// The merge queue (Plan 4a Task 1b): the git methods, the lock and `MergeQueue.runNextBatch`, which replaced 3a's one-item step.
 /// Requests are queued through the real tools (`MergeFixture`); the queue is driven directly (`runNextBatch`) unless a test is

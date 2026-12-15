@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 @Suite(.scratch, .serialized) struct LeaseTests {
     /// A company with a real git workspace, one manager and three engineers, on the orchestrator's `World`.

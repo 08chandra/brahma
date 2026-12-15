@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// The live goal-to-URL test's owner (Plan L Task 15 fix round 1, I2): it approves only the kinds its brief names (the gate,
 /// the architecture, the deploy) plus an explicit benign allowlist (the sprint-plan gate), declines human tasks, answers

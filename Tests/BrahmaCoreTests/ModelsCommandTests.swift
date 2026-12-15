@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X1 Task 12: `brahma company models <co> [--role <role>] [<class>=<p/m>…]`, `brahma company models <co> clear [--role
 /// <role>]` and `brahma agent model <co> <handle> <class>=<p/m>|<class>=inherit`. Showing refuses inside an agent turn;

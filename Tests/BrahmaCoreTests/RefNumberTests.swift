@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// C3b fix round 3. Ruling 50: every ref number (F-, AR-, A-, mem:, items, releases, sprints, grants, merges) comes from a
 /// per-company monotonic counter, never reused after a discard, sweep or purge; a removed number reads "that file was removed"

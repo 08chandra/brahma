@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// `SafeFS`: agent-named paths under `.brahma/` and in item worktrees, classified by inode and opened through descriptors.
 @Suite(.scratch) struct SafeFSTests {

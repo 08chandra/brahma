@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// The PR branch name (Plan X8 Task 2): `brahma/<KEY>-<slug>`, the slug from the item title by a fixed rule, refused when git
 /// would refuse the ref.

@@ -7,6 +7,8 @@ import Darwin
 import Glibc
 #endif
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// C1b's `RefFixture` plus a data home (the vault), for C2a's tests: resources with vault bytes, extra commits, and
 /// `openRef` as each reader calls it.

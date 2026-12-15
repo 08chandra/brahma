@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan O Task O3 (spec §6.1.4; M2, M3): `brahma owner-mcp serve` as a process. Every start-up refusal exits non-zero with one
 /// line on stderr and nothing on stdout; a good start serves JSON-RPC only on stdout.

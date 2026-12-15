@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X1 Task 11: `brahma providers [list] [--company <co>]`, `providers add <id> --adapter <a> --base-url <url>
 /// [--key-secret <NAME>]` and `providers remove <id>`. Listing is owner-wide and shows only whether a company's key is set,

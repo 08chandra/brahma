@@ -2,6 +2,8 @@ import Foundation
 import GRDB
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan O gate fix round 3: texts that were cut before any gate saw them (a check's output, the diffs a reviewer reads), and the
 /// file scrub.

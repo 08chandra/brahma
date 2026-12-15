@@ -6,6 +6,8 @@ import Darwin
 import Glibc
 #endif
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaSafety
 
 /// Plan S Task S8 (spec §6.4.5–§6.4.7): `HelperClient` runs one helper call end to end (gate, pool, call dir, policy, spawn,

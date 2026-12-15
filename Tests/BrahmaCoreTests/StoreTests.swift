@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 @Test(.scratch) func walModeAndBusyTimeout() throws {
     let dir = try tempDir(); let s = try Store(path: dir.appending(path: "t.sqlite").path, migrations: .apply)

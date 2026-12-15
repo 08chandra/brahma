@@ -3,6 +3,8 @@ import Foundation
 import GRDB
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// DB-1's freeze rule, applied ahead of its lint to the Plan X8 migrations: a registered migration calls no live code (a
 /// later change to that code would change what an old migration does on an old database). The X8 migrations use literals

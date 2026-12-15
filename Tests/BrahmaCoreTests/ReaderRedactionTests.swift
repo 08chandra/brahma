@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan O gate fix round: the shared helper itself (`TextGate.withholdingEncoded`, `Redactor.applyForReader`).
 @Suite(.scratch) struct ReaderRedactionTests {

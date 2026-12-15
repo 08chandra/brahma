@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan C Task C3a: threads. `reply_to` on posts and DMs joins the root's thread; thread replies wake only the root author (on
 /// the owner's reply or a mention), mentioned agents and DM parties; a thread with `ThreadPolicy.capReplies` agent-only replies

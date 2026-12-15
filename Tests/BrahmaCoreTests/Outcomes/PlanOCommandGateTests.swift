@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// O19 fix round 1 item 10: the commands Plan O added that print company text (`brahma approvals`, `brahma owner-mcp list`) gate
 /// stored values as `brahma results` does: `(withheld)` for a text that holds one, in any spelling the gate reads, `(held)` for

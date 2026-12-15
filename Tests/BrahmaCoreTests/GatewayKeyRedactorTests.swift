@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X1 Task 19 red team, Ruling 90: the provider key never reaches `claude` in an encoded, escaped, split or compressed
 /// form — not in a relayed error, not in a whole message, not across stream events.

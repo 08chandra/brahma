@@ -6,6 +6,8 @@ import Darwin
 import Glibc
 #endif
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan P Task 4: `WALShipper.reapStale` on a fake process table (`ProcessInspecting`): what it signals, in what order, after
 /// which wait, and what it never touches. The real-process scenario is `BackupTargetProcessTests.stalePidHandled`.

@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan O gate fix: the shared gate (`TextGate.holdsSecret`) reads a text's decoded forms (`EncodedText`): every-byte
 /// percent escapes, HTML references (any number of leading zeros), `\u`/`\x` escapes, alone and chained; and the replay

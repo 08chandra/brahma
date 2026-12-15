@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan C Task C1b: the `WorkRef` text grammar (design §1.2), its hidden-character and bounds refusals, and its agreement
 /// with ML's `MemoryRefs`.

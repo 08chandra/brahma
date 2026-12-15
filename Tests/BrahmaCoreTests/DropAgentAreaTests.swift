@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Final-review I-1: a file the owner drops from where agents write (any company workspace, the workspaces root, the Brahma
 /// data home) defaults to EXTERNAL whatever its type, size or quarantine flag, so dropping it is never a silent vouch. A

@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// Plan G final fix wave 2: the scoped re-review's minors (the MUST, the HTML scan, is in `WebPreviewGateTests`).

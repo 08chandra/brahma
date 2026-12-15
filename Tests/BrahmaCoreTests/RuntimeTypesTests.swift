@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 // Plan X1 Task 2: the runtime seam's value types. `ModelClass.of(family:)`, the catalog's Claude class map, and the one identity
 // the seam must keep: a subscription `TurnShape.key` is today's canary shape string for every golden of Task 1, and a gateway

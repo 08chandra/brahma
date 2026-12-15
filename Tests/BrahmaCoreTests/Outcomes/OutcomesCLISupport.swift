@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan O: runs the built `brahma` binary against a throwaway data home (the file owner-key and secret stores, never the
 /// Keychain). `stdin` is fed to the process; `cwd` is its working directory.

@@ -2,6 +2,8 @@ import Foundation
 import GRDB
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan O gate fix round 3, item 5: what `.brahma/resources/company` may hold of a resource with a stored secret in it: files
 /// mirrored before the value was stored, or before these rules, and archives.

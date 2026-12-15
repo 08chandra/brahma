@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan S combine (final review minor): `verifyCommit` judges the helper's commit again from its objects: a link target
 /// that leaves the checkout, a gitlink with no nested repository behind it, an oversized blob are refused in the engine

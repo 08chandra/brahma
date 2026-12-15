@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaSafety
 
 /// Attack suite (c), Ruling A1 (Plan S Task S7): **a postinstall script in a check cannot read `~/.claude`, the Keychain

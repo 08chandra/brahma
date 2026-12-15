@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// The stall explainer, deadlock detection and item aging (Task 12).
 @Suite(.scratch) struct LivenessTests {

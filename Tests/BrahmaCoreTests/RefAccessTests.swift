@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan C Task C1b's world: company C (prefix ENG) with `@cto`, `@eng-1`, `@qa-2`, `@eng-3`, `#eng` {eng-1}, a DM
 /// owner↔eng-1, resources F-1 (scope agent(cto), readerSet [cto]), F-2 (company) and F-3 (flagged: secret), ask A-5

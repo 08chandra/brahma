@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Task 10, live (uses subscription quota): a turn that read a web page loses its high-risk tools. Run with:
 /// BRAHMA_LIVE=1 swift test --filter LiveSafetyTests

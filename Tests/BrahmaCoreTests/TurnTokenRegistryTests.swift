@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X1 Task 7: per-turn gateway tokens — minting, admission, the end-of-turn grace for in-flight streams, revocation and
 /// the emergency stop. Grace is counted on an injected awake clock (`ManualAwakeClock`), so no test waits 30 s.

@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaSafety
 
 // Plan S Task S7b fix round 5 (re-review of rounds 3+4: I-1, M-a, M-b). The nested-claude judge's network evidence must be a

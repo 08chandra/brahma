@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// The static scans of Plan X1 (spec §8.1.1, §8.1.6): Swift sources under a root, with comments and string literals blanked.
 /// `EngineGitGuardTests.code` blanks `//` comments only; these lints also need string literals gone (a doc string may spell

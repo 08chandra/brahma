@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X1 Task 9: the gateway's dollar meter — a reservation written before the request is sent, settled with the actual
 /// usage (or the estimate when it is missing), per-company per-provider daily and monthly caps in the owner's calendar, and

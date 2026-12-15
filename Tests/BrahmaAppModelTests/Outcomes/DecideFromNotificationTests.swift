@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// Plan O Task O7 (spec §6.2.1, owner decision 5 revised): Approve and Deny from a notification are re-checked at action time

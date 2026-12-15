@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Final-review I-2: the orientation's "New resources" window starts at the agent's previous turn's START (when that turn's
 /// orientation was built), so a library or CLI drop made while a turn runs reaches that agent's next orientation.

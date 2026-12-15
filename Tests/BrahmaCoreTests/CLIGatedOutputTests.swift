@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Follow-up F1 (gated display design, 2026-12-12): the CLI commands from before Plan O never print a stored secret's value.
 /// Each test runs the built CLI on a throwaway home whose text was written before the secret was stored (what a redactor can't

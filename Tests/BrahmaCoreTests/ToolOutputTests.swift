@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 import BrahmaTestSupport
 
 /// Plan S Task S14a (spec §6.6.5): every company tool returns a `ToolOutput` (`RenderedPrompt`). The 12 relaying tools build it

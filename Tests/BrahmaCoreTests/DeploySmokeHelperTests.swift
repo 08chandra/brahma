@@ -4,6 +4,8 @@ import Testing
 import Darwin
 #endif
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaSafety
 
 /// Plan S Task S9b (spec §6.4.4; B12): a deployed site's smoke goes through the helper, one call per round: `httpsProbe` (the

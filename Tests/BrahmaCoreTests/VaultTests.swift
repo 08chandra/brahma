@@ -6,6 +6,8 @@ import Darwin
 import Glibc
 #endif
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan C Task C2a: the vault beside ML's `ContentVault` (snapshots, the diff cache, temp copies), its modes and its hash check.
 @Suite(.scratch) struct VaultTests {

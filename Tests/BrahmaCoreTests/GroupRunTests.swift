@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaSafety
 
 /// Plan P Task 3: `GroupRun`'s timeout is enforced on its injected clock, not the wall (the enforcement

@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 @Test(.scratch, arguments: [(AgentState.sleeping, AgentState.ready, true), (.ready, .running, true), (.running, .blocked, true),
                   (.blocked, .ready, true), (.sleeping, .running, false), (.killed, .ready, false), (.ready, .ready, false),

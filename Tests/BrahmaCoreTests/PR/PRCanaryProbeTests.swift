@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X8 Task 11 (spec §9.6): the canary's built-in probes cover PR mode — a sandboxed turn reaches no GitHub (a read of a
 /// public repository, the push the plan names) and finds no push credential in its environment or git config. They are part

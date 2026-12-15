@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan O Task O3 (spec §6.1.3): the owner client's code names no owner-only API, and `CompanyTools` serves exactly what it
 /// served before `MCPServer` was made generic.

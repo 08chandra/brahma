@@ -6,6 +6,8 @@ import Darwin
 import Glibc
 #endif
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaSafety
 
 /// Whether the built helper lies outside every `SandboxBaseline.claudeTempPlaces` entry (resolved). Inside one (a build under

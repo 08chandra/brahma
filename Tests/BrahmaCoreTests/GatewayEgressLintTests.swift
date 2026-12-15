@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X1 Ruling 22: the gateway-only egress constructor `EgressProxy(gatewayHost:)` lets one pinned host through, vendor
 /// roots included, so it may be called from exactly one place in the product: `Sources/BrahmaCore/Gateway/Upstream.swift`

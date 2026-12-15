@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Task 13a: `brahma transcript` and `brahma restore --at/--with-files`, run as subprocesses on a throwaway home.
 @Suite(.scratch) struct TranscriptCLITests {

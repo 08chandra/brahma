@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Per-turn MCP quotas, counted inside the turn's one `brahma mcp` process (design §4.1), and the plan turn's read-mostly
 /// surface.

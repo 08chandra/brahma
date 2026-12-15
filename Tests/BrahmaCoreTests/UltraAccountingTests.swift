@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// A sandboxed company whose engineer holds a confirmed tier-L item with an approved Ultra run, and an engine for which every
 /// hard gate holds: max20x (so a day allows several runs) confirmed by the CLI's `max`, calibrated, on pace, the Ultra probe

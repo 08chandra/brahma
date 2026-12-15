@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// A lock-guarded value a test changes under a running gate (the fake CLI fingerprint, the macOS build).
 final class CanaryBox<Value: Sendable>: @unchecked Sendable {

@@ -7,6 +7,8 @@ import Darwin
 import Glibc
 #endif
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// The release executor (Plan L Task 7): an owner-approved deploy carried out exactly once — release smoke at the commit,
 /// integrity re-render, backup refs, a sandboxed token-free build in a fresh export, a staged upload, the engine-installed

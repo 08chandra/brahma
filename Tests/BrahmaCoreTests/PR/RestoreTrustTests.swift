@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Ruling X8-20: a restore never widens the owner's trust. The trust list is kept at the intersection with the live database,
 /// items imported under a removed login read untrusted again, and an issue link keeps the stricter of the two.

@@ -1,5 +1,7 @@
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaSafety
 
 // Tests only (Plan S Task S7): fixtures for the factory-decided policies. Production code obtains a `ValidatedPolicy` only

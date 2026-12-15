@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// What is left of a stored value at a cut (`CutValueFinder`), and what is left alone.
 @Suite(.scratch, .serialized) struct CutValueFinderTests {

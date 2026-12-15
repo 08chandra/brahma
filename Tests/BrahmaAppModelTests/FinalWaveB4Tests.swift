@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// Final wave B4, the B3 re-review carries: a refusal raised by a board or item reload is never LIVE anywhere (I-1, C7a m-2), and a

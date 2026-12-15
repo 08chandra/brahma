@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// The sprint-review demo (Plan 4a Task 7): a sprint in `review` gets one demo, every preview's `demo` plus the artifact demo
 /// are recorded as `previewDemo` rows, and the channel post carries engine-written status only (fix 12). Real adapters over

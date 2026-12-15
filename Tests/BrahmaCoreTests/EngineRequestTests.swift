@@ -3,6 +3,8 @@ import Foundation
 import GRDB
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaSafety
 
 /// Plan S Task S10a: helper work asked for from inside a turn goes to the engine through `engineRequest` rows, proven with the

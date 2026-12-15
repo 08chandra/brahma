@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// Plan O Task O18 (spec §6.8, E1, E8): the Results strip and the timeline as drawn. Numbers and engine words are engine

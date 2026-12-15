@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan C Task C2a: taint as data — tainted commits recorded at a tainted holder turn's end and cleared by the review gate or
 /// the owner's vouch; diffs, files and worktree content resolving tainted from them; snapshots made by a tainted session.

@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// X6a fix round 1, should-fix 5: the revert scan's bounds hold at the source. Git's output is read from a pipe and git is
 /// killed past the cap; each call and the whole scan have a time limit. Spawns git (the plan's `.processTier`; Ruling X6a-R1).

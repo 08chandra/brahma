@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 @testable import BrahmaAppModel
 
 /// `ThemeHex` is the one color source: `BrahmaTheme` (SwiftUI) and `MapPalette` (NSColor) both read it, so these

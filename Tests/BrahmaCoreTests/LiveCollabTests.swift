@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan C Task C7b: live sharing end to end (real haiku turns, Balanced mode, tier `max5x`, a $5 cost abort over the run).
 /// Owner-run only: `BRAHMA_LIVE=1 swift test --filter LiveCollabTests`. The vault is a `MemoryVault` in this process; the turns'

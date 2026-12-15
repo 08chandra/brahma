@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// The turn's process lifetime (Task 1a re-review, binding on 1b): no process of a turn outlives it. The fake `claude` is
 /// `/bin/sh -c <script>` (a system binary, so it runs while new executables stall), started the way every turn is: its own

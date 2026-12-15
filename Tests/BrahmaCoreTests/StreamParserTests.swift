@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 private let sessionId = "7081f66a-b7b1-4f6f-96e7-c690d4b0cec0"
 

@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X1 Task 11: a provider record's base URL pins exactly one https host (`ProviderHost.validate`): https, a host name
 /// (never an IP literal or `localhost`), no user info, no query or fragment, port 443 or none; LAN providers wait for X1b.

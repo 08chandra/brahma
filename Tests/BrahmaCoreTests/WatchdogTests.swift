@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// The watchdog, its loop guards and the failed-check guard (Task 14b).
 @Suite(.scratch, .serialized) struct WatchdogTests {

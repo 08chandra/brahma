@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// The issue import step (Plan X8 Task 7): every `IssueImportStep.interval` per linked company, at most
 /// `IssueImport.limits.perPoll` issues a poll (the oldest-updated first; the rest next time), the cursor moving to the last

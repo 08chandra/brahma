@@ -7,6 +7,8 @@ import Darwin
 import Glibc
 #endif
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 import BrahmaKeychain
 
 /// Plan ML Task 6b: the vault, resource rows, scopes, the mirror, the index and the announcements.

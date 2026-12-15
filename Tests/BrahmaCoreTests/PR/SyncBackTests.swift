@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan X8 Task 9 (spec §8.5.2 "Sync back", §8.4.5–§8.4.7): status comments on an item's origin issue are `comment` actions
 /// through the one gate — engine text only, ending with the request's marker `<!-- brahma:<requestId> -->`, the request id

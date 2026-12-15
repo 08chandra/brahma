@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 // Plan X1 Task 12: which route serves a model class for an agent — its own, then its role's (`actingRole ?? role`), then its
 // company's; nil is the runtime default.

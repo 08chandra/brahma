@@ -2,6 +2,8 @@ import Foundation
 import Testing
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Plan O Task O3 (spec §6.1.1–6.1.2, §6.1.4 check 6; M2, M5–M7): the owner client's read tools, in process.
 @Suite(.scratch) struct OwnerToolsTests {

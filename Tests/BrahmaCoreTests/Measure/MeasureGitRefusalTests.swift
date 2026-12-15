@@ -2,6 +2,8 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// X6a fix round 1, MUST 1: the revert scan runs git outside the store read. A repository whose config git refuses (an agent
 /// wrote it) makes the store file an owner alert, which writes; inside a read that write would trip GRDB's non-reentrancy

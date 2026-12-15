@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// Pauses the first readability handler at `.entered` until `resume`, and reports when it has returned.
 private final class PausedHandler: @unchecked Sendable {

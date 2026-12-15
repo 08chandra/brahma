@@ -1,6 +1,8 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+@testable import BrahmaModel
+@testable import BrahmaFoundation
 
 /// The pure pairing and bounds (unit tier: patch-ids given as values, no git).
 @Suite(.scratch) struct PatchIdPairingTests {
