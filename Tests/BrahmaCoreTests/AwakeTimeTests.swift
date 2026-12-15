@@ -5,6 +5,9 @@ import Foundation
 /// Every timeout and hang backstop counts awake time (`AwakeTime`), the clock of the idle backstop: a Mac that sleeps through
 /// a wait never makes it expire with the work it guards merely frozen.
 @Suite(.scratch) struct AwakeTimeTests {
+    /// The trees `noDeadlineCountsSystemSleep` scans, whole (`GuardAllowlistTests` pins the count).
+    static let roots = ["Sources", "Tests"]
+
     @Test func theSharedClockIsTheIdleBackstopsAndTheChecks() {
         #expect(Orchestrator.idleBackstopClock is SuspendingClock)
         #expect(type(of: AwakeTime.clock) == SuspendingClock.self)
@@ -17,7 +20,7 @@ import Foundation
     /// and the sources build no deadline from `Date` (`Task.sleep(for:)` stays only as a poll interval or settle delay).
     @Test func noDeadlineCountsSystemSleep() throws {
         var offenders: [String] = []
-        for dir in ["Sources", "Tests"] {
+        for dir in Self.roots {
             for (path, text) in try EngineGitGuardTests.sources(under: dir) where !path.hasSuffix("AwakeTimeTests.swift") {
                 let code = EngineGitGuardTests.code(text)
                 if code.contains("ContinuousClock") { offenders.append("\(path): ContinuousClock") }

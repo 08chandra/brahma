@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import BrahmaTestSupport
 
 /// Plan G (spec §6.9): the source scan that freezes every raw draw path in the app. Each rule counts its hits per file; the
 /// counts may only fall (`Fixtures/display-lint-baseline.json`, shrink-only and sticky), and G12 brings every rule but
@@ -110,7 +111,10 @@ enum DisplayLint {
     static let coreStringNames: Set<String> = {
         let decl = try! NSRegularExpression(pattern: #"(?m)^[ \t]*public(?:\s+(?:internal|private)\(set\))?(?:\s+(?:static|nonisolated))*\s+(?:var|let)\s+(\w+)\s*:\s*(?:String\??|\[String\])\s*(?:[={]|$)"#)
         var names: Set<String> = []
-        for (_, text) in (try? sources(under: "Sources/BrahmaCore", root: packageRoot)) ?? [] {
+        // Plan R: BrahmaCore and every target split out of it (`MovedPaths.targetRoots`): a model type moved to BrahmaModel
+        // keeps its public names in the set.
+        let roots = MovedPaths.targetRoots(of: "Sources/BrahmaCore")
+        for (_, text) in roots.flatMap({ (try? sources(under: $0, root: packageRoot)) ?? [] }) {
             let code = code(text)
             for m in decl.matches(in: code, range: NSRange(code.startIndex..., in: code)) {
                 names.insert((code as NSString).substring(with: m.range(at: 1)))

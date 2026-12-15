@@ -1,6 +1,7 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+import BrahmaTestSupport
 
 /// Plan S's safety lint (spec §6.8.2): a static scan of `Sources/BrahmaCore`, `Sources/brahma` and the kernel
 /// `Sources/BrahmaSafety` (Ruling S3-2: a zero scope there needs it scanned) for the raw APIs the plan retires (spawns, policy literals, descriptors, file APIs, directory walks, loopback HTTP, fail-open shapes, unscoped alerts,
@@ -120,8 +121,11 @@ enum SafetyLint {
         }
 
         /// The only directories a rule scans, when it is scoped (nil: every scanned root). A scoped rule is a zero rule there
-        /// and has no baseline entries.
-        var only: [String]? {
+        /// and has no baseline entries. Plan R (SVC-1): each scope is followed through `MovedPaths.expanded`, so code moved out
+        /// of a scoped directory stays in the scope; the scopes as written are `declaredOnly`.
+        var only: [String]? { declaredOnly.map { MovedPaths.expanded($0) } }
+
+        var declaredOnly: [String]? {
             switch self {
             case .publicBool: return Self.policyAndPrincipal
             case .pathSplit, .slashLiteral, .pathPrefix: return Self.pathCode
@@ -136,7 +140,13 @@ enum SafetyLint {
         /// The kernel and the engine: every path the engine opens, checks or compares is split here (`pathSplit`); and the
         /// app's model and the Keychain module (slash sweep fix round 1), which check paths of their own (a worktree to watch,
         /// a document under a workspace, an artifact's navigation root, the trusted executables).
-        static let pathCode = ["Sources/BrahmaSafety/", "Sources/BrahmaCore/", "Sources/BrahmaAppModel/", "Sources/BrahmaKeychain/"]
+        /// Plan R (SVC-1): plus every core target split out of BrahmaCore (`MovedPaths.targetRoots`) and the engine's service
+        /// targets once they exist (`serviceRoots`): the socket and lock paths they build are engine paths too.
+        static var pathCode: [String] {
+            ["Sources/BrahmaSafety/"] + MovedPaths.targetRoots(of: "Sources/BrahmaCore").map { $0 + "/" }
+                + SafetyLint.scanned.filter(SafetyLint.serviceRoots.contains).map { $0 + "/" }
+                + ["Sources/BrahmaAppModel/", "Sources/BrahmaKeychain/"]
+        }
 
         /// The roots `pathCode` adds to `scanned`.
         static let pathCodeAlso = ["Sources/BrahmaAppModel", "Sources/BrahmaKeychain"]
@@ -157,8 +167,10 @@ enum SafetyLint {
 
         /// Per-match exemptions of the `slashLiteral` and `pathPrefix` rules: file → the hit's call as matched (`siteSnippet`:
         /// the receiver, the method and its argument list, whitespace runs collapsed) → why it is not a Character comparison
-        /// of a path. Each must still match (`exemptionsAreLive`).
-        var siteExempt: [String: [String: String]] {
+        /// of a path. Each must still match (`exemptionsAreLive`). Plan R (SVC-1): keyed by each file's current path (`MovedPaths`).
+        var siteExempt: [String: [String: String]] { MovedPaths.rekeyed(declaredSiteExempt) }
+
+        var declaredSiteExempt: [String: [String: String]] {
             switch self {
             case .slashLiteral: return SiteExempt.slashLiteral
             case .pathPrefix: return SiteExempt.pathPrefix
@@ -175,8 +187,11 @@ enum SafetyLint {
         /// whole engine and CLI (every child through `Spawn` with a `ToolPaths` executable; the kernel's own `posix_spawn` in
         /// `Spawn.launch` stays baseline-bounded); S4
         /// emptied the kernel and `Principal/` of fail-open shapes and every scanned file of unscoped alerts; S7, S9–S12 and S15
-        /// fill the rest.
-        var zero: [String] {
+        /// fill the rest. Plan R (SVC-1): each scope is followed through `MovedPaths.expanded` (a directory keeps covering what
+        /// moved out of it); the scopes as written are `declaredZero`.
+        var zero: [String] { MovedPaths.expanded(declaredZero) }
+
+        var declaredZero: [String] {
             switch self {
             case .spawn: return ["Sources/BrahmaCore/", "Sources/brahma/"]
             case .failOpen: return ["Sources/BrahmaSafety/", "Sources/BrahmaCore/Principal/"]
@@ -309,7 +324,10 @@ enum SafetyLint {
 
         /// Files inside a `zero` directory whose hits are not what the rule hunts, each with its reason (spec §6.8.2: "ClaudeSettings'
         /// script-text line allowlisted with a reason"). Exempt from the zero check only; the baseline still bounds their count.
-        var zeroExempt: [String: String] {
+        /// Plan R (SVC-1): keyed by each file's current path (`MovedPaths`); as written, `declaredZeroExempt`.
+        var zeroExempt: [String: String] { MovedPaths.rekeyed(declaredZeroExempt) }
+
+        var declaredZeroExempt: [String: String] {
             switch self {
             case .spawn:
                 return ["Sources/BrahmaCore/Sandbox/SettingsFile.swift":
@@ -576,7 +594,33 @@ enum SafetyLint {
         var description: String { "\(path):\(line): \(text)" }
     }
 
-    static let scanned = ["Sources/BrahmaCore", "Sources/brahma", "Sources/BrahmaSafety"]
+    /// The roots every rule scans. Plan R Task 1 (SVC-1): computed from the manifest, so a target split out of BrahmaCore, or a
+    /// new core target (the engine client, the service), is scanned the moment it exists: every non-test target except the
+    /// app-side modules and the PDF helper (`notCore`, the Global Constraints' "core" list) and the two in `notScannedWhole`.
+    /// `SafetyLintRootsTests` pins the rule. (Before Plan R: `Sources/BrahmaCore`, `Sources/brahma`, `Sources/BrahmaSafety`.)
+    static let scanned: [String] = {
+        do { return coreRoots(try PackageManifest.targets()) } catch { fatalError("SafetyLint: Package.swift unreadable: \(error)") }
+    }()
+
+    /// Plan R's new engine targets (SVC-4, SVC-5): in the path rules' scope (`Rule.pathCode`) from the commit that creates them.
+    static let serviceRoots: Set<String> = ["Sources/BrahmaEngineClient", "Sources/BrahmaService"]
+
+    /// Non-test targets that are not core (Plan R Global Constraints): scanned per rule only (`Rule.alsoScanned`).
+    static let notCore: Set<String> = ["BrahmaApp", "BrahmaAppModel", "BrahmaMapKit", "BrahmaKeychain", "brahma-pdf"]
+
+    /// Core targets that are not whole roots of the scan, each with its reason.
+    static let notScannedWhole: [String: String] = [
+        "brahma-helper": "scanned per rule with the app-side modules (`appAndHelpers`, Ruling S9-R5); its whole-scan counts were never in the baseline",
+        "CSandboxCheck": "C sources only: the lint reads Swift",
+    ]
+
+    /// `Sources/<Target>` of every core target in `targets`, in manifest order: regular and executable targets whose sources
+    /// are under `Sources/` (not a test-support library under `Tests/`), less `notCore` and `notScannedWhole`.
+    static func coreRoots(_ targets: [PackageManifest.Target]) -> [String] {
+        targets.filter { $0.kind != .test && $0.sourceDirectory.hasPrefix("Sources/") && !notCore.contains($0.name) && notScannedWhole[$0.name] == nil }
+            .map(\.sourceDirectory)
+    }
+
     static let baselinePath = "Tests/BrahmaCoreTests/Fixtures/safety-lint-baseline.json"
 
     /// Every hit of every rule, by rule, over `scanned` under `root` (the package root). Comments are blanked first.
@@ -667,7 +711,7 @@ enum SafetyLint {
         }
     }
 
-    /// The checked-in baseline, or nil when there is none yet.
+    /// The checked-in baseline, or nil when there is none yet, keyed by each file's current path.
     /// Controller ruling S15-R3: the baseline is shrink-only except for `BrahmaSafety/Path/EngineFiles.swift`, the kernel file
     /// where raw descriptor calls belong; its `descriptor` count rose 55 → 68 with the S15-R2 round-3 anchored-root helpers
     /// (accepted; 67 after ruling S15-R5). The JSON has no comment field (any key must be a rule), so rulings are recorded here and in the plan.
@@ -678,7 +722,9 @@ enum SafetyLint {
         var out: [Rule: [String: Int]] = [:]
         for (name, files) in byName {
             guard let rule = Rule(rawValue: name) else { throw LintError.unknownRule(name) }
-            out[rule] = files
+            // Plan R (SVC-1): a file a move renamed keeps its count under its current path (`MovedPaths`), whichever path the
+            // JSON spells.
+            out[rule] = MovedPaths.rekeyed(files)
         }
         return out
     }

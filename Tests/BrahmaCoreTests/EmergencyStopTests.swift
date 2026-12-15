@@ -3,6 +3,7 @@ import Foundation
 import GRDB
 @testable import BrahmaCore
 @testable import BrahmaSafety
+import BrahmaTestSupport
 
 /// Counts its `stopAll` calls (Task 7c observers).
 private actor CountingObserver: EmergencyStopObserver {
@@ -66,6 +67,9 @@ private final class GroupEvents: @unchecked Sendable {
 }
 
 @Suite(.scratch, .serialized) struct EmergencyStopTests {
+    /// The agent tools' directory, whose code may call neither the stop nor the resume (`GuardAllowlistTests` pins the count).
+    static let toolDirs = [MovedPaths.current("Sources/BrahmaCore/MCP")]
+
     // MARK: Engine
 
     @Test func stopCancelsRunningTurnsAsInterrupted() async throws {
@@ -368,7 +372,7 @@ private final class GroupEvents: @unchecked Sendable {
         let names = CompanyTools(store: store, companyId: c.id, agentId: a.id).specs().map(\.name)
         #expect(!names.contains { $0.contains("stop") || $0.contains("resume") || $0.contains("emergency") }, "\(names)")
         let mcp = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appending(path: "Sources/BrahmaCore/MCP")
+            .appending(path: Self.toolDirs[0])
         for case let file as URL in try #require(FileManager.default.enumerator(at: mcp, includingPropertiesForKeys: nil))
         where file.pathExtension == "swift" {
             let text = try String(contentsOf: file, encoding: .utf8)

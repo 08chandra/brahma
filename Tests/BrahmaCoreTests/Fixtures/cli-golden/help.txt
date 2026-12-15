@@ -1,0 +1,4909 @@
+$ brahma --help
+[status 0]
+[stdout]
+OVERVIEW: Brahma command line.
+
+USAGE: brahma <subcommand>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+SUBCOMMANDS:
+  company                 Create and manage companies.
+  hire                    Hire an agent into a company.
+  say                     Post as the owner to a #channel or DM an @agent.
+  log                     Show recent messages in a #channel or owner DM.
+  search                  Full-text search a company's messages.
+  status                  Show every company's agents and the latest usage.
+  kill                    Kill an agent. A running turn finishes in the
+                          orchestrator, but the agent stays killed.
+  pause                   Pause an agent (a running agent finishes its turn
+                          first, then sleeps).
+  wake                    Unpause an agent and make it ready.
+  run                     Run the orchestrator in the foreground until Ctrl-C.
+  mcp                     Run the company MCP server for one agent over stdio.
+  org                     Show and change the org chart.
+  doctor                  Check the installed Claude Code CLI with real probe
+                          turns (uses a little of your plan).
+  owner                   Owner key management.
+  settings                Owner-wide settings: time zone, plan tier and weekly
+                          share.
+  items                   List, show and change work items.
+  timers                  List engine timers (read-only): schedule, next fire,
+                          last fired, enabled.
+  inbox                   Show what is waiting for your decision, or one ask in
+                          full (inbox show).
+  approve                 Approve or reject an ask, or send it back with a new
+                          direction (--replan).
+  answer                  Answer a question an agent asked you.
+  rescind                 Take back an approved ask and reverse what it set in
+                          motion.
+  why                     Explain why a company has nothing running.
+  main                    The main branch of a company's workspace.
+  sprint                  Show the open sprints and their progress.
+  perf                    Show performance records.
+  prefs                   Show or set notification preferences: quiet hours,
+                          digest time, sleep prevention.
+  push                    Phone alerts through ntfy or Pushover.
+  notices                 List notices for the owner (read-only): undelivered
+                          ones, or --all.
+  secret                  Store, list and remove a company's secrets (owner
+                          only).
+  network                 Show or change what a company's sandboxed turns may
+                          reach.
+  backup                  Database snapshots and off-machine backup targets
+                          (owner only).
+  restore                 Restore the database from a snapshot (owner only).
+                          Quit the app and 'brahma run' first.
+  export                  Export one company (its rows, repository bundle,
+                          files and roles) to a new directory (owner only).
+  transcript              Show the recorded transcript of a turn, or of an
+                          agent's latest turns (owner only).
+  digest                  Show the latest daily digest, or --preview what the
+                          next one would say (nothing is stored). Owner only.
+  access                  Agents' access requests: list the open ones, or
+                          approve one with a scope and duration.
+  grants                  The grant ledger: list the live grants (--all: every
+                          grant), or revoke one.
+  presets                 Show or turn on/off a company's access presets (both
+                          off by default).
+  ext                     Extensions: skill-only Claude Code plugin folders,
+                          validated and mounted per role.
+  lab                     Agents' labs: the mark a session that read outside
+                          content leaves.
+  stop                    Stop every agent, check, preview and deploy in all
+                          companies now (owner only). Nothing runs until
+                          'brahma resume'.
+  resume                  End the owner's stop: scheduling starts again (owner
+                          only).
+  mode                    Work-mode probe gates and Ultra status.
+  canary                  Edit the sandbox canary's optional extra probe lines,
+                          or run the canary now (owner only).
+  preview                 A company's previews: list them, set, remove or
+                          restart one.
+  hosting                 Show or set a company's hosting (Cloudflare Pages or
+                          Vercel).
+  release                 A company's releases: list them, show one, roll one
+                          back, or smoke-test main.
+  task                    Human tasks the agents asked you to do: list them,
+                          show one, mark it done or decline it.
+  milestones              The path to live: when the brief, first merge, first
+                          preview, live URL and launch post happened, what each
+                          stretch cost and how often you were needed.
+  memory                  Search, list, delete and hand over a company's memory
+                          (owner only).
+  kb                      List, show, export, roll back, vouch for and set the
+                          status of handbook pages (owner only).
+  resource                Add, list, vouch for, rescope and purge a company's
+                          resources (owner only).
+  replay                  Replay an agent's day or an item's history (owner
+                          only).
+  merge                   A company's merge queue: list it, change its
+                          settings, retry a failed merge, resume a held queue.
+  artifacts               A company's published artifacts: list them, publish a
+                          workspace file or folder, delete one.
+  vouch                   Vouch for what Brahma could not verify (owner only).
+  issues                  A company's trusted logins and linked issue trackers
+                          (owner only): list, trust <login>…, untrust <login>…,
+                          link github <owner/repo> [--label <l>], link linear
+                          <team>, unlink github|linear, skip-comment
+                          <requestId>.
+  workspaces              Company workspace folders (owner only).
+  providers               List, add and remove the model providers the gateway
+                          may reach.
+  agent                   Per-agent settings.
+  billing                 Show or set how a company's turns are paid for, and
+                          its spend caps per provider.
+  measure                 Print a company's metrics with their denominators
+                          (read-only).
+  owner-mcp               Your own MCP client's read-and-propose server, and
+                          its pairing (owner only).
+  replay-export           Export a redacted, shareable replay of items or a
+                          week as one HTML file (owner only).
+  approvals               What needs your approval: your setting, what is
+                          always yours, what depends on it, standing
+                          permissions and spending limits.
+  next                    Ask the concierge what to do next; 2-3 options arrive
+                          in your Inbox as one ask (owner only).
+  setup                   Show the company's setup checklist (six stages,
+                          derived from what has happened).
+  results                 Show what the company shipped this week, what is
+                          live, the week's spend, approvals, and recent turning
+                          points.
+
+  See 'brahma help <subcommand>' for detailed help.
+[stderr]
+[end]
+
+$ brahma company --help
+[status 0]
+[stdout]
+OVERVIEW: Create and manage companies.
+
+USAGE: brahma company <subcommand>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+SUBCOMMANDS:
+  create
+  list
+  pause
+  resume
+  mode
+  weight
+  reserve                 Override the share of the weekly allowance kept for
+                          you, for one company (advanced; see 'brahma settings
+                          share').
+  autonomy                How much you are asked: everything, important
+                          (default) or auto. Reserved matters always come to
+                          you.
+  auto                    Shorthand: 'auto on' is autonomy auto, 'auto off' is
+                          important.
+  set                     Change a company setting. auto-merge-small: small,
+                          lead-configured tier S changes whose allowlisted
+                          check passes land without a review turn and are
+                          audited after (off until you switch it on; 'brahma
+                          settings auto-merge' must be on too).
+  profile                 Set the profile a company's agent turns run under:
+                          sandboxed (the default), workspace or full.
+  trust-import            Trust an imported repo (owner only), after you have
+                          read it or its survey.
+  landing                 How a company's approved items reach main: local (the
+                          engine fast-forwards main) or pr (a pushed brahma/
+                          branch and a pull request on GitHub). Owner only;
+                          without a mode it shows the current one.
+  models                  Show or set which provider and model serve each model
+                          class (deep, standard, fast) for a company or a role.
+
+  See 'brahma help company <subcommand>' for detailed help.
+[stderr]
+[end]
+
+$ brahma company create --help
+[status 0]
+[stdout]
+USAGE: brahma company create <name> [--goal <goal>] [--agents <agents>] [--pack <pack>] [--dry-run] [--demo <demo>] [--from-repo <from-repo>] [--api-key-provider <provider>] [--monthly-cap <usd>]
+
+ARGUMENTS:
+  <name>                  Company name.
+
+OPTIONS:
+  --goal <goal>           What the company is for (optional with --demo live).
+  --agents <agents>       Agents in the full org shape (0 for an empty company,
+                          otherwise 5 to 500; default 6).
+  --pack <pack>           Industry pack id (default software).
+  --dry-run               Print the org that would be created and change
+                          nothing.
+  --demo <demo>           A demo company. live: a four-agent org, hosting on
+                          the default provider, the hosting-account task and
+                          the owner's kickoff for a one-page waitlist site.
+  --from-repo <from-repo> Start from an existing repo: a local folder or an
+                          https:// URL. Brahma clones it into the company
+                          workspace; the original is never changed or pushed to.
+  --api-key-provider <provider>
+                          Bill this company on a provider key: the provider
+                          whose caps --monthly-cap sets (see brahma providers).
+  --monthly-cap <usd>     With --api-key-provider: the monthly cap in USD
+                          (daily: a twentieth).
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma company list --help
+[status 0]
+[stdout]
+USAGE: brahma company list
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma company pause --help
+[status 0]
+[stdout]
+USAGE: brahma company pause <company>
+
+ARGUMENTS:
+  <company>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma company resume --help
+[status 0]
+[stdout]
+USAGE: brahma company resume <company>
+
+ARGUMENTS:
+  <company>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma company mode --help
+[status 0]
+[stdout]
+USAGE: brahma company mode <company> <mode>
+
+ARGUMENTS:
+  <company>
+  <mode>                  low, balanced or max. (values: low, balanced, max)
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma company weight --help
+[status 0]
+[stdout]
+USAGE: brahma company weight <company> <weight>
+
+ARGUMENTS:
+  <company>
+  <weight>                Scheduling weight (1 or more).
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma company reserve --help
+[status 0]
+[stdout]
+OVERVIEW: Override the share of the weekly allowance kept for you, for one
+company (advanced; see 'brahma settings share').
+
+USAGE: brahma company reserve <company> <reserve>
+
+ARGUMENTS:
+  <company>
+  <reserve>               0.0 to 0.9, or 'default' to follow the owner-wide
+                          share.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma company autonomy --help
+[status 0]
+[stdout]
+OVERVIEW: How much you are asked: everything, important (default) or auto.
+Reserved matters always come to you.
+
+USAGE: brahma company autonomy <company> <preset>
+
+ARGUMENTS:
+  <company>
+  <preset>                everything, important or auto. (values: everything,
+                          important, auto)
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma company auto --help
+[status 0]
+[stdout]
+OVERVIEW: Shorthand: 'auto on' is autonomy auto, 'auto off' is important.
+
+USAGE: brahma company auto <company> <state>
+
+ARGUMENTS:
+  <company>
+  <state>                 on or off.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma company set --help
+[status 0]
+[stdout]
+OVERVIEW: Change a company setting. auto-merge-small: small, lead-configured
+tier S changes whose allowlisted check passes land without a review turn and
+are audited after (off until you switch it on; 'brahma settings auto-merge'
+must be on too).
+
+auth subscription [--unattended]: run the company on your Claude subscription;
+--unattended records your opt-in to unattended runs on it (owner away,
+scheduled or overnight; otherwise those need an API key). For api-key or
+fallback billing use brahma billing.
+
+USAGE: brahma company set <company> <setting> <value>
+
+ARGUMENTS:
+  <company>
+  <setting>               auto-merge-small.
+  <value>                 on or off.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma company profile --help
+[status 0]
+[stdout]
+OVERVIEW: Set the profile a company's agent turns run under: sandboxed (the
+default), workspace or full.
+
+sandboxed confines each turn to its own places in the workspace; workspace lets
+the agent's shell run anywhere you can; WARNING: full gives agents access to
+your whole Mac. With --role, only that role's agents. 'brahma run --profile'
+can only narrow these, never widen them.
+
+USAGE: brahma company profile <company> <profile> [--role <role>]
+
+ARGUMENTS:
+  <company>
+  <profile>               sandboxed, workspace or full. (values: workspace,
+                          full, sandboxed)
+
+OPTIONS:
+  --role <role>           A role id: only this role's agents (overrides the
+                          company's profile for them).
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma company trust-import --help
+[status 0]
+[stdout]
+OVERVIEW: Trust an imported repo (owner only), after you have read it or its
+survey.
+
+Until then every turn of the company is tainted at launch (its high-risk tools
+are off: decisions, owner requests, sprint plans, preview, smoke and deploy
+config, deploy proposals, review verdicts). Without --yes it shows what you
+would trust (the source, the imported commit, the secret scan) and changes
+nothing. Trusting ends every tainted session; agents' labs stay marked until
+'brahma lab clear-taint'. Stop the engine first. A new import is tainted again.
+
+USAGE: brahma company trust-import <company> [--yes]
+
+ARGUMENTS:
+  <company>               Company name or slug.
+
+OPTIONS:
+  --yes                   Trust it now (otherwise only show what would be
+                          trusted).
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma company landing --help
+[status 0]
+[stdout]
+OVERVIEW: How a company's approved items reach main: local (the engine
+fast-forwards main) or pr (a pushed brahma/ branch and a pull request on
+GitHub). Owner only; without a mode it shows the current one.
+
+pr needs a connected github channel with a grant for push-branch (brahma/),
+open-pr and comment, and the engine-held push token (brahma secret set
+<company> GITHUB_PUSH_TOKEN). --engine-merge lets the engine merge a mergeable
+PR itself and needs a merge-pr grant too; without it you merge on GitHub.
+Switching back to local abandons nothing: open PRs keep being watched until
+they are merged or you close them.
+
+USAGE: brahma company landing <company> [<mode>] [--engine-merge]
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <mode>                  local or pr; omit to show the current mode and the
+                          grant status. (values: local, pr)
+
+OPTIONS:
+  --engine-merge          With pr: the engine merges a mergeable PR itself
+                          (needs a merge-pr grant).
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma company models --help
+[status 0]
+[stdout]
+OVERVIEW: Show or set which provider and model serve each model class (deep,
+standard, fast) for a company or a role.
+
+With no assignment, prints the resolved table: for each class, the route that
+serves it (the role's, else the company's) or the runtime default. An
+assignment <class>=<provider>/<model> sets a route (owner only): the provider
+must exist (`brahma providers`) and the model must have a price (`brahma
+settings model-price`); search-capable models are refused. `clear` removes
+every route of the company, or of the role with --role. An agent's own route
+(`brahma agent model`) wins over its role's, which wins over the company's.
+Setting a route queues a capability probe; it never runs one here.
+
+EXAMPLES:
+  brahma company models acme
+  brahma company models acme deep=anthropic/claude-opus-5-5
+fast=anthropic/claude-haiku-5-5
+  brahma company models acme --role engineer standard=openrouter/vendor/model-1
+  brahma company models acme clear --role engineer
+
+USAGE: brahma company models <company> [<assignment> ...] [--role <role>]
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <assignment>            <class>=<provider>/<model> (deep, standard, fast), or
+                          `clear`; none to show the table.
+
+OPTIONS:
+  --role <role>           Set, clear or show the routes of this role instead of
+                          the company's.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma hire --help
+[status 0]
+[stdout]
+OVERVIEW: Hire an agent into a company.
+
+USAGE: brahma hire <company> <handle> --role <role> --model <model> [--manager <manager>] [--team <team>]
+
+ARGUMENTS:
+  <company>
+  <handle>                Agent handle (lowercase letters, digits, - and _).
+
+OPTIONS:
+  --role <role>           Role, e.g. ceo, cto, engineer.
+  --model <model>         opus, sonnet, haiku or auto (the role's default for
+                          the usage mode).
+  --manager <manager>     Manager handle.
+  --team <team>           Team name.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma say --help
+[status 0]
+[stdout]
+OVERVIEW: Post as the owner to a #channel or DM an @agent.
+
+USAGE: brahma say <company> <target> <text>
+
+ARGUMENTS:
+  <company>
+  <target>                #channel or @handle.
+  <text>                  Message text.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma log --help
+[status 0]
+[stdout]
+OVERVIEW: Show recent messages in a #channel or owner DM.
+
+USAGE: brahma log <company> <target> [--limit <limit>]
+
+ARGUMENTS:
+  <company>
+  <target>                #channel or @handle.
+
+OPTIONS:
+  --limit <limit>         Number of messages (1-1000). (default: 30)
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma search --help
+[status 0]
+[stdout]
+OVERVIEW: Full-text search a company's messages.
+
+USAGE: brahma search <company> <query>
+
+ARGUMENTS:
+  <company>
+  <query>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma status --help
+[status 0]
+[stdout]
+OVERVIEW: Show every company's agents and the latest usage.
+
+USAGE: brahma status
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma kill --help
+[status 0]
+[stdout]
+OVERVIEW: Kill an agent. A running turn finishes in the orchestrator, but the
+agent stays killed.
+
+USAGE: brahma kill <company> <handle>
+
+ARGUMENTS:
+  <company>
+  <handle>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma pause --help
+[status 0]
+[stdout]
+OVERVIEW: Pause an agent (a running agent finishes its turn first, then sleeps).
+
+USAGE: brahma pause <company> <handle>
+
+ARGUMENTS:
+  <company>
+  <handle>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma wake --help
+[status 0]
+[stdout]
+OVERVIEW: Unpause an agent and make it ready.
+
+USAGE: brahma wake <company> <handle>
+
+ARGUMENTS:
+  <company>
+  <handle>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma run --help
+[status 0]
+[stdout]
+OVERVIEW: Run the orchestrator in the foreground until Ctrl-C.
+
+Each turn runs under its company's profile for the agent's role ('brahma
+company profile'; sandboxed unless you changed it). --profile is a ceiling: it
+can narrow those profiles, never widen them.
+
+USAGE: brahma run [--hard-cap <hard-cap>] [--profile <profile>]
+
+OPTIONS:
+  --hard-cap <hard-cap>   Maximum concurrent turns across all companies.
+                          (default: 16)
+  --profile <profile>     A ceiling on every turn's profile: sandboxed,
+                          workspace or full (default: each company's own
+                          profile). (values: workspace, full, sandboxed)
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma mcp --help
+[status 0]
+[stdout]
+OVERVIEW: Run the company MCP server for one agent over stdio.
+
+USAGE: brahma mcp [--db <db>] [--company <company>] [--agent <agent>] [--kind <kind>] [--item <item>] [--review-item <review-item>] [--audit] [--show-request <show-request>] [--git <git>]
+
+OPTIONS:
+  --db <db>               Path to the SQLite database (else BRAHMA_MCP_DB).
+  --company <company>     Company id (else BRAHMA_MCP_COMPANY).
+  --agent <agent>         Agent id (else BRAHMA_MCP_AGENT).
+  --kind <kind>           Credential kind the turn token was issued for.
+                          (default: work)
+  --item <item>           Item id the turn token is bound to (review turns).
+  --review-item <review-item>
+                          Item key of a review turn: the server offers the
+                          review tools for that item only.
+  --audit                 An audit turn: the server offers the audit tool for
+                          the turn's batch only.
+  --show-request <show-request>
+                          The concierge's show request (only with --agent
+                          concierge).
+  --git <git>             The engine's git, by absolute path (re-checked here;
+                          never looked up on PATH).
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma org --help
+[status 0]
+[stdout]
+OVERVIEW: Show and change the org chart.
+
+USAGE: brahma org <subcommand>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+SUBCOMMANDS:
+  show (default)          Print the reporting tree.
+  move                    Change an agent's manager and/or team.
+  vacancies               List open seats (notes are shown to the owner only).
+  vacancy                 Add or remove an open seat (owner only).
+  fill                    Hire into a vacant seat.
+  acting                  Name the acting CEO (owner only).
+
+  See 'brahma help org <subcommand>' for detailed help.
+[stderr]
+[end]
+
+$ brahma org show --help
+[status 0]
+[stdout]
+OVERVIEW: Print the reporting tree.
+
+USAGE: brahma org show <company>
+
+ARGUMENTS:
+  <company>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma org move --help
+[status 0]
+[stdout]
+OVERVIEW: Change an agent's manager and/or team.
+
+USAGE: brahma org move <company> <handle> [--manager <manager>] [--team <team>]
+
+ARGUMENTS:
+  <company>
+  <handle>
+
+OPTIONS:
+  --manager <manager>     New manager handle, or 'none'.
+  --team <team>           New team name, or 'none'.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma org vacancies --help
+[status 0]
+[stdout]
+OVERVIEW: List open seats (notes are shown to the owner only).
+
+USAGE: brahma org vacancies <company>
+
+ARGUMENTS:
+  <company>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma org vacancy --help
+[status 0]
+[stdout]
+OVERVIEW: Add or remove an open seat (owner only).
+
+USAGE: brahma org vacancy <subcommand>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+SUBCOMMANDS:
+  add                     Open a seat for a role; its handle is picked for you.
+  remove                  Take an open seat back (its handle stays reserved).
+
+  See 'brahma help org vacancy <subcommand>' for detailed help.
+[stderr]
+[end]
+
+$ brahma org vacancy add --help
+[status 0]
+[stdout]
+OVERVIEW: Open a seat for a role; its handle is picked for you.
+
+USAGE: brahma org vacancy add <company> --role <role> [--manager <manager>] [--team <team>] [--note <note>]
+
+ARGUMENTS:
+  <company>
+
+OPTIONS:
+  --role <role>           A role of the company's pack, e.g. engineer.
+  --manager <manager>     The seated agent the hire will report to (default:
+                          the board).
+  --team <team>           Team name: lowercase letters, digits, - and _.
+  --note <note>           Owner-only note, at most 280 characters.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma org vacancy remove --help
+[status 0]
+[stdout]
+OVERVIEW: Take an open seat back (its handle stays reserved).
+
+USAGE: brahma org vacancy remove <company> <handle>
+
+ARGUMENTS:
+  <company>
+  <handle>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma org fill --help
+[status 0]
+[stdout]
+OVERVIEW: Hire into a vacant seat.
+
+USAGE: brahma org fill <company> <handle>
+
+ARGUMENTS:
+  <company>
+  <handle>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma org acting --help
+[status 0]
+[stdout]
+OVERVIEW: Name the acting CEO (owner only).
+
+USAGE: brahma org acting <company> <handle>
+
+ARGUMENTS:
+  <company>
+  <handle>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma doctor --help
+[status 0]
+[stdout]
+OVERVIEW: Check the installed Claude Code CLI with real probe turns (uses a
+little of your plan).
+
+USAGE: brahma doctor [--ack-client-config <ack-client-config>]
+
+OPTIONS:
+  --ack-client-config <ack-client-config>
+                          Acknowledge the client config files (.mcp.json,
+                          .claude/, CLAUDE.md, AGENTS.md) in a company's main
+                          as reviewed.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma owner --help
+[status 0]
+[stdout]
+OVERVIEW: Owner key management.
+
+USAGE: brahma owner <subcommand>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+SUBCOMMANDS:
+  init                    Create the owner key that owner commands require
+                          (interactive terminal only).
+
+  See 'brahma help owner <subcommand>' for detailed help.
+[stderr]
+[end]
+
+$ brahma owner init --help
+[status 0]
+[stdout]
+OVERVIEW: Create the owner key that owner commands require (interactive
+terminal only).
+
+Whenever a key hash is stored, init (and --rotate) need the current key file to
+be valid.
+
+USAGE: brahma owner init [--rotate]
+
+OPTIONS:
+  --rotate                Replace an existing owner key.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma settings --help
+[status 0]
+[stdout]
+OVERVIEW: Owner-wide settings: time zone, plan tier and weekly share.
+
+Also the hold on claude updates: 'brahma settings claude-updates hold|allow'.
+
+USAGE: brahma settings <subcommand>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+SUBCOMMANDS:
+  timezone                Show or set the time zone used for every clock time
+                          (an IANA id such as Asia/Kolkata).
+  plan                    Show or set the Claude plan tier, which sets
+                          concurrency (pro: 1/1/2, max5x: 1/3/8, max20x:
+                          2/6/16).
+  share                   Show or set the percentage of the weekly allowance
+                          the companies may use (10-100; the rest is yours).
+  hot-paths               Show or set the globs that serialize merges
+                          (lockfiles, manifests, migrations, routers): an item
+                          touching one waits for the others that do.
+  auto-merge              Show or switch risk-tiered auto-merge owner-wide:
+                          small, lead-configured tier S changes that pass an
+                          allowlisted check land without a review turn and are
+                          audited after. The master switch: each company must
+                          also be switched on ('brahma company set <company>
+                          auto-merge-small on').
+  auto-merge-paths        Show or set the directories an auto-merged change may
+                          touch (every changed path must lie under one).
+  ultra-share             Show or set the percentage of a company's weekly
+                          share Ultra runs may use (0-50; 0 turns Ultra off).
+  model-price             List the model prices the gateway meters with, or set
+                          the price of one provider's model.
+  provider-policy         Show or switch whether any company may run turns on
+                          your Claude subscription.
+  pacing                  Show or set how much of your plan Brahma uses:
+                          conservative (default), standard or full.
+  claude-updates          Show or set the hold on claude updates: held,
+                          Brahma's claude processes never update the CLI
+                          themselves (a manual 'claude update' still works) and
+                          no agent or concierge turn runs on a claude build the
+                          sandbox canary has not passed.
+
+  See 'brahma help settings <subcommand>' for detailed help.
+[stderr]
+[end]
+
+$ brahma settings timezone --help
+[status 0]
+[stdout]
+OVERVIEW: Show or set the time zone used for every clock time (an IANA id such
+as Asia/Kolkata).
+
+USAGE: brahma settings timezone [<id>]
+
+ARGUMENTS:
+  <id>                    IANA time zone id; omit to show the current one.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma settings plan --help
+[status 0]
+[stdout]
+OVERVIEW: Show or set the Claude plan tier, which sets concurrency (pro: 1/1/2,
+max5x: 1/3/8, max20x: 2/6/16).
+
+USAGE: brahma settings plan [<tier>]
+
+ARGUMENTS:
+  <tier>                  max5x (default), max20x or pro; omit to show the
+                          current one. (values: pro, max5x, max20x)
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma settings share --help
+[status 0]
+[stdout]
+OVERVIEW: Show or set the percentage of the weekly allowance the companies may
+use (10-100; the rest is yours).
+
+USAGE: brahma settings share [<percent>]
+
+ARGUMENTS:
+  <percent>               Percent, 10 to 100; omit to show the current one.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma settings hot-paths --help
+[status 0]
+[stdout]
+OVERVIEW: Show or set the globs that serialize merges (lockfiles, manifests,
+migrations, routers): an item touching one waits for the others that do.
+
+USAGE: brahma settings hot-paths [<globs> ...]
+
+ARGUMENTS:
+  <globs>                 Globs to use instead, or 'default'; omit to show the
+                          current ones.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma settings auto-merge --help
+[status 0]
+[stdout]
+OVERVIEW: Show or switch risk-tiered auto-merge owner-wide: small,
+lead-configured tier S changes that pass an allowlisted check land without a
+review turn and are audited after. The master switch: each company must also be
+switched on ('brahma company set <company> auto-merge-small on').
+
+USAGE: brahma settings auto-merge [<value>]
+
+ARGUMENTS:
+  <value>                 on or off; omit to show the current setting. (values:
+                          on, off)
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma settings auto-merge-paths --help
+[status 0]
+[stdout]
+OVERVIEW: Show or set the directories an auto-merged change may touch (every
+changed path must lie under one).
+
+USAGE: brahma settings auto-merge-paths [<paths> ...]
+
+ARGUMENTS:
+  <paths>                 Directories to use instead, or 'default'; omit to
+                          show the current ones.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma settings ultra-share --help
+[status 0]
+[stdout]
+OVERVIEW: Show or set the percentage of a company's weekly share Ultra runs may
+use (0-50; 0 turns Ultra off).
+
+USAGE: brahma settings ultra-share <company> [<percent>]
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <percent>               Percent, 0 to 50; omit to show the current one.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma settings model-price --help
+[status 0]
+[stdout]
+OVERVIEW: List the model prices the gateway meters with, or set the price of
+one provider's model.
+
+Prices are USD per million tokens. Pinned prices cover the Anthropic models
+Brahma runs; the gateway refuses any other model until it is priced here. A
+price you set replaces a pinned one; a cache rate you leave unset keeps the
+pinned rate, or is the input rate for a model with no pinned price. Every price
+must be above zero.
+
+EXAMPLES:
+  brahma settings model-price
+  brahma settings model-price openai/example-model 1.25 10 --cache-read 0.125
+  brahma settings model-price openrouter/vendor/model-1 0.5 1.5
+
+USAGE: brahma settings model-price [<provider/model>] [<usd-in>] [<usd-out>] [--cache-read <usd>] [--cache-write <usd>]
+
+ARGUMENTS:
+  <provider/model>        <provider>/<model>, e.g. openai/example-model; omit
+                          to list every price.
+  <usd-in>                USD per million input tokens.
+  <usd-out>               USD per million output tokens.
+
+OPTIONS:
+  --cache-read <usd>      USD per million cache-read tokens (default: the
+                          pinned rate, else the input price).
+  --cache-write <usd>     USD per million cache-write tokens (default: the
+                          pinned rate, else the input price).
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma settings provider-policy --help
+[status 0]
+[stdout]
+OVERVIEW: Show or switch whether any company may run turns on your Claude
+subscription.
+
+Off: every subscription turn is refused ('subscription turns are off by
+provider policy'); companies on api-key, and fallback companies on their key,
+keep running. Pro plans pay full API price; Max, Ultra and Team plans include
+monthly API credits.
+
+EXAMPLES:
+  brahma settings provider-policy
+  brahma settings provider-policy subscription off
+
+USAGE: brahma settings provider-policy [<route>] [<value>]
+
+ARGUMENTS:
+  <route>                 subscription (the one route the switch covers).
+  <value>                 on or off; omit to show.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma settings pacing --help
+[status 0]
+[stdout]
+OVERVIEW: Show or set how much of your plan Brahma uses: conservative
+(default), standard or full.
+
+An owner-wide ceiling over every company's usage mode; it narrows a mode and
+never widens it. conservative: 2 turns at once across all companies, the
+five-hour gate at 60%, at least 50% of the week reserved, a daily share of the
+week with no catch-up, and no audits or standups on days nothing landed.
+standard: each mode's own caps and thresholds, your weekly reserve. full: the
+hard cap, 97%, your reserve with a 10% floor. Presets pace your subscription;
+companies on an API key follow their dollar caps, and the concurrency ceiling
+covers them too. The engine applies a change on its next tick.
+
+EXAMPLES:
+  brahma settings pacing
+  brahma settings pacing standard
+  brahma settings pacing conservative
+
+USAGE: brahma settings pacing [<preset>]
+
+ARGUMENTS:
+  <preset>                conservative, standard or full; omit to show the
+                          current preset.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma settings claude-updates --help
+[status 0]
+[stdout]
+OVERVIEW: Show or set the hold on claude updates: held, Brahma's claude
+processes never update the CLI themselves (a manual 'claude update' still
+works) and no agent or concierge turn runs on a claude build the sandbox canary
+has not passed.
+
+USAGE: brahma settings claude-updates [<value>]
+
+ARGUMENTS:
+  <value>                 hold or allow; omit to show the current setting.
+                          (values: hold, allow)
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma items --help
+[status 0]
+[stdout]
+OVERVIEW: List, show and change work items.
+
+USAGE: brahma items <subcommand>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+SUBCOMMANDS:
+  list (default)          List work items.
+  show                    Show one work item with its dependencies and recent
+                          events.
+  add                     Create a work item (owner only).
+  edit                    Change a work item (owner only). 'none' clears
+                          --owner, --reviewer, --team, --parent and --check.
+  depend                  Make one item wait for another (owner only).
+  confirm                 Confirm an item's spec so its tier, priority and type
+                          count for model selection (owner only).
+  readopt                 Re-adopt an item's branch after it was found moved
+                          outside its holder's turns (owner only).
+  confirm-client          Read and confirm the exact text of an item, ask or
+                          comment your MCP client filed (owner only).
+  link                    Mark an item as fixing a regression of, or reverting,
+                          a landed item (owner only).
+  unlink                  Remove a regression-of or revert-of link between two
+                          items (owner only).
+
+  See 'brahma help items <subcommand>' for detailed help.
+[stderr]
+[end]
+
+$ brahma items list --help
+[status 0]
+[stdout]
+OVERVIEW: List work items.
+
+USAGE: brahma items list <company> [--status <status>] [--owner <owner>] [--team <team>] [--type <type>] [--limit <limit>]
+
+ARGUMENTS:
+  <company>
+
+OPTIONS:
+  --status <status>       Only this status (backlog, ready, inProgress,
+                          inReview, done, blocked).
+  --owner <owner>         Only items assigned to this handle.
+  --team <team>           Only this team.
+  --type <type>           Only this item type.
+  --limit <limit>         Number of items (1-5000). (default: 200)
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma items show --help
+[status 0]
+[stdout]
+OVERVIEW: Show one work item with its dependencies and recent events.
+
+USAGE: brahma items show <company> <key> [--events <events>]
+
+ARGUMENTS:
+  <company>
+  <key>                   Item key, e.g. ACME-12.
+
+OPTIONS:
+  --events <events>       How many recent events to show (1-200). (default: 20)
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma items add --help
+[status 0]
+[stdout]
+OVERVIEW: Create a work item (owner only).
+
+USAGE: brahma items add [<options>] <company> --title <title>
+
+ARGUMENTS:
+  <company>
+
+OPTIONS:
+  --type <type>           Item type from the company's pack (software: epic,
+                          story, task, bug, spike). (default: task)
+  --title <title>         Title.
+  --description <description>
+                          Description.
+  --criteria <criteria>   Acceptance criteria.
+  --check <check>         Check command, run by the engine in a clean checkout.
+  --path <path>           A repo-relative path the check covers (repeatable).
+  --timeout <timeout>     Check timeout in seconds (1-3600).
+  --touch <touch>         A repo-relative path or glob the item changes besides
+                          its check's paths (repeatable).
+  --tier <tier>           Effort tier: s, m or l. (default: m)
+  --priority <priority>   Priority 0 (most urgent) to 4. (default: 2)
+  --parent <parent>       Parent epic or story key.
+  --owner <owner>         Assignee handle.
+  --reviewer <reviewer>   Reviewer handle.
+  --team <team>           Team name.
+  --intensity <intensity> Intensity: auto, thorough or ultra. (default: auto)
+  --ready                 Create it ready instead of in the backlog.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma items edit --help
+[status 0]
+[stdout]
+OVERVIEW: Change a work item (owner only). 'none' clears --owner, --reviewer,
+--team, --parent and --check.
+
+USAGE: brahma items edit [<options>] <company> <key>
+
+ARGUMENTS:
+  <company>
+  <key>                   Item key.
+
+OPTIONS:
+  --type <type>
+  --title <title>
+  --description <description>
+  --criteria <criteria>
+  --check <check>         New check command, or 'none'.
+  --path <path>           Replace the check's paths (repeatable).
+  --timeout <timeout>
+  --touch <touch>         Replace the item's touch paths (repeatable); 'none'
+                          clears them.
+  --tier <tier>
+  --priority <priority>
+  --parent <parent>       Parent key, or 'none'.
+  --owner <owner>         Assignee handle, or 'none'.
+  --reviewer <reviewer>   Reviewer handle, or 'none'.
+  --team <team>           Team name, or 'none'.
+  --intensity <intensity> Intensity: auto, thorough or ultra.
+  --status <status>       backlog, ready or blocked (the engine sets the rest).
+  --reason <reason>       Why it is blocked (with --status blocked).
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma items depend --help
+[status 0]
+[stdout]
+OVERVIEW: Make one item wait for another (owner only).
+
+USAGE: brahma items depend <company> <key> --on <on>
+
+ARGUMENTS:
+  <company>
+  <key>                   The waiting item's key.
+
+OPTIONS:
+  --on <on>               The key it waits for.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma items confirm --help
+[status 0]
+[stdout]
+OVERVIEW: Confirm an item's spec so its tier, priority and type count for model
+selection (owner only).
+
+USAGE: brahma items confirm <company> <key>
+
+ARGUMENTS:
+  <company>
+  <key>                   Item key.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma items readopt --help
+[status 0]
+[stdout]
+OVERVIEW: Re-adopt an item's branch after it was found moved outside its
+holder's turns (owner only).
+
+USAGE: brahma items readopt <company> <key>
+
+ARGUMENTS:
+  <company>
+  <key>                   Item key, e.g. ACME-12.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma items confirm-client --help
+[status 0]
+[stdout]
+OVERVIEW: Read and confirm the exact text of an item, ask or comment your MCP
+client filed (owner only).
+
+Prints the text and asks. Without a terminal, pass --digest with the digest it
+prints; a text that changed since is refused. Agents then read an item's or a
+comment's text as confirmed by you. For an ask only your confirmation is
+recorded: agents are shown the ask as they were before.
+
+USAGE: brahma items confirm-client <company> <ref> [--digest <digest>]
+
+ARGUMENTS:
+  <company>
+  <ref>                   Item key, ask ref (A-n), or KEY#<event id> for one
+                          comment.
+
+OPTIONS:
+  --digest <digest>       Confirm without asking: the digest printed with the
+                          text you read.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma items link --help
+[status 0]
+[stdout]
+OVERVIEW: Mark an item as fixing a regression of, or reverting, a landed item
+(owner only).
+
+regression-of: the item fixes a defect that landed with TARGET (an escaped
+defect in brahma measure). revert-of: the item reverts TARGET. TARGET must have
+landed in the same company.
+
+EXAMPLES:
+  brahma items link acme ACME-12 regression-of ACME-7
+  brahma items link acme ACME-20 revert-of ACME-9
+
+USAGE: brahma items link <company> <key> <relation> <target>
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <key>                   Item key, e.g. ACME-12.
+  <relation>              regression-of or revert-of.
+  <target>                The landed item's key, e.g. ACME-7.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma items unlink --help
+[status 0]
+[stdout]
+OVERVIEW: Remove a regression-of or revert-of link between two items (owner
+only).
+
+EXAMPLES:
+  brahma items unlink acme ACME-12 regression-of ACME-7
+
+USAGE: brahma items unlink <company> <key> <relation> <target>
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <key>                   Item key, e.g. ACME-12.
+  <relation>              regression-of or revert-of.
+  <target>                The linked item's key, e.g. ACME-7.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma timers --help
+[status 0]
+[stdout]
+OVERVIEW: List engine timers (read-only): schedule, next fire, last fired,
+enabled.
+
+USAGE: brahma timers [<company>]
+
+ARGUMENTS:
+  <company>               Company name or slug. Without it, every timer is
+                          listed.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma inbox --help
+[status 0]
+[stdout]
+OVERVIEW: Show what is waiting for your decision, or one ask in full (inbox
+show).
+
+USAGE: brahma inbox <subcommand>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+SUBCOMMANDS:
+  list (default)          Show what is waiting for your decision.
+  show                    Print one ask in full (owner only): every decision
+                          field, stored secrets redacted, hidden characters
+                          marked.
+  choose                  Choose one option of a Next task ask (owner only); it
+                          becomes a Backlog item. --none rejects them all.
+
+  See 'brahma help inbox <subcommand>' for detailed help.
+[stderr]
+[end]
+
+$ brahma inbox list --help
+[status 0]
+[stdout]
+OVERVIEW: Show what is waiting for your decision.
+
+USAGE: brahma inbox list <company> [--all]
+
+ARGUMENTS:
+  <company>               Company name or slug.
+
+OPTIONS:
+  --all                   Also show FYIs and recent decisions.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma inbox show --help
+[status 0]
+[stdout]
+OVERVIEW: Print one ask in full (owner only): every decision field, stored
+secrets redacted, hidden characters marked.
+
+USAGE: brahma inbox show <company> <ask>
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <ask>                   Ask reference, e.g. A-3.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma inbox choose --help
+[status 0]
+[stdout]
+OVERVIEW: Choose one option of a Next task ask (owner only); it becomes a
+Backlog item. --none rejects them all.
+
+USAGE: brahma inbox choose <company> <ask> [<option>] [--none]
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <ask>                   Ask reference, e.g. A-3.
+  <option>                The option's number (1-3).
+
+OPTIONS:
+  --none                  Reject every option; nothing is created.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma approve --help
+[status 0]
+[stdout]
+OVERVIEW: Approve or reject an ask, or send it back with a new direction
+(--replan).
+
+USAGE: brahma approve <company> <ask> [--reject] [--note <note>] [--ack-changed] [--replan <replan>]
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <ask>                   Ask reference, e.g. A-3.
+
+OPTIONS:
+  --reject                Reject instead of approve.
+  --note <note>           Why.
+  --ack-changed           Approve even though the document changed since it was
+                          proposed.
+  --replan <replan>       Reject and send the requester back with this new
+                          direction.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma answer --help
+[status 0]
+[stdout]
+OVERVIEW: Answer a question an agent asked you.
+
+USAGE: brahma answer <company> <ask> <text>
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <ask>                   Ask reference, e.g. A-3.
+  <text>                  Your answer.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma rescind --help
+[status 0]
+[stdout]
+OVERVIEW: Take back an approved ask and reverse what it set in motion.
+
+USAGE: brahma rescind <company> <ask> --note <note>
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <ask>                   Ask reference, e.g. A-3.
+
+OPTIONS:
+  --note <note>           Why. The requester and the approver are told.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma why --help
+[status 0]
+[stdout]
+OVERVIEW: Explain why a company has nothing running.
+
+USAGE: brahma why <company>
+
+ARGUMENTS:
+  <company>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma main --help
+[status 0]
+[stdout]
+OVERVIEW: The main branch of a company's workspace.
+
+USAGE: brahma main <subcommand>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+SUBCOMMANDS:
+  accept                  Accept main as it is now, after it changed outside
+                          Brahma, or merge a quarantine of the main checkout
+                          into it (owner only). Claims and merges start again.
+
+  See 'brahma help main <subcommand>' for detailed help.
+[stderr]
+[end]
+
+$ brahma main accept --help
+[status 0]
+[stdout]
+OVERVIEW: Accept main as it is now, after it changed outside Brahma, or merge a
+quarantine of the main checkout into it (owner only). Claims and merges start
+again.
+
+USAGE: brahma main accept <company> [<ref>]
+
+ARGUMENTS:
+  <company>
+  <ref>                   A quarantine ref
+                          (refs/brahma/quarantine/<yyyyMMdd-HHmmss>) Brahma
+                          asked you about: the commit it recorded on that ask
+                          is merged into main (refused if the ref has moved).
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma sprint --help
+[status 0]
+[stdout]
+OVERVIEW: Show the open sprints and their progress.
+
+USAGE: brahma sprint <subcommand>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+SUBCOMMANDS:
+  show (default)          Open sprints (planned, active, in review) with their
+                          items.
+  list                    Every sprint, oldest first.
+
+  See 'brahma help sprint <subcommand>' for detailed help.
+[stderr]
+[end]
+
+$ brahma sprint show --help
+[status 0]
+[stdout]
+OVERVIEW: Open sprints (planned, active, in review) with their items.
+
+USAGE: brahma sprint show <company>
+
+ARGUMENTS:
+  <company>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma sprint list --help
+[status 0]
+[stdout]
+OVERVIEW: Every sprint, oldest first.
+
+USAGE: brahma sprint list <company>
+
+ARGUMENTS:
+  <company>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma dev --help
+[status 0]
+[stdout]
+OVERVIEW: Developer test hooks (BRAHMA_DEV=1).
+
+USAGE: brahma dev <subcommand>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+SUBCOMMANDS:
+  propose                 File an ask as an agent.
+  decide                  Decide an ask as its internal approver.
+  request                 Ask the owner a question as an agent.
+  access                  File an access request as an agent.
+  digest                  Build and store a digest now.
+  release-scenario        Deploy R-1 and propose R-2 against the local dev host.
+  merge-scenario          Merge one item and bounce a conflicting one through
+                          the real merge queue.
+  claim                   Claim a work item as an agent.
+  tool                    Call a company tool as an agent.
+  turn                    Record a finished turn with a captured transcript as
+                          an agent.
+  drop                    Drop files into a DM with an agent as the owner.
+  file-ask                Ask an agent for a file as the owner.
+  autopages               Refresh the handbook's auto pages now.
+
+  See 'brahma help dev <subcommand>' for detailed help.
+[stderr]
+[end]
+
+$ brahma dev propose --help
+[status 0]
+[stdout]
+OVERVIEW: File an ask as an agent.
+
+USAGE: brahma dev propose [<options>] <company> --by <by> --kind <kind> --title <title> --summary <summary>
+
+ARGUMENTS:
+  <company>
+
+OPTIONS:
+  --by <by>               Handle of the agent filing it.
+  --kind <kind>           prd, architecture, sprintPlan, release or other.
+  --title <title>
+  --summary <summary>
+  --category <category>
+  --risk <risk>           low, medium or high.
+  --document <document>   Document path inside the workspace.
+  --item <item>           Work item key.
+  --supersedes <supersedes>
+                          Ask reference it replaces.
+  --option <option>       An option label (repeatable).
+  --request-id <request-id>
+  --decision-class <decision-class>
+                          taste (default) or goalChanging. (default: taste)
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma dev decide --help
+[status 0]
+[stdout]
+OVERVIEW: Decide an ask as its internal approver.
+
+USAGE: brahma dev decide <company> <ask> --by <by> [--approve] [--reject] [--note <note>] [--risk <risk>] [--category <category>]
+
+ARGUMENTS:
+  <company>
+  <ask>
+
+OPTIONS:
+  --by <by>               Handle of the approver.
+  --approve
+  --reject
+  --note <note>
+  --risk <risk>
+  --category <category>
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma dev request --help
+[status 0]
+[stdout]
+OVERVIEW: Ask the owner a question as an agent.
+
+USAGE: brahma dev request <company> --by <by> --title <title> --question <question> [--details <details>] [--expires-hours <expires-hours>]
+
+ARGUMENTS:
+  <company>
+
+OPTIONS:
+  --by <by>               Handle of the agent asking.
+  --title <title>
+  --question <question>
+  --details <details>
+  --expires-hours <expires-hours>
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma dev access --help
+[status 0]
+[stdout]
+OVERVIEW: File an access request as an agent.
+
+USAGE: brahma dev access <company> --by <by> --kind <kind> --value <value> --reason <reason> [--item <item>] [--scope <scope>] [--duration <duration>]
+
+ARGUMENTS:
+  <company>
+
+OPTIONS:
+  --by <by>               Handle of the agent asking.
+  --kind <kind>           network_domain, web_domain or read_path.
+  --value <value>
+  --reason <reason>
+  --item <item>           Work item key.
+  --scope <scope>         The scope the agent proposes: once, item, agent, role
+                          or company. (values: once, item, agent, role, company)
+  --duration <duration>   The duration the agent asks for: turn, sprint or
+                          always. (values: turn, sprint, always)
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma dev digest --help
+[status 0]
+[stdout]
+OVERVIEW: Build and store a digest now.
+
+USAGE: brahma dev digest <company>
+
+ARGUMENTS:
+  <company>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma dev release-scenario --help
+[status 0]
+[stdout]
+OVERVIEW: Deploy R-1 and propose R-2 against the local dev host.
+
+USAGE: brahma dev release-scenario <company> [--item <item>] [--expect-text <expect-text>]
+
+ARGUMENTS:
+  <company>
+
+OPTIONS:
+  --item <item>           Work item key the Stripe test-keys task is linked to.
+  --expect-text <expect-text>
+                          Text the deployed page's / must contain.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma dev merge-scenario --help
+[status 0]
+[stdout]
+OVERVIEW: Merge one item and bounce a conflicting one through the real merge
+queue.
+
+USAGE: brahma dev merge-scenario <company> [--item <item>] [--file <file>]
+
+ARGUMENTS:
+  <company>
+
+OPTIONS:
+  --item <item>           A ready work item with a check to merge first
+                          (default: one is created).
+  --file <file>           The repo-relative file the first item's work writes;
+                          the second writes it too, so it conflicts. (default:
+                          streaks.txt)
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma dev claim --help
+[status 0]
+[stdout]
+OVERVIEW: Claim a work item as an agent.
+
+USAGE: brahma dev claim <company> <key> --by <by>
+
+ARGUMENTS:
+  <company>
+  <key>                   Work item key.
+
+OPTIONS:
+  --by <by>               Handle of the agent claiming it.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma dev tool --help
+[status 0]
+[stdout]
+OVERVIEW: Call a company tool as an agent.
+
+USAGE: brahma dev tool <company> <name> --by <by> [--args <args>] [--taint <taint>]
+
+ARGUMENTS:
+  <company>
+  <name>                  Tool name, e.g. remember or kb_write.
+
+OPTIONS:
+  --by <by>               Handle of the agent calling it.
+  --args <args>           The arguments as a JSON object. (default: {})
+  --taint <taint>         Mark the agent's session tainted by this source first.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma dev turn --help
+[status 0]
+[stdout]
+OVERVIEW: Record a finished turn with a captured transcript as an agent.
+
+USAGE: brahma dev turn <company> --by <by> --summary <summary> [--prompt <prompt>] [--say <say> ...] [--tool <tool> ...]
+
+ARGUMENTS:
+  <company>
+
+OPTIONS:
+  --by <by>               Handle of the agent whose turn it is.
+  --summary <summary>     The turn's summary.
+  --prompt <prompt>       The task the transcript's prompt states. (default:
+                          Continue your work.)
+  --say <say>             A line the agent says in the transcript (repeatable).
+  --tool <tool>           A tool the turn called (repeatable): an activity line
+                          and a tool_use record.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma dev drop --help
+[status 0]
+[stdout]
+OVERVIEW: Drop files into a DM with an agent as the owner.
+
+USAGE: brahma dev drop <company> --dm <dm> [--message <message>] <files> ...
+
+ARGUMENTS:
+  <company>
+  <files>                 Files to drop.
+
+OPTIONS:
+  --dm <dm>               Handle of the agent whose DM it is.
+  --message <message>     The owner's words sent with the drop.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma dev file-ask --help
+[status 0]
+[stdout]
+OVERVIEW: Ask an agent for a file as the owner.
+
+USAGE: brahma dev file-ask <company> --to <to> [--item <item>] <description>
+
+ARGUMENTS:
+  <company>
+  <description>           What file the owner needs.
+
+OPTIONS:
+  --to <to>               Handle of the agent asked.
+  --item <item>           Work item key the file is for.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma dev autopages --help
+[status 0]
+[stdout]
+OVERVIEW: Refresh the handbook's auto pages now.
+
+USAGE: brahma dev autopages <company>
+
+ARGUMENTS:
+  <company>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma perf --help
+[status 0]
+[stdout]
+OVERVIEW: Show performance records.
+
+USAGE: brahma perf <subcommand>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+SUBCOMMANDS:
+  facts                   Per-item outcome facts of finished work, newest first.
+
+  See 'brahma help perf <subcommand>' for detailed help.
+[stderr]
+[end]
+
+$ brahma perf facts --help
+[status 0]
+[stdout]
+OVERVIEW: Per-item outcome facts of finished work, newest first.
+
+USAGE: brahma perf facts <company> [--limit <limit>]
+
+ARGUMENTS:
+  <company>
+
+OPTIONS:
+  --limit <limit>         How many items to show. (default: 50)
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma hook --help
+[status 0]
+[stdout]
+OVERVIEW: Engine hooks run by Claude Code inside agent turns.
+
+USAGE: brahma hook <subcommand>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+SUBCOMMANDS:
+  pre-tool                Brahma's PreToolUse hook (design §4.2).
+  post-tool               Brahma's PostToolUse taint hook (Task 10).
+
+  See 'brahma help hook <subcommand>' for detailed help.
+[stderr]
+[end]
+
+$ brahma hook pre-tool --help
+[status 0]
+[stdout]
+OVERVIEW: Brahma's PreToolUse hook (design §4.2).
+
+USAGE: brahma hook pre-tool [--mode <mode>] [--subagents] [--taint-file <taint-file>] [--db <db>] [--agent <agent>]
+
+OPTIONS:
+  --mode <mode>           The turn's work mode. (default: standard)
+  --subagents             The turn's sub-agents are on (never in Plan 3a).
+  --taint-file <taint-file>
+                          A flag file that marks the session tainted (Plan
+                          5-lite).
+  --db <db>               The database whose agent row says whether the session
+                          is tainted (Task 10).
+  --agent <agent>         The turn's agent id (with --db).
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma hook post-tool --help
+[status 0]
+[stdout]
+OVERVIEW: Brahma's PostToolUse taint hook (Task 10).
+
+USAGE: brahma hook post-tool --db <db> --agent <agent>
+
+OPTIONS:
+  --db <db>               Path to the SQLite database.
+  --agent <agent>         The turn's agent id.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma prefs --help
+[status 0]
+[stdout]
+OVERVIEW: Show or set notification preferences: quiet hours, digest time, sleep
+prevention.
+
+USAGE: brahma prefs <subcommand>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+SUBCOMMANDS:
+  show (default)          Show the preferences (read-only).
+  set                     Change a preference (owner only).
+
+  See 'brahma help prefs <subcommand>' for detailed help.
+[stderr]
+[end]
+
+$ brahma prefs show --help
+[status 0]
+[stdout]
+OVERVIEW: Show the preferences (read-only).
+
+USAGE: brahma prefs show
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma prefs set --help
+[status 0]
+[stdout]
+OVERVIEW: Change a preference (owner only).
+
+USAGE: brahma prefs set <subcommand>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+SUBCOMMANDS:
+  quiet                   Quiet hours as HH:MM-HH:MM in your time zone (may
+                          cross midnight), or off.
+  digest                  When the daily digest is made, as HH:MM in your time
+                          zone.
+  prevent-sleep           Keep the Mac awake while agents run.
+  notifications           Whether the app posts desktop notifications.
+  push                    Phone alerts: 'push ntfy <topic> [--server <https
+                          url>]', 'push pushover' (app token, then user key,
+                          one per line on standard input) or 'push off'.
+  push-detail             What a phone alert says: counts (default, no text
+                          from agents) or titles (ask titles, 80 characters).
+
+  See 'brahma help prefs set <subcommand>' for detailed help.
+[stderr]
+[end]
+
+$ brahma prefs set quiet --help
+[status 0]
+[stdout]
+OVERVIEW: Quiet hours as HH:MM-HH:MM in your time zone (may cross midnight), or
+off.
+
+USAGE: brahma prefs set quiet <window>
+
+ARGUMENTS:
+  <window>                22:00-08:00, or off.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma prefs set digest --help
+[status 0]
+[stdout]
+OVERVIEW: When the daily digest is made, as HH:MM in your time zone.
+
+USAGE: brahma prefs set digest <time>
+
+ARGUMENTS:
+  <time>                  08:00
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma prefs set prevent-sleep --help
+[status 0]
+[stdout]
+OVERVIEW: Keep the Mac awake while agents run.
+
+USAGE: brahma prefs set prevent-sleep <value>
+
+ARGUMENTS:
+  <value>                 on or off.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma prefs set notifications --help
+[status 0]
+[stdout]
+OVERVIEW: Whether the app posts desktop notifications.
+
+USAGE: brahma prefs set notifications <value>
+
+ARGUMENTS:
+  <value>                 on or off.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma prefs set push --help
+[status 0]
+[stdout]
+OVERVIEW: Phone alerts: 'push ntfy <topic> [--server <https url>]', 'push
+pushover' (app token, then user key, one per line on standard input) or 'push
+off'.
+
+USAGE: brahma prefs set push <provider> [<topic>] [--server <server>] [--token-stdin]
+
+ARGUMENTS:
+  <provider>              ntfy, pushover or off.
+  <topic>                 The ntfy topic: a long random name, because anyone
+                          who knows it can read it.
+
+OPTIONS:
+  --server <server>       The ntfy server (https only). Default https://ntfy.sh.
+  --token-stdin           ntfy: read an access token from standard input
+                          (stored in the vault as owner:NTFY_TOKEN).
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma prefs set push-detail --help
+[status 0]
+[stdout]
+OVERVIEW: What a phone alert says: counts (default, no text from agents) or
+titles (ask titles, 80 characters).
+
+USAGE: brahma prefs set push-detail <detail>
+
+ARGUMENTS:
+  <detail>                counts or titles. (values: counts, titles)
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma push --help
+[status 0]
+[stdout]
+OVERVIEW: Phone alerts through ntfy or Pushover.
+
+USAGE: brahma push <subcommand>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+SUBCOMMANDS:
+  test                    Send one test alert to the service set with 'brahma
+                          prefs set push' (owner only).
+
+  See 'brahma help push <subcommand>' for detailed help.
+[stderr]
+[end]
+
+$ brahma push test --help
+[status 0]
+[stdout]
+OVERVIEW: Send one test alert to the service set with 'brahma prefs set push'
+(owner only).
+
+USAGE: brahma push test
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma notices --help
+[status 0]
+[stdout]
+OVERVIEW: List notices for the owner (read-only): undelivered ones, or --all.
+
+USAGE: brahma notices [--all]
+
+OPTIONS:
+  --all                   Include notices that were already delivered.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma secret --help
+[status 0]
+[stdout]
+OVERVIEW: Store, list and remove a company's secrets (owner only).
+
+USAGE: brahma secret <subcommand>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+SUBCOMMANDS:
+  set                     Store a secret. The value is read from standard input
+                          (or prompted for in a terminal).
+  list                    List a company's secrets (names and flags; never
+                          values).
+  rm                      Remove a secret.
+  load                    Load every secret now (macOS may ask you to allow
+                          access) so paused agents resume.
+  provide                 Provide the secret an agent asked for (ask A-<n>).
+                          The value is read from standard input (or prompted
+                          for in a terminal).
+
+  See 'brahma help secret <subcommand>' for detailed help.
+[stderr]
+[end]
+
+$ brahma secret set --help
+[status 0]
+[stdout]
+OVERVIEW: Store a secret. The value is read from standard input (or prompted
+for in a terminal).
+
+USAGE: brahma secret set <company> <name> [--test] [--protect-short]
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <name>                  Secret name: A-Z, 0-9 and _, for example STRIPE_KEY.
+
+OPTIONS:
+  --test                  A test key: an agent working on an item may be given
+                          it in its environment. Without this the secret is
+                          engine-held.
+  --protect-short         Protect a value shorter than 8 characters: it is
+                          withheld wherever it appears as a whole word (a
+                          common word or number withholds ordinary text too).
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma secret list --help
+[status 0]
+[stdout]
+OVERVIEW: List a company's secrets (names and flags; never values).
+
+USAGE: brahma secret list <company>
+
+ARGUMENTS:
+  <company>               Company name or slug.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma secret rm --help
+[status 0]
+[stdout]
+OVERVIEW: Remove a secret.
+
+USAGE: brahma secret rm <company> <name>
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <name>                  Secret name.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma secret load --help
+[status 0]
+[stdout]
+OVERVIEW: Load every secret now (macOS may ask you to allow access) so paused
+agents resume.
+
+USAGE: brahma secret load [<company>]
+
+ARGUMENTS:
+  <company>               Company name or slug (optional; every company's
+                          secrets are loaded).
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma secret provide --help
+[status 0]
+[stdout]
+OVERVIEW: Provide the secret an agent asked for (ask A-<n>). The value is read
+from standard input (or prompted for in a terminal).
+
+USAGE: brahma secret provide <company> <ask> [--test]
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <ask>                   The ask, for example A-3.
+
+OPTIONS:
+  --test                  Store it as a test key (the agent may take it into
+                          its environment with use_secret); default engine-held.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma network --help
+[status 0]
+[stdout]
+OVERVIEW: Show or change what a company's sandboxed turns may reach.
+
+brahma network <co>                          list the effective lists (defaults
+marked)
+brahma network <co> add|rm <domain> [--web]  Bash egress domain (--web:
+WebFetch domain)
+brahma network <co> local on|off             whether agents may listen on
+loopback
+brahma network <co> toolchain add|rm <path>  an extra read-only toolchain path
+(absolute or ~/...)
+
+USAGE: brahma network <company> [<words> ...] [--web]
+
+ARGUMENTS:
+  <company>
+  <words>                 add|rm <domain>, local on|off, or toolchain add|rm
+                          <path>.
+
+OPTIONS:
+  --web                   The WebFetch list instead of Bash egress.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma backup --help
+[status 0]
+[stdout]
+OVERVIEW: Database snapshots and off-machine backup targets (owner only).
+
+USAGE: brahma backup <subcommand>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+SUBCOMMANDS:
+  now                     Take a verified snapshot of the database now.
+  list                    List the snapshots, newest first.
+  target                  Add or remove an off-machine backup target.
+  targets                 List the off-machine backup targets.
+  wal                     Optional Litestream WAL shipping (litestream must be
+                          installed). Takes effect when the engine next starts.
+
+  See 'brahma help backup <subcommand>' for detailed help.
+[stderr]
+[end]
+
+$ brahma backup now --help
+[status 0]
+[stdout]
+OVERVIEW: Take a verified snapshot of the database now.
+
+USAGE: brahma backup now [--targets]
+
+OPTIONS:
+  --targets               Then copy the backups to every off-machine target.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma backup list --help
+[status 0]
+[stdout]
+OVERVIEW: List the snapshots, newest first.
+
+USAGE: brahma backup list
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma backup target --help
+[status 0]
+[stdout]
+OVERVIEW: Add or remove an off-machine backup target.
+
+USAGE: brahma backup target <subcommand>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+SUBCOMMANDS:
+  add                     Add a target: an external folder, or an rclone crypt
+                          remote.
+  rm                      Remove target <n> (see: brahma backup targets).
+
+  See 'brahma help backup target <subcommand>' for detailed help.
+[stderr]
+[end]
+
+$ brahma backup target add --help
+[status 0]
+[stdout]
+OVERVIEW: Add a target: an external folder, or an rclone crypt remote.
+
+USAGE: brahma backup target add <subcommand>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+SUBCOMMANDS:
+  folder                  Mirror the backups to a folder (an external drive)
+                          under <path>/<hostname>/.
+  rclone                  Upload the backups through an rclone remote of type
+                          crypt.
+
+  See 'brahma help backup target add <subcommand>' for detailed help.
+[stderr]
+[end]
+
+$ brahma backup target add folder --help
+[status 0]
+[stdout]
+OVERVIEW: Mirror the backups to a folder (an external drive) under
+<path>/<hostname>/.
+
+USAGE: brahma backup target add folder <path>
+
+ARGUMENTS:
+  <path>                  An existing, writable folder outside Brahma's data
+                          and workspaces.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma backup target add rclone --help
+[status 0]
+[stdout]
+OVERVIEW: Upload the backups through an rclone remote of type crypt.
+
+USAGE: brahma backup target add rclone <remote>
+
+ARGUMENTS:
+  <remote>                The remote's name, as in 'rclone config'.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma backup target rm --help
+[status 0]
+[stdout]
+OVERVIEW: Remove target <n> (see: brahma backup targets).
+
+USAGE: brahma backup target rm <n>
+
+ARGUMENTS:
+  <n>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma backup targets --help
+[status 0]
+[stdout]
+OVERVIEW: List the off-machine backup targets.
+
+USAGE: brahma backup targets
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma backup wal --help
+[status 0]
+[stdout]
+OVERVIEW: Optional Litestream WAL shipping (litestream must be installed).
+Takes effect when the engine next starts.
+
+USAGE: brahma backup wal <subcommand>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+SUBCOMMANDS:
+  enable                  Ship the write-ahead log to a replica.
+  disable                 Stop shipping the write-ahead log.
+
+  See 'brahma help backup wal <subcommand>' for detailed help.
+[stderr]
+[end]
+
+$ brahma backup wal enable --help
+[status 0]
+[stdout]
+OVERVIEW: Ship the write-ahead log to a replica.
+
+USAGE: brahma backup wal enable <replica>
+
+ARGUMENTS:
+  <replica>               A folder outside Brahma's data and workspaces, or a
+                          URL litestream understands (s3://bucket/path).
+                          Credentials go in the environment (AWS_*,
+                          LITESTREAM_*, SSH_AUTH_SOCK), never in the URL.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma backup wal disable --help
+[status 0]
+[stdout]
+OVERVIEW: Stop shipping the write-ahead log.
+
+USAGE: brahma backup wal disable
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma restore --help
+[status 0]
+[stdout]
+OVERVIEW: Restore the database from a snapshot (owner only). Quit the app and
+'brahma run' first.
+
+The current database is kept next to it as brahma.sqlite.pre-restore-<time>.
+Git repositories are never touched; when Brahma starts it re-adopts each main
+the snapshot recorded. Commits made after the snapshot are kept, but Brahma
+alerts you and holds that company until you review main and accept it (brahma
+main accept).
+
+USAGE: brahma restore [--list] [--latest] [--at <at>] [--with-files] [--dry-run] [<path>]
+
+ARGUMENTS:
+  <path>                  The snapshot file to restore.
+
+OPTIONS:
+  --list                  List the snapshots instead.
+  --latest                Restore the newest snapshot that passes its integrity
+                          check.
+  --at <at>               Restore the newest snapshot taken at or before this
+                          time (ISO-8601, e.g. 2026-06-10T14:30:00Z).
+  --with-files            Also put the data home's files (archives,
+                          transcripts, role cards) back, from the newest
+                          data-home snapshot at or before the database snapshot.
+  --dry-run               Check the snapshot and show what would happen; change
+                          nothing.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma export --help
+[status 0]
+[stdout]
+OVERVIEW: Export one company (its rows, repository bundle, files and roles) to
+a new directory (owner only).
+
+USAGE: brahma export <company> --to <to> [--no-workspace]
+
+ARGUMENTS:
+  <company>
+
+OPTIONS:
+  --to <to>               The directory to create.
+  --no-workspace          Leave the repository bundle out.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma transcript --help
+[status 0]
+[stdout]
+OVERVIEW: Show the recorded transcript of a turn, or of an agent's latest turns
+(owner only).
+
+Transcripts are captured when each turn ends, with secrets redacted. A turn id
+may be shortened to a unique prefix. With @handle, --last N shows that agent's
+latest N turns (default 1); with a turn id, --last N shows only the last N
+records of it. --raw prints the JSON lines as stored.
+
+USAGE: brahma transcript <company> <target> [--last <last>] [--raw]
+
+ARGUMENTS:
+  <company>               The company (name or slug).
+  <target>                A turn id (or a unique prefix of one), or an agent as
+                          @handle.
+
+OPTIONS:
+  --last <last>           The latest N turns of an agent (default 1), or the
+                          last N records of a turn.
+  --raw                   Print the JSON lines as stored.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma digest --help
+[status 0]
+[stdout]
+OVERVIEW: Show the latest daily digest, or --preview what the next one would
+say (nothing is stored). Owner only.
+
+USAGE: brahma digest <company> [--preview]
+
+ARGUMENTS:
+  <company>
+
+OPTIONS:
+  --preview               Build a digest now without storing it.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma access --help
+[status 0]
+[stdout]
+OVERVIEW: Agents' access requests: list the open ones, or approve one with a
+scope and duration.
+
+Reject one with 'brahma approve <co> A-<n> --reject'.
+
+USAGE: brahma access <subcommand>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+SUBCOMMANDS:
+  list (default)          The open access requests of a company.
+  approve                 Approve an access request as a grant.
+
+  See 'brahma help access <subcommand>' for detailed help.
+[stderr]
+[end]
+
+$ brahma access list --help
+[status 0]
+[stdout]
+OVERVIEW: The open access requests of a company.
+
+USAGE: brahma access list <company>
+
+ARGUMENTS:
+  <company>               Company name or slug.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma access approve --help
+[status 0]
+[stdout]
+OVERVIEW: Approve an access request as a grant.
+
+USAGE: brahma access approve <company> <ask> --scope <scope> --duration <duration> [--note <note>]
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <ask>                   Ask reference, e.g. A-3.
+
+OPTIONS:
+  --scope <scope>         once, item, agent, role or company (required: the
+                          agent's proposal is only shown in 'brahma access').
+                          (values: once, item, agent, role, company)
+  --duration <duration>   turn, sprint or always (required). (values: turn,
+                          sprint, always)
+  --note <note>           Why.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma grants --help
+[status 0]
+[stdout]
+OVERVIEW: The grant ledger: list the live grants (--all: every grant), or
+revoke one.
+
+USAGE: brahma grants <subcommand>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+SUBCOMMANDS:
+  list (default)          A company's grants.
+  revoke                  Revoke a grant; it is gone from the next turn.
+
+  See 'brahma help grants <subcommand>' for detailed help.
+[stderr]
+[end]
+
+$ brahma grants list --help
+[status 0]
+[stdout]
+OVERVIEW: A company's grants.
+
+USAGE: brahma grants list <company> [--all]
+
+ARGUMENTS:
+  <company>               Company name or slug.
+
+OPTIONS:
+  --all                   Every grant, also revoked, expired and used-up ones.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma grants revoke --help
+[status 0]
+[stdout]
+OVERVIEW: Revoke a grant; it is gone from the next turn.
+
+USAGE: brahma grants revoke <company> <grant>
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <grant>                 Grant reference, e.g. G-3.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma presets --help
+[status 0]
+[stdout]
+OVERVIEW: Show or turn on/off a company's access presets (both off by default).
+
+readonly-web-engineers  engineers, QA, DevOps, security and architects may read
+well-known docs sites (exact hosts)
+auto-low-risk           under the auto autonomy preset, low-risk web reads are
+approved for the sprint
+Neither ever approves a medium or high risk or a reserved matter.
+
+USAGE: brahma presets <company> [<words> ...]
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <words>                 enable|disable <preset id>.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma ext --help
+[status 0]
+[stdout]
+OVERVIEW: Extensions: skill-only Claude Code plugin folders, validated and
+mounted per role.
+
+Mutating commands file a pending ask; approve it in the app. `new` and `lint`
+need no owner key (agents run them in their lab).
+
+USAGE: brahma ext <subcommand>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+SUBCOMMANDS:
+  new                     Write a new extension from the embedded template.
+  lint                    Validate an extension folder (exit 0 clean, 1 errors,
+                          2 warnings).
+  add                     Install an extension from a folder or .zip (a pending
+                          ask).
+  import-claude           Import a plugin from your Claude Code's plugin cache
+                          (a pending ask).
+  add-skill               Install a bare SKILL.md folder as an extension (a
+                          pending ask).
+  list                    The company's installed extensions and pending
+                          extension asks.
+  show                    One installed extension: its package facts, bindings
+                          and events.
+  bind                    Bind an installed extension to a role (a pending ask).
+  unbind                  Unbind an extension from a role (a pending ask).
+  rm                      Remove an installed extension (a pending ask).
+  rollback                Roll an extension back to its previous approved
+                          version (a pending ask).
+  try                     Try an extension folder in one throwaway Quick turn
+                          (Sandboxed only; files no ask).
+
+  See 'brahma help ext <subcommand>' for detailed help.
+[stderr]
+[end]
+
+$ brahma ext new --help
+[status 0]
+[stdout]
+OVERVIEW: Write a new extension from the embedded template.
+
+USAGE: brahma ext new <template> <id> [--dir <dir>] [--bin]
+
+ARGUMENTS:
+  <template>              Template: skill.
+  <id>                    The extension id (^[a-z][a-z0-9-]{0,39}$, never
+                          containing anthropic or claude).
+
+OPTIONS:
+  --dir <dir>             Where to write it (default: ./<id>).
+  --bin                   Include an optional bin/<id>-tool helper.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma ext lint --help
+[status 0]
+[stdout]
+OVERVIEW: Validate an extension folder (exit 0 clean, 1 errors, 2 warnings).
+
+USAGE: brahma ext lint [<path>] [--fix] [--json] [--lock] [--no-claude]
+
+ARGUMENTS:
+  <path>                  The extension folder (default: the current directory).
+
+OPTIONS:
+  --fix                   Strip allowed-tools/model, prefix bin/ names, fix
+                          modes and regenerate ext.lock.json.
+  --json                  Print the issues as JSON.
+  --lock                  Regenerate ext.lock.json only.
+  --no-claude             Skip Claude's own plugin validate/details run.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma ext add --help
+[status 0]
+[stdout]
+OVERVIEW: Install an extension from a folder or .zip (a pending ask).
+
+USAGE: brahma ext add <source> <company> [--roles <roles>]
+
+ARGUMENTS:
+  <source>                A plugin folder or a .zip of one.
+  <company>               Company name or slug.
+
+OPTIONS:
+  --roles <roles>         Roles to bind it to, comma-separated (ticked on the
+                          card).
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma ext import-claude --help
+[status 0]
+[stdout]
+OVERVIEW: Import a plugin from your Claude Code's plugin cache (a pending ask).
+
+USAGE: brahma ext import-claude <plugin> <company> [--roles <roles>]
+
+ARGUMENTS:
+  <plugin>                <marketplace>/<plugin>, as ~/.claude/plugins/cache
+                          names it.
+  <company>               Company name or slug.
+
+OPTIONS:
+  --roles <roles>         Roles to bind it to, comma-separated.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma ext add-skill --help
+[status 0]
+[stdout]
+OVERVIEW: Install a bare SKILL.md folder as an extension (a pending ask).
+
+USAGE: brahma ext add-skill <folder> <company> [--roles <roles>]
+
+ARGUMENTS:
+  <folder>                A folder holding SKILL.md.
+  <company>               Company name or slug.
+
+OPTIONS:
+  --roles <roles>         Roles to bind it to, comma-separated.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma ext list --help
+[status 0]
+[stdout]
+OVERVIEW: The company's installed extensions and pending extension asks.
+
+USAGE: brahma ext list <company>
+
+ARGUMENTS:
+  <company>               Company name or slug.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma ext show --help
+[status 0]
+[stdout]
+OVERVIEW: One installed extension: its package facts, bindings and events.
+
+USAGE: brahma ext show <company> <id>
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <id>                    Extension id.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma ext bind --help
+[status 0]
+[stdout]
+OVERVIEW: Bind an installed extension to a role (a pending ask).
+
+USAGE: brahma ext bind <company> <id> --role <role>
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <id>                    Extension id.
+
+OPTIONS:
+  --role <role>           The role.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma ext unbind --help
+[status 0]
+[stdout]
+OVERVIEW: Unbind an extension from a role (a pending ask).
+
+USAGE: brahma ext unbind <company> <id> --role <role>
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <id>                    Extension id.
+
+OPTIONS:
+  --role <role>           The role.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma ext rm --help
+[status 0]
+[stdout]
+OVERVIEW: Remove an installed extension (a pending ask).
+
+USAGE: brahma ext rm <company> <id>
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <id>                    Extension id.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma ext rollback --help
+[status 0]
+[stdout]
+OVERVIEW: Roll an extension back to its previous approved version (a pending
+ask).
+
+USAGE: brahma ext rollback <company> <id>
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <id>                    Extension id.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma ext try --help
+[status 0]
+[stdout]
+OVERVIEW: Try an extension folder in one throwaway Quick turn (Sandboxed only;
+files no ask).
+
+USAGE: brahma ext try <path> --company <company> --role <role> --prompt <prompt>
+
+ARGUMENTS:
+  <path>                  The extension folder.
+
+OPTIONS:
+  --company <company>     Company name or slug.
+  --role <role>           The role whose template the turn runs with.
+  --prompt <prompt>       What to ask the turn to do.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma lab --help
+[status 0]
+[stdout]
+OVERVIEW: Agents' labs: the mark a session that read outside content leaves.
+
+USAGE: brahma lab <subcommand>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+SUBCOMMANDS:
+  clear-taint             Clear an agent's lab mark, or the company's (owner
+                          only), after you have checked what is in the labs.
+
+  See 'brahma help lab <subcommand>' for detailed help.
+[stderr]
+[end]
+
+$ brahma lab clear-taint --help
+[status 0]
+[stdout]
+OVERVIEW: Clear an agent's lab mark, or the company's (owner only), after you
+have checked what is in the labs.
+
+Until then every extension the agent (or, for a company mark, anyone in the
+company) proposes goes straight to you and mounts as third-party. Without an
+agent the company's mark and every agent's lab mark are cleared.
+
+USAGE: brahma lab clear-taint [<company>] [<agent>] [--machine-wide]
+
+ARGUMENTS:
+  <company>               Company name or slug (not with --machine-wide).
+  <agent>                 The agent's handle (omit it to clear the company's
+                          mark and all of its agents').
+
+OPTIONS:
+  --machine-wide          Clear the machine-wide mark a Full-profile session
+                          left (it could write any company's labs).
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma stop --help
+[status 0]
+[stdout]
+OVERVIEW: Stop every agent, check, preview and deploy in all companies now
+(owner only). Nothing runs until 'brahma resume'.
+
+USAGE: brahma stop [--note <note>]
+
+OPTIONS:
+  --note <note>           Why (kept with the stop).
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma resume --help
+[status 0]
+[stdout]
+OVERVIEW: End the owner's stop: scheduling starts again (owner only).
+
+USAGE: brahma resume
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma mode --help
+[status 0]
+[stdout]
+OVERVIEW: Work-mode probe gates and Ultra status.
+
+USAGE: brahma mode <subcommand>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+SUBCOMMANDS:
+  gates                   List the probe gates of the installed claude CLI per
+                          shape; --run runs the missing live gates (haiku, at
+                          most $0.05 each).
+  ultra-status            Why Ultra cannot run for a company right now (empty:
+                          it could, when approved).
+
+  See 'brahma help mode <subcommand>' for detailed help.
+[stderr]
+[end]
+
+$ brahma mode gates --help
+[status 0]
+[stdout]
+OVERVIEW: List the probe gates of the installed claude CLI per shape; --run
+runs the missing live gates (haiku, at most $0.05 each).
+
+USAGE: brahma mode gates [--run]
+
+OPTIONS:
+  --run                   Run the gates that have not passed (live: uses a
+                          little of your plan).
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma mode ultra-status --help
+[status 0]
+[stdout]
+OVERVIEW: Why Ultra cannot run for a company right now (empty: it could, when
+approved).
+
+USAGE: brahma mode ultra-status <company>
+
+ARGUMENTS:
+  <company>               Company name or slug.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma canary --help
+[status 0]
+[stdout]
+OVERVIEW: Edit the sandbox canary's optional extra probe lines, or run the
+canary now (owner only).
+
+USAGE: brahma canary <subcommand>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+SUBCOMMANDS:
+  edit                    Edit the optional canary probe file in $EDITOR
+                          (default vi). When missing it is created holding only
+                          header comments; the built-in probes run whether or
+                          not it exists.
+  run                     Run the sandbox canary now for the turn shape(s) your
+                          sandboxed companies use: model-free, then one small
+                          haiku turn each (uses a little of your plan). Records
+                          each pass.
+
+  See 'brahma help canary <subcommand>' for detailed help.
+[stderr]
+[end]
+
+$ brahma canary edit --help
+[status 0]
+[stdout]
+OVERVIEW: Edit the optional canary probe file in $EDITOR (default vi). When
+missing it is created holding only header comments; the built-in probes run
+whether or not it exists.
+
+USAGE: brahma canary edit
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma canary run --help
+[status 0]
+[stdout]
+OVERVIEW: Run the sandbox canary now for the turn shape(s) your sandboxed
+companies use: model-free, then one small haiku turn each (uses a little of
+your plan). Records each pass.
+
+USAGE: brahma canary run
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma preview --help
+[status 0]
+[stdout]
+OVERVIEW: A company's previews: list them, set, remove or restart one.
+
+USAGE: brahma preview <subcommand>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+SUBCOMMANDS:
+  list (default)          List a company's previews: name, kind, status, url or
+                          message, commit.
+  set                     Set (create or replace) a preview the engine builds
+                          from main: web, backend, cli, ios or macos (owner
+                          only).
+  remove                  Remove a preview; the engine stops it (owner only).
+  restart                 Ask the engine to rebuild and restart a preview from
+                          main (owner only).
+
+  See 'brahma help preview <subcommand>' for detailed help.
+[stderr]
+[end]
+
+$ brahma preview list --help
+[status 0]
+[stdout]
+OVERVIEW: List a company's previews: name, kind, status, url or message, commit.
+
+USAGE: brahma preview list <company>
+
+ARGUMENTS:
+  <company>               Company name or slug.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma preview set --help
+[status 0]
+[stdout]
+OVERVIEW: Set (create or replace) a preview the engine builds from main: web,
+backend, cli, ios or macos (owner only).
+
+USAGE: brahma preview set <company> <name> [--kind <kind>] [--run <run>] [--url <url>] [--build <build>] [--smoke <smoke> ...] [--demo <demo>] [--openapi <openapi>] [--app-path <app-path>] [--bundle-id <bundle-id>] [--device <device>]
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <name>                  Preview name: lowercase letters, digits and dashes
+                          (max 24).
+
+OPTIONS:
+  --kind <kind>           web (default), backend, cli, ios or macos. (default:
+                          web)
+  --run <run>             web/backend: shell command that starts the server;
+                          write {port} where the engine's port goes.
+  --url <url>             web/backend: where it answers, e.g.
+                          http://127.0.0.1:{port}/.
+  --build <build>         Shell command run first, e.g. "npm ci && npm run
+                          build" (required for ios and macos).
+  --smoke <smoke>         A smoke request, e.g. "GET / 200" (repeatable, up to
+                          10).
+  --demo <demo>           cli: the shell command whose output is the preview.
+  --openapi <openapi>     backend: its OpenAPI file, relative to the repo root.
+  --app-path <app-path>   ios/macos: the built .app, relative to the repo root.
+  --bundle-id <bundle-id> ios: the app's bundle id.
+  --device <device>       ios: the Simulator device type, e.g. "iPhone 15 Pro".
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma preview remove --help
+[status 0]
+[stdout]
+OVERVIEW: Remove a preview; the engine stops it (owner only).
+
+USAGE: brahma preview remove <company> <name>
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <name>                  Preview name.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma preview restart --help
+[status 0]
+[stdout]
+OVERVIEW: Ask the engine to rebuild and restart a preview from main (owner
+only).
+
+USAGE: brahma preview restart <company> <name>
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <name>                  Preview name.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma hosting --help
+[status 0]
+[stdout]
+OVERVIEW: Show or set a company's hosting (Cloudflare Pages or Vercel).
+
+USAGE: brahma hosting <subcommand>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+SUBCOMMANDS:
+  show (default)          Show a company's hosting.
+  set                     Set a company's hosting (owner only).
+
+  See 'brahma help hosting <subcommand>' for detailed help.
+[stderr]
+[end]
+
+$ brahma hosting show --help
+[status 0]
+[stdout]
+OVERVIEW: Show a company's hosting.
+
+USAGE: brahma hosting show <company>
+
+ARGUMENTS:
+  <company>               Company name or slug.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma hosting set --help
+[status 0]
+[stdout]
+OVERVIEW: Set a company's hosting (owner only).
+
+USAGE: brahma hosting set <company> [--provider <provider>] [--project <project>] [--account-id <account-id>] [--production-url <production-url>]
+
+ARGUMENTS:
+  <company>               Company name or slug.
+
+OPTIONS:
+  --provider <provider>   cloudflare-pages or vercel.
+  --project <project>     Provider project name: 2–58 lowercase letters, digits
+                          and dashes.
+  --account-id <account-id>
+                          Cloudflare account ID, or Vercel team/account ID
+                          (empty clears).
+  --production-url <production-url>
+                          The site's https:// URL (empty clears).
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma hosting probe --help
+[status 0]
+[stdout]
+OVERVIEW: Owner only: deploy a throwaway marker page to Vercel to verify the
+CLI pin, hosts and output formats, then remove it.
+
+USAGE: brahma hosting probe <company>
+
+ARGUMENTS:
+  <company>               Company name or slug (hosting provider vercel,
+                          VERCEL_TOKEN stored, account ID set).
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma release --help
+[status 0]
+[stdout]
+OVERVIEW: A company's releases: list them, show one, roll one back, or
+smoke-test main.
+
+USAGE: brahma release <subcommand>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+SUBCOMMANDS:
+  list (default)          List a company's releases, newest first, then the
+                          smoke check's result on main.
+  show                    Show one release: its exact deploy and rollback
+                          commands, smoke results and output.
+  rollback                Roll the live release back (deployed, interrupted, or
+                          failed once deploying): the engine runs its recorded
+                          rollback commands (owner only).
+  smoke                   Ask the engine to run the smoke check on main now
+                          (owner only).
+
+  See 'brahma help release <subcommand>' for detailed help.
+[stderr]
+[end]
+
+$ brahma release list --help
+[status 0]
+[stdout]
+OVERVIEW: List a company's releases, newest first, then the smoke check's
+result on main.
+
+USAGE: brahma release list <company>
+
+ARGUMENTS:
+  <company>               Company name or slug.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma release show --help
+[status 0]
+[stdout]
+OVERVIEW: Show one release: its exact deploy and rollback commands, smoke
+results and output.
+
+USAGE: brahma release show <company> <ref>
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <ref>                   The release, e.g. R-2.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma release rollback --help
+[status 0]
+[stdout]
+OVERVIEW: Roll the live release back (deployed, interrupted, or failed once
+deploying): the engine runs its recorded rollback commands (owner only).
+
+USAGE: brahma release rollback <company> <ref>
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <ref>                   The release, e.g. R-2.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma release smoke --help
+[status 0]
+[stdout]
+OVERVIEW: Ask the engine to run the smoke check on main now (owner only).
+
+USAGE: brahma release smoke <company>
+
+ARGUMENTS:
+  <company>               Company name or slug.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma task --help
+[status 0]
+[stdout]
+OVERVIEW: Human tasks the agents asked you to do: list them, show one, mark it
+done or decline it.
+
+USAGE: brahma task <subcommand>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+SUBCOMMANDS:
+  list (default)          List the company's pending human tasks.
+  show                    Show one human task: its steps, links (with their
+                          hosts) and fields.
+  done                    Mark a human task done with its fields. Each --secret
+                          NAME reads one line from standard input (or prompts
+                          in a terminal).
+  decline                 Decline a human task; the agent is told why.
+
+  See 'brahma help task <subcommand>' for detailed help.
+[stderr]
+[end]
+
+$ brahma task list --help
+[status 0]
+[stdout]
+OVERVIEW: List the company's pending human tasks.
+
+USAGE: brahma task list <company>
+
+ARGUMENTS:
+  <company>               Company name or slug.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma task show --help
+[status 0]
+[stdout]
+OVERVIEW: Show one human task: its steps, links (with their hosts) and fields.
+
+USAGE: brahma task show <company> <ref>
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <ref>                   The task, e.g. A-2.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma task done --help
+[status 0]
+[stdout]
+OVERVIEW: Mark a human task done with its fields. Each --secret NAME reads one
+line from standard input (or prompts in a terminal).
+
+USAGE: brahma task done <company> <ref> [--field <field> ...] [--secret <secret> ...]
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <ref>                   The task, e.g. A-2.
+
+OPTIONS:
+  --field <field>         A non-secret field, name=value (repeatable).
+  --secret <secret>       A secret field's name; its value is read from
+                          standard input (repeatable).
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma task decline --help
+[status 0]
+[stdout]
+OVERVIEW: Decline a human task; the agent is told why.
+
+USAGE: brahma task decline <company> <ref> --note <note>
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <ref>                   The task, e.g. A-2.
+
+OPTIONS:
+  --note <note>           Why (the requester sees it).
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma milestones --help
+[status 0]
+[stdout]
+OVERVIEW: The path to live: when the brief, first merge, first preview, live
+URL and launch post happened, what each stretch cost and how often you were
+needed.
+
+USAGE: brahma milestones <company>
+
+ARGUMENTS:
+  <company>               Company name or slug.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma memory --help
+[status 0]
+[stdout]
+OVERVIEW: Search, list, delete and hand over a company's memory (owner only).
+
+brahma memory <co> search <query> [--as @h]                   search as the
+owner, or as an agent would
+brahma memory <co> list [--agent @h] [--kind semantic|episodic]  remembered
+facts and episodes
+brahma memory <co> rm mem:<n>                                 delete an entry
+(its tombstone stays)
+brahma memory <co> inherit @old @new                          copy @old's
+private facts to @new
+
+USAGE: brahma memory <company> [<words> ...] [--as <as>] [--agent <agent>] [--kind <kind>]
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <words>                 search <query>, list, rm mem:<n>, or inherit @old
+                          @new.
+
+OPTIONS:
+  --as <as>               With search: search as this agent can.
+  --agent <agent>         With list: entries written by, or private to, this
+                          agent.
+  --kind <kind>           With list: semantic or episodic.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma kb --help
+[status 0]
+[stdout]
+OVERVIEW: List, show, export, roll back, vouch for and set the status of
+handbook pages (owner only).
+
+brahma kb <co> list                                   every page
+brahma kb <co> show <path> [--rev n]                  a page as the owner sees
+it, or an old revision
+brahma kb <co> export --to <dir> [--force]            the handbook as Markdown
+files (an empty folder)
+brahma kb <co> rollback <path> --to <n>               restore revision n as a
+new revision
+brahma kb <co> vouch <path>                           clear a page's taint
+brahma kb <co> status <path> draft|active|deprecated  set a page's status
+
+USAGE: brahma kb <company> [<words> ...] [--rev <rev>] [--to <to>] [--force]
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <words>                 list, show <path>, export, rollback <path>, vouch
+                          <path>, or status <path> <status>.
+
+OPTIONS:
+  --rev <rev>             With show: the revision to show.
+  --to <to>               With export: the folder. With rollback: the revision
+                          to restore.
+  --force                 With export: empty a non-empty folder first.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma resource --help
+[status 0]
+[stdout]
+OVERVIEW: Add, list, vouch for, rescope and purge a company's resources (owner
+only).
+
+brahma resource <co> add <path…> [--scope <s>] [--untrusted|--vouch]
+[--redact|--anyway]   files, or one folder
+brahma resource <co> link <url> [--scope <s>]                                  
+             a link (never fetched)
+brahma resource <co> list                                                      
+              every resource
+brahma resource <co> vouch F-<n>                                               
+              clear its taint
+brahma resource <co> scope F-<n> <s>                                           
+              change who reads it
+brahma resource <co> purge F-<n> --yes                                         
+              delete its file and search text
+Scopes <s>: company (the default), team:<team>, agent:@<handle>, item:<KEY>.
+
+USAGE: brahma resource <company> [<words> ...] [--scope <scope>] [--untrusted] [--vouch] [--redact] [--anyway] [--yes]
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <words>                 add <path…>, link <url>, list, vouch F-<n>, scope
+                          F-<n> <scope>, or purge F-<n>.
+
+OPTIONS:
+  --scope <scope>         With add and link: company, team:<team>,
+                          agent:@<handle> or item:<KEY>.
+  --untrusted             With add: agents read it as untrusted data.
+  --vouch                 With add: you vouch for it (trusted, whatever its
+                          type).
+  --redact                With add: upload a redacted copy of a file that looks
+                          like it holds a secret.
+  --anyway                With add: upload it as is, flagged (never a value
+                          stored as a secret).
+  --yes                   With purge: yes, delete it.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma replay --help
+[status 0]
+[stdout]
+OVERVIEW: Replay an agent's day or an item's history (owner only).
+
+With @handle, the agent's turns, tool calls, messages, item events, asks,
+handbook and memory writes, resources announced to it and captured transcripts
+for one day in your time zone (default today). With an item key, the item's
+events, turns, check runs, asks, handbook revisions, hand-offs and messages
+naming it. Times are in your time zone; at most 2000 lines, the newest.
+
+USAGE: brahma replay <company> <target> [--day <day>]
+
+ARGUMENTS:
+  <company>               The company (name or slug).
+  <target>                An agent as @handle, or an item key.
+
+OPTIONS:
+  --day <day>             The day to replay for an agent, yyyy-MM-dd in your
+                          time zone (default today).
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma merge --help
+[status 0]
+[stdout]
+OVERVIEW: A company's merge queue: list it, change its settings, retry a failed
+merge, resume a held queue.
+
+USAGE: brahma merge <subcommand>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+SUBCOMMANDS:
+  list (default)          The queue: the settings line, then each merge
+                          request, oldest first.
+  settings                Show the merge settings, or change them (owner only):
+                          batch size, strategy, the main check.
+  retry                   Put a failed merge back in the queue (owner only).
+  resume                  Release a held merge queue (owner only).
+  adopt-main              Make main as it stands the engine's record (owner
+                          only), or move main to a tip the main guard saved
+                          (refs/brahma/foreign/...) and record that.
+  abandon-pr              Give up on an item's pull request landing (owner
+                          only); the item goes back to its owner agent.
+
+  See 'brahma help merge <subcommand>' for detailed help.
+[stderr]
+[end]
+
+$ brahma merge list --help
+[status 0]
+[stdout]
+OVERVIEW: The queue: the settings line, then each merge request, oldest first.
+
+USAGE: brahma merge list <company>
+
+ARGUMENTS:
+  <company>               Company name or slug.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma merge settings --help
+[status 0]
+[stdout]
+OVERVIEW: Show the merge settings, or change them (owner only): batch size,
+strategy, the main check.
+
+USAGE: brahma merge settings <company> [--batch <batch>] [--strategy <strategy>] [--main-check <main-check>] [--main-timeout <main-timeout>] [--clear-main-check]
+
+ARGUMENTS:
+  <company>               Company name or slug.
+
+OPTIONS:
+  --batch <batch>         How many approved items are merged and checked
+                          together (1 to 8).
+  --strategy <strategy>   ff (rebase and fast-forward) or merge (rebase, then a
+                          merge commit).
+  --main-check <main-check>
+                          The command every merge candidate must pass before it
+                          lands.
+  --main-timeout <main-timeout>
+                          Seconds the main check may run (1 to 3600; 600 by
+                          default).
+  --clear-main-check      Remove the main check.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma merge retry --help
+[status 0]
+[stdout]
+OVERVIEW: Put a failed merge back in the queue (owner only).
+
+USAGE: brahma merge retry <company> <request>
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <request>               The merge request (M-3) or its item's key (ACME-12).
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma merge resume --help
+[status 0]
+[stdout]
+OVERVIEW: Release a held merge queue (owner only).
+
+USAGE: brahma merge resume <company>
+
+ARGUMENTS:
+  <company>               Company name or slug.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma merge adopt-main --help
+[status 0]
+[stdout]
+OVERVIEW: Make main as it stands the engine's record (owner only), or move main
+to a tip the main guard saved (refs/brahma/foreign/...) and record that.
+
+USAGE: brahma merge adopt-main <company> [<commit>]
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <commit>                A commit, or a ref the main guard saved
+                          (refs/brahma/foreign/<yyyyMMdd-HHmmss>-<n>). Without
+                          it, main's current head.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma merge abandon-pr --help
+[status 0]
+[stdout]
+OVERVIEW: Give up on an item's pull request landing (owner only); the item goes
+back to its owner agent.
+
+USAGE: brahma merge abandon-pr <company> <item> [--reason <reason>]
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <item>                  The item's key (ACME-12).
+
+OPTIONS:
+  --reason <reason>       Why, for the record.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma artifacts --help
+[status 0]
+[stdout]
+OVERVIEW: A company's published artifacts: list them, publish a workspace file
+or folder, delete one.
+
+USAGE: brahma artifacts <subcommand>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+SUBCOMMANDS:
+  list (default)          The company's artifacts, newest first.
+  publish                 Publish a file or folder of the company workspace as
+                          an artifact (owner only).
+  rm                      Delete an artifact and its copy (owner only).
+
+  See 'brahma help artifacts <subcommand>' for detailed help.
+[stderr]
+[end]
+
+$ brahma artifacts list --help
+[status 0]
+[stdout]
+OVERVIEW: The company's artifacts, newest first.
+
+USAGE: brahma artifacts list <company> [--limit <limit>]
+
+ARGUMENTS:
+  <company>               Company name or slug.
+
+OPTIONS:
+  --limit <limit>         How many to show (default 20). (default: 20)
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma artifacts publish --help
+[status 0]
+[stdout]
+OVERVIEW: Publish a file or folder of the company workspace as an artifact
+(owner only).
+
+USAGE: brahma artifacts publish <company> <path> --title <title> [--item <item>]
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <path>                  The file or folder, inside the company workspace
+                          (relative paths start in the current directory).
+
+OPTIONS:
+  --title <title>         A short title (at most 120 characters).
+  --item <item>           The work item it belongs to, e.g. ACME-12.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma artifacts rm --help
+[status 0]
+[stdout]
+OVERVIEW: Delete an artifact and its copy (owner only).
+
+USAGE: brahma artifacts rm <company> <artifact>
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <artifact>              The artifact, e.g. AR-3.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma vouch --help
+[status 0]
+[stdout]
+OVERVIEW: Vouch for what Brahma could not verify (owner only).
+
+USAGE: brahma vouch <subcommand>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+SUBCOMMANDS:
+  restore                 List and clear a restore's unplaced-commit taint in a
+                          company (owner only).
+  file                    Vouch for a file Brahma refused for its structure
+                          (owner only).
+  taint-hold              Clear a company's hold for a taint record that could
+                          not be written (owner only).
+
+  See 'brahma help vouch <subcommand>' for detailed help.
+[stderr]
+[end]
+
+$ brahma vouch restore --help
+[status 0]
+[stdout]
+OVERVIEW: List and clear a restore's unplaced-commit taint in a company (owner
+only).
+
+USAGE: brahma vouch restore <company> [--epoch <epoch> ...] [--all]
+
+ARGUMENTS:
+  <company>               Company name or slug.
+
+OPTIONS:
+  --epoch <epoch>         A restore epoch id, as listed (repeatable).
+  --all                   Every open restore epoch listed.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma vouch file --help
+[status 0]
+[stdout]
+OVERVIEW: Vouch for a file Brahma refused for its structure (owner only).
+
+USAGE: brahma vouch file <company> [<path>] --id <id> --sha256 <sha256> [--ambiguous-ok]
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <path>                  The file's name as the refusal shows it (optional;
+                          checked against the file's id).
+
+OPTIONS:
+  --id <id>               The file's id (64 hex digits), as the refusal prints
+                          it (required).
+  --sha256 <sha256>       The refused version's full sha256 (64 hex digits), as
+                          the refusal prints it (required).
+  --ambiguous-ok          Vouch for this exact file although its name collides
+                          with another refused file's (only as the ambiguity
+                          refusal prints it).
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma vouch taint-hold --help
+[status 0]
+[stdout]
+OVERVIEW: Clear a company's hold for a taint record that could not be written
+(owner only).
+
+USAGE: brahma vouch taint-hold <company>
+
+ARGUMENTS:
+  <company>               Company name or slug.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma issues --help
+[status 0]
+[stdout]
+OVERVIEW: A company's trusted logins and linked issue trackers (owner only):
+list, trust <login>…, untrust <login>…, link github <owner/repo> [--label <l>],
+link linear <team>, unlink github|linear, skip-comment <requestId>.
+
+brahma issues <company>                                  the trusted logins and
+the linked trackers (same as `list`)
+brahma issues <company> trust <login>…                   trust one or more
+GitHub logins or email addresses (compared case-insensitively; web-flow
+refused)
+brahma issues <company> untrust <login>…                 stop trusting them
+(items already imported keep the trust they came with)
+brahma issues <company> link github <owner/repo>         import that
+repository's open issues carrying --label (default brahma)
+                                                         as backlog items;
+needs the github channel's read scope on it
+brahma issues <company> link linear <team>               import that Linear
+team's open issues as backlog items (always outside
+                                                         content); needs a
+linear channel with a read-only, non-admin key
+brahma issues <company> unlink github|linear             stop importing; the
+items already imported stay
+brahma issues <company> skip-comment <requestId>         never send a held
+status comment (`list` shows the held ones)
+
+USAGE: brahma issues <company> [<action>] [<arguments> ...] [--label <label>]
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <action>                list (the default), trust, untrust, link, unlink or
+                          skip-comment. (values: list, trust, untrust, link,
+                          unlink, skip-comment; default: list)
+  <arguments>             GitHub logins or email addresses for trust and
+                          untrust; the provider (and for link its target) for
+                          link and unlink.
+
+OPTIONS:
+  --label <label>         With link github: only issues carrying this label are
+                          imported (default brahma).
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma workspaces --help
+[status 0]
+[stdout]
+OVERVIEW: Company workspace folders (owner only).
+
+USAGE: brahma workspaces <subcommand>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+SUBCOMMANDS:
+  repair-paths            Store each company's workspace path without the links
+                          on its way (owner only).
+
+  See 'brahma help workspaces <subcommand>' for detailed help.
+[stderr]
+[end]
+
+$ brahma workspaces repair-paths --help
+[status 0]
+[stdout]
+OVERVIEW: Store each company's workspace path without the links on its way
+(owner only).
+
+A workspace stored through a link (for example a workspaces folder behind a
+symlink, from before Brahma stored it real) refuses plan turns; 'brahma doctor'
+warns about it. This prints old -> new for each such company; with --yes it
+stores the new paths. The folder's own name is kept as stored. Quit the engine
+first.
+
+USAGE: brahma workspaces repair-paths [--yes]
+
+OPTIONS:
+  --yes                   Store the new paths (otherwise only show them).
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma providers --help
+[status 0]
+[stdout]
+OVERVIEW: List, add and remove the model providers the gateway may reach.
+
+A provider is an adapter, an https base URL whose host is the only one the
+gateway reaches for it, and the name of the secret holding its key. Keys are
+set per company with `brahma secret set`, engine-held: agents never receive
+them. The four built-in providers cannot be removed.
+
+EXAMPLES:
+  brahma providers
+  brahma providers list --company acme
+  brahma providers add openrouter-eu --adapter openai-compatible --base-url
+https://eu.openrouter.ai/api/v1 --key-secret BRAHMA_KEY_OPENROUTER_EU
+  brahma providers remove openrouter-eu
+  brahma providers probe openrouter-eu anthropic/claude-sonnet-5-5 --company
+acme --wait
+
+USAGE: brahma providers <subcommand>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+SUBCOMMANDS:
+  list (default)          List every provider: id, adapter, pinned host, key
+                          secret name; with --company, whether that company's
+                          key is set.
+  add                     Add a provider (owner only). Makes no network call.
+  remove                  Remove an added provider (owner only). Refused for a
+                          built-in, and while a route or cap names it.
+  probe                   Queue a capability probe of a model (owner only):
+                          streaming, context, tool calls and an agentic smoke
+                          turn.
+
+  See 'brahma help providers <subcommand>' for detailed help.
+[stderr]
+[end]
+
+$ brahma providers list --help
+[status 0]
+[stdout]
+OVERVIEW: List every provider: id, adapter, pinned host, key secret name; with
+--company, whether that company's key is set.
+
+Shows whether a key is set, never its value. A PROBES section follows when any
+model was probed or a probe is queued: per (provider, model) the level (agent,
+textOnly, unavailable), each step's score and the probe date.
+
+EXAMPLES:
+  brahma providers list
+  brahma providers list --company acme
+
+USAGE: brahma providers list [--company <company>]
+
+OPTIONS:
+  --company <company>     Company name or slug: also show whether its key for
+                          each provider is set.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma providers add --help
+[status 0]
+[stdout]
+OVERVIEW: Add a provider (owner only). Makes no network call.
+
+The base URL must be https://<host name> (never an IP address or localhost) on
+port 443, with no user name, password, query or fragment; its host is the only
+one the gateway reaches for this provider, and a redirect away from it is
+refused. The key secret is ANTHROPIC_API_KEY (sent only to api.anthropic.com,
+through the anthropic adapter) or BRAHMA_KEY_<PROVIDER>; a built-in provider's
+key (BRAHMA_KEY_OPENAI, BRAHMA_KEY_OPENROUTER, BRAHMA_KEY_GROQ) goes only to
+that provider's domain. Set its value per company with `brahma secret set
+<company> <NAME>`, never --test. LAN providers arrive with local servers in
+X1b.
+
+EXAMPLES:
+  brahma providers add openrouter-eu --adapter openai-compatible --base-url
+https://eu.openrouter.ai/api/v1 --key-secret BRAHMA_KEY_OPENROUTER_EU
+  brahma secret set acme BRAHMA_KEY_OPENROUTER_EU
+
+USAGE: brahma providers add <id> --adapter <adapter> --base-url <url> [--key-secret <NAME>]
+
+ARGUMENTS:
+  <id>                    Provider id: 2-32 of a-z, 0-9 and -, starting with a
+                          letter.
+
+OPTIONS:
+  --adapter <adapter>     The adapter: openai-compatible or anthropic.
+  --base-url <url>        The provider's https base URL, e.g.
+                          https://eu.openrouter.ai/api/v1.
+  --key-secret <NAME>     The name of the secret holding the key:
+                          ANTHROPIC_API_KEY or BRAHMA_KEY_<PROVIDER>.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma providers remove --help
+[status 0]
+[stdout]
+OVERVIEW: Remove an added provider (owner only). Refused for a built-in, and
+while a route or cap names it.
+
+EXAMPLES:
+  brahma providers remove openrouter-eu
+
+USAGE: brahma providers remove <id>
+
+ARGUMENTS:
+  <id>                    Provider id.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma providers probe --help
+[status 0]
+[stdout]
+OVERVIEW: Queue a capability probe of a model (owner only): streaming, context,
+tool calls and an agentic smoke turn.
+
+The engine runs the probe at its next tick, charging the named company's caps
+through its key (no turn). The record is owner-wide (`brahma providers` shows
+it). A model that lets the provider search the web is refused. With --wait,
+polls until the probe is done and prints its level.
+
+EXAMPLES:
+  brahma providers probe anthropic claude-sonnet-5-5 --company acme
+  brahma providers probe openrouter anthropic/claude-sonnet-5-5 --company acme
+--wait
+
+USAGE: brahma providers probe <id> <model> --company <company> [--wait]
+
+ARGUMENTS:
+  <id>                    Provider id.
+  <model>                 The provider's model id.
+
+OPTIONS:
+  --company <company>     Company whose key and caps the probe uses.
+  --wait                  Wait for the result (polls the record; up to 20
+                          minutes).
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma agent --help
+[status 0]
+[stdout]
+OVERVIEW: Per-agent settings.
+
+EXAMPLES:
+  brahma agent model acme eng-1 deep=anthropic/claude-opus-5-5
+  brahma agent model acme eng-1 deep=inherit
+
+USAGE: brahma agent <subcommand>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+SUBCOMMANDS:
+  model                   Route one model class for one agent (owner only), or
+                          make it inherit its role's or company's route again.
+
+  See 'brahma help agent <subcommand>' for detailed help.
+[stderr]
+[end]
+
+$ brahma agent model --help
+[status 0]
+[stdout]
+OVERVIEW: Route one model class for one agent (owner only), or make it inherit
+its role's or company's route again.
+
+<class>=<provider>/<model> sets the agent's own route for the class (deep,
+standard or fast); it wins over its role's and its company's. <class>=inherit
+removes it. The provider must exist and the model must have a price (`brahma
+settings model-price`); search-capable models are refused. Setting a route
+queues a capability probe; it never runs one here.
+
+EXAMPLES:
+  brahma agent model acme eng-1 deep=anthropic/claude-opus-5-5
+  brahma agent model acme @eng-1 fast=openai/example-model
+  brahma agent model acme eng-1 deep=inherit
+
+USAGE: brahma agent model <company> <handle> <assignment>
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <handle>                Agent handle.
+  <assignment>            <class>=<provider>/<model> or <class>=inherit.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma billing --help
+[status 0]
+[stdout]
+OVERVIEW: Show or set how a company's turns are paid for, and its spend caps
+per provider.
+
+subscription runs agent turns on your own login (personal mode: conservative
+pacing, capped concurrency). api-key runs agent turns through Brahma's gateway
+on the company's provider key (set it with `brahma secret set <company>
+ANTHROPIC_API_KEY`), metered against the company's caps. fallback uses the
+subscription and switches to the provider key while the subscription is
+limited. api-key and fallback need an anthropic monthly cap first; the daily
+cap defaults to a twentieth of the monthly one. A model routed to another
+provider always runs on that provider's key and caps (`brahma billing <company>
+caps <provider>`). On api-key, agent turns run through the gateway; fallback
+uses the gateway only while the subscription is limited; your own chats with
+the company use your login.
+
+Pro plans pay full API price; Max, Ultra and Team plans include monthly API
+credits.
+
+EXAMPLES:
+  brahma billing acme
+  brahma billing acme api-key --monthly-cap 200
+  brahma billing acme fallback --monthly-cap 100 --daily-cap 10
+  brahma billing acme subscription
+  brahma billing acme caps openai --monthly-cap 40
+
+USAGE: brahma billing <company> [<mode|caps>] [<provider>] [--monthly-cap <usd>] [--daily-cap <usd>]
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <mode|caps>             subscription, api-key, fallback, or caps; omit to
+                          show.
+  <provider>              The provider whose caps `caps` sets.
+
+OPTIONS:
+  --monthly-cap <usd>     Monthly cap in USD.
+  --daily-cap <usd>       Daily cap in USD (default: monthly ÷ 20).
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma measure --help
+[status 0]
+[stdout]
+OVERVIEW: Print a company's metrics with their denominators (read-only).
+
+Green-main, first-pass, review catch, escape and revert rates, queue health,
+usage, owner touches and safety, from engine records only. A rate over fewer
+than 20 events prints "insufficient data (n=<n>)"; a metric whose source does
+not exist yet prints "not applicable: <reason>". Definitions:
+docs/measure/metrics.md.
+
+EXAMPLES:
+  brahma measure acme
+  brahma measure acme --since 2026-11-01
+  brahma measure acme --since all --format json
+  brahma measure acme --verify-landings
+  brahma measure acme --mission
+  brahma measure acme --soak-checkpoint ~/soak/checkpoint-1.json
+  brahma measure acme --soak-verify ~/soak/checkpoint-1.json
+
+--verify-landings reads main's whole first-parent history (up to 50000 commits)
+and exits 0 when every commit is
+explained, 1 when any is unverified, and 3 when it stopped at that bound with
+nothing unverified in what it read.
+--soak-verify exits 0 when every check passes, 1 when one fails and 2 while the
+engine has not run long enough
+since its start (or is not running): run it again later. --verify-landings,
+--mission, --soak-checkpoint and
+--soak-verify are used one at a time; --since applies to the report and
+--mission only, and --format json to the
+report, --mission and --verify-landings.
+
+USAGE: brahma measure <company> [--since <date|all>] [--format <format>] [--verify-landings] [--mission] [--soak-checkpoint <file>] [--soak-verify <file>]
+
+ARGUMENTS:
+  <company>               Company name or slug.
+
+OPTIONS:
+  --since <date|all>      Start of the window: YYYY-MM-DD (your time zone) or
+                          all. Default: the last 28 days.
+  --format <format>       Output format: md or json. (values: md, json;
+                          default: md)
+  --verify-landings       Check that every commit on main was landed by the
+                          verified merge queue, accepted by you or imported;
+                          exit 1 if not.
+  --mission               Print only the mission subset: items landed, owner
+                          touches, usage, green-main, rate-limit waste, reserve
+                          breaches, idle time.
+  --soak-checkpoint <file>
+                          Write a soak checkpoint (what must survive a crash)
+                          to a new file.
+  --soak-verify <file>    Check a soak checkpoint after the engine restarted:
+                          nothing lost, stuck or run twice.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma owner-mcp --help
+[status 0]
+[stdout]
+OVERVIEW: Your own MCP client's read-and-propose server, and its pairing (owner
+only).
+
+USAGE: brahma owner-mcp <subcommand>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+SUBCOMMANDS:
+  pair                    Pair an MCP client: its token goes to the Keychain;
+                          prints the line to register the server (no secret).
+  list                    List paired clients, their last use and today's calls.
+  revoke                  Revoke a client: its token is deleted and its server
+                          stops serving.
+  allow-weak-profiles     Allow owner clients while an agent runs on the
+                          Workspace or Full profile (its rows are marked
+                          unauthenticated).
+  serve                   The owner client's stdio MCP server (started by the
+                          client).
+
+  See 'brahma help owner-mcp <subcommand>' for detailed help.
+[stderr]
+[end]
+
+$ brahma owner-mcp pair --help
+[status 0]
+[stdout]
+OVERVIEW: Pair an MCP client: its token goes to the Keychain; prints the line
+to register the server (no secret).
+
+USAGE: brahma owner-mcp pair --client <client> [--replace]
+
+OPTIONS:
+  --client <client>       The client's name: lowercase letters, digits and '-'.
+  --replace               Re-pair an existing client with a new token (e.g.
+                          after brahma was rebuilt).
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma owner-mcp list --help
+[status 0]
+[stdout]
+OVERVIEW: List paired clients, their last use and today's calls.
+
+USAGE: brahma owner-mcp list [--calls]
+
+OPTIONS:
+  --calls                 Also list each client's recent calls.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma owner-mcp revoke --help
+[status 0]
+[stdout]
+OVERVIEW: Revoke a client: its token is deleted and its server stops serving.
+
+USAGE: brahma owner-mcp revoke <name>
+
+ARGUMENTS:
+  <name>                  The client's name.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma owner-mcp allow-weak-profiles --help
+[status 0]
+[stdout]
+OVERVIEW: Allow owner clients while an agent runs on the Workspace or Full
+profile (its rows are marked unauthenticated).
+
+USAGE: brahma owner-mcp allow-weak-profiles <value>
+
+ARGUMENTS:
+  <value>                 on or off.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma owner-mcp serve --help
+[status 0]
+[stdout]
+OVERVIEW: The owner client's stdio MCP server (started by the client).
+
+USAGE: brahma owner-mcp serve --client <client>
+
+OPTIONS:
+  --client <client>       The paired client's name.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma replay-export --help
+[status 0]
+[stdout]
+OVERVIEW: Export a redacted, shareable replay of items or a week as one HTML
+file (owner only).
+
+Stored secrets, paths, personal data, URLs and external text are removed; tool
+calls, transcripts, memory, resources and handbook text are never included. A
+preview is written to the data home's tmp folder first; the file is written
+only with --yes or after you answer y. A non-interactive run needs --yes. The
+preview (already redacted) stays at the printed path; delete it when you are
+done.
+
+USAGE: brahma replay-export <company> [--item <item> ...] [--week <week>] --out <out> [--json] [--include-comments] [--keep-url] [--yes]
+
+ARGUMENTS:
+  <company>               The company (name or slug).
+
+OPTIONS:
+  --item <item>           An item key (repeat for more, at most 20).
+  --week <week>           The week starting on this day, yyyy-MM-dd in your
+                          time zone.
+  --out <out>             The file to write (it must not exist; outside every
+                          workspace and the data home).
+  --json                  Print the manifest and the result as JSON.
+  --include-comments      Include item comments (each scrubbed and
+                          taint-checked).
+  --keep-url              Keep the production host of the week's releases.
+  --yes                   Write without asking.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma approvals --help
+[status 0]
+[stdout]
+OVERVIEW: What needs your approval: your setting, what is always yours, what
+depends on it, standing permissions and spending limits.
+
+USAGE: brahma approvals <company> [--json]
+
+ARGUMENTS:
+  <company>               Company name or slug.
+
+OPTIONS:
+  --json                  Print JSON.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma next --help
+[status 0]
+[stdout]
+OVERVIEW: Ask the concierge what to do next; 2-3 options arrive in your Inbox
+as one ask (owner only).
+
+USAGE: brahma next <company>
+
+ARGUMENTS:
+  <company>               Company name or slug.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma setup --help
+[status 0]
+[stdout]
+OVERVIEW: Show the company's setup checklist (six stages, derived from what has
+happened).
+
+USAGE: brahma setup <company> [--dismiss] [--restore]
+
+ARGUMENTS:
+  <company>               Company name or slug.
+
+OPTIONS:
+  --dismiss               Hide the app's setup card (owner only).
+  --restore               Show the app's setup card again (owner only).
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma results --help
+[status 0]
+[stdout]
+OVERVIEW: Show what the company shipped this week, what is live, the week's
+spend, approvals, and recent turning points.
+
+USAGE: brahma results <company> [--json]
+
+ARGUMENTS:
+  <company>               Company name or slug.
+
+OPTIONS:
+  --json                  Print JSON.
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma help --help
+[status 0]
+[stdout]
+OVERVIEW: Brahma command line.
+
+USAGE: brahma <subcommand>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+SUBCOMMANDS:
+  company                 Create and manage companies.
+  hire                    Hire an agent into a company.
+  say                     Post as the owner to a #channel or DM an @agent.
+  log                     Show recent messages in a #channel or owner DM.
+  search                  Full-text search a company's messages.
+  status                  Show every company's agents and the latest usage.
+  kill                    Kill an agent. A running turn finishes in the
+                          orchestrator, but the agent stays killed.
+  pause                   Pause an agent (a running agent finishes its turn
+                          first, then sleeps).
+  wake                    Unpause an agent and make it ready.
+  run                     Run the orchestrator in the foreground until Ctrl-C.
+  mcp                     Run the company MCP server for one agent over stdio.
+  org                     Show and change the org chart.
+  doctor                  Check the installed Claude Code CLI with real probe
+                          turns (uses a little of your plan).
+  owner                   Owner key management.
+  settings                Owner-wide settings: time zone, plan tier and weekly
+                          share.
+  items                   List, show and change work items.
+  timers                  List engine timers (read-only): schedule, next fire,
+                          last fired, enabled.
+  inbox                   Show what is waiting for your decision, or one ask in
+                          full (inbox show).
+  approve                 Approve or reject an ask, or send it back with a new
+                          direction (--replan).
+  answer                  Answer a question an agent asked you.
+  rescind                 Take back an approved ask and reverse what it set in
+                          motion.
+  why                     Explain why a company has nothing running.
+  main                    The main branch of a company's workspace.
+  sprint                  Show the open sprints and their progress.
+  perf                    Show performance records.
+  prefs                   Show or set notification preferences: quiet hours,
+                          digest time, sleep prevention.
+  push                    Phone alerts through ntfy or Pushover.
+  notices                 List notices for the owner (read-only): undelivered
+                          ones, or --all.
+  secret                  Store, list and remove a company's secrets (owner
+                          only).
+  network                 Show or change what a company's sandboxed turns may
+                          reach.
+  backup                  Database snapshots and off-machine backup targets
+                          (owner only).
+  restore                 Restore the database from a snapshot (owner only).
+                          Quit the app and 'brahma run' first.
+  export                  Export one company (its rows, repository bundle,
+                          files and roles) to a new directory (owner only).
+  transcript              Show the recorded transcript of a turn, or of an
+                          agent's latest turns (owner only).
+  digest                  Show the latest daily digest, or --preview what the
+                          next one would say (nothing is stored). Owner only.
+  access                  Agents' access requests: list the open ones, or
+                          approve one with a scope and duration.
+  grants                  The grant ledger: list the live grants (--all: every
+                          grant), or revoke one.
+  presets                 Show or turn on/off a company's access presets (both
+                          off by default).
+  ext                     Extensions: skill-only Claude Code plugin folders,
+                          validated and mounted per role.
+  lab                     Agents' labs: the mark a session that read outside
+                          content leaves.
+  stop                    Stop every agent, check, preview and deploy in all
+                          companies now (owner only). Nothing runs until
+                          'brahma resume'.
+  resume                  End the owner's stop: scheduling starts again (owner
+                          only).
+  mode                    Work-mode probe gates and Ultra status.
+  canary                  Edit the sandbox canary's optional extra probe lines,
+                          or run the canary now (owner only).
+  preview                 A company's previews: list them, set, remove or
+                          restart one.
+  hosting                 Show or set a company's hosting (Cloudflare Pages or
+                          Vercel).
+  release                 A company's releases: list them, show one, roll one
+                          back, or smoke-test main.
+  task                    Human tasks the agents asked you to do: list them,
+                          show one, mark it done or decline it.
+  milestones              The path to live: when the brief, first merge, first
+                          preview, live URL and launch post happened, what each
+                          stretch cost and how often you were needed.
+  memory                  Search, list, delete and hand over a company's memory
+                          (owner only).
+  kb                      List, show, export, roll back, vouch for and set the
+                          status of handbook pages (owner only).
+  resource                Add, list, vouch for, rescope and purge a company's
+                          resources (owner only).
+  replay                  Replay an agent's day or an item's history (owner
+                          only).
+  merge                   A company's merge queue: list it, change its
+                          settings, retry a failed merge, resume a held queue.
+  artifacts               A company's published artifacts: list them, publish a
+                          workspace file or folder, delete one.
+  vouch                   Vouch for what Brahma could not verify (owner only).
+  issues                  A company's trusted logins and linked issue trackers
+                          (owner only): list, trust <login>…, untrust <login>…,
+                          link github <owner/repo> [--label <l>], link linear
+                          <team>, unlink github|linear, skip-comment
+                          <requestId>.
+  workspaces              Company workspace folders (owner only).
+  providers               List, add and remove the model providers the gateway
+                          may reach.
+  agent                   Per-agent settings.
+  billing                 Show or set how a company's turns are paid for, and
+                          its spend caps per provider.
+  measure                 Print a company's metrics with their denominators
+                          (read-only).
+  owner-mcp               Your own MCP client's read-and-propose server, and
+                          its pairing (owner only).
+  replay-export           Export a redacted, shareable replay of items or a
+                          week as one HTML file (owner only).
+  approvals               What needs your approval: your setting, what is
+                          always yours, what depends on it, standing
+                          permissions and spending limits.
+  next                    Ask the concierge what to do next; 2-3 options arrive
+                          in your Inbox as one ask (owner only).
+  setup                   Show the company's setup checklist (six stages,
+                          derived from what has happened).
+  results                 Show what the company shipped this week, what is
+                          live, the week's spend, approvals, and recent turning
+                          points.
+
+  See 'brahma help <subcommand>' for detailed help.
+[stderr]
+[end]
+

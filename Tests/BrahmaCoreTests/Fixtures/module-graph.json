@@ -1,0 +1,26 @@
+{
+  "note" : "Plan R rev 4 (SVC-1): the allowed target dependencies (ModuleGraphTests), the light graph (owner decision C3: service only + light split). A target the manifest does not declare yet is ignored; a target the manifest declares must be listed here, and each of its dependencies must be in its list (allowed is not required). Source layers, bottom up: BrahmaSafety, BrahmaFoundation, BrahmaModel, BrahmaCore (everything else, unsplit; the umbrella). BrahmaEngineClient sits on Safety, Foundation and Model, below BrahmaCore, whose lock sites call its EngineSuspension; BrahmaService sits on BrahmaCore and the client. A later lane that adds a target adds its row in its own commit.",
+  "edges" : {
+    "CSandboxCheck" : [],
+    "BrahmaSafety" : ["CSandboxCheck"],
+    "BrahmaFoundation" : ["BrahmaSafety"],
+    "BrahmaModel" : ["BrahmaFoundation", "BrahmaSafety", "GRDB"],
+    "BrahmaEngineClient" : ["BrahmaModel", "BrahmaFoundation", "BrahmaSafety"],
+    "BrahmaCore" : ["BrahmaEngineClient", "BrahmaModel", "BrahmaFoundation", "BrahmaSafety", "GRDB"],
+    "BrahmaService" : ["BrahmaCore", "BrahmaEngineClient"],
+    "BrahmaKeychain" : ["BrahmaCore", "BrahmaModel", "BrahmaFoundation"],
+    "BrahmaAppModel" : ["BrahmaCore", "BrahmaKeychain", "BrahmaEngineClient", "BrahmaService"],
+    "BrahmaMapKit" : ["BrahmaAppModel"],
+    "BrahmaApp" : ["BrahmaAppModel", "BrahmaKeychain", "BrahmaMapKit", "BrahmaEngineClient", "BrahmaService"],
+    "brahma" : ["BrahmaCore", "BrahmaKeychain", "BrahmaEngineClient", "BrahmaService", "ArgumentParser"],
+    "brahma-pdf" : [],
+    "brahma-helper" : ["BrahmaSafety"],
+    "BrahmaTestSupport" : [],
+    "BrahmaSafetyTests" : ["BrahmaSafety", "BrahmaTestSupport"],
+    "BrahmaCoreTests" : ["BrahmaCore", "BrahmaModel", "BrahmaFoundation", "BrahmaSafety", "BrahmaEngineClient", "BrahmaService", "BrahmaKeychain", "BrahmaTestSupport", "GRDB"],
+    "BrahmaAppModelTests" : ["BrahmaAppModel", "BrahmaCore", "BrahmaModel", "BrahmaFoundation", "BrahmaSafety", "BrahmaEngineClient", "BrahmaService", "BrahmaKeychain", "BrahmaTestSupport"],
+    "BrahmaMapKitTests" : ["BrahmaMapKit", "BrahmaAppModel", "BrahmaCore", "BrahmaModel", "BrahmaFoundation", "BrahmaSafety", "BrahmaKeychain", "BrahmaTestSupport"],
+    "BrahmaServiceTests" : ["BrahmaService", "BrahmaEngineClient", "BrahmaCore", "BrahmaModel", "BrahmaFoundation", "BrahmaSafety", "BrahmaKeychain", "BrahmaTestSupport", "GRDB"],
+    "BrahmaCLITests" : ["BrahmaCore", "BrahmaModel", "BrahmaFoundation", "BrahmaSafety", "BrahmaEngineClient", "BrahmaService", "BrahmaKeychain", "BrahmaTestSupport", "GRDB"]
+  }
+}

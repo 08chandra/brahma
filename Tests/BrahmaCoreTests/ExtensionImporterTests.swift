@@ -2,9 +2,13 @@ import Testing
 import Foundation
 @testable import BrahmaCore
 @testable import BrahmaSafety
+import BrahmaTestSupport
 
 /// The decomposing importer (Task 5a, skill-only): what each source becomes in staging, and the notices it leaves.
 @Suite(.scratch) struct ExtensionImporterTests {
+    /// The source files these tests read (`GuardAllowlistTests` pins the count), at their current paths (Plan R).
+    static let sourceReads = [MovedPaths.current("Sources/BrahmaCore/Extensions/ExtensionImporter.swift")]
+
     private func paths() throws -> BrahmaPaths { ownerPaths(try tempDir()) }
 
     @Test func bareSkillWraps() async throws {
@@ -87,7 +91,7 @@ import Foundation
     @Test func neverRunsClaudePluginInstall() async throws {
         // The importer's source never names `claude plugin install` (or `claude plugin` at all): Brahma copies plugin folders itself.
         let root = EngineGitGuardTests.packageRoot
-        let importer = try String(contentsOf: root.appending(path: "Sources/BrahmaCore/Extensions/ExtensionImporter.swift"), encoding: .utf8)
+        let importer = try String(contentsOf: root.appending(path: Self.sourceReads[0]), encoding: .utf8)
         #expect(!EngineGitGuardTests.code(importer).contains("plugin install"))
         for (path, text) in try EngineGitGuardTests.sources(under: "Sources") {
             #expect(!EngineGitGuardTests.code(text).contains("plugin install"), "\(path)")
@@ -182,7 +186,7 @@ import Foundation
         #expect((none as? ExtensionError)?.message.contains("no helper") == true, "\(String(describing: none))")
         // No shell pipeline over an archive anywhere in the importer.
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let source = try String(contentsOf: root.appending(path: "Sources/BrahmaCore/Extensions/ExtensionImporter.swift"), encoding: .utf8)
+        let source = try String(contentsOf: root.appending(path: Self.sourceReads[0]), encoding: .utf8)
         for token in ["/usr/bin/head", "/usr/bin/zipinfo", "| /usr/bin", "ulimit -f", "sandbox.run(command:"] {
             #expect(!source.contains(token), "the importer still names \(token)")
         }

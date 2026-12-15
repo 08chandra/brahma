@@ -2,6 +2,7 @@ import Foundation
 import Testing
 @testable import BrahmaCore
 import BrahmaKeychain
+import BrahmaTestSupport
 
 /// The login Keychain prompts for a password on every access from a freshly built, ad-hoc-signed binary, so a test
 /// run must never touch it. Three layers, none relying on test order:
@@ -84,12 +85,17 @@ import BrahmaKeychain
         #expect(selection.kind == .file); #expect(selection.vault is FileVault)
     }
 
+    /// The portable roots scanned for Keychain code, as written (`GuardAllowlistTests` pins the count): BrahmaCore (with every
+    /// target split out of it, `MovedPaths.targetRoots`, Plan R) and the kernel.
+    static let declaredRoots = ["Sources/BrahmaCore", "Sources/BrahmaSafety"]
+    static var roots: [String] { MovedPaths.targetRoots(of: declaredRoots[0]) + declaredRoots.dropFirst() }
+
     /// Neither `BrahmaCore` nor the `BrahmaSafety` kernel (Plan S; the same portability rule) holds Keychain code.
     @Test func brahmaCoreHasNoKeychainCode() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         var offenders: [String] = []
         var scanned = 0
-        for target in ["Sources/BrahmaCore", "Sources/BrahmaSafety"] {
+        for target in Self.roots {
             let sources = root.appending(path: target)
             for case let file as URL in try #require(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)) {
                 guard file.pathExtension == "swift" else { continue }

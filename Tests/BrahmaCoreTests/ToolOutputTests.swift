@@ -1,6 +1,7 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+import BrahmaTestSupport
 
 /// Plan S Task S14a (spec §6.6.5): every company tool returns a `ToolOutput` (`RenderedPrompt`). The 12 relaying tools build it
 /// from `Trusted`/`Untrusted` parts: another principal's text is a field or a quote, framed or withheld when a tainted session
@@ -70,7 +71,7 @@ import Foundation
     @Test func everyToolTyped() throws {
         let root = EngineGitGuardTests.packageRoot
         var offenders: [String] = []
-        for dir in ["Sources/BrahmaCore", "Sources/BrahmaSafety", "Sources/brahma"] {
+        for dir in MovedPaths.targetRoots(of: "Sources/BrahmaCore") + ["Sources/BrahmaSafety", "Sources/brahma"] {
             for (path, text) in try SafetyLint.sources(under: dir, root: root)
             where text.contains("ToolOutputLegacy") || text.contains(".legacy(") || text.contains("func legacy(") {
                 offenders.append(path)

@@ -44,13 +44,16 @@ let package = Package(
         // Seatbelt. It depends on the safety kernel alone, so no Store, no GRDB and no engine code ever runs inside the sandbox
         // (`KernelBoundaryTests.helperDependsOnlyOnKernel`).
         .executableTarget(name: "brahma-helper", dependencies: ["BrahmaSafety"]),
+        // Plan R Task 1: what the test targets share: `MovedPaths` (where a pinned source path lives after Plan R's moves) only
+        // (rev 4: permanently; each new test target keeps its own `TestScratch.swift` twin). No dependencies.
+        .target(name: "BrahmaTestSupport", path: "Tests/BrahmaTestSupport"),
         .testTarget(name: "BrahmaSafetyTests", dependencies: ["BrahmaSafety"]),
         .testTarget(
             name: "BrahmaCoreTests",
-            dependencies: ["BrahmaCore", "BrahmaSafety", "BrahmaKeychain"],
+            dependencies: ["BrahmaCore", "BrahmaSafety", "BrahmaKeychain", "BrahmaTestSupport"],
             resources: [.copy("Fixtures")]
         ),
-        .testTarget(name: "BrahmaAppModelTests", dependencies: ["BrahmaAppModel", "BrahmaKeychain"]),
+        .testTarget(name: "BrahmaAppModelTests", dependencies: ["BrahmaAppModel", "BrahmaKeychain", "BrahmaTestSupport"]),
         .testTarget(name: "BrahmaMapKitTests", dependencies: ["BrahmaMapKit", "BrahmaKeychain"]),
     ]
 )

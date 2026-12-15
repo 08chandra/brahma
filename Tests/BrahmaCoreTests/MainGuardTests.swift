@@ -2,6 +2,7 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+import BrahmaTestSupport
 
 /// The main guard (Plan 4a Task 3): only the merge queue moves `main`. Every tick compares `refs/heads/main` with the engine's
 /// record (`company.mainCommit`); a head that differs is saved under `refs/brahma/foreign/<stamp>-<n>` and `main` goes back to
@@ -626,17 +627,23 @@ import GRDB
 
     /// `company.mainCommit` is written only by the engine's own steps (the import, the queue's journaled landing, 3a's accept,
     /// the restore, `adoptMain`); no MCP tool reaches any of them.
+    /// The files allowed to write `company.mainCommit` (`GuardAllowlistTests` pins the count; each at its current path, Plan R).
+    static let mainWriters: Set<String> = Set(MovedPaths.current([
+        "Sources/BrahmaCore/Store/Store.swift", "Sources/BrahmaCore/Store/Store+MainGuard.swift",
+        "Sources/BrahmaCore/Store/Store+Merge.swift", "Sources/BrahmaCore/Orchestrator+Restore.swift",
+    ]))
+
+    /// The agent tools' directory, whose files may reach no main-record writer.
+    static let toolPrefix = MovedPaths.current("Sources/BrahmaCore/MCP/")
+
     @Test func noToolPathWritesMain() throws {
-        let allowed: Set<String> = [
-            "Sources/BrahmaCore/Store/Store.swift", "Sources/BrahmaCore/Store/Store+MainGuard.swift",
-            "Sources/BrahmaCore/Store/Store+Merge.swift", "Sources/BrahmaCore/Orchestrator+Restore.swift",
-        ]
+        let allowed = Self.mainWriters
         var writers: [String] = []
         var toolReaches: [String] = []
         for (path, text) in try EngineGitGuardTests.sources(under: "Sources") {
             let code = EngineGitGuardTests.code(text)
             if code.range(of: #"SET\s+mainCommit\s*="#, options: .regularExpression) != nil, !allowed.contains(path) { writers.append(path) }
-            if path.hasPrefix("Sources/BrahmaCore/MCP/"),
+            if path.hasPrefix(Self.toolPrefix),
                code.range(of: #"\b(adoptMain|acceptMainCommit|finalizeMainCommit|recordMainCommit|setPendingMainCommit)\b|mainCommit\s*="#,
                           options: .regularExpression) != nil {
                 toolReaches.append(path)

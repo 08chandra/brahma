@@ -2,6 +2,7 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+import BrahmaTestSupport
 
 let patternSamples: [PatternSample] = [
     PatternSample(label: "aws-key", sample: "AKIA" + "ABCDEFGHIJKLMNOP"),
@@ -63,6 +64,10 @@ struct PatternSample: Sendable, CustomTestStringConvertible {
 private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not itself trip a scanner
 
 @Suite(.scratch) struct SecretTests {
+    /// The CLI sources `engineRunDoesNotInstallTheCLILazyLoader` reads (`GuardAllowlistTests` pins the count), at their current
+    /// paths (Plan R SVC-7 renames `RunCommand.swift`).
+    static let cliSources = MovedPaths.current(["Sources/brahma/RunCommand.swift", "Sources/brahma/CLISupport.swift"])
+
     private struct W {
         let store: Store, company: Company, other: Company, vault = MemoryVault()
         let ceo: Agent, eng: Agent
@@ -604,10 +609,10 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
     @Test func engineRunDoesNotInstallTheCLILazyLoader() throws {
         // `brahma run` is the engine: it reloads in its own Blocking bodies, never through the CLI's on-the-actor loader.
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let run = try String(contentsOf: sources.appending(path: "Sources/brahma/RunCommand.swift"), encoding: .utf8)
+        let run = try String(contentsOf: sources.appending(path: Self.cliSources[0]), encoding: .utf8)
         #expect(run.contains("openStore(lazySecrets: false)"))
         #expect(!run.contains("try openStore()"))
-        let support = try String(contentsOf: sources.appending(path: "Sources/brahma/CLISupport.swift"), encoding: .utf8)
+        let support = try String(contentsOf: sources.appending(path: Self.cliSources[1]), encoding: .utf8)
         #expect(support.contains("func openStore(lazySecrets: Bool = true)"))
     }
 

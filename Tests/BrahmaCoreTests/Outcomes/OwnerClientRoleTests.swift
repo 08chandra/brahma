@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import BrahmaCore
+import BrahmaTestSupport
 
 /// Plan O Task O2 (spec §6.1.3, M4): `ProcessRole.ownerClient` is sticky, can never mint an `OwnerPrincipal`, and every
 /// owner-only Store API refuses in it with the generic refusal.
@@ -66,30 +67,33 @@ import Testing
     /// Every `public func` in `Sources/BrahmaCore` whose signature takes an `OwnerPrincipal` or whose body calls one of the
     /// owner-process guards (comments blanked).
     static func guardedApis() throws -> [String] {
-        let root = planORepoRoot().appending(path: "Sources/BrahmaCore")
+        // Plan R: BrahmaCore and every target split out of it (`MovedPaths.targetRoots`).
+        let roots = MovedPaths.targetRoots(of: "Sources/BrahmaCore").map { planORepoRoot().appending(path: $0) }
         var names: [String] = []
-        for case let file as URL in try #require(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)) where file.pathExtension == "swift" {
-            let code = planOCommentBlanked(try String(contentsOf: file, encoding: .utf8))
-            let lines = code.components(separatedBy: "\n")
-            var i = 0
-            while i < lines.count {
-                let line = lines[i]
-                guard let r = line.range(of: "public func "), !line.contains("static func refuse") else { i += 1; continue }
-                let indent = line.prefix { $0 == " " }.count
-                let name = String(line[r.upperBound...].prefix { $0.isLetter || $0.isNumber || $0 == "_" })
-                var body = line
-                var j = i + 1
-                while j < lines.count {
-                    body += "\n" + lines[j]
-                    if lines[j].hasPrefix(String(repeating: " ", count: indent) + "}") { break }
-                    j += 1
+        for root in roots {
+            for case let file as URL in try #require(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)) where file.pathExtension == "swift" {
+                let code = planOCommentBlanked(try String(contentsOf: file, encoding: .utf8))
+                let lines = code.components(separatedBy: "\n")
+                var i = 0
+                while i < lines.count {
+                    let line = lines[i]
+                    guard let r = line.range(of: "public func "), !line.contains("static func refuse") else { i += 1; continue }
+                    let indent = line.prefix { $0 == " " }.count
+                    let name = String(line[r.upperBound...].prefix { $0.isLetter || $0.isNumber || $0 == "_" })
+                    var body = line
+                    var j = i + 1
+                    while j < lines.count {
+                        body += "\n" + lines[j]
+                        if lines[j].hasPrefix(String(repeating: " ", count: indent) + "}") { break }
+                        j += 1
+                    }
+                    let signature = body.components(separatedBy: "{").first ?? ""
+                    if signature.contains("OwnerPrincipal") || body.contains("refuseInAgentProcess()") || body.contains("refuseUnlessOwnerProcess()")
+                        || body.contains("refuseForgedOwner(") {
+                        names.append("\(file.deletingPathExtension().lastPathComponent).\(name)")
+                    }
+                    i = j + 1
                 }
-                let signature = body.components(separatedBy: "{").first ?? ""
-                if signature.contains("OwnerPrincipal") || body.contains("refuseInAgentProcess()") || body.contains("refuseUnlessOwnerProcess()")
-                    || body.contains("refuseForgedOwner(") {
-                    names.append("\(file.deletingPathExtension().lastPathComponent).\(name)")
-                }
-                i = j + 1
             }
         }
         return names.sorted()

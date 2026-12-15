@@ -1,6 +1,7 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+import BrahmaTestSupport
 
 /// Engine git runs only in `Blocking` bodies, never on the orchestrator's actor or the cooperative pool. Two guards:
 /// the static one here (sources), and the run-time one (`EngineGitGuard`), which makes `waitUntilIdle` throw in every test.
@@ -17,12 +18,14 @@ import Foundation
     ///   closure, or inside one of the blocking-only helpers below, which are themselves only called from such a closure.
     /// Plan X8 (Ruling 2): the engine-side push op builds its command line with `GitCommand.commandLine()` and its live runner
     /// resolves git as `GitCommand` does; neither builds its own argv for a bare `git`.
-    static let gitCommandFiles: Set<String> = ["Sources/BrahmaCore/Git/GitWorkspace.swift", "Sources/BrahmaCore/Git/GitWorkspace+HelperCommit.swift",
+    /// Plan R: each at its current path (`MovedPaths`); `GuardAllowlistTests` pins the count.
+    static let gitCommandFiles: Set<String> = Set(MovedPaths.current([
+                                               "Sources/BrahmaCore/Git/GitWorkspace.swift", "Sources/BrahmaCore/Git/GitWorkspace+HelperCommit.swift",
                                                "Sources/BrahmaCore/Refs/SafeGit.swift",
                                                "Sources/BrahmaCore/PR/GitPush.swift", "Sources/BrahmaCore/PR/LivePushRunner.swift",
                                                "Sources/BrahmaCore/PR/GitCredentialCall.swift", "Sources/BrahmaCore/PR/GitFetch.swift",
                                                // Plan X6a fix round 1: `GitCommand.runBounded`, the revert scan's capped read.
-                                               "Sources/BrahmaCore/Git/GitCommand+Bounded.swift"]
+                                               "Sources/BrahmaCore/Git/GitCommand+Bounded.swift"]))
     static let blockingOnlyHelpers = ["prepareReview", "prepareAudit", "escalate", "touchesScope", "finishPlanTurn"]
     /// What runs git when called (GitWorkspace methods, the store's git steps, Plan L's `EngineExport` and the helpers above).
     static let gitCalls = #"\bEngineExport\.(export|remove)\b|\.(ensureRepo|addWorktree|removeWorktree|itemWorktrees|deleteBranch|addRunWorktree|removeRunWorktrees?|addEngineExport|commitAll|headCommit|resetHard|planBarrier|enforcePlanBarrier|isDirty|head\(of|mergeBase|isAncestor|nameStatus|blobs|treeHasDirectory|diff\(base|changeStats|log\(base|commitsBehind|mergeConflicts|fileDiff|checkedOutRef|mainIsSymbolic|landVerified|quarantineRoot|mergeQuarantine|prepareRepo|checkMain|ensureCheckSnapshot|finishMerge|recoverMerges\(\)|assessAutoMerge|acceptMainCommit|installedGitVersion|installedGitMerges|hooksPath|setHooksPath|writeReleaseRefs|adoptMain|restoreMain|swapMainLocked|verifyRev|blobSize|catFile|lsTree|revList|logShas|recentPaths|hashObject|updateShareRef|deleteShareRef|expireAndPrune|worktreeDiff|show\(commit|catBlob|shareTarget|recordTaintedCommits|recordTurnTaints?|leaseHeads|carryTaintThroughRebase|branchExists)\b|\bMainGuard\.check\(|\bCompanyHooks\.install\(|\bTurnContext\.load\(|\b(prepareReview|prepareAudit|finishPlanTurn|touchesScope)\(|\bescalate\(itemId:"#
@@ -59,7 +62,8 @@ import Foundation
 
     /// Every git call in the engine's own files is inside a blocking closure or a blocking-only helper.
     @Test func engineGitCallsAreInsideBlockingBodies() throws {
-        let engine = try Self.sources(under: "Sources/BrahmaCore").filter { $0.path.hasPrefix("Sources/BrahmaCore/Orchestrator") }
+        let engine = try MovedPaths.targetRoots(of: "Sources/BrahmaCore").flatMap { try Self.sources(under: $0) }
+            .filter { $0.path.hasPrefix(MovedPaths.current("Sources/BrahmaCore/Orchestrator")) }
         #expect(engine.count >= 8)
         var offenders: [String] = []
         var checked = 0

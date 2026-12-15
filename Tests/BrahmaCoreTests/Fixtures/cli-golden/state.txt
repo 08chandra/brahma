@@ -1,0 +1,80 @@
+$ brahma company create Acme --goal g --agents 0
+[status 0]
+[stdout]
+<UUID>  <ROOT>/ws/acme
+[stderr]
+brahma: warning: BRAHMA_OWNER_KEY_STORE=file stores the hash in <ROOT>/home/owner/keyhash, not the Keychain (dev/demo only)
+[end]
+
+$ brahma status
+[status 0]
+[stdout]
+Acme [acme]  running  balanced mode  weight 1
+  inbox: 0 waiting
+  merge queue: 0 open
+  0 running: no Ready items in the backlog
+usage: no data yet
+[stderr]
+[end]
+
+$ brahma doctor
+[status 1]
+[stdout]
+FAIL  version  can't run 'claude --version'; is Claude Code installed?
+FAIL  claude-path  claude was not found: BRAHMA_CLAUDE (<ROOT>/no-claude) is not an executable file
+PASS  pacing  conservative: 2 concurrent turns · five-hour 60% · reserve 50% · weekly burst 15% · daily share 12.1% · idle audits and standups skipped
+WARN  tools  git <GIT> · claude not found · unzip /usr/bin/unzip · tar /usr/bin/tar (no claude found in a safe PATH directory (absolute, owned by root or you, not world-writable, not group-writable unless the group is admin inside the Homebrew prefix only (/opt/homebrew, /usr/local), outside every company workspace and data home); is Claude Code installed?)
+PASS  helper  brahma-helper <PRODUCTS>/brahma-helper (protocol 1)
+WARN  claude-build  tested: none, installed: unknown; updates allowed
+INFO  ultra  acme: probe gate U-1 failing for claude ?; plan tier not confirmed; not calibrated yet (0/10 windows); no weekly usage reading; allowance unknown until calibrated; needs the Max usage mode
+PASS  wal-shipping  off (optional; see: brahma backup wal enable)
+PASS  backup-targets  none configured (see: brahma backup target add)
+PASS  gateway  no engine running (the gateway starts with it); providers: anthropic (no key), groq (no key), openai (no key), openrouter (no key)
+PASS  model-prices  every model gateway turns used in the last 7 days is priced; pinned prices as of 2026-10-06
+[stderr]
+brahma: warning: BRAHMA_OWNER_KEY_STORE=file stores the hash in <ROOT>/home/owner/keyhash, not the Keychain (dev/demo only)
+[end]
+
+$ brahma stop --note drill
+[status 0]
+[stdout]
+STOPPED by the owner since <TIME>
+Nothing runs until you run 'brahma resume'.
+[stderr]
+brahma: warning: BRAHMA_OWNER_KEY_STORE=file stores the hash in <ROOT>/home/owner/keyhash, not the Keychain (dev/demo only)
+[end]
+
+$ brahma status
+[status 0]
+[stdout]
+STOPPED by the owner since <TIME>
+Acme [acme]  running  balanced mode  weight 1
+  inbox: 0 waiting
+  merge queue: 0 open
+  0 running: stopped by the owner since <TIME>
+usage: no data yet
+[stderr]
+[end]
+
+$ brahma resume
+[status 0]
+[stdout]
+Resumed: agents may run again.
+[stderr]
+brahma: warning: BRAHMA_OWNER_KEY_STORE=file stores the hash in <ROOT>/home/owner/keyhash, not the Keychain (dev/demo only)
+[end]
+
+$ brahma inbox list acme
+[status 0]
+[stdout]
+(inbox is empty)
+[stderr]
+[end]
+
+$ brahma items list acme
+[status 0]
+[stdout]
+(no work items)
+[stderr]
+[end]
+

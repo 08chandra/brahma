@@ -1,0 +1,59 @@
+import Testing
+import Foundation
+@testable import BrahmaCore
+import BrahmaTestSupport
+
+/// Plan R Task 1 (SVC-1): the static guards' allowlists and the lint baselines are pinned at their size before any move
+/// (Task 0b's numbers, on `main` 7ba8e199). A move re-keys an entry through `MovedPaths` and never adds one, so these counts
+/// stay put while Plan R runs; a count that falls is lowered here in the same commit, with its reason, and one that would
+/// rise needs a ruling first.
+@Suite(.scratch) struct GuardAllowlistTests {
+    static let root = PackageManifest.packageRoot
+
+    @Test func countsArePinned() throws {
+        #expect(EngineGitGuardTests.gitCommandFiles.count == 8, "\(EngineGitGuardTests.gitCommandFiles.sorted())")
+        #expect(MainGuardTests.mainWriters.count == 4, "\(MainGuardTests.mainWriters.sorted())")
+        #expect(MainGuardTests.toolPrefix.hasSuffix("/MCP/"), "the main guard's tool prefix is the MCP directory")
+        #expect(EmergencyStopTests.toolDirs.count == 1)
+        #expect(NoKeychainTests.declaredRoots.count == 2)
+        #expect(SecretTests.cliSources.count == 2)
+        #expect(AwakeTimeTests.roots == ["Sources", "Tests"], "whole trees")
+        // One importer source, read by two tests (Task 0's "2 reads").
+        #expect(ExtensionImporterTests.sourceReads.count == 1)
+        #expect(SafetyLint.Rule.pathCodeAlso.count == 2)
+        #expect(SafetyLint.Rule.pathRemoveAllowed.count == 44)
+    }
+
+    /// The safety lint's baseline: 19 rules, 2,401 hits (Task 0b), split by the root each file sat in before Plan R moved
+    /// anything (a moved file counts under the root it came from, through `MovedPaths`).
+    @Test func safetyLintBaselineIsPinned() throws {
+        let baseline = try #require(try SafetyLint.baseline(root: Self.root))
+        #expect(baseline.count == 19, "\(baseline.keys.map(\.rawValue).sorted())")
+        #expect(baseline.values.reduce(0) { $0 + $1.values.reduce(0, +) } == 2_401)
+        var byRoot: [String: Int] = [:]
+        for files in baseline.values {
+            for (path, n) in files { byRoot[Self.originRoot(path), default: 0] += n }
+        }
+        #expect(byRoot == ["Sources/BrahmaCore": 2_140, "Sources/BrahmaSafety": 189, "Sources/brahma": 69, "Sources/BrahmaAppModel": 3],
+                "\(byRoot)")
+    }
+
+    /// Plan G's display lint baseline (shrink-only): 8 hits, all `escape`, in 4 files.
+    @Test func displayLintBaselineIsPinned() throws {
+        let url = Self.root.appending(path: "Tests/BrahmaAppModelTests/Fixtures/display-lint-baseline.json")
+        let byRule = try JSONDecoder().decode([String: [String: Int]].self, from: Data(contentsOf: url))
+        #expect(byRule.values.reduce(0) { $0 + $1.values.reduce(0, +) } == 8, "\(byRule.filter { !$0.value.isEmpty })")
+        #expect(byRule["escape"]?.count == 4)
+    }
+
+    /// `Sources/<Target>` of the path before any Plan R move: `MovedPaths.table` read backwards.
+    static func originRoot(_ path: String) -> String {
+        var now = path
+        for _ in 0...MovedPaths.table.count {
+            guard let (old, new) = MovedPaths.table.first(where: { now == $0.value || now.hasPrefix($0.value + "/") }) else { break }
+            now = old + now.dropFirst(new.count)
+        }
+        let parts = now.split(separator: "/")
+        return parts.count >= 2 ? "\(parts[0])/\(parts[1])" : now
+    }
+}

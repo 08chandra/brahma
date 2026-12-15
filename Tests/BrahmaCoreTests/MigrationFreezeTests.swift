@@ -1,6 +1,7 @@
 import Testing
 import Foundation
 @testable import BrahmaCore
+import BrahmaTestSupport
 
 /// DB-1 Task 2 (spec §5.2): a registered migration is frozen, so it may call no live code, whose later changes would
 /// change what an old migration does on an old database. Static lint over `Sources/BrahmaCore/Store/Migrations*.swift`.
@@ -155,7 +156,8 @@ import Foundation
 
     /// F7: a lowercase live call (a free function, or the module's extension on `Database` / `String`) is live code too.
     @Test func migrationsCallNoLowercaseLiveCode() throws {
-        let module = try EngineGitGuardTests.sources(under: "Sources/BrahmaCore")
+        // Plan R: the module's code, wherever a move put it (BrahmaCore and every target split out of it).
+        let module = try MovedPaths.targetRoots(of: "Sources/BrahmaCore").flatMap { try EngineGitGuardTests.sources(under: $0) }
         let live = Self.liveLowercaseSymbols(module)
         #expect(live.contains("leftPadded") && live.contains("closeDescriptor"), "the scan finds the module's symbols: \(live.sorted())")
         for file in try Self.migrationFiles() {
