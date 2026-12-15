@@ -184,6 +184,28 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
         #expect(try w.store.secretsVersion().hasPrefix("3:"))   // all companies
     }
 
+    /// F1 follow-up: the version never repeats, so a clock that goes back can't hide a new value from what is cached by it.
+    @Test func secretsVersionNeverRepeats() throws {
+        let w = try W()
+        func set(_ name: String, _ value: String, at offset: TimeInterval) throws {
+            try w.store.setSecret(companyId: w.company.id, name: name, value: value, isTest: false, vault: w.vault, now: w.now.addingTimeInterval(offset))
+        }
+        var seen = [try w.store.secretsVersion()]
+        func expectNew(_ what: Comment) throws {
+            let version = try w.store.secretsVersion()
+            #expect(!seen.contains(version), what)
+            seen.append(version)
+        }
+        try set("A_KEY", "first-value-111", at: 0); try expectNew("added")
+        _ = try w.store.reloadRedactorIfNeeded(vault: w.vault)
+        try set("A_KEY", "second-value-222", at: -3600); try expectNew("replaced an hour back")
+        _ = try w.store.reloadRedactorIfNeeded(vault: w.vault)
+        #expect(w.store.redactor.apply("x second-value-222") == "x [redacted A_KEY]", "the engine's redactor follows")
+        try set("A_KEY", "third-value-333", at: 0); try expectNew("the first time again")
+        try w.store.deleteSecret(companyId: w.company.id, name: "A_KEY", vault: w.vault)
+        try set("A_KEY", "fourth-value-444", at: 0); try expectNew("removed, then set at the first time")
+    }
+
     @Test func reloadLoadsValuesFromTheVault() throws {
         let w = try W()
         try w.set("STRIPE_KEY", "sk_test_abcdef123456")
@@ -356,7 +378,7 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
 
         // (a) The engine admits no turn while the vault throws.
         let w = try World(store: store, vault: vault)
-        try await w.orchestrator.start()
+        try await w.orchestrator.startForTest()
         try await w.cycle(); try await w.cycle()
         #expect(w.fake.requests.isEmpty, "no turn may start before the secrets are loaded")
         #expect(try w.agent(f.ceo).state == .ready)
@@ -420,7 +442,7 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
         #expect(!fresh.secretsHeld)
         try fresh.prepareForToolCall(vault: UnavailableVault())
         try w.dm(c, ceo)
-        try await w.orchestrator.start()
+        try await w.orchestrator.startForTest()
         try await w.cycle()
         #expect(w.fake.requests.count == 1)
         let tools = CompanyTools(store: w.store, companyId: c.id, agentId: ceo.id)
@@ -1072,10 +1094,11 @@ private let aws = "AKIA" + "ABCDEFGHIJKLMNOP"   // split so this file does not i
         // The memory store is refused by the CLI (its values would vanish with the process).
         let memory = try brahma(["secret", "list", "Acme"], home: home, env: ["BRAHMA_SECRET_STORE": "memory"])
         #expect(memory.status == 1); #expect(memory.stderr.contains("BRAHMA_SECRET_STORE=memory"), "\(memory.stderr)")
-        // Lazy loading: with an unreadable vault, read-only commands still work and never mention secrets; a write fails closed.
+        // With an unreadable vault, read-only commands still work, but hold company text back and say so (F1); a write fails closed.
         try Data("not json".utf8).write(to: file)
         let readOnly = try brahma(["log", "Acme", "#general"], home: home)
-        #expect(readOnly.status == 0, "\(readOnly.stderr)"); #expect(!readOnly.stderr.contains("secret"), "\(readOnly.stderr)")
+        #expect(readOnly.status == 0, "\(readOnly.stderr)"); #expect(readOnly.stderr.contains("company text is held"), "\(readOnly.stderr)")
+        #expect(readOnly.stdout.contains("(held)")); #expect(!readOnly.stdout.contains("the key is"), "\(readOnly.stdout)")
         #expect(try brahma(["secret", "list", "Acme"], home: home).status == 0)
         let write = try brahma(["say", "Acme", "#general", "hello"], home: home)
         #expect(write.status != 0); #expect(write.stderr.contains("secrets are not loaded yet"), "\(write.stderr)")

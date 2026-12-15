@@ -282,7 +282,7 @@ private struct TimerWorld {
     @Test func startEnsuresSystemTimersAndTickRunsNoOpJobs() async throws {
         let w = try TimerWorld()
         let c = try w.company()
-        try await w.orchestrator.start()
+        try await w.orchestrator.startForTest()
         let names = try w.store.timers(companyId: c.id).map(\.name)
         #expect(names.contains("backup.hourly") && names.contains("digest.daily"))
         w.clock.advance(3601)

@@ -74,6 +74,10 @@ public struct WorkSnapshot: Equatable, Sendable {
     /// C2b-carry (b): for each pending alert about a file refused for its structure whose name collides with another refused
     /// file's, that file and every file it could be taken for (`Store.fileVouchChoice`), shown side by side in the Inbox.
     public var fileVouchChoices: [String: [FileVouch]] = [:]
+    /// Final review half B: the owner's paired clients by id → the name the owner gave each (revoked ones too), and the
+    /// company's slug: the Inbox names a client-filed ask `your client <name>` with the command that confirms it.
+    var clientNames: [String: String] = [:]
+    var companySlug = ""
 
     public static let empty = WorkSnapshot()
 
@@ -111,6 +115,8 @@ public struct WorkSnapshot: Equatable, Sendable {
         w.reservedCategories = store.catalog.pack(company.packId)?.reservedCategories ?? []
         w.timeZone = store.ownerTimeZone()
         w.workspace = company.workspacePath
+        w.companySlug = company.slug
+        w.clientNames = Dictionary(try store.ownerClients().map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
         w.restoreEpochIds = try store.openRestoreEpochList(companyId: companyId).map(\.id)
         w.restoreVouchOpen = !w.restoreEpochIds.isEmpty
         for ask in w.inbox where Store.isFileVouchAlert(ask) {

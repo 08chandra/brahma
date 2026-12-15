@@ -87,14 +87,18 @@ extension SecureField where Label == Text {
 }
 
 /// The only way the app writes text to the pasteboard (spec §6.3, D8): a withheld `Shown` copies nothing and beeps.
+/// Controller ruling (final review half B): the text is checked again with every company's values read now
+/// (`AppModel.pasteboardCheck`); a value of any company, or a secret that can't be read, copies nothing, beeps and says why.
 enum Pasteboard {
-    static func copy(_ shown: Shown) {
-        guard !shown.isWithheld else {
+    @MainActor static func copy(_ shown: Shown, model: AppModel) async {
+        switch await model.pasteboardCheck(shown) {
+        case .refused(let why):
             NSSound.beep()
-            return
+            model.reportEngine(why)
+        case .copy(let text):
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
         }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(shown.text, forType: .string)
     }
 }
 

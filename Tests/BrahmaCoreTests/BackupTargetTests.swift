@@ -6,7 +6,7 @@ import GRDB
 @Suite(.scratch) struct BackupTargetTests {
     /// The shared directory of fake executables (shell scripts) for these bodies, used as the tools' search path. A script that
     /// has to write somewhere test-specific gets the place through `env` (`TMPDIR` passes through to both tools).
-    private func fakeBin(_ scripts: [String: String], env: [String: String] = [:]) throws -> (dir: URL, tools: BackupTools) {
+    func fakeBin(_ scripts: [String: String], env: [String: String] = [:]) throws -> (dir: URL, tools: BackupTools) {
         let dir = try FakeTools.bin(scripts)
         return (dir, BackupTools(searchPath: dir.path + ":/usr/bin:/bin", environment: env))
     }
@@ -87,7 +87,7 @@ import GRDB
         for _ in 0..<2 {
             let o = Orchestrator(store: env.store, runner: FakeTurnRunner(), paths: env.paths, mcpExecutable: "/usr/local/bin/brahma",
                                  vault: MemoryVault(), backupTools: tools)
-            try await o.start()
+            try await o.startForTest()
             await o.stopWALShipping()
         }
         let notices = try env.store.allNotices().filter { $0.title == Orchestrator.walNotStartedTitle }
@@ -427,13 +427,13 @@ import GRDB
         let (_, tools) = try fakeBin(["litestream": "echo started >> \"$TMPDIR/started\"\nexec sleep 30"], env: ["TMPDIR": dir.path])
         let off = Orchestrator(store: env.store, runner: FakeTurnRunner(), paths: env.paths, mcpExecutable: "/usr/local/bin/brahma",
                                vault: MemoryVault(), backupTools: tools)
-        try await off.start()
+        try await off.startForTest()
         #expect(!FileManager.default.fileExists(atPath: marker.path))        // not enabled: not started
         await off.stopWALShipping()
         try env.store.setWALShipping(WALShippingConfig(replica: try folder("wal").path))
         let on = Orchestrator(store: env.store, runner: FakeTurnRunner(), paths: env.paths, mcpExecutable: "/usr/local/bin/brahma",
                               vault: MemoryVault(), backupTools: tools)
-        try await on.start()
+        try await on.startForTest()
         let deadline = AwakeTime.deadline(after: .seconds(20))
         while !FileManager.default.fileExists(atPath: marker.path), AwakeTime.now < deadline { try await AwakeTime.sleep(for: .milliseconds(20)) }
         #expect(FileManager.default.fileExists(atPath: marker.path))
@@ -490,7 +490,7 @@ import GRDB
 
     // MARK: Fix round 1 (S3, I1–I3, m4–m7)
 
-    private func pidAlive(_ pid: Int32) -> Bool { kill(pid, 0) == 0 }
+    func pidAlive(_ pid: Int32) -> Bool { kill(pid, 0) == 0 }
 
     /// A fake long-running litestream: it outlives any test under load (a process whose being alive is asserted must not end
     /// by itself mid-test) and the test kills it, yet it still ends by itself after about 10 min, so a crashed test never
@@ -504,13 +504,13 @@ import GRDB
     }
 
     /// Waits on `condition`, bounded by a generous awake-time deadline (full-suite load can slow fake launches a lot).
-    private func waitUntil(_ seconds: Int = 120, _ condition: () -> Bool) async throws {
+    func waitUntil(_ seconds: Int = 120, _ condition: () -> Bool) async throws {
         let deadline = AwakeTime.deadline(after: .seconds(seconds))
         while !condition(), AwakeTime.now < deadline { try await AwakeTime.sleep(for: .milliseconds(20)) }
     }
 
     /// The pid the shipper recorded in `<home>/run/litestream.pid`.
-    private func recordedPID(_ paths: BrahmaPaths) -> Int32? {
+    func recordedPID(_ paths: BrahmaPaths) -> Int32? {
         guard let text = try? String(contentsOf: WALShipper.pidFile(paths: paths), encoding: .utf8) else { return nil }
         return text.split(separator: "\n").first.flatMap { Int32($0) }
     }
@@ -913,78 +913,6 @@ import GRDB
         relaunch.stop()
     }
 
-    @Test func stalePidHandled() async throws {
-        let env = try BackupEnv()
-        // Both children must stay alive until the test itself ends them, however slow the suite runs (a child that ended by
-        // itself would make "killed" and "never killed" pass or fail by timing).
-        // Each fake marks `ready-<its pid>` from inside the script: argv already reads as litestream while macOS's /bin/sh
-        // launcher is still exec'ing bash, and KERN_PROCARGS2 fails during that exec; the scenario starts after it.
-        let marks = try tempDir()
-        let (_, tools) = try fakeBin(["litestream": "touch '\(marks.path)/ready-'$$\n" + Self.longLoop])
-        let litestream = try #require(tools.litestream)
-        func ran(_ child: OutsideChild) -> Bool { FileManager.default.fileExists(atPath: marks.appending(path: "ready-\(child.pid)").path) }
-        try BrahmaPaths.ensurePrivateDirectory(env.paths.runDir)
-        /// The record this engine writes: pid, config, and the leader's start time (`start` nil: the two-line form of older engines).
-        func writePID(_ pid: Int32, start: Double?) throws {
-            let third = start.map { "\($0)\n" } ?? ""
-            try Data("\(pid)\n\(WALShipping.configURL(paths: env.paths).path)\n\(third)".utf8).write(to: WALShipper.pidFile(paths: env.paths))
-        }
-        // A litestream for this config left behind by a crashed engine, recorded with its start time: killed before a new one
-        // starts. Both children are `OutsideChild`ren, watched by pid: Foundation's `Process.isRunning` reported a long-dead
-        // child as running here.
-        let stale = try OutsideChild(executable: litestream, arguments: WALShipping.replicateArguments(paths: env.paths))
-        defer { stale.end() }
-        // The scenario needs a stale process that IS litestream for this config by the time the shipper looks: wait on that
-        // event (its argv), not on time.
-        let config = WALShipping.configURL(paths: env.paths).path
-        try await waitUntil { ran(stale) }
-        try #require(ProcessArguments.of(stale.pid).map { WALShipper.isLitestream($0, config: config) } == true)
-        try writePID(stale.pid, start: try #require(ProcessTable.entry(stale.pid)?.start))
-        // An unrelated process whose pid sits in the file is never killed.
-        let unrelated = try OutsideChild(executable: "/bin/sleep", arguments: ["600"])
-        defer { unrelated.end() }
-
-        let first = WALShipper(executable: litestream, paths: env.paths, tools: tools, grace: 0.5)
-        first.start()
-        try await waitUntil { !stale.isRunning }
-        try #require(!stale.isRunning, "the stale litestream was left running")
-        #expect(stale.endedBySignal == true, "the stale litestream was stopped, it did not just end")
-        try await waitUntil { recordedPID(env.paths).map { $0 != stale.pid } ?? false }
-        first.stop()
-
-        // Task 9c fix round 2: a two-line record (no start time) is stale. A live litestream for this config behind it is not
-        // signalled (nothing proves this engine started it), the record is removed, no second litestream is started, and the
-        // owner is told (`onPaused`). The same for a record whose start time is not that process's.
-        let unproven = try OutsideChild(executable: litestream, arguments: WALShipping.replicateArguments(paths: env.paths))
-        defer { unproven.end() }
-        try await waitUntil { ran(unproven) }
-        for start in [nil, (try #require(ProcessTable.entry(unproven.pid)?.start)) - 7] as [Double?] {
-            try writePID(unproven.pid, start: start)
-            let paused = Paused()
-            let shipper = WALShipper(executable: litestream, paths: env.paths, tools: tools, grace: 0.5, onPaused: { paused.set($0) })
-            shipper.start()
-            #expect(paused.reason == .foreign(pid: unproven.pid), "the owner is told which process holds WAL shipping (start \(start.map { "\($0)" } ?? "missing"))")
-            #expect(!shipper.isSupervising, "no second litestream was started")
-            #expect(unproven.isRunning && pidAlive(unproven.pid), "the unproven litestream was never signalled")
-            #expect(!FileManager.default.fileExists(atPath: WALShipper.pidFile(paths: env.paths).path), "the stale record is gone")
-            shipper.stop()
-        }
-        let notice = WALShipper.pausedNotice(.foreign(pid: unproven.pid))
-        #expect(notice.title == "WAL shipping paused" && notice.body.contains("pid \(unproven.pid)") && notice.body.contains("relaunch Brahma"))
-        #expect(!notice.body.contains("settings"))
-        // The unproven litestream has been checked: it goes now, or it would block the launch below as foreign (the wait on
-        // the new record then ran its whole 120 s).
-        unproven.end()
-
-        try await waitUntil { ProcessArguments.of(unrelated.pid)?.first == "/bin/sleep" }
-        try writePID(unrelated.pid, start: nil)
-        let second = WALShipper(executable: litestream, paths: env.paths, tools: tools, grace: 0.5)
-        second.start()
-        try await waitUntil { recordedPID(env.paths).map { $0 != unrelated.pid } ?? false }
-        #expect(unrelated.isRunning && pidAlive(unrelated.pid))
-        second.stop()
-    }
-
     /// Task 9c fix round 3: a live litestream for this config that the engine cannot prove it started blocks EVERY launch, not
     /// only the first: two consecutive starts of one shipper and a fresh shipper (a relaunch) all refuse, with no pid file at
     /// all to go by (the process table is read instead), nothing is signalled, and the owner is told each time. Once the foreign
@@ -1075,7 +1003,7 @@ import GRDB
         try env.store.setWALShipping(WALShippingConfig(replica: try folder("wal").path))
         let engine = Orchestrator(store: env.store, runner: FakeTurnRunner(), paths: env.paths, mcpExecutable: "/usr/local/bin/brahma",
                                   vault: MemoryVault(), backupTools: tools)
-        try await engine.start()
+        try await engine.startForTest()
         try await waitUntil { recordedPID(env.paths) != nil }
         let pid = try #require(recordedPID(env.paths))
         let running = Task { await engine.runForever(interval: .milliseconds(50)) }
@@ -1126,7 +1054,7 @@ private final class FlakyArgv: @unchecked Sendable {
 }
 
 /// What `WALShipper` reported through `onPaused`.
-private final class Paused: @unchecked Sendable {
+final class Paused: @unchecked Sendable {
     private let lock = NSLock()
     private var _reasons: [WALShipper.PauseReason] = []
     func set(_ reason: WALShipper.PauseReason) { lock.withLock { _reasons.append(reason) } }

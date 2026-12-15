@@ -40,10 +40,26 @@ extension Store {
             return PRFeedback.taintSource(ofEventText: n.event.text) ?? "github: PR feedback"
         }
         // C3b: a message stamped with its session's taint (`fromTaintedSession`) relays it as the write-time mark does.
-        if let m = inbox.first(where: { $0.1.taintedOrigin || $0.1.fromTaintedSession }) { return "relayed: message from \(who(m.1.senderId))" }
+        // O19 final review: the engine's DM handing an ask to its approver is left to `askRelays` (used only when nothing
+        // else the turn reads is tainted).
+        if let m = inbox.first(where: { ($0.1.taintedOrigin || $0.1.fromTaintedSession) && Store.askRelayRef($0.1) == nil }) {
+            return "relayed: message from \(who(m.1.senderId))"
+        }
         if let n = notices.first(where: { $0.event.taintedOrigin }) { return "relayed: \(n.itemKey) \(n.event.kind.rawValue) by \(who(n.event.actorId))" }
         if let h = handoff, h.taintedOrigin { return "relayed: hand-off by \(who(h.authorId))" }
         return nil
+    }
+
+    /// O19 final review: the relay sources of the engine's DMs in `inbox` that hand an ask to an approver
+    /// (`TaintPolicy.askRelaySource`), one per ask, in inbox order.
+    public func askRelays(inbox: [(InboxItem, Message, Channel)]) -> [String] {
+        var out: [String] = []
+        for entry in inbox {
+            guard let ref = Store.askRelayRef(entry.1) else { continue }
+            let source = TaintPolicy.askRelaySource(ref: ref)
+            if !out.contains(source) { out.append(source) }
+        }
+        return out
     }
 
     /// Marks the agent's session tainted, and its in-progress turn (the first source wins on the turn). A newly tainted session

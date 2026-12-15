@@ -138,6 +138,8 @@ import GRDB
                 """, arguments: [acme.id, Date(), Date()])
         }
         try store.close()
+        // Its value too: while a stored secret can't be read, the refusal holds the company's name.
+        try FileVault(home: ownerPaths(home).home).set(companyId: acme.id, name: "BRAHMA_KEY_TAINTED", value: "tainted-test-value-1")
         let tainted = try add("BRAHMA_KEY_TAINTED")
         #expect(tainted.status == 1, "\(tainted.stdout)")
         #expect(tainted.stderr.contains("BRAHMA_KEY_TAINTED is a test key in Acme"), "\(tainted.stderr)")

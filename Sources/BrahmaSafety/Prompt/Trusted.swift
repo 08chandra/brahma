@@ -58,21 +58,24 @@ public struct EnumSpelling: TrustedToken, Sendable {
     }
 }
 
-/// A token from a grammar: the value is shown only when every character matches; otherwise the token is `nil`.
+/// A token from a grammar: the value is shown only when every character matches; otherwise the token is `nil`. The patterns end in
+/// `\z`, not `$`: `$` may also match before a trailing newline.
 public struct GrammarToken: TrustedToken, Sendable, Equatable {
     public let trustedText: String
 
     /// Item keys (3a): `ACME-12`.
-    public static func itemKey(_ s: String) -> GrammarToken? { matching(s, #"^[A-Z0-9]{1,8}-[0-9]{1,9}$"#) }
+    public static func itemKey(_ s: String) -> GrammarToken? { matching(s, #"^[A-Z0-9]{1,8}-[0-9]{1,9}\z"#) }
     /// Agent handles (and the engine's `owner`, `system`): lowercase letters, digits, `-` and `_`, at most 64.
-    public static func handle(_ s: String) -> GrammarToken? { matching(s, #"^[a-z0-9][a-z0-9_-]{0,63}$"#) }
+    public static func handle(_ s: String) -> GrammarToken? { matching(s, #"^[a-z0-9][a-z0-9_-]{0,63}\z"#) }
     /// Ref canonicals and engine refs (`A-3`, `AR-4`, `M-2`, `msg:<id>`, `F-14`, `ENG-142:src/a.swift`): no spaces, no
     /// quotes, no hidden characters, at most 512.
-    public static func ref(_ s: String) -> GrammarToken? { matching(s, #"^[A-Za-z0-9][A-Za-z0-9._:/@#+=,~-]{0,511}$"#) }
+    public static func ref(_ s: String) -> GrammarToken? { matching(s, #"^[A-Za-z0-9][A-Za-z0-9._:/@#+=,~-]{0,511}\z"#) }
     /// Commit ids, short or full.
-    public static func commit(_ s: String) -> GrammarToken? { matching(s, #"^[0-9a-f]{4,64}$"#) }
+    public static func commit(_ s: String) -> GrammarToken? { matching(s, #"^[0-9a-f]{4,64}\z"#) }
     /// Company tool names.
-    public static func toolName(_ s: String) -> GrammarToken? { matching(s, #"^[a-z][a-z0-9_]{0,63}$"#) }
+    public static func toolName(_ s: String) -> GrammarToken? { matching(s, #"^[a-z][a-z0-9_]{0,63}\z"#) }
+    /// One engine word: an engine enum's raw value, a number, an ISO 8601 instant. No spaces, no quotes, at most 64.
+    public static func word(_ s: String) -> GrammarToken? { matching(s, #"^[A-Za-z0-9][A-Za-z0-9._:+-]{0,63}\z"#) }
     static func matching(_ s: String, _ pattern: String) -> GrammarToken? {
         s.range(of: pattern, options: .regularExpression) != nil ? GrammarToken(trustedText: s) : nil
     }

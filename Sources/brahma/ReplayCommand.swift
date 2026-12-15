@@ -38,12 +38,13 @@ struct ReplayCommand: ParsableCommand {
         }
         let entries: [ReplayEntry]
         do { entries = try Replay.timeline(store: store, companyId: c.id, subject: subject, tz: tz) } catch let e as WorkError {
-            throw fail(e.message)
+            throw fail(text: e.message)
         }
         if entries.isEmpty {
             print("nothing to replay")
             return
         }
+        let gate = CLITextGate.of(store)
         let dayFormat = DateFormatter()
         dayFormat.locale = Locale(identifier: "en_US_POSIX")
         dayFormat.timeZone = tz
@@ -56,9 +57,9 @@ struct ReplayCommand: ParsableCommand {
                 let d = dayFormat.string(from: e.at)
                 if d != shownDay { print("== \(d) =="); shownDay = d }
             }
-            var line = "\(clock(e.at, seconds: true))  \(e.kind.label)  @\(e.actor)  \(e.text)"
+            var line = "\(clock(e.at, seconds: true))  \(e.kind.label)  @\(gate(e.actor))  \(gate(e.text))"
             if e.kind == .transcript, let turnId = e.turnId { line += " (brahma transcript \(c.slug) \(turnId))" }
-            print(safe(line))
+            print(gate.line(line))
         }
     }
 }

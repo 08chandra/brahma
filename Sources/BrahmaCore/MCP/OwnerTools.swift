@@ -12,6 +12,8 @@ public final class OwnerTools: MCPToolProviding, @unchecked Sendable {
     public static let readTools = ["status", "facts", "search", "open"]
     /// O4: the proposal tools (spec §6.1.1): filed as the client, never as the owner.
     public static let proposeTools = ["file_item", "file_ask", "comment"]
+    /// O17: the Results numbers and the last 7 days' turning points (read-only).
+    public static let resultsTool = "results"
     public static let withheldResponse = #"{"error":"withheld: the response held a stored secret"}"#
     static let searchLimit = 20
 
@@ -113,6 +115,8 @@ public final class OwnerTools: MCPToolProviding, @unchecked Sendable {
             ToolSpec(name: "open", description: "One item (KEY-n), ask (A-n) or other ref: its fields, with agent text marked untrusted.",
                      inputSchema: schema(["company": company, "ref": "an item key, an ask ref or another ref"], required: ["ref"]),
                      readOnly: true),
+            ToolSpec(name: Self.resultsTool, description: "The company's Results: shipped this week, what is live, the week's spend, approvals waiting, and the last 7 days' turning points.",
+                     inputSchema: schema(["company": company], required: []), readOnly: true),
             ToolSpec(name: "file_item", description: "Propose a backlog item (task, bug or story). It is filed as your client, not as the owner; agents treat it as unconfirmed until the owner confirms it in Brahma.",
                      inputSchema: schema(["company": company, "title": "the title", "description": "what and why",
                                           "type": "task, bug or story (default task)"], required: ["title"])),
@@ -158,6 +162,9 @@ public final class OwnerTools: MCPToolProviding, @unchecked Sendable {
             case "open":
                 let c = try company(arguments); companyId = c.id
                 body = try openRef(c, ref: try string(arguments, "ref"), gate: try gate(c))
+            case Self.resultsTool:
+                let c = try company(arguments); companyId = c.id
+                body = try results(c, gate: try gate(c))
             case "file_item", "file_ask", "comment":
                 let c = try company(arguments); companyId = c.id
                 body = try propose(name, c, arguments)
@@ -391,6 +398,63 @@ public final class OwnerTools: MCPToolProviding, @unchecked Sendable {
         var body: [String: PromptJSON] = ["companies": .array(out)]
         if try store.engineStopped() != nil { body["engine"] = .engine("stopped") }
         return .object(body)
+    }
+
+    /// O17 (spec §6.8): the Results. Numbers and engine words are plain; every company text (item titles, projects, versions,
+    /// URLs, preview names) is a gated field inside an `UntrustedBlock` (agents can write any of them). The engine words are
+    /// typed prompt text (`PromptTokens.word`, `pointLabel`), never a raw string.
+    func results(_ c: Company, gate: GlobalSearch.TextGate) throws -> PromptJSON {
+        let now = Store.now(), tz = store.ownerTimeZone()
+        let s = try OutcomeSummary.compute(store: store, companyId: c.id, now: now, tz: tz)
+        let t = try OutcomeTimeline.compute(store: store, companyId: c.id, days: 7, now: now, tz: tz)
+        func text(_ raw: String?, _ max: Int, _ what: String) -> PromptJSON {
+            raw.map { Self.field($0, max: max, gate: gate, untrustedSource: what, from: Self.companyText) } ?? .null
+        }
+        let iso = ISO8601DateFormatter()
+        func date(_ d: Date?) -> PromptJSON { d.map { .trusted(PromptTokens.word(iso.string(from: $0))) } ?? .null }
+        let shipped: PromptJSON = .object([
+            "weekStart": date(s.shipped.weekStart), "items": .int(s.shipped.items), "releases": .int(s.shipped.releases),
+            "newest": .array(s.shipped.newest.map { .object(["key": Self.refField($0.key, gate: gate),
+                                                            "title": text($0.title, 120, "an item title written in the company")]) }),
+        ])
+        let live: [PromptJSON] = s.live.map { r in
+            .object(["release": .trusted("R-\(r.number)"), "project": text(r.project, 80, "a hosting project name"),
+                     "version": text(r.version, 60, "a release version written by an agent"), "deployedAt": date(r.deployedAt),
+                     "productionURL": text(r.productionURL, 200, "a deploy URL"), "mainCheck": .trusted(PromptTokens.word(r.health)),
+                     "rolledBack": .bool(r.rolledBack)])
+        }
+        let previews: [PromptJSON] = s.previews.map {
+            .object(["name": text($0.name, 80, "a preview name written by an agent"), "status": .trusted(PromptTokens.word($0.status))])
+        }
+        var spend: [String: PromptJSON] = ["weekLE": .number((s.spend.weekLE * 100).rounded() / 100)]
+        if let used = s.spend.used, let allowed = s.spend.allowed {
+            spend["used"] = .number(used); spend["allowedByNow"] = .number(allowed)
+        } else {
+            spend["pace"] = .trusted("No weekly pace yet.")  // `OutcomeSummary.noPace` (pinned by `resultsServedGated`)
+        }
+        let points: [PromptJSON] = t.turningPoints.map {
+            .object(["at": date($0.at), "kind": .trusted(PromptTokens.word($0.kind.rawValue)), "label": .trusted(Self.pointLabel($0)),
+                     "ref": $0.ref.map { .trusted(PromptTokens.ref($0)) } ?? .null])
+        }
+        return .object([
+            "company": Self.field(c.slug, max: 80, gate: gate, untrustedSource: nil, from: .owner),
+            "shipped": shipped, "live": .array(live), "previews": .array(previews), "spend": .object(spend),
+            "approvals": .object(["waiting": .int(s.approvals.waiting),
+                                  "oldestWait": s.approvals.oldestWait.map { .int(Int($0)) } ?? .null]),
+            "turningPoints": .array(points),
+        ])
+    }
+
+    /// A turning point's `label`, built as engine text from its structured fields (the same words, pinned in `OutcomeTimelineTests`).
+    static func pointLabel(_ p: OutcomeTimeline.TurningPoint) -> Trusted {
+        func value(_ s: String?) -> Trusted { s.map { PromptTokens.word($0) } ?? "-" }
+        switch p.kind {
+        case .merge: return p.count == 1 ? "1 merge" : "\(p.count ?? 0) merges"
+        case .deploy: return "R-\(p.release ?? 0) deployed"
+        case .rollback: return "R-\(p.release ?? 0) rolled back"
+        case .stop: return p.setting == .resume ? "Resumed" : "Stopped everything"
+        case .setting: return "\(value(p.setting?.rawValue)): \(value(p.fromValue)) → \(value(p.toValue))"
+        }
     }
 
     private func facts(_ c: Company, query: String, gate: GlobalSearch.TextGate) throws -> PromptJSON {

@@ -95,13 +95,21 @@ import Foundation
         #expect(off.status == .unavailable && off.message == UnavailableSandboxRunner.tail, "\(off)")
     }
 
+    /// Plan P Task 3: the runner reports the timeout (`scriptedRun`), so nothing waits; the enforcement itself is
+    /// `GroupRunTests.timeoutKillsOnSteppingClock` (process tier).
     @Test func demoTimeout() async throws {
         let s = try Self.setup(demo: "echo started; sleep 60", timeouts: PreviewTimeouts(demo: .seconds(1)))
-        let began = Date()
+        let demoCommand = try #require(s.context.surface.demo)
+        s.sandbox.scriptedRun = { call in
+            try? Data("started\n".utf8).write(to: call.output)
+            return CheckOutcome(exitCode: nil, timedOut: true, tail: "started\n")
+        }
         let update = await s.adapter.start(s.context)
         #expect(update.status == .ran && update.message == "timed out after 1 s", "\(update)")
-        #expect(Date().timeIntervalSince(began) < 30)
+        #expect(update.message?.contains("timed out") == true)
         #expect(Self.text(s.context.outputURL)?.hasPrefix("started") == true)
+        #expect(s.sandbox.calls.map(\.command) == [demoCommand])
+        #expect(s.sandbox.calls.first?.kind == .run)
         let demo = await s.adapter.demo(s.context, state: PreviewState(surfaceId: "s1", companyId: "c1", status: .ran, updatedAt: Date()))
         #expect(!demo.ok && demo.line == "tool: demo timed out after 1 s", "\(demo)")
     }

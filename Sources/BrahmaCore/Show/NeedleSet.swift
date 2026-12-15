@@ -15,14 +15,18 @@ struct NeedleSet: Sendable {
     private let terminal: [Bool]
     let isEmpty: Bool
 
-    init(_ needles: [String]) {
+    init(_ needles: [String]) { self.init(units: needles.map { Array($0.utf16) }) }
+
+    /// Needles matched on bytes (`matches(bytes:)`).
+    init(bytes needles: [[UInt8]]) { self.init(units: needles.map { $0.map(UInt16.init) }) }
+
+    private init(units needles: [[UInt16]]) {
         var root = [Int32](repeating: 0, count: 1 << 16)
         var next: [UInt64: Int32] = [:]
         var terminal: [Bool] = [false]
         var children: [[(UInt16, Int32)]] = [[]]
         var any = false
-        for needle in needles {
-            let units = Array(needle.utf16)
+        for units in needles {
             guard !units.isEmpty else { continue }
             any = true
             var node: Int32 = 0
@@ -69,10 +73,15 @@ struct NeedleSet: Sendable {
     }
 
     /// Whether `s` contains any needle (UTF-16 code units, literally).
-    func matches(_ s: String) -> Bool {
+    func matches(_ s: String) -> Bool { matches(units: s.utf16) }
+
+    /// Whether `bytes` contain any needle of a set made with `init(bytes:)`.
+    func matches(bytes: [UInt8]) -> Bool { matches(units: bytes.lazy.map(UInt16.init)) }
+
+    private func matches(units: some Sequence<UInt16>) -> Bool {
         guard !isEmpty else { return false }
         var node: Int32 = 0
-        for u in s.utf16 {
+        for u in units {
             while true {
                 if node == 0 { node = root[Int(u)]; break }
                 if let step = next[UInt64(node) << 16 | UInt64(u)] { node = step; break }

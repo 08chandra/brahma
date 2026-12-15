@@ -291,7 +291,7 @@ import GRDB
         let rs = try m.store.claimMergeBatch(companyId: m.company.id, size: 2, now: m.now)
         let id = try #require(rs.first?.batchId)
         try m.store.advanceBatch(id: id, to: .rebased, candidates: [:], now: m.now)
-        try await m.world.orchestrator.start()
+        try await m.world.orchestrator.startForTest()
         let batch = try #require(try m.store.mergeBatch(id: id))
         #expect(batch.step == .done && batch.error == "interrupted")
         #expect(try items.allSatisfy { try request(m, $0).status == .queued })

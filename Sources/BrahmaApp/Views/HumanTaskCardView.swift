@@ -95,7 +95,8 @@ struct HumanTaskCardView: View {
                         Button("Copy link") {
                             // Plan G9 (D8): a link holding a value copies nothing (and beeps). G6–G9 fix round 1: so does one
                             // the gate would cut or alter (hidden characters, odd white space): it is copied exactly or not at all.
-                            Pasteboard.copy(gate.exact(link.url, max: 4000))
+                            let shown = gate.exact(link.url, max: 4000)
+                            Task { await Pasteboard.copy(shown, model: model) }
                         }
                         .buttonStyle(.brahma)
                         .help(shown: gate.line(link.url, max: 4000))

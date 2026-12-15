@@ -299,15 +299,15 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         #expect(status("GET", "/R-1/link.txt").hasPrefix("HTTP/1.0 404"))
         #expect(status("POST", "/R-1/").hasPrefix("HTTP/1.0 405"))
 
-        // The live server serves nothing until it is told which folder, then that folder at its root.
-        let server = try DevHostServer(base: root)
-        defer { server.stop() }
-        #expect(await DevHostServerProbe.status(server.url) == 404)
+        // The server serves nothing until it is told which folder, then that folder at its root (Plan P Task 3: one
+        // connection over a socket pair, no port; the TCP leg is `LiveCLIProcessTests.devHostServesOverTCP`).
+        let server = DevHostServer(unlistened: root)
+        #expect(DevHostConnection.status(server) == 404)
         server.serve(folder: "R-1")
-        #expect(await DevHostServerProbe.status(server.url) == 200)
-        let adapter = LocalCopyHostingAdapter(id: .cloudflarePages, hostDir: root, server: server.url)
+        #expect(DevHostConnection.status(server) == 200)
+        let adapter = LocalCopyHostingAdapter(id: .cloudflarePages, hostDir: root, server: URL(string: "http://127.0.0.1:47999/")!)
         let settings = HostingSettings(companyId: "c", project: "p", updatedAt: Date())
-        let ok = server.url.absoluteString
+        let ok = "http://127.0.0.1:47999/"
         #expect(adapter.deployURL(fromOutput: "noise\n\(ok)\n", settings: settings)?.absoluteString == ok)
         #expect(adapter.deployURL(fromOutput: "\(ok)\nlater\n", settings: settings) == nil)
         #expect(adapter.deployURL(fromOutput: "http://127.0.0.1:1/\n", settings: settings) == nil)
@@ -328,7 +328,33 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
     }
 }
 
-private enum DevHostServerProbe {
+/// One request to a dev host over a socket pair (Plan P Task 3): the status line's code.
+enum DevHostConnection {
+    static func status(_ server: DevHostServer, target: String = "/") -> Int? {
+        var fds: [Int32] = [0, 0]
+        #if canImport(Darwin)
+        guard socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0 else { return nil }
+        #else
+        guard socketpair(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0, &fds) == 0 else { return nil }
+        #endif
+        defer { close(fds[0]) }
+        let request = Array("GET \(target) HTTP/1.1\r\n\r\n".utf8)
+        guard request.withUnsafeBytes({ write(fds[0], $0.baseAddress!, $0.count) }) == request.count else { close(fds[1]); return nil }
+        server.serve(connection: fds[1])
+        close(fds[1])
+        var response = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let n = read(fds[0], &buffer, buffer.count)
+            guard n > 0 else { break }
+            response.append(contentsOf: buffer[0..<n])
+        }
+        let line = String(decoding: response.prefix { $0 != 13 && $0 != 10 }, as: UTF8.self).split(separator: " ")
+        return line.count > 1 ? Int(line[1]) : nil
+    }
+}
+
+enum DevHostServerProbe {
     /// The status of `GET url`; a request that got no answer (a loaded machine) is tried again, up to 5 times.
     static func status(_ url: URL) async -> Int? {
         for _ in 0..<5 {

@@ -28,24 +28,25 @@ struct AccessList: ParsableCommand {
         let (store, _) = try openStore()
         let c = try resolveCompany(store, company)
         let open = try store.asks(companyId: c.id, statuses: [.pendingInternal, .pendingOwner]).filter { $0.kind == .grant }
-        let handles = Dictionary(try store.agents(companyId: c.id).map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
-        if open.isEmpty { print(safe("\(c.name): no open access requests")) }
+        let gate = CLITextGate.of(store)
+        let handles = Dictionary(try store.agents(companyId: c.id).map { ($0.id, gate($0.name)) }, uniquingKeysWith: { a, _ in a })
+        if open.isEmpty { print(gate.line("\(gate(c.name)): no open access requests")) }
         for ask in open {
             let wanted = Grants.requested(ask)
             let who = handles[ask.requesterId].map { "@\($0)" } ?? ask.requesterId
             let wildcard = wanted?.value.hasPrefix("*.") == true ? "  [WILDCARD: every subdomain]" : ""
-            print(safe("\(ask.ref)  \(cliShownTitle(store, ask))\(wildcard)  \(who)  risk \(ask.risk.rawValue)  "
+            print(gate.line("\(ask.ref)  \(cliShownTitle(store, ask))\(wildcard)  \(who)  risk \(ask.risk.rawValue)  "
                        + "asks for scope \(ask.proposedGrant?.scope ?? "agent"), duration \(wanted?.duration.rawValue ?? "?")"))
-            if !ask.summary.isEmpty { print(safe("    | " + ask.summary.replacingOccurrences(of: "\n", with: "\n    | "))) }
+            if !ask.summary.isEmpty { print(gate.line("    | " + gate(ask.summary).replacingOccurrences(of: "\n", with: "\n    | "))) }
         }
         if !open.isEmpty {
-            print("Approve: brahma access approve \(c.slug) A-<n> --scope once|item|agent|role|company --duration turn|sprint|always")
+            print(gate.line("Approve: brahma access approve \(gate(c.slug)) A-<n> --scope once|item|agent|role|company --duration turn|sprint|always"))
         }
         let refused = try store.accessRefusals(companyId: c.id, limit: 10)
         if !refused.isEmpty {
             print("Refused requests (newest first):")
             for r in refused {
-                print(safe("  @\(handles[r.agentId] ?? "?")  \(r.kind) \(r.value)  \(r.detail)"))
+                print(gate.line("  @\(handles[r.agentId] ?? "?")  \(gate(r.kind)) \(gate(r.value))  \(gate(r.detail))"))
             }
         }
     }
@@ -68,11 +69,12 @@ struct AccessApprove: ParsableCommand {
         guard let a = try store.ask(companyId: c.id, ref: ask) else { throw fail("no ask \(ask) in \(c.name)") }
         let grant: Grant
         do { grant = try store.approveAccess(askId: a.id, scope: scope, duration: duration, note: note, owner: owner) } catch let e as WorkError {
-            throw fail(e.message)
+            throw fail(text: e.message)
         } catch {
             throw fail("\(error)")
         }
-        print(safe("\(a.ref) approved: \(grant.ref) \(grant.kind.rawValue) \(grant.value) (\(grant.scope.rawValue), \(grant.duration.rawValue))"))
+        let gate = CLITextGate.of(store)
+        print(gate.line("\(a.ref) approved: \(grant.ref) \(grant.kind.rawValue) \(gate(grant.value)) (\(grant.scope.rawValue), \(grant.duration.rawValue))"))
     }
 }
 
@@ -96,20 +98,21 @@ struct GrantsList: ParsableCommand {
         let c = try resolveCompany(store, company)
         let grants = try store.grants(companyId: c.id, includeInactive: all)
         let live = Set(try store.grants(companyId: c.id).map(\.id))
-        guard !grants.isEmpty else { print(safe("\(c.name): no \(all ? "" : "live ")grants")); return }
-        let handles = Dictionary(try store.agents(companyId: c.id).map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
+        let gate = CLITextGate.of(store)
+        guard !grants.isEmpty else { print(gate.line("\(gate(c.name)): no \(all ? "" : "live ")grants")); return }
+        let handles = Dictionary(try store.agents(companyId: c.id).map { ($0.id, gate($0.name)) }, uniquingKeysWith: { a, _ in a })
         for g in grants {
             let target: String
             switch g.scope {
             case .agent: target = "@" + (g.scopeRef.flatMap { handles[$0] } ?? "?")
             case .once: target = "once @" + (g.requesterId.flatMap { handles[$0] } ?? "?")
-            case .role: target = "role \(g.scopeRef ?? "?")"
+            case .role: target = "role \(gate(g.scopeRef) ?? "?")"
             case .item: target = "item \(g.scopeRef.flatMap { try? store.workItem(id: $0)?.key } ?? "?")"
             case .company: target = "company"
             }
-            var state = live.contains(g.id) ? "live" : (g.revokedAt != nil ? "revoked by \(g.revokedBy ?? "?")" : "inactive")
+            var state = live.contains(g.id) ? "live" : (g.revokedAt != nil ? "revoked by \(gate(g.revokedBy) ?? "?")" : "inactive")
             if let uses = g.usesLeft { state += ", \(uses) use\(uses == 1 ? "" : "s") left" }
-            print(safe("\(g.ref)  \(g.kind.rawValue) \(g.value)  \(target)  \(g.duration.rawValue)  by \(g.approvedBy)  "
+            print(gate.line("\(g.ref)  \(g.kind.rawValue) \(gate(g.value))  \(target)  \(g.duration.rawValue)  by \(gate(g.approvedBy))  "
                        + "used \(g.useCount)×  \(state)"))
         }
     }
@@ -130,9 +133,10 @@ struct GrantsRevoke: ParsableCommand {
         guard let number = Int(text) else { throw fail("expected a grant like G-3") }
         do {
             let g = try store.revokeGrant(companyId: c.id, number: number, by: "owner")
-            print(safe("\(g.ref) revoked: \(g.kind.rawValue) \(g.value)"))
+            let gate = CLITextGate.of(store)
+            print(gate.line("\(g.ref) revoked: \(g.kind.rawValue) \(gate(g.value))"))
         } catch let e as WorkError {
-            throw fail(e.message)
+            throw fail(text: e.message)
         }
     }
 }
@@ -169,7 +173,8 @@ struct Presets: ParsableCommand {
             try store.setPreset(companyId: c.id, preset, enabled: words[0] == "enable", owner: owner)
         }
         let on = try store.enabledPresets(companyId: c.id)
-        print(safe(c.name))
+        let gate = CLITextGate.of(store)
+        print(gate.line(gate(c.name)))
         for preset in AccessPreset.allCases { print("  \(preset.rawValue)  \(on.contains(preset) ? "on" : "off")") }
     }
 }

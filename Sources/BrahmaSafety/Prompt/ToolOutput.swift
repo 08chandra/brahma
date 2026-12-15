@@ -3,15 +3,16 @@ import Foundation
 /// Plan S Task S14a (spec §6.6.5): what every company tool returns. Built only by `PromptBuilder` (or `PromptJSON`).
 public typealias ToolOutput = RenderedPrompt
 
-/// An engine redactor (`Redactor`): replaces stored secret values with `[redacted NAME]`.
+/// An engine redactor (`Redactor`): replaces stored secret values with `[redacted NAME]`, in any
+/// form a reader can decode.
 public protocol PromptRedacting {
-    func apply(_ s: String) -> String
+    func applyForReader(_ s: String) -> String
 }
 
 extension RenderedPrompt {
     /// The rendered text with every stored secret value redacted (the tools' last gate). Redaction only ever replaces a value
-    /// with the engine's `[redacted NAME]`.
-    public func redacted(by r: some PromptRedacting) -> RenderedPrompt { RenderedPrompt(text: r.apply(text)) }
+    /// with the engine's `[redacted NAME]` (a text whose value can't be located is withheld: `[redacted line: …]`).
+    public func redacted(by r: some PromptRedacting) -> RenderedPrompt { RenderedPrompt(text: r.applyForReader(text)) }
 
     /// The rendered text cut to at most `bytes` UTF-8 bytes on a character boundary (a reader's reply bound), and whether
     /// anything was cut. A cut only ever drops the end.

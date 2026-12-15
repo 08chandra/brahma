@@ -27,26 +27,29 @@ struct HostingCommand: AsyncParsableCommand {
             let provider = s?.provider ?? .default
             let adapter = HostingAdapters.adapter(provider)
             let tokenName = adapter.tokenSecret
-            // The listing only: no vault read (a read-only command never touches the vault).
+            // The listing only: the token itself is never read for this line.
             let token = try store.secrets(companyId: selected.id).contains { $0.name == tokenName }
+            let gate = CLITextGate.of(store)
+            let project = gate(s?.project ?? selected.slug)
+            func shown(_ text: String?) -> String { gate.line(text ?? "none") }
             if s == nil { print("not configured yet (defaults below)") }
             print("provider: \(provider.title) (\(provider.rawValue)), \(adapter.cli), unverified: needs the owner's provider token"
                   + (provider == .cloudflarePages ? " (the provider probe covers Vercel only)" : ""))
-            print("project: \(safe(s?.project ?? selected.slug))")
-            print("account: \(safe(s?.accountId ?? "none"))")
-            print("production URL: \(safe(s?.productionURL ?? "none"))")
-            print("domain: \(safe(s?.customDomain ?? "none"))")
-            print("build: \(safe(s?.build.map { HostingCommand.oneLine($0, max: 300) } ?? "none"))")
-            print("output: \(safe(s?.outputDir ?? "none"))")
+            print("project: \(gate.line(project))")
+            print("account: \(shown(gate(s?.accountId)))")
+            print("production URL: \(shown(gate(s?.productionURL)))")
+            print("domain: \(shown(gate(s?.customDomain)))")
+            print("build: \(shown(gate(s?.build).map { HostingCommand.oneLine($0, max: 300) }))")
+            print("output: \(shown(gate(s?.outputDir)))")
             let smoke = (s?.smoke ?? []).map { r in
-                ([r.method, r.path] + (r.body.map { [$0] } ?? []) + (r.expectStatus.map { ["\($0)"] } ?? [])).joined(separator: " ")
+                gate(([r.method, r.path] + (r.body.map { [$0] } ?? []) + (r.expectStatus.map { ["\($0)"] } ?? [])).joined(separator: " "))
             }
-            print("smoke: \(safe(smoke.isEmpty ? "none" : smoke.map { HostingCommand.oneLine($0, max: 200) }.joined(separator: "; ")))")
-            if let expect = s?.expectText { print("expect text: \(safe(HostingCommand.oneLine(expect, max: 200)))") }
+            print("smoke: \(gate.line(smoke.isEmpty ? "none" : smoke.map { HostingCommand.oneLine($0, max: 200) }.joined(separator: "; ")))")
+            if let expect = s?.expectText { print("expect text: \(gate.line(HostingCommand.oneLine(gate(expect), max: 200)))") }
             print("token: \(token ? "present" : "missing") (\(tokenName))")
             if provider == .vercel {
                 print("note: \(VercelAdapter.hobbyNote)")
-                print(safe("note: \(VercelAdapter.projectNote(project: s?.project ?? selected.slug))"))
+                print(gate.line("note: \(VercelAdapter.projectNote(project: project))"))
             }
         }
     }
@@ -78,12 +81,12 @@ struct HostingCommand: AsyncParsableCommand {
                 s = try store.setHosting(companyId: selected.id, by: .owner, provider: chosen, project: project, accountId: accountId,
                                          productionURL: productionURL)
             } catch let e as WorkError {
-                throw fail(e.message)
+                throw fail(text: e.message)
             }
-            print("hosting for \(safe(selected.name)): \(s.provider.title) project \(safe(s.project))")
+            print(shownLine("hosting for \(selected.name): \(fixed: s.provider.title) project \(s.project)"))
             if s.provider == .vercel {
                 print("note: \(VercelAdapter.hobbyNote)")
-                print(safe("note: \(VercelAdapter.projectNote(project: s.project))"))
+                print(shownLine("note: \(fixed: VercelAdapter.projectNote(project: CLITextGate.of(store)(s.project)))"))
             }
         }
     }
@@ -106,8 +109,9 @@ struct HostingCommand: AsyncParsableCommand {
             do {
                 report = try await ProviderProbe.run(store: store, paths: paths, companyId: selected.id,
                                                      vault: try cliSecretVault(interactive: false))
-            } catch let e as WorkError { throw fail(e.message) }
-            for line in report.lines { print(safe(line)) }
+            } catch let e as WorkError { throw fail(text: e.message) }
+            let gate = CLITextGate.of(store)
+            for line in report.lines { print(gate.line(gate(line))) }
             if !report.ok { throw ExitCode.failure }
         }
     }

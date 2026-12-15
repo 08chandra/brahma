@@ -145,8 +145,9 @@ extension Store {
     /// A check's log file is agent output: scrubbed in place before anything reads it. A scrub that cannot be done (the
     /// redactor has not loaded, the path is not a regular file, the rewrite failed) removes the file and throws, so no raw
     /// output is ever left behind; the caller records a withheld tail instead.
-    public func scrubCheckLog(_ url: URL) throws {
-        do { try redactor.scrubFile(url) } catch {
+    /// `parsed`: the engine reads the file itself, and withholds where it shows the text (`Redactor.scrubFile`).
+    public func scrubCheckLog(_ url: URL, parsed: Bool = false) throws {
+        do { try redactor.scrubFile(url, parsed: parsed) } catch {
             var st = stat()
             if lstat(url.path, &st) == 0 { unlink(url.path) }
             throw error
@@ -545,11 +546,32 @@ extension Store {
 
     /// The one helper every Store write of agent- or tool-produced text goes through. Throws `secretsNotLoaded` until the
     /// redactor has completed a load in this process (when the database had secrets at open): fail closed, never store
-    /// text that might hold an unredacted secret.
-    func redact(_ text: String) throws -> String {
+    /// text that might hold an unredacted secret. What is stored is shown later (to agents, clients, the owner, in exports),
+    /// so the smallest span that spells a value in any form is replaced (`Redactor.applyForReader`).
+    func redact(_ text: String) throws -> String { try loadedRedactor().applyForReader(text) }
+
+    /// `redact` for a text whose end may have been cut before it came here.
+    func redact(_ text: String, cutAtEnd: Bool) throws -> String { try loadedRedactor().applyForReader(text, cutAtEnd: cutAtEnd) }
+
+    /// What is kept of a run's output: its whole capture gated, then its last `tailLimit` characters (a cut goes through a value
+    /// and what is left of it no gate finds). Every row and report that shows a run's output takes it from here.
+    func redactedTail(_ outcome: CheckOutcome) throws -> String {
+        String(try loadedRedactor().applyForReader(outcome.captured, cutAtStart: outcome.cutAtStart, cutAtEnd: false).suffix(Self.tailLimit))
+    }
+
+    /// `redactedTail` where there is no one to throw to: values that are not loaded withhold the output.
+    func redactedTailOrWithheld(_ outcome: CheckOutcome) -> String {
+        do { return try redactedTail(outcome) } catch { return Orchestrator.withheldCheckTail }
+    }
+
+    /// `redact` for a text the engine itself reads or compares (a JSON document it decodes, the spelling a purge looks for):
+    /// the values' known spellings replaced, its encoded forms left. Never for a text shown as it is.
+    func redactForEngine(_ text: String) throws -> String { try loadedRedactor().apply(text) }
+
+    private func loadedRedactor() throws -> Redactor {
         if !redactor.hasLoaded, let load = redactor.takeLoader() { load() }
         guard redactor.hasLoaded else { throw SecretError.secretsNotLoaded }
-        return redactor.apply(text)
+        return redactor
     }
 
     /// A loader `redact` runs once, on the first redacting write before the redactor has loaded (instead of throwing at
@@ -590,14 +612,23 @@ extension Store {
         if version == "0:" { redactor.update([], version: version) }
     }
 
-    /// "<count>:<max(updatedAt)>" over all companies: changes whenever a secret is added, replaced, removed or loaded by the
-    /// owner (`ownerLoadSecrets`). A reentrant read: the lazy loader may call it inside a write transaction.
+    /// "<count>:<max(updatedAt)>", then a hash of the rows' ids, over all companies: changes whenever a secret is added, replaced, removed or
+    /// loaded by the owner (`ownerLoadSecrets`), and never goes back to an earlier one: every write's `updatedAt` is later than any
+    /// stored (`secretStamp`), and a secret removed and set again has a new id. A reentrant read: the lazy loader may call it
+    /// inside a write transaction.
     public func secretsVersion() throws -> String {
         try writer.unsafeReentrantRead { db in
-            let count = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM secret") ?? 0
+            let ids = try String.fetchAll(db, sql: "SELECT id FROM secret ORDER BY id")
             let newest = try Date.fetchOne(db, sql: "SELECT MAX(updatedAt) FROM secret")
-            return "\(count):" + (newest.map { String(Int64(($0.timeIntervalSince1970 * 1000).rounded())) } ?? "")
+            return "\(ids.count):" + (newest.map { String(Int64(($0.timeIntervalSince1970 * 1000).rounded())) + ":" + StableHash.fnv1a64(ids.joined(separator: ",")) } ?? "")
         }
+    }
+
+    /// `now`, or a moment after the newest stored `updatedAt`: strictly later than any, so the version always changes (a clock
+    /// that went back cannot hide a new value).
+    private func secretStamp(_ db: Database, now: Date) throws -> Date {
+        let newest = try Date.fetchOne(db, sql: "SELECT MAX(updatedAt) FROM secret")
+        return newest.map { max(now, $0.addingTimeInterval(0.001)) } ?? now
     }
 
     /// Whether the redactor is behind the database: a secret was added, replaced or removed since the last complete load,
@@ -696,10 +727,7 @@ extension Store {
     /// Returns how many loaded and which failed, with the reason (never a value).
     public func ownerLoadSecrets(vault: any SecretVault, now: Date = Store.now()) throws -> (loaded: Int, failed: [(name: String, reason: String)]) {
         try writer.write { db in
-            let newest = try Date.fetchOne(db, sql: "SELECT MAX(updatedAt) FROM secret")
-            // Strictly newer than any stored time, so the version always changes (a clock that went back cannot hide it).
-            let stamp = max(now, (newest ?? now).addingTimeInterval(0.001))
-            try db.execute(sql: "UPDATE secret SET updatedAt = ?", arguments: [stamp])
+            try db.execute(sql: "UPDATE secret SET updatedAt = ?", arguments: [try secretStamp(db, now: now)])
         }
         try reloadRedactorIfNeeded(vault: vault, logFailures: false, force: true)
         let metas = try secretsMetas()
@@ -809,15 +837,16 @@ extension Store {
     @discardableResult
     func upsertSecretMeta(_ db: Database, companyId: String, name: String, isTest: Bool, protectShort: Bool? = nil, now: Date) throws -> SecretMeta {
         try forgetGitHubLogins(db, companyId: companyId, ifCredential: name)
+        let stamp = try secretStamp(db, now: now)
         if var row = try SecretMeta.filter(Column("companyId") == companyId && Column("name") == name).fetchOne(db) {
             row.isTest = isTest
             row.protectShort = protectShort ?? row.protectShort
-            row.updatedAt = now
+            row.updatedAt = stamp
             try row.update(db)
             return row
         }
         let row = SecretMeta(id: UUID().uuidString, companyId: companyId, name: name, isTest: isTest, createdAt: now,
-                             updatedAt: now, lastUsedAt: nil, protectShort: protectShort ?? false)
+                             updatedAt: stamp, lastUsedAt: nil, protectShort: protectShort ?? false)
         try row.insert(db)
         return row
     }

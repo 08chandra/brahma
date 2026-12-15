@@ -1214,13 +1214,15 @@ public actor MergeQueue: EmergencyStopObserver {
                 catch { return false }
             }
             if !scrubbed { outcome = CheckOutcome(exitCode: outcome.exitCode, timedOut: outcome.timedOut, tail: Orchestrator.withheldCheckTail) }
+            // What is recorded and sent on is made from the whole capture, before any cut; the engine reads the raw end itself.
+            let tail = store.redactedTailOrWithheld(outcome)
             if Task.isCancelled || Self.stopHolds(store) {
                 finish(.error, exit: nil, tail: "stopped by the owner before the check finished")
                 return .stopped
             }
             let subject = kind == .item ? "its" : "the main"
             if outcome.exitCode == 0 && !outcome.timedOut {
-                finish(.passed, exit: 0, tail: outcome.tail)
+                finish(.passed, exit: 0, tail: tail)
                 return .passed(run)
             }
             // 3a's inconclusive rule: a check that could not run, an engine hold, or a tail that looks like the network.
@@ -1229,16 +1231,16 @@ public actor MergeQueue: EmergencyStopObserver {
             let infra = (outcome.exitCode == nil && !outcome.timedOut) || held
                 || EngineHealth.classify(text: outcome.tail, apiErrorStatus: nil) == .network
             if infra {
-                finish(.inconclusive, exit: outcome.exitCode.map(Int.init), tail: outcome.tail)
-                return .inconclusive(tail: outcome.tail)
+                finish(.inconclusive, exit: outcome.exitCode.map(Int.init), tail: tail)
+                return .inconclusive(tail: tail)
             }
             if outcome.timedOut {
-                finish(.timedOut, exit: nil, tail: outcome.tail)
-                return .failed(detail: "\(subject) check timed out after \(spec.timeoutSeconds) s", tail: outcome.tail, path: output.path)
+                finish(.timedOut, exit: nil, tail: tail)
+                return .failed(detail: "\(subject) check timed out after \(spec.timeoutSeconds) s", tail: tail, path: output.path)
             }
             let code = outcome.exitCode ?? -1
-            finish(.failed, exit: Int(code), tail: outcome.tail)
-            return .failed(detail: "\(subject) check failed (exit \(code))", tail: outcome.tail, path: output.path)
+            finish(.failed, exit: Int(code), tail: tail)
+            return .failed(detail: "\(subject) check failed (exit \(code))", tail: tail, path: output.path)
         } catch {
             await blocking.run { EngineExport.remove(store: store, company: company, runId: runId) }
             finish(.error, exit: nil, tail: "the check could not be started: \(error)")

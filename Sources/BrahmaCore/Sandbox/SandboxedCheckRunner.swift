@@ -60,7 +60,7 @@ public struct SandboxedCheckRunner: CheckRunning {
         else { return outcome }
         let hint = "this check needs --disable-sandbox for SwiftPM inside Brahma's sandbox (e.g. `swift test --disable-sandbox`), "
             + "or build Xcode projects with `xcodebuild -project`, not Swift packages"
-        return CheckOutcome(exitCode: nil, timedOut: false, tail: outcome.tail + "\n" + hint)
+        return outcome.inconclusive(adding: hint)
     }
 }
 

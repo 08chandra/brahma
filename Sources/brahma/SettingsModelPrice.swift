@@ -46,7 +46,7 @@ extension SettingsGroup {
             let row = PriceRow(provider: String(model[..<slash]), model: String(model[model.index(after: slash)...]),
                                inPerMTok: inPerMTok, outPerMTok: outPerMTok, cacheReadPerMTok: cacheRead,
                                cacheWritePerMTok: cacheWrite, setBy: "owner")
-            if let why = PriceBook.refusal(for: row) { throw fail(why) }
+            if let why = PriceBook.refusal(for: row) { throw fail(text: why) }
             try requireOwnerShell()
             let (store, _) = try openStore()
             guard try store.provider(id: row.provider) != nil else { throw fail("no such provider: \(row.provider)") }

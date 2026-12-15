@@ -256,12 +256,8 @@ public struct WebPreviewFetcher: Sendable {
         return .delivered(WebPreviewResponse(statusCode: response.statusCode, headers: delivered, body: body))
     }
 
-    /// The named references decoded besides the numeric ones (the common ones; the full table is a residual, spec §10.1).
-    static let namedReferences: [String: String] = [
-        "amp": "&", "lt": "<", "gt": ">", "quot": "\"", "apos": "'", "nbsp": "\u{00A0}", "shy": "\u{00AD}",
-        "zwj": "\u{200D}", "zwnj": "\u{200C}", "lrm": "\u{200E}", "rlm": "\u{200F}", "colon": ":", "sol": "/", "period": ".",
-        "lowbar": "_", "hyphen": "-", "dash": "-", "equals": "=", "plus": "+", "comma": ",",
-    ]
+    /// The named references decoded besides the numeric ones: the shared gate's (`EncodedText.namedReferences`).
+    static var namedReferences: [String: String] { EncodedText.namedReferences }
 
     /// An HTML text's static characters as drawn: comments and tags removed, then character references decoded
     /// (`HTMLStaticText`). Throws `CancellationError` when the load is cancelled.

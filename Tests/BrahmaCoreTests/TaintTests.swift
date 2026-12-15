@@ -995,7 +995,7 @@ import GRDB
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try "skill:evil\n".write(to: dir.appending(path: ceo.id), atomically: true, encoding: .utf8)
         try "WebFetch\n".write(to: dir.appending(path: "gone-agent"), atomically: true, encoding: .utf8)
-        try await w.orchestrator.start()
+        try await w.orchestrator.startForTest()
         let after = try #require(try w.store.agent(id: ceo.id))
         #expect(after.sessionTainted); #expect(after.taintSources.contains("skill:evil"))
         #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty)

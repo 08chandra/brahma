@@ -87,7 +87,7 @@ extension SettingsGroup {
                 try store.setUltraShare(companyId: c.id, percent: percent)
             }
             let share = try store.company(id: c.id)?.ultraShare ?? c.ultraShare
-            print("ultra share (\(safe(c.slug))): \(Int((share * 100).rounded()))% of the weekly share")
+            print(shownLine("ultra share (\(c.slug)): \(Int((share * 100).rounded()))% of the weekly share"))
         }
     }
 }

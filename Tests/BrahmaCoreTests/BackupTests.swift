@@ -119,7 +119,7 @@ import GRDB
         let clock = TestClock()
         let orchestrator = Orchestrator(store: env.store, runner: FakeTurnRunner(), paths: env.paths, mcpExecutable: "/usr/local/bin/brahma",
                                         clock: clock.function, vault: MemoryVault())
-        try await orchestrator.start()
+        try await orchestrator.startForTest()
         clock.advance(3601)
         await orchestrator.tick()
         try await orchestrator.waitUntilIdle(timeout: .seconds(300))
@@ -137,7 +137,7 @@ import GRDB
         let clock = TestClock()
         let orchestrator = Orchestrator(store: env.store, runner: FakeTurnRunner(), paths: env.paths, mcpExecutable: "/usr/local/bin/brahma",
                                         clock: clock.function, vault: MemoryVault())
-        try await orchestrator.start()
+        try await orchestrator.startForTest()
         clock.advance(3601)
         await orchestrator.tick()
         try await orchestrator.waitUntilIdle(timeout: .seconds(300))

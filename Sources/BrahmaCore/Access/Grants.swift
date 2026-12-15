@@ -367,6 +367,8 @@ public enum AccessPresets {
     /// those rows gets a principal, bound to that preset and that ask. Nil: no preset decides it (the owner does).
     static func evaluate(_ db: Database, companyId: String, askId: String, kind: GrantKind, value: String, requesterRole: String,
                          company: Company, pack: IndustryPack?) throws -> (decision: Decision, principal: PolicyPrincipal)? {
+        // Owner ruling 2026-12-15: an ask that carries taint is never a preset's (no principal is minted for it).
+        guard let ask = try Ask.fetchOne(db, key: askId), ask.companyId == companyId, !ask.carriesTaint else { return nil }
         let enabled = try Store.enabledPresets(db, companyId: companyId)
         guard let decision = autoDecision(kind: kind, value: value, risk: kind.risk, requesterRole: requesterRole, company: company,
                                           enabled: enabled, pack: pack),

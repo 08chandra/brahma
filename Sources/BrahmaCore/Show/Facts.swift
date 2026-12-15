@@ -61,9 +61,13 @@ public struct FactAnswer: Equatable, Sendable, Codable {
     public var emptyText: String?
     public var asOf: Date
     public var query: String
+    /// Plan O (O13 round 2): the first tainted item the answer read (`"item KEY"`), listed or past the cap, but never one the
+    /// reader's scope left out; nil when every such item is clean. A What next run is marked from it. Not encoded when nil.
+    public var taint: String?
 
-    public init(kind: FactKind, title: String, lines: [FactLine], emptyText: String?, asOf: Date, query: String) {
+    public init(kind: FactKind, title: String, lines: [FactLine], emptyText: String?, asOf: Date, query: String, taint: String? = nil) {
         self.kind = kind; self.title = title; self.lines = lines; self.emptyText = emptyText; self.asOf = asOf; self.query = query
+        self.taint = taint
     }
 }
 
@@ -253,6 +257,9 @@ extension FactsResolver {
             FactLine(text: gate.holdsSecret(text) ? "(withheld)" : text, refs: refs, gate: gate)
         }
 
+        /// Ruling 44: whether what `ref` names was written by a tainted session, so a line withholds its name.
+        func untrusted(_ ref: WorkRef) throws -> Bool { try store.refTaint(ref, companyId: companyId).tainted }
+
         func money(_ x: Double) -> String { String(format: "$%.2f", x) }
         func percent(_ x: Double) -> String { "\(Int((x * 100).rounded()))%" }
 
@@ -312,9 +319,13 @@ extension FactsResolver {
             return kept + [FactLine(text: "and \(rest.count) more", refs: refs, gate: gate)]
         }
 
-        func answer(_ kind: FactKind, title: String, lines: [FactLine], empty: String?) -> FactAnswer {
-            FactAnswer(kind: kind, title: gate.holdsSecret(title) ? kind.rawValue.uppercased() : title, lines: capped(lines),
-                       emptyText: empty, asOf: now, query: query)
+        /// `lines` are already scoped. The taint is of the `items` behind them: an agent is never told the key of a tainted item
+        /// whose line its scope dropped (the owner and the concierge read them all).
+        func answer(_ kind: FactKind, title: String, lines: [FactLine], empty: String?, read items: [WorkItem] = []) -> FactAnswer {
+            let shown = Set(lines.lazy.flatMap(\.refs).filter { $0.kind == .item }.map(\.id))
+            let tainted = items.first { $0.carriesTaint && (!isAgent || shown.contains($0.key)) }
+            return FactAnswer(kind: kind, title: gate.holdsSecret(title) ? kind.rawValue.uppercased() : title, lines: capped(lines),
+                              emptyText: empty, asOf: now, query: query, taint: tainted.map { "item \($0.key)" })
         }
 
         func handles(_ db: Database) throws -> [String: String] {
@@ -415,7 +426,7 @@ extension FactsResolver {
             }
             let shownItems = scoped(itemLines), shownAgents = scoped(agentLines)
             return answer(.blocked, title: "BLOCKED · \(plural(shownItems.count, "ITEM", "ITEMS")), \(plural(shownAgents.count, "AGENT", "AGENTS"))",
-                          lines: shownItems + shownAgents, empty: "Nothing is blocked.")
+                          lines: shownItems + shownAgents, empty: "Nothing is blocked.", read: items)
         }
 
         // MARK: who is on
@@ -571,10 +582,12 @@ extension FactsResolver {
                     ORDER BY m.finishedAt DESC, m.number DESC
                     """, arguments: [companyId, window.start, window.end]))
             }
-            let releaseLines = scoped(releases.map { row in
+            let releaseLines = scoped(try releases.map { row in
                 let n: Int = row["number"]
                 let at: Date = row["deployedAt"]
-                return line("Release \(agentText(row["version"] as String)) deployed \(format(at, "yyyy-MM-dd"))", [WorkRef(kind: .release, id: String(n))])
+                let ref = WorkRef(kind: .release, id: String(n))
+                return line("Release " + (try untrusted(ref) ? "R-\(n) (untrusted)" : agentText(row["version"] as String))
+                            + " deployed \(format(at, "yyyy-MM-dd"))", [ref])
             })
             let itemLines = scoped(done.map { i in
                 line("\(i.key) " + (i.carriesTaint ? "(untrusted)" : agentText(i.title)) + " done " + format(i.doneAt ?? now, "yyyy-MM-dd"), [item(i.key)])
@@ -589,7 +602,8 @@ extension FactsResolver {
             }
             let title = "SHIPPED · \(window.label) · \(plural(releaseLines.count, "RELEASE", "RELEASES")), "
                 + "\(plural(itemLines.count, "ITEM", "ITEMS")), \(plural(merges.count, "MERGE", "MERGES"))"
-            return answer(.shipped, title: title, lines: releaseLines + mergeLines + itemLines, empty: "Nothing shipped in that window.")
+            return answer(.shipped, title: title, lines: releaseLines + mergeLines + itemLines, empty: "Nothing shipped in that window.",
+                          read: done)
         }
 
         // MARK: pending asks (owner only)
@@ -602,7 +616,7 @@ extension FactsResolver {
                  try Store.activeNow(db: db, companyId: companyId))
             }
             let lines = scoped(asks.map { a in
-                line("\(a.ref) \(agentText(a.title)) · \(a.kind.title) · waiting \(StallExplainer.age(max(0, active - a.statusSinceActive)))",
+                line("\(a.ref) \(a.carriesTaint ? "(untrusted)" : agentText(a.title)) · \(a.kind.title) · waiting \(StallExplainer.age(max(0, active - a.statusSinceActive)))",
                      [WorkRef(kind: .ask, id: String(a.number))])
             })
             return answer(.pendingAsks, title: "PENDING ASKS · \(lines.count)", lines: lines, empty: "Nothing is waiting on you.")
@@ -636,7 +650,8 @@ extension FactsResolver {
                 let done = items.filter { $0.status == .done }
                 let blocked = items.filter { $0.status == .blocked }
                 let points = items.reduce(0) { $0 + ($1.points ?? 0) }, donePoints = done.reduce(0) { $0 + ($1.points ?? 0) }
-                var text = "Sprint \(s.number)" + (s.team.map { " · team " + agentText($0) } ?? "")
+                let ref = WorkRef(kind: .sprint, id: String(s.number))
+                var text = "Sprint \(s.number)" + (try s.team.map { " · team " + (try untrusted(ref) ? "(untrusted)" : agentText($0)) } ?? "")
                 text += " · \(done.count)/\(items.count) items · \(donePoints)/\(points) points · \(blocked.count) blocked"
                 if s.status == .active {
                     let used = max(0, active - (s.startedActive ?? active))
@@ -646,7 +661,7 @@ extension FactsResolver {
                     text += " · \(s.status.rawValue)"
                 }
                 text += " · \(turns)/\(s.timeboxTurns) team turns"
-                lines.append(line(text, [WorkRef(kind: .sprint, id: String(s.number))] + blocked.map { item($0.key) }))
+                lines.append(line(text, [ref] + blocked.map { item($0.key) }))
             }
             let shown = scoped(lines)
             let title = number.map { n in "SPRINT \(n)" + (rows.first.map { " · \($0.0.status.rawValue.uppercased())" } ?? "") }
@@ -706,7 +721,8 @@ extension FactsResolver {
             var title = "FAILING · \(plural(runLines.count, "RUN", "RUNS"))"
             if !redLines.isEmpty { title += ", MAIN RED" }
             if !holdLines.isEmpty { title += ", MERGE QUEUE HELD" }
-            return answer(.failingChecks, title: title, lines: runLines + redLines + holdLines, empty: "Nothing is failing.")
+            return answer(.failingChecks, title: title, lines: runLines + redLines + holdLines, empty: "Nothing is failing.",
+                          read: r.runs.map(\.1))
         }
     }
 }

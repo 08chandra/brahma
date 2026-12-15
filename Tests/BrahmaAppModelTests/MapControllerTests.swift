@@ -45,8 +45,12 @@ final class MapTestClock: @unchecked Sendable {
     private func defaults() -> UserDefaults { TestDefaults.make("map") }
 
     private func live(_ store: Store, _ companyId: String, people: (any MapPeopleProviding)? = nil,
-                      vault: (any SecretVault)? = nil) -> MapController {
-        MapController(source: .live(store: store, companyId: companyId), people: people, vault: vault, defaults: defaults())
+                      vault: (any SecretVault)? = nil, clock: MapTestClock? = nil) -> MapController {
+        guard let clock else {
+            return MapController(source: .live(store: store, companyId: companyId), people: people, vault: vault, defaults: defaults())
+        }
+        return MapController(source: .live(store: store, companyId: companyId), people: people, vault: vault, defaults: defaults(),
+                             clock: { clock.now })
     }
 
     private func snapshot(_ store: Store, _ companyId: String) throws -> Snapshot {
@@ -273,7 +277,9 @@ final class MapTestClock: @unchecked Sendable {
 
         let provider = FakePeopleProvider(MapPeople(trust: [eng.id: MapTrust(label: "T2\u{202E}", title: "Trusted\u{0007}", tier: 2)],
                                                     perks: [eng.id: ["☕", " "]]))
-        let c = live(store, acme.id, people: provider)
+        // Plan P Task 2: a pinned clock, so "not every poll" never depends on how long the polls took.
+        let clock = MapTestClock(Date(timeIntervalSince1970: 1_800_000_000))
+        let c = live(store, acme.id, people: provider, clock: clock)
         c.sync(snapshot: try snapshot(store, acme.id))
         await c.poll()
         let card = try #require(c.model.hoverCard(agentId: EntityID(eng.id)))
@@ -285,6 +291,9 @@ final class MapTestClock: @unchecked Sendable {
         // Every 10 s, not every poll.
         await c.poll()
         #expect(provider.calls == 1)
+        clock.now = clock.now.addingTimeInterval(MapController.peopleInterval)
+        await c.poll()
+        #expect(provider.calls == 2)
 
         let synthetic = FakePeopleProvider(MapPeople(trust: ["x": MapTrust(label: "T1", title: "", tier: 1)]))
         let demo = MapController(source: .synthetic(agents: 20, rate: 5, seed: 3), people: synthetic, defaults: defaults())

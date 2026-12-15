@@ -15,7 +15,8 @@ Requires macOS 14+, Swift 6 and the `claude` CLI on your `PATH`, logged in.
 
 ```
 swift build
-swift test                                   # unit tests, no network
+swift test                                   # every tier but live (unit + process: real processes, Seatbelt, ports), no network
+scripts/test.sh unit                         # the fast, opt-in unit-only run (BRAHMA_TEST_TIER=unit); `process`, `all`, --changed, --report
 BRAHMA_LIVE=1 swift test --filter LiveSmokeTests   # real claude turns (haiku), uses subscription quota
 ```
 
@@ -150,7 +151,7 @@ A card whose details can't be shown or checked is read-only too; none of them fa
 Autonomy presets (`brahma company autonomy <name> everything|important|auto`): Everything asks you for every ask,
 Important (the default) asks you for the ones that matter and shows internally approved PRDs as waiting for you,
 Auto lets ordinary asks go through once the C-suite approves and gives you an FYI. **Reserved matters** (money,
-contracts, pricing, legal, staffing, stage changes and similar) and questions
+contracts, pricing, legal, staffing, stage changes and similar), questions and any ask that came from outside content
 always need you, under every setting.
 
 **Attrition.** A killed or paused agent's leases are reaped, its items unassigned with an auto-hand-off, its reviews

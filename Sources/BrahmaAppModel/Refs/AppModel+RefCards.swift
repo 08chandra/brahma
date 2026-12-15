@@ -218,6 +218,7 @@ extension AppModel {
         // Re-review 2, I-B: a title the engine already held back (it holds a value, or the values aren't loaded) is withheld too.
         if row.title == FileRequestCard.withheld || row.title == Store.titleHeldText { withheld = true }
         r.kindTitle = one(row.kindTitle); r.categoryLabel = one(row.categoryLabel); r.requester = one(row.requester)
+        r.clientLine = row.clientLine.map(one)
         r.summary = block(row.summary); r.question = row.question.map(block); r.details = row.details.map(block)
         r.internalLine = one(row.internalLine); r.decidedLine = one(row.decidedLine)
         r.recommendation = row.recommendation.map(block); r.stakes = row.stakes.map(block); r.proposal = row.proposal.map(block)

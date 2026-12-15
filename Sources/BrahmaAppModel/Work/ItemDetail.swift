@@ -31,16 +31,31 @@ public struct ItemDetail: Equatable, Sendable {
     var branch: String?
     var worktree: String?
     var parentKey: String?
+    /// Final review half B: an item the owner's MCP client filed: `ClientLabel.line` (who, whether the owner confirmed it, and
+    /// the command that does). Nil for any other item.
+    var clientLine: String?
+    var clientUnconfirmed = false
 
     static func load(store: Store, item: WorkItem, handles: [String: String], workspace: String) throws -> ItemDetail {
         var d = ItemDetail(key: item.key)
+        let clients = Dictionary(try store.ownerClients().map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
+        func actor(_ id: String) -> String {
+            if id == "owner" { return "you" }
+            if let client = ClientLabel.clientId(actor: id) { return ClientLabel.who(clients[client]) }
+            return handles[id].map { "@" + $0 } ?? "Brahma"
+        }
         let events = try store.itemEvents(itemId: item.id, limit: eventLimit)
         d.events = events.reversed().compactMap { e in
             e.id.map {
-                EventLine(id: $0, time: e.createdAt,
-                          actor: e.actorId == "owner" ? "you" : (handles[e.actorId].map { "@" + $0 } ?? "Brahma"),
+                EventLine(id: $0, time: e.createdAt, actor: e.viaClientId.map { ClientLabel.who(clients[$0]) } ?? actor(e.actorId),
                           kind: e.kind.rawValue, text: e.text)
             }
+        }
+        if let client = item.viaClientId, let company = try store.company(id: item.companyId) {
+            d.clientLine = ClientLabel.line(ref: item.key, companySlug: company.slug, name: clients[client],
+                                            confirmed: item.clientConfirmedAt != nil,
+                                            edited: item.clientConfirmedAt != nil && store.clientTextEdited(item))
+            d.clientUnconfirmed = item.clientConfirmedAt == nil
         }
         d.dependencies = try store.dependencies(itemId: item.id).map { Dependency(key: $0.key, title: $0.title, status: $0.status) }
         if let run = try store.latestVerifications(companyId: item.companyId)[item.id], let tail = run.outputTail, !tail.isEmpty {

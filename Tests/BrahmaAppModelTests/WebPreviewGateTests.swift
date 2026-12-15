@@ -1,3 +1,4 @@
+import Darwin
 import Testing
 import Foundation
 @testable import BrahmaCore
@@ -260,16 +261,16 @@ import Foundation
 // MARK: Final fix wave 2 (MUST): the HTML scan is linear, and stops when the load is cancelled
 
 extension WebPreviewGateTests {
+    /// This thread's CPU time, so other work on the machine does not count (`GateLinearityTests.cpu`).
     static func ms(_ body: () throws -> Void) rethrows -> Double {
-        let start = SuspendingClock.now
+        let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
         try body()
-        let d = SuspendingClock.now - start
-        return Double(d.components.seconds) * 1000 + Double(d.components.attoseconds) / 1e15
+        return Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start) / 1e6
     }
 
     /// Bodies built to make a backtracking tag or comment pattern quadratic: `<` repeated, `<!--` repeated, tags and comments
     /// never closed. Each is scanned in time linear in its size: a 16 KiB rung first (a quadratic scan takes seconds there,
-    /// so it fails fast), then 1 MiB.
+    /// so it fails fast), then 1 MiB: 64 times the size, so about 64 times the cost when linear and 4096 times when quadratic.
     static let adversarial: [(name: String, unit: String)] = [
         ("lt", "<"), ("comment open", "<!--"), ("unclosed tag", "<a href=\"x"), ("unclosed comment", "<!-- x"),
         ("lt amp", "<&"), ("amp hash", "&#"), ("named run", "&abcdefghijklmnopqrstuvwxyzabcdefgh"),
@@ -278,13 +279,14 @@ extension WebPreviewGateTests {
     @Test func htmlScanIsLinearOnAdversarialBodies() throws {
         for (name, unit) in Self.adversarial {
             let small = String(repeating: unit, count: (16 << 10) / unit.utf8.count)
-            let smallMs = try Self.ms { _ = try WebPreviewFetcher.htmlText(small); _ = try WebPreviewFetcher.decodedText(small) }
+            func scan(_ s: String) throws -> Double { try Self.ms { _ = try WebPreviewFetcher.htmlText(s); _ = try WebPreviewFetcher.decodedText(s) } }
+            let smallMs = min(try scan(small), try scan(small), try scan(small))
             guard smallMs < 100 else { Issue.record("\(name): 16 KiB took \(smallMs) ms"); continue }
             let big = String(repeating: unit, count: (1 << 20) / unit.utf8.count)
-            let bigMs = try Self.ms { _ = try WebPreviewFetcher.htmlText(big); _ = try WebPreviewFetcher.decodedText(big) }
-            // Debug build, a shared machine: a linear scan of 1 MiB is a few tens of ms; the old regexes took hours.
+            let bigMs = try scan(big)
+            // Four times the linear cost is the limit (a core may run slower for the long scan); the old regexes took hours.
             print("WebPreviewGate htmlScan \(name): 16 KiB \(smallMs) ms, 1 MiB \(bigMs) ms")
-            #expect(bigMs < 400, "\(name): 1 MiB took \(bigMs) ms")
+            #expect(bigMs < max(400, smallMs * 64 * 4), "\(name): 1 MiB took \(bigMs) ms, 16 KiB \(smallMs) ms")
         }
     }
 

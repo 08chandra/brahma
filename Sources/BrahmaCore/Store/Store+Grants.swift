@@ -96,8 +96,11 @@ extension Store {
             // 5. The presets decide before the ask is routed, so an ask they resolve never reaches the owner as "approval needed".
             let company = try requireCompany(db, companyId)
             guard let requester = try Agent.fetchOne(db, key: agentId) else { throw WorkError.forbidden("not in your company") }
-            // Whether a preset will decide it (the routing below), read from the owner's preset rows.
-            let decision = AccessPresets.autoDecision(kind: kind, value: normalized, risk: kind.risk, requesterRole: requester.role,
+            // Whether a preset will decide it (the routing below), read from the owner's preset rows. Owner ruling 2026-12-15:
+            // an ask that will carry taint (its requester's session or its item, as `propose` marks it at filing) is decided by
+            // no preset; it waits for the owner.
+            let fromOutside = try askTaintAtFiling(db: db, requesterId: agentId, itemId: itemId)
+            let decision = fromOutside ? nil : AccessPresets.autoDecision(kind: kind, value: normalized, risk: kind.risk, requesterRole: requester.role,
                                                       company: company, enabled: try Store.enabledPresets(db, companyId: companyId),
                                                       pack: catalog.pack(company.packId))
             // 6. The ask: no approver decides a grant; it goes to the owner.

@@ -35,7 +35,7 @@ struct OwnerMCPPair: ParsableCommand {
         let keys = try ownerClientKeyStore(for: paths)
         do {
             try store.pairOwnerClient(name: client, replace: replace, owner: owner, keys: keys, paths: paths)
-        } catch let e as OwnerClientRefusal { throw fail(e.description) }
+        } catch let e as OwnerClientRefusal { throw fail(text: e.description) }
         print("Paired client \(client). Its token is in your Keychain only.")
         print("Register the server with your MCP client at user scope, outside any company workspace:")
         print("  claude mcp add --scope user brahma-owner -- brahma owner-mcp serve --client \(client)")
@@ -54,13 +54,16 @@ struct OwnerMCPList: ParsableCommand {
         let (store, _) = try openStore()
         let clients = try store.ownerClients()
         if clients.isEmpty { print("(no clients paired)"); return }
+        // A client serves every company: its name and its calls are gated against every company's stored values.
+        let gate = CLITextGate.of(store).textGate
+        func shown(_ s: String) -> String { ResultsText.shown(s, max: 200, gate: gate) ?? "" }
         for c in clients {
             let state = c.revokedAt == nil ? "active" : "revoked"
             let used = c.lastUsedAt.map { "last used \(clock($0))" } ?? "never used"
-            print(safe("\(c.name)  \(state)  \(used)  today: \(c.itemsToday) items, \(c.commentsToday) comments, \(c.asksToday) asks, \(c.readsToday) reads"))
+            print(safe("\(shown(c.name))  \(state)  \(used)  today: \(c.itemsToday) items, \(c.commentsToday) comments, \(c.asksToday) asks, \(c.readsToday) reads"))
             if calls {
                 for call in try store.ownerClientCalls(clientId: c.id, limit: 20) {
-                    print(safe("  \(clock(call.createdAt))  \(call.tool)  \(call.outcome)\(call.ref.map { "  \($0)" } ?? "")"))
+                    print(safe("  \(clock(call.createdAt))  \(shown(call.tool))  \(call.outcome)\(call.ref.map { "  \(shown($0))" } ?? "")"))
                 }
             }
         }
@@ -77,7 +80,7 @@ struct OwnerMCPRevoke: ParsableCommand {
         let (store, paths) = try openStore()
         let keys = try ownerClientKeyStore(for: paths)
         do { try store.revokeOwnerClient(name: name, owner: owner, keys: keys, paths: paths) } catch let e as OwnerClientRefusal {
-            throw fail(e.description)
+            throw fail(text: e.description)
         }
         print(safe("Revoked client \(name)."))
     }
@@ -147,7 +150,7 @@ struct OwnerMCPServe: ParsableCommand {
             // Check 5: the data home lies outside every workspace.
             try DataHomeGuard.validate(paths: paths, workspacePaths: try store.companies().map(\.workspacePath))
         } catch {
-            throw refuse("\(error)")
+            throw refuse(ErrorText.shown(error))
         }
         // Checks 1, 3, 4 and 7, minted inside this process from the key store.
         func mint() throws -> OwnerClientPrincipal {
@@ -157,7 +160,7 @@ struct OwnerMCPServe: ParsableCommand {
                                           paths: paths, store: store, keys: keys)
         }
         let principal: OwnerClientPrincipal
-        do { principal = try mint() } catch { throw refuse("\(error)") }
+        do { principal = try mint() } catch { throw refuse(ErrorText.shown(error)) }
         // Check 6: the working directory.
         let companies = (try? store.companies()) ?? []
         if let why = OwnerClientWorkspaceCheck.refusal(path: FileManager.default.currentDirectoryPath, companies: companies, paths: paths) {
@@ -168,7 +171,7 @@ struct OwnerMCPServe: ParsableCommand {
         }
         let tools: OwnerTools
         do { tools = try OwnerTools(store: store, vault: vault, principal: principal, workspaceRefusal: workspaceRefusal) } catch {
-            throw refuse("\(error)")
+            throw refuse(ErrorText.shown(error))
         }
         let clientName = client
         let check: @Sendable () throws -> Void = {
@@ -178,7 +181,7 @@ struct OwnerMCPServe: ParsableCommand {
                                                   runningTurnPids: Store.recordedTurnLeaders(paths: paths),
                                                   paths: paths, store: store, keys: keys)
             } catch {
-                FileHandle.standardError.write(Data("brahma owner-mcp: \(safe("\(error)"))\n".utf8))
+                FileHandle.standardError.write(Data("brahma owner-mcp: \(safe(ErrorText.shown(error)))\n".utf8))
                 throw OwnerMCPServeRefusal()
             }
             try store.prepareForToolCall(vault: vault) { FileHandle.standardError.write(Data("brahma owner-mcp: \(safe($0))\n".utf8)) }

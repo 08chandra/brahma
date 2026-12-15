@@ -215,7 +215,8 @@ extension AppModel {
 
     @discardableResult
     public func decide(askId: String, approve: Bool, note: String = "", acknowledgeChange: Bool = false) async -> Ask? {
-        await ownerAct(approve ? "approve" : "reject") { store, owner in
+        decideObserver?(askId, approve, note, acknowledgeChange, owner)
+        return await ownerAct(approve ? "approve" : "reject") { store, owner in
             try store.ownerDecide(askId: askId, approve: approve, note: note, acknowledgeChange: acknowledgeChange, owner: owner)
         }
     }
@@ -281,8 +282,14 @@ extension AppModel {
 
     /// Runs the doctor again; a pass ends an account or CLI hold. A failure leaves the hold and says why.
     public func retryEngine() async {
-        guard let engine else { errorMessage = "Brahma's engine isn't running in this window."; return }
-        guard let report = await engine.recheck() else {
+        let checked: DoctorReport?
+        if let recheckOverride {
+            checked = await recheckOverride()
+        } else {
+            guard let engine else { errorMessage = "Brahma's engine isn't running in this window."; return }
+            checked = await engine.recheck()
+        }
+        guard let report = checked else {
             errorMessage = "Brahma can't find Claude Code. Install it, then relaunch Brahma."
             return
         }
@@ -291,10 +298,10 @@ extension AppModel {
             errorMessage = "Claude Code check failed: \(bad?.detail ?? "unknown"). Run brahma doctor in Terminal for details."
             return
         }
-        let store = self.store
+        let store = self.store, now = clock()
         await ownerWrite("resume the engine") { _ in
             try store.saveProbe(report)
-            try store.clearHoldAfterDoctor(now: Date())
+            try store.clearHoldAfterDoctor(now: now)
         }
     }
 

@@ -72,6 +72,8 @@ public actor PreviewRunner: EmergencyStopObserver {
     let clock: @Sendable () -> Date
     let blocking: Blocking
     let baseEnvironment: [String: String]
+    /// Where `{port}` previews get their port (Plan P Task 1): `SystemPortAllocator` unless a test gives its own range.
+    let ports: any PortAllocating
     /// The engine's ceiling on every profile (`brahma run --profile`, `Orchestrator.profileCeiling`): narrows the Full-mode
     /// route of every preview (B2); nil is no ceiling.
     let ceiling: PermissionProfile?
@@ -128,14 +130,17 @@ public actor PreviewRunner: EmergencyStopObserver {
     /// `adapters` nil: `PreviewAdapters.defaults(deps)`. `ceiling` nil: no engine ceiling (a host without `brahma run --profile`).
     public init(store: Store, paths: BrahmaPaths, deps: PreviewDependencies, sandboxLayout: @escaping @Sendable (Company) -> SandboxLayout,
                 timeouts: PreviewTimeouts = .init(), memory: @escaping @Sendable () -> Bool, clock: @escaping @Sendable () -> Date = Store.now,
-                adapters: [PreviewKind: any PreviewAdapter]? = nil, ceiling: PermissionProfile? = nil) {
+                adapters: [PreviewKind: any PreviewAdapter]? = nil, ceiling: PermissionProfile? = nil,
+                ports: any PortAllocating = SystemPortAllocator()) {
         self.init(store: store, paths: paths, deps: deps, sandboxLayout: sandboxLayout, timeouts: timeouts, memory: memory, clock: clock,
-                  blocking: Blocking(), environment: ProcessInfo.processInfo.environment, ceiling: ceiling, adapters: adapters)
+                  blocking: Blocking(), environment: ProcessInfo.processInfo.environment, ceiling: ceiling, adapters: adapters, ports: ports)
     }
 
     init(store: Store, paths: BrahmaPaths, deps: PreviewDependencies, sandboxLayout: @escaping @Sendable (Company) -> SandboxLayout,
          timeouts: PreviewTimeouts, memory: @escaping @Sendable () -> Bool, clock: @escaping @Sendable () -> Date, blocking: Blocking,
-         environment: [String: String], ceiling: PermissionProfile?, adapters: [PreviewKind: any PreviewAdapter]? = nil) {
+         environment: [String: String], ceiling: PermissionProfile?, adapters: [PreviewKind: any PreviewAdapter]? = nil,
+         ports: any PortAllocating = SystemPortAllocator()) {
+        self.ports = ports
         self.store = store; self.paths = paths; self.deps = deps; self.sandboxLayout = sandboxLayout; self.timeouts = timeouts
         self.memory = memory; self.clock = clock; self.blocking = blocking; self.baseEnvironment = environment; self.ceiling = ceiling
         self.adapters = adapters ?? PreviewAdapters.defaults(deps)
@@ -403,7 +408,7 @@ public actor PreviewRunner: EmergencyStopObserver {
         // Kinds without a URL get port 0 (`PORT=0`) and record none.
         let port: Int
         if kind.usesURL {
-            do { port = try PortAllocator.port(for: surface, store: store) } catch {
+            do { port = try PortAllocator.port(for: surface, store: store, allocator: ports) } catch {
                 finish(.failed, Store.flat(Self.text(error), max: 200))
                 return
             }

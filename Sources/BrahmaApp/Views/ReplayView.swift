@@ -7,6 +7,8 @@ import BrahmaAppModel
 /// captured transcript. Every agent-written string is `Text(verbatim:)`.
 struct ReplayView: View {
     let replay: ReplayModel
+    /// Plan O Task O10: Export replay… (an item's history only).
+    var onExport: (() -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -43,6 +45,12 @@ struct ReplayView: View {
             Spacer(minLength: BrahmaTheme.spaceS)
             if replay.isLoading { CapsLabel("Loading…") }
             MonoChip(text: Shown.engine("\(replay.entries.count)"), color: BrahmaTheme.text1, fill: BrahmaTheme.bg4)
+            if let onExport {
+                Button { onExport() } label: { Image(systemName: "square.and.arrow.up") }
+                    .buttonStyle(.brahma)
+                    .help("Export replay…")
+                    .accessibilityLabel("Export replay")
+            }
             Button { Task { await replay.load() } } label: { Image(systemName: "arrow.clockwise") }
                 .buttonStyle(.brahma)
                 .help("Reload")

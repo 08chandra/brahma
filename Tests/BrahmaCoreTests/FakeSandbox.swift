@@ -34,6 +34,9 @@ final class FakeSandbox: SandboxedRunner, UnsandboxedRunning, @unchecked Sendabl
     var spawnError: (any Error)?
     /// S9b fix round 1: the processes `spawn` starts say they sweep their run (as Seatbelt's do) yet report no sweep.
     var sweepsWithoutReport = false
+    /// Plan P Task 3: `run` returns this instead of running the command (no process): the outcome a test needs, such as a
+    /// timeout, without the wait. It writes the output it wants into `call.output` itself.
+    var scriptedRun: (@Sendable (Call) -> CheckOutcome)?
 
     private var spawned: [Int32] = []
 
@@ -121,6 +124,7 @@ final class FakeSandbox: SandboxedRunner, UnsandboxedRunning, @unchecked Sendabl
         let (command, cwd, environment, outputURL) = (call.command, call.cwd, call.environment, call.output)
         record(call)
         ranCall(call)
+        if let scriptedRun { return scriptedRun(call) }
         let seconds = Double(timeout.components.seconds) + Double(timeout.components.attoseconds) / 1e18
         let cancel = GroupRun.CancelFlag()
         return await withTaskCancellationHandler {

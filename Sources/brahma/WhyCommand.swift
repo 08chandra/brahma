@@ -13,6 +13,7 @@ struct Why: ParsableCommand {
         let report = try store.stallReport(companyId: c.id)
         print("\(report.running) running.")
         print("pacing \(store.activePacing().name.rawValue)")   // Plan X1 Task 15: the preset in force, always
-        for reason in report.reasons { print(safe(reason)) }
+        let gate = CLITextGate.of(store)
+        for reason in report.reasons { print(gate.line(gate(reason))) }
     }
 }

@@ -168,6 +168,8 @@ import Foundation
         #expect(!(FieldLine.StringInterpolation.self is any StringAccepting.Type))
         let key = GrammarToken.itemKey("ACME-12")
         #expect(key != nil); #expect(GrammarToken.itemKey("ACME-12\n# Inbox") == nil); #expect(GrammarToken.handle("eng\u{202E}1") == nil)
+        #expect(GrammarToken.word("2026-12-14T09:00:00Z") != nil && GrammarToken.word("autoMergeSmall") != nil)
+        for bad in ["", "two words", "a\n", "a\"b", "a\u{200B}", String(repeating: "a", count: 65)] { #expect(GrammarToken.word(bad) == nil) }
         let t: Trusted = "Item \(key!) round \(3)"
         var b = PromptBuilder()
         b.line(t)

@@ -20,7 +20,7 @@ struct OrgGroup: ParsableCommand {
             do { _ = try store.setActingCEO(companyId: c.id, agentId: a.id) } catch OrgError.managerKilled {
                 throw fail("@\(a.name) is killed")
             }
-            print(safe("@\(a.name) is acting CEO of \(c.name)"))
+            print(shownLine("@\(a.name) is acting CEO of \(c.name)"))
         }
     }
 
@@ -32,7 +32,8 @@ struct OrgGroup: ParsableCommand {
             let c = try resolveCompany(store, company)
             let lines = try store.orgTreeLines(companyId: c.id)
             if lines.isEmpty { print("(no agents)") }
-            for line in lines { print(safe(line)) }
+            let gate = CLITextGate.of(store)
+            for line in lines { print(gate.line(gate(line))) }
         }
     }
 
@@ -62,7 +63,7 @@ struct OrgGroup: ParsableCommand {
             } catch OrgError.managerKilled {
                 throw fail("that manager is killed")
             }
-            print(safe("@\(a.name) moved"))
+            print(shownLine("@\(a.name) moved"))
         }
     }
 
@@ -77,11 +78,12 @@ struct OrgGroup: ParsableCommand {
             let (store, _) = try openStore()
             let c = try resolveCompany(store, company)
             let open = try store.vacancies(companyId: c.id)
-            if open.isEmpty { print("(no vacancies)") }
+            if open.isEmpty { print("(no vacancies)"); return }
+            let gate = CLITextGate.of(store)
             for v in open {
                 var note = ""
                 if isOwner, !v.note.isEmpty, let shown = store.redactedForDisplay(v.note) { note = "  note: \(shown)" }
-                print(safe("\(v.handle)  \(v.role)  manager: \(v.managerHandle ?? "none")  team: \(v.team ?? "none")\(note)"))
+                print(gate.line("\(gate(v.handle))  \(gate(v.role))  manager: \(gate(v.managerHandle) ?? "none")  team: \(gate(v.team) ?? "none")\(note)"))
             }
         }
     }
@@ -105,9 +107,9 @@ struct OrgGroup: ParsableCommand {
                 let c = try resolveCompany(store, company)
                 do {
                     let v = try store.addVacancy(companyId: c.id, role: role, managerHandle: manager, team: team, note: note)
-                    print(safe("Vacancy @\(v.handle) for \(v.role) under @\(v.managerHandle ?? "board")"))
+                    print(shownLine("Vacancy @\(v.handle) for \(v.role) under @\(v.managerHandle ?? "board")"))
                 } catch let e as WorkError {
-                    throw fail(e.message)
+                    throw fail(text: e.message)
                 } catch StoreError.notFound {
                     throw fail("no company named '\(company)'")
                 }
@@ -126,9 +128,9 @@ struct OrgGroup: ParsableCommand {
                 let h = Store.normalizedHandle(handle)
                 do {
                     try store.removeVacancy(companyId: c.id, handle: h)
-                    print(safe("removed vacancy @\(h)"))
+                    print(shownLine("removed vacancy @\(h)"))
                 } catch let e as WorkError {
-                    throw fail(e.message)
+                    throw fail(text: e.message)
                 } catch StoreError.notFound {
                     throw fail("no open vacancy @\(h) in \(c.name)")
                 }
@@ -147,7 +149,7 @@ struct OrgGroup: ParsableCommand {
             let h = handle.hasPrefix("@") ? String(handle.dropFirst()) : handle
             do {
                 let a = try store.fillVacancy(companyId: c.id, handle: h)
-                print(safe("hired @\(a.name) (\(a.role)) into \(c.name)"))
+                print(shownLine("hired @\(a.name) (\(a.role)) into \(c.name)"))
             } catch StoreError.notFound {
                 throw fail("no vacancy @\(h.lowercased()) in \(c.name)")
             }

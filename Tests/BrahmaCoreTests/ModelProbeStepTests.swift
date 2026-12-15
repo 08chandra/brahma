@@ -615,7 +615,7 @@ final class ProbeStepCanary: SandboxCanaryRunning, @unchecked Sendable {
         #expect(try rig.store.modelProbeBlocked() == nil)
         try rig.store.setModelProbeBlocked(text)
         let next = try World(store: rig.store)
-        try await next.orchestrator.start()
+        try await next.orchestrator.startForTest()
         #expect(try rig.store.modelProbeBlocked() == nil)
     }
 

@@ -104,10 +104,9 @@ public enum PreviewLog {
 public enum PortAllocator {
     public static let range = 47100...47999
 
-    /// The first port in `range`, not in `excluding`, that `bind(127.0.0.1)` accepts right now.
+    /// The first port in `range`, not in `excluding`, that `bind(127.0.0.1)` accepts right now (`SystemPortAllocator`).
     public static func allocate(excluding: Set<Int>) throws -> Int {
-        for port in range where !excluding.contains(port) && isFree(port) { return port }
-        throw WorkError.conflict("no free preview port in \(range.lowerBound)…\(range.upperBound)")
+        try SystemPortAllocator().allocate(excluding: excluding)
     }
 
     /// The port a surface starts on.
@@ -118,7 +117,8 @@ public enum PortAllocator {
     ///   starting or running): `"port <p> is used by preview <company>/<name>; use {port} in run and url"`, or the engine
     ///   listens on it (`EngineListeners`, Ruling S9-R1). Every request to it later proves the listener is the preview's own
     ///   (`PortOwnership`).
-    public static func port(for surface: PreviewSurface, store: Store) throws -> Int {
+    public static func port(for surface: PreviewSurface, store: Store,
+                            allocator: any PortAllocating = SystemPortAllocator()) throws -> Int {
         guard let url = surface.url else { throw WorkError.invalid("a web preview needs run and url") }
         let holders = try store.previewPortHolders()
         let others = holders.filter { $0.surfaceId != surface.id }
@@ -128,7 +128,7 @@ public enum PortAllocator {
                mine.holds || isFree(mine.port) {
                 return mine.port
             }
-            return try allocate(excluding: Set(holders.map(\.port)))
+            return try allocator.allocate(excluding: Set(holders.map(\.port)))
         }
         guard let literal = LoopbackURL.resolve(url, port: nil)?.port else { throw LoopbackURL.urlRefusal }
         // Ruling S9-R1: never one of the engine's own listeners (egress proxies, the dev host, the model gateway).

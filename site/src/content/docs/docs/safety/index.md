@@ -24,6 +24,8 @@ These pages describe each limit as the code enforces it. Every page ends with a 
 | [Emergency stop](/docs/safety/emergency-stop/) | `brahma stop` and STOP EVERYTHING: what is cancelled and what is not. |
 | [Backups and restore](/docs/safety/backups/) | What is backed up, when, and what a restore carries forward. |
 
+Two guides carry safety advice of their own: [Connect an MCP client](/docs/guides/connect-an-mcp-client/) (your client reads text that agents wrote) and [Decide from notifications](/docs/guides/decide-from-notifications/).
+
 The short version:
 
 - The **Sandboxed** profile is the only one that confines an agent's shell. **Workspace** is a tool allow-list, not a sandbox. **Full** gives agents your whole Mac.

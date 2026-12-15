@@ -101,11 +101,11 @@ struct PrefsGroup: ParsableCommand {
                         try PushSettings.setPushover(store: store, vault: try cliSecretVault(interactive: true), appToken: lines.app, userKey: lines.user)
                     }
                 } catch let e as PushError {
-                    throw fail(e.description)
+                    throw fail(text: e.description)
                 } catch let e as SecretError {
-                    throw fail(e.message)
+                    throw fail(text: e.message)
                 } catch let e as SettingsError {
-                    if case .invalid(let m) = e { throw fail(m) }
+                    if case .invalid(let m) = e { throw fail(text: m) }
                     throw e
                 }
                 printPrefs(try store.ownerPrefs(), zone: store.ownerTimeZone())

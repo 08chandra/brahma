@@ -178,6 +178,16 @@ private struct ItemInspector: View {
                           label: "Inspector view") { on in
                     if on { model.openReplay(itemKey: item.key) } else { model.closeReplay() }
                 }
+                if !model.isReplaying(itemId: item.id) {
+                    // Plan O Task O10: a redacted, shareable replay of this item.
+                    Button { model.presentedSheet = .replayExport(itemKey: item.key) } label: {
+                        Image(systemName: "square.and.arrow.up").font(.system(size: 9, weight: .bold)).foregroundStyle(BrahmaTheme.text1)
+                            .frame(width: 18, height: 18).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Export replay…")
+                    .accessibilityLabel("Export replay")
+                }
                 Button { model.selectedItemID = nil } label: {
                     Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(BrahmaTheme.text1)
                         .frame(width: 18, height: 18).contentShape(Rectangle())
@@ -186,7 +196,7 @@ private struct ItemInspector: View {
                 .accessibilityLabel("Close inspector")
             }
             if model.isReplaying(itemId: item.id), let replay = model.replay {
-                ReplayView(replay: replay)
+                ReplayView(replay: replay) { model.presentedSheet = .replayExport(itemKey: item.key) }
             } else {
                 detailScroll(card)
             }
@@ -336,6 +346,12 @@ struct ItemReadView: View {
                 if let chip = row.intensityChip {
                     if row.intensityUnconfirmed { WarningChip(label: chip) } else { StatusChip(label: chip, color: BrahmaTheme.accent) }
                 }
+            }
+            // Final review half B: an item the owner's MCP client filed says so, with the command that confirms it.
+            if let client = card.detail?.clientLine {
+                GatedText(client).font(BrahmaTheme.monoSmall)
+                    .foregroundStyle(card.detail?.clientUnconfirmed == true ? BrahmaTheme.warning : BrahmaTheme.text1)
+                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
             if let blocked = row.blockedLine, card.status == .blocked {
                 GatedText(blocked).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.danger)

@@ -24,7 +24,12 @@ extension Store {
             guard try UltraReservation.filter(Column("askId") == b.id).fetchCount(db) == 0 else { continue }
             return UltraRouting(ask: b, route: b.decidedBy == "owner" ? .ownerApproved : .policy, existing: true)
         }
-        let route = UltraApproval.route(variant, preset: company.autonomy, origin: origin, escalated: try Store.ultraEscalated(db: db, item: item))
+        var route = UltraApproval.route(variant, preset: company.autonomy, origin: origin, escalated: try Store.ultraEscalated(db: db, item: item))
+        // Owner ruling (2026-12-15, `AutonomyPolicy.outsideContentRule`): a boost ask that will carry taint (its requester's
+        // session or its item, as `propose` marks it at filing) waits for the owner, never a policy approval.
+        if route == .policy, case .agent(let requester) = sender, try askTaintAtFiling(db: db, requesterId: requester, itemId: item.id) {
+            route = .ownerAsk
+        }
         let per = try Store.calibration(db).pctPerDollar
         let allowance = try Store.ultraAllowance(db: db, companyId: company.id, now: now)
         // X8 final wave: an item that carries outside content is named `(untrusted)` (`listedTitle`, Ruling 44) — the card is a

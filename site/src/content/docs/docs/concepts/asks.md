@@ -31,6 +31,8 @@ If a proposed document changes after it was proposed, approval requires acknowle
 
 **Reserved matters** always need you, under every setting: access requests, grants, deploys, human tasks, spending, staffing, stage changes, role changes and extensions. Questions (`info` asks) always need you too.
 
+**Asks from outside content** always need you too, under every setting. When an ask came from outside content (its agent had read a web page, an import or other untrusted text, or its item came from one), its internal approver only adds a recommendation and a note: approving it is never an FYI, and rejecting it doesn't settle it. The Inbox shows the note as "written after reading outside content", and the approval line says what the approver recommends.
+
 **Gates.** Four ask kinds are gates: the PRD, the architecture, a sprint plan and a release. Each is a prerequisite for later work.
 
 **Human tasks.** Agents, and the engine, ask you for things only a person can do. The engine writes the templates, with their links, steps and paste-back fields: `hosting-account`, `domain`, `stripe-test-keys` and `launch-post`. Secret values go to your Keychain and are recorded only as "saved". `brahma task done <company> A-<n> --field name=value [--secret NAME]` completes one; `brahma task decline` declines it. A work item an agent blocked on the task resumes when you answer.
@@ -59,6 +61,7 @@ If a proposed document changes after it was proposed, approval requires acknowle
 
 ## Related
 
+- [Approvals](/docs/concepts/approvals/) and [What next](/docs/concepts/what-next/)
 - [Sprints](/docs/concepts/sprints/)
 - [Previews and hosting](/docs/concepts/previews-and-hosting/)
 - [Companies](/docs/concepts/companies/)

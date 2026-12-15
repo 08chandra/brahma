@@ -22,13 +22,13 @@ struct CompanyProfile: ParsableCommand {
         if let role {
             let agents = try store.agents(companyId: c.id)
             let known = store.catalog.pack(c.packId)?.role(role) != nil || agents.contains { $0.role == role }
-            guard known else { throw fail(SandboxEditError.unknownRole(role).description) }
+            guard known else { throw fail(text: SandboxEditError.unknownRole(role).description) }
         }
         let before = c
         do { try store.editSandbox(companyId: c.id) { .profile(profile, role: role, company: $0) } } catch { throw fail("\(error)") }
         let updated = try store.company(id: c.id) ?? c
         let target = role.map { "role \($0)" } ?? "every agent"
-        print(safe("\(updated.name): \(target) runs \(profile.rawValue)" + (profile == .full ? " (WARNING: the whole Mac)" : "")))
+        print(shownLine("\(updated.name): \(target) runs \(fixed: profile.rawValue)" + (profile == .full ? " (WARNING: the whole Mac)" : "")))
         // M7: what an unconfined turn left behind cannot be ruled out by the first sandboxed one.
         let wasWider = role.map { before.profile(forRole: $0) } ?? before.permissionProfile
         if profile == .sandboxed, wasWider != .sandboxed {
@@ -93,8 +93,7 @@ struct Network: ParsableCommand {
         do {
             switch action {
             case .list:
-                print(safe(c.name))
-                for line in CompanyNetwork.listing(company: c) { print(safe(line)) }
+                printListing(store, c)
                 return
             case .domain(let edit): try store.editSandbox(companyId: c.id) { try .domains(edit, web: web, company: $0) }
             case .local(let on): try store.updateSandbox(companyId: c.id, SandboxPatch(allowLocalBinding: on))
@@ -104,7 +103,15 @@ struct Network: ParsableCommand {
             throw fail("\(error)")
         }
         let updated = try store.company(id: c.id) ?? c
-        print(safe(updated.name))
-        for line in CompanyNetwork.listing(company: updated) { print(safe(line)) }
+        printListing(store, updated)
+    }
+
+    /// The company's name, then its listing: the headings are the engine's, the indented hosts and paths are gated.
+    private func printListing(_ store: Store, _ c: Company) {
+        let gate = CLITextGate.of(store)
+        print(gate.line(gate(c.name)))
+        for line in CompanyNetwork.listing(company: c) {
+            print(gate.line(line.hasPrefix("  ") ? "  " + gate(String(line.dropFirst(2))) : line))
+        }
     }
 }

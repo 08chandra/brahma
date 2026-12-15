@@ -214,7 +214,9 @@ extension Store {
                                                     knownValues: knownValues) { verified in
                     guard scan == .redacted else { return nil }
                     let text = String(decoding: verified, as: UTF8.self)
-                    return Data(ContentScan.redact(text: text, findings: item.findings, knownValues: knownValues).utf8)
+                    // The copy is what agents read: a span still spelling a value in an encoded form is replaced too.
+                    return Data(GlobalSearch.TextGate(knownValues: knownValues)
+                        .withholdingEncoded(ContentScan.redact(text: text, findings: item.findings, knownValues: knownValues)).utf8)
                 }
                 written.append(result.relativePath)
                 stored.append(Stored(item: item, number: number, path: result.relativePath, sha256: result.sha256, bytes: result.bytes, scan: scan))
@@ -261,17 +263,20 @@ extension Store {
 
         // 7. Mirror, after commit.
         let workspace = URL(fileURLWithPath: company.workspacePath, isDirectory: true)
-        var mirrored: [String: String] = [:]
+        var mirrored: [String: String] = [:], mirrorSha: [String: String] = [:]
         for r in rows where Self.mirrors(r) {
             guard let path = r.vaultPath, let sha = r.sha256, let ext = r.ext else { continue }
             let name = "\(r.ref).\(ext)"
             do {
-                let bytes = try readResourceBytes(r, contentVault: contentVault, now: now, expected: (path, sha))
+                // Checked as the sweep checks it (`mirrorCopy`); what stays out, the sweep says why.
+                guard case .copy(let bytes) = try mirrorCopy(r, readResourceBytes(r, contentVault: contentVault, now: now, expected: (path, sha)),
+                                                             archives: .now(nil), contentVault: contentVault) else { continue }
                 if let replaced = try EngineFiles.replace(bytes, workspace: workspace, dir: Self.resourceMirrorDir, name: name, mode: 0o444) {
                     // Something planted at the name was replaced, never followed.
                     alertResourceMirror(replaced, companyId: companyId, now: now)
                 }
                 mirrored[r.id] = "\(Self.resourceMirrorDir)/\(name)"
+                mirrorSha[r.id] = SHA256.hex(bytes)
             } catch let problem as UnsafeEngineFile {
                 alertResourceMirror(problem, companyId: companyId, now: now)
                 break       // the mirror directory itself is unsafe: no file of this drop goes there
@@ -280,7 +285,7 @@ extension Store {
             }
         }
         for i in rows.indices {
-            if let path = mirrored[rows[i].id] { rows[i].mirrorPath = path; rows[i].mirrorSha256 = rows[i].sha256 }
+            if let path = mirrored[rows[i].id] { rows[i].mirrorPath = path; rows[i].mirrorSha256 = mirrorSha[rows[i].id] }
         }
 
         // 8. Announcement, after commit.
@@ -765,8 +770,8 @@ extension Store {
         do { try writer.write { db in
             for r in rows {
                 if let path = mirrored[r.id] {
-                    try db.execute(sql: "UPDATE resource SET mirrorPath = ?, mirrorSha256 = sha256, updatedAt = ? WHERE companyId = ? AND id = ?",
-                                   arguments: [path, now, companyId, r.id])
+                    try db.execute(sql: "UPDATE resource SET mirrorPath = ?, mirrorSha256 = ?, updatedAt = ? WHERE companyId = ? AND id = ?",
+                                   arguments: [path, r.mirrorSha256, now, companyId, r.id])
                 }
                 if let posted {
                     try db.execute(sql: "UPDATE resource SET messageId = ?, channelId = ?, updatedAt = ? WHERE companyId = ? AND id = ?",

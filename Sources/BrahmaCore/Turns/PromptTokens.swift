@@ -20,6 +20,8 @@ enum PromptTokens {
     static func key(_ s: String) -> Trusted { GrammarToken.itemKey(s).map { "\($0)" } ?? "?" }
     /// An engine ref or id (`A-3`, `AR-4`, `M-2`, a message id); `?` when it is not one.
     static func ref(_ s: String) -> Trusted { GrammarToken.ref(s).map { "\($0)" } ?? "?" }
+    /// One engine word (an engine enum's raw value, a number, an ISO 8601 instant); `?` when it is not one.
+    static func word(_ s: String) -> Trusted { GrammarToken.word(s).map { "\($0)" } ?? "?" }
     /// A commit id (at most `length` characters); `?` when it is not one.
     static func commit(_ s: String, length: Int = 7) -> Trusted { GrammarToken.commit(String(s.prefix(length))).map { "\($0)" } ?? "?" }
     /// `@a, @b` and ` and <n> more` past `max`.

@@ -329,7 +329,7 @@ private struct LabWorld {
         let other = try LabWorld()
         TaintFlag.write(home: other.paths.home, agentId: other.eng.id, source: TaintPolicy.hookErrorSource)
         #expect(try other.store.labTaint(agentId: other.eng.id) == nil)
-        try await other.world.orchestrator.start()
+        try await other.world.orchestrator.startForTest()
         #expect(try other.store.labTaint(agentId: other.eng.id) != nil)
         #expect(try other.store.labTaint(agentId: other.cto.id) == nil, "sandboxed: only its own lab")
     }

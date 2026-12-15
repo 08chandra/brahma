@@ -309,13 +309,23 @@ public enum MemoryIngest {
 
                 let system = ask.requesterId == "system"
                 let scope = try askScope(ask) { try batch.agentId(handle: $0) }
-                let taint = system ? nil : try batch.taint(author: ask.requesterId, at: ask.createdAt, marked: false)
+                // Plan O Task O13 fix round: a What next ask's text is the concierge's (filed by the engine for it), tainted
+                // with the ask; never the engine's own words.
+                let next = ask.kind == .next && system
+                let author = next ? ConciergeCaps.agentId : ask.requesterId
+                // O19 fix round 2: the mark the ask was filed with counts (a client's is always set), not only its requester's turns.
+                var taint = system ? nil : try batch.taint(author: ask.requesterId, at: ask.createdAt, marked: false)
+                if taint == nil, ask.carriesTaint { taint = ask.taintedByClientAlone ? ask.taintSource : Batch.reason(ask.taintSource) }
+                // Final cross-lane review, low 3: the internal approver's note it holds takes the decision DM's rule
+                // (`Store.internalNoteTaint`), and the mark a decision DM quoting it was given (the approver's flag file when it
+                // decided, which its turn history may never record).
+                if taint == nil { taint = try batch.store.internalNoteTaint(batch.db, ask, now: batch.now) ?? Self.markedDecisionNote(batch, ask) }
                 try batch.ingest(MemoryIngestDoc(
                     companyId: companyId, source: .ask, sourceId: ask.id, ref: ask.ref,
                     title: "\(ask.ref) \(ask.kind.title): \(ask.title)", body: lines.joined(separator: "\n"),
                     access: scope.access, readerSet: scope.readerSet,
-                    sensitivity: scope.sensitivity, restrictions: scope.restrictions, provenance: batch.provenance(ask.requesterId),
-                    tainted: taint != nil, taintReason: taint, authorId: ask.requesterId, itemId: ask.itemId, createdAt: ask.createdAt))
+                    sensitivity: scope.sensitivity, restrictions: scope.restrictions, provenance: batch.provenance(author),
+                    tainted: taint != nil, taintReason: taint, authorId: author, itemId: ask.itemId, createdAt: ask.createdAt))
                 count += 1
 
                 // The owner's answer and note: the owner's alone (the requester has the answer as its DM, indexed as a dm).
@@ -331,6 +341,16 @@ public enum MemoryIngest {
             }
             return count
         }
+    }
+
+    /// `Store.decisionNoteSource` when a decision DM quoting the ask's internal approver's note was marked with it, else nil.
+    static func markedDecisionNote(_ batch: Batch, _ ask: Ask) throws -> String? {
+        guard let note = ask.internalNote, !note.isEmpty else { return nil }
+        let source = Store.decisionNoteSource(ask)
+        let marked = try Row.fetchOne(batch.db, sql: """
+            SELECT 1 FROM message WHERE companyId = ? AND senderId = 'system' AND taintedOrigin = 1 AND taintSource = ? LIMIT 1
+            """, arguments: [batch.companyId, source]) != nil
+        return marked ? source : nil
     }
 
     /// Who may read an ask: an engine-raised ask is the owner's alone; any other is its requester's, read by the reader set of

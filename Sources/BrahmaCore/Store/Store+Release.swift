@@ -312,8 +312,8 @@ extension Store {
     }
 
     /// Scrubs a smoke log in place (`scrubCheckLog`, which removes a log it cannot scrub). True when it is clean or absent.
-    func scrubOrRemoveSmokeLog(_ url: URL) -> Bool {
-        do { try scrubCheckLog(url); return true } catch let e as CocoaError where e.code == .fileNoSuchFile { return true }
+    func scrubOrRemoveSmokeLog(_ url: URL, parsed: Bool = false) -> Bool {
+        do { try scrubCheckLog(url, parsed: parsed); return true } catch let e as CocoaError where e.code == .fileNoSuchFile { return true }
         catch { return false }
     }
 
@@ -337,7 +337,7 @@ extension Store {
     ///   it comments there;
     /// - a passed run with a red bug comments `"main is green again at <sha7>"` and clears `redBugItemId`.
     func finishSmoke(_ run: MainSmokeRun, outcome: CheckOutcome, spec: CheckSpec?, now: Date) throws -> MainSmokeRun {
-        let tail = try redact(String(outcome.tail.suffix(4000)))
+        let tail = try redactedTail(outcome)
         return try writer.write { db in
             var run = run
             let passed = outcome.exitCode == 0 && !outcome.timedOut
@@ -711,7 +711,7 @@ extension Store {
             func redacted(_ results: [SmokeResult]) throws -> [SmokeResult] {
                 try results.map { r in
                     var r = r
-                    r.url = try redact(r.url); r.bodyPrefix = try redact(r.bodyPrefix); r.error = try redact(r.error)
+                    r.url = try redact(r.url); r.bodyPrefix = try redact(r.bodyPrefix, cutAtEnd: SmokeRequest.mayBeCut(r.bodyPrefix)); r.error = try redact(r.error)
                     return r
                 }
             }

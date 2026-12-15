@@ -24,7 +24,7 @@ struct WorkspacesGroup: ParsableCommand {
             let (store, paths) = try openStore()
             let planned = try store.workspacePathRepairs()
             guard !planned.isEmpty else { print("Every workspace path is already stored without links on its way."); return }
-            for fix in planned { print(safe("\(fix.slug): \(fix.old) -> \(fix.new)")) }
+            for fix in planned { print(shownLine("\(fix.slug): \(fix.old) -> \(fix.new)")) }
             guard yes else {
                 print("Nothing changed. To store the new paths: brahma workspaces repair-paths --yes")
                 return

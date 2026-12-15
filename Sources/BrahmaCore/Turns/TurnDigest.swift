@@ -30,6 +30,14 @@ public struct TurnContext: Sendable {
     public var latestHandoffTainted = false
     /// Something this turn reads was written by a tainted session (I2): the turn is tainted at launch with this source.
     public var relayedTaint: String? = nil
+    /// O19 final review: the engine's DMs in the inbox that hand an ask to this agent to decide, as their relay sources
+    /// (`TaintPolicy.askRelaySource`). The launch marks every one; one is `relayedTaint` only when nothing else this turn reads
+    /// is tainted, so the session's sources are all ask relays only when that is all it read.
+    public var askRelays: [String] = []
+    /// The asks waiting for this agent's decision (`pendingInternal`, it the internal approver), at most `TurnDigest.maxAsks`.
+    public var asksToDecide: [Ask] = []
+    /// How many asks wait for this agent's decision in all (`asksToDecide` holds the oldest `TurnDigest.maxAsks`).
+    public var asksToDecideCount = 0
     public var pendingReviewCount: Int
     public var notices: [PendingNotice]
     public var collapsedNotices: Int
@@ -94,14 +102,51 @@ public struct TurnContext: Sendable {
     public var checkTaint: String? = nil
     public var blockedTaint: String? = nil
     public var flagsTaint: String? = nil
+    /// Plan O: the name of the owner's client that filed the item, else nil.
+    public var clientName: String? = nil
+    /// Whether someone else changed its title or description since (`Store.clientTextEdited`).
+    public var clientEdited = true
 
     public var scope: SessionScope { item.map { .item($0.id) } ?? .base }
+
+    /// Plan O gate fix round 2: every stored text the digest cuts, redacted before it is cut (a row may be older than the secret it
+    /// holds, and a value a cut went through is no longer one a gate can find). The finished prompt is gated once more.
+    func redacted(by r: Redactor) -> TurnContext {
+        guard !r.holdsNoValue else { return self }
+        func clean(_ s: String) -> String { r.applyForReader(s) }
+        var c = self
+        c.inbox = inbox.map { entry in var m = entry.1; m.text = clean(m.text); return (entry.0, m, entry.2) }
+        c.threadRoots = threadRoots.mapValues { root in var m = root; m.text = clean(m.text); return m }
+        c.notices = notices.map { n in var n = n; n.event.text = clean(n.event.text); return n }
+        if var i = item {
+            i.title = clean(i.title); i.description = clean(i.description); i.acceptanceCriteria = clean(i.acceptanceCriteria)
+            c.item = i
+        }
+        c.latestRun?.outputTail = latestRun?.outputTail.map(clean)
+        c.merge?.request.outputTail = merge?.request.outputTail.map(clean)
+        c.recentCommits = recentCommits.map(clean)
+        c.recentSummaries = recentSummaries.map(clean)
+        c.reviewNotes = reviewNotes.map(clean)
+        c.prFeedback = prFeedback.map(clean)
+        c.plan = plan.map(clean)
+        c.asksToDecide = asksToDecide.map { a in var a = a; a.title = clean(a.title); return a }
+        return c
+    }
 
     /// True when only non-waking notices (nothing to answer) were delivered: a notice turn.
     public var onlyNotices: Bool { inbox.isEmpty && quietItemIds.isEmpty && !noticeIds.isEmpty }
 
     /// Reads the orientation inputs of one agent's next work turn. A git failure gives no commits, never an error.
     public static func load(store: Store, paths: BrahmaPaths, agent: Agent, company: Company) throws -> TurnContext {
+        var c = try loadInputs(store: store, paths: paths, agent: agent, company: company)
+        // O19 final review: the engine's DM handing an ask to this approver is the launch source only when nothing else the
+        // turn reads is tainted (the launch marks every ask relay too), so the session's sources are all ask relays only when
+        // that is all it read: what keeps `decide` open (`CompanyTools.decideRelayOnly`).
+        if c.relayedTaint == nil { c.relayedTaint = c.askRelays.first }
+        return c
+    }
+
+    private static func loadInputs(store: Store, paths: BrahmaPaths, agent: Agent, company: Company) throws -> TurnContext {
         let template = store.catalog.template(role: agent.role, pack: company.packId)
         let card = (try? RoleCards.load(paths: paths, agent: agent, company: company, template: template))
             ?? String(template.prompt.prefix(RoleCards.maxChars))
@@ -155,6 +200,11 @@ public struct TurnContext: Sendable {
         if FileManager.default.fileExists(atPath: notes.path) { c.notesPath = notes.path }
 
         c.relayedTaint = store.relayedTaint(inbox: inbox, notices: batch.shown, handoff: nil, handles: handles)
+        c.askRelays = store.askRelays(inbox: inbox)
+        let waiting = try store.asks(companyId: company.id, statuses: [.pendingInternal])
+            .filter { $0.internalApproverId == agent.id }.sorted { $0.number < $1.number }
+        c.asksToDecide = Array(waiting.prefix(TurnDigest.maxAsks))
+        c.asksToDecideCount = waiting.count
         // Plan L Task 14: an imported company's files are outside content; every work turn there reads them.
         if c.relayedTaint == nil, let imported = try store.importTaint(companyId: company.id) { c.relayedTaint = imported }
         guard let item else { return c }
@@ -207,6 +257,8 @@ public struct TurnContext: Sendable {
         if c.planTainted, c.relayedTaint == nil { c.relayedTaint = "relayed: \(item.key) plan" }
         // Plan X8 Task 7 (Ruling 24): an untrusted import taints like a marked item, with the issue as the source.
         c.itemTainted = item.carriesTaint
+        c.clientName = try store.clientName(item.viaClientId)
+        c.clientEdited = store.clientTextEdited(item)
         if item.carriesTaint, c.relayedTaint == nil { c.relayedTaint = item.taintSource }
         let tier = TierBudget.of(item.tier)
         c.budget = BudgetText.parts(usage: try store.itemUsage(itemId: item.id), budget: tier, costCapLE: tier.maxCostLE + item.budgetBoostLE,
@@ -378,6 +430,29 @@ public enum TurnDigest {
         return b.build()
     }
 
+    /// O19 final review: `## Asks waiting for your decision: <n> (decide with the decide tool)`, then one `askLine` per ask, oldest first, and a count of those past `maxAsks`.
+    /// A tainted ask's title is withheld (`listedTitle`, Ruling 44: its approver reads it with
+    /// `open_ref`, which keeps `decide` open); a clean one's is the requester's text, framed when its filing session was
+    /// tainted, and gated with the rest of the prompt. Nil when none waits.
+    static func asksToDecide(_ asks: [Ask], total: Int) -> RenderedPrompt? {
+        guard !asks.isEmpty else { return nil }
+        let shown = asks.prefix(maxAsks)
+        let all = max(total, shown.count)
+        var b = PromptBuilder()
+        b.section("## Asks waiting for your decision: \(all) (decide with the decide tool)")
+        for a in shown { b.fields(askLine(a, withheld: a.carriesTaint)) }
+        if all > shown.count { b.line("(\(all - shown.count) more: the oldest are listed)") }
+        return b.build()
+    }
+
+    /// `- A-3 · <kind> · <status> · <title>`: the title is the requester's text, framed when its filing session was tainted, or
+    /// `(untrusted)` when `withheld` (Ruling 44's listing of a tainted ask).
+    static func askLine(_ a: Ask, withheld: Bool) -> FieldLine {
+        let head: FieldLine = "- \(PromptTokens.ref(a.ref)) · \(PromptTokens.word(a.kind.rawValue)) · \(a.status) · "
+        if withheld { return head + "(untrusted)" }
+        return head + "\(Untrusted.agent(a.title, a.requesterId, .from(a.filedTaint)), max: 200, whenTainted: .frame)"
+    }
+
     /// The orientation every turn opens with: role card, operating rules, org, previews, roster, sprint, notes, done tasks.
     static func orientation(_ c: TurnContext, into b: inout PromptBuilder) {
         b.section("# Orientation")
@@ -435,6 +510,7 @@ public enum TurnDigest {
         if c.pendingReviewCount > 0 {
             b.section("## Reviews waiting for you: \(c.pendingReviewCount) (each runs in its own review turn)")
         }
+        if let asks = asksToDecide(c.asksToDecide, total: c.asksToDecideCount) { b.include(asks) }
         if let work = WorkNoticeDigest.entries(c.notices, collapsed: c.collapsedNotices, handles: c.handles) {
             b.section("## Work updates (\(c.notices.count + c.collapsedNotices))")
             b.include(work)
@@ -472,7 +548,12 @@ public enum TurnDigest {
             + "\(PromptTokens.tier(item.tier)) · \(PromptTokens.status(item.status))"
         if let until = c.leaseUntil { head += " · lease until \(ClockText(until, zone))" }
         b.fields(head)
-        b.field("Title: ", .agent(item.title, author, spec), max: 200, whenTainted: .frame)
+        let title = Untrusted.agent(item.title, author, spec)
+        if let client = ClientText(item, name: c.clientName, edited: c.clientEdited) {
+            b.clientField("Title", title, client, max: 200)
+        } else {
+            b.field("Title: ", title, max: 200, whenTainted: .frame)
+        }
         if let budget = c.budget { b.fields("Budget (tier \(PromptTokens.tier(item.tier))): \(Untrusted.engine(budget), max: 1000, whenTainted: .frame)") }
         if let stopped = item.stopReason { b.field("Stopped: ", .engine(stopped), max: 40, whenTainted: .frame) }
         b.quote("Acceptance criteria:", .agent(item.acceptanceCriteria, author, spec), maxChars: maxCriteria, maxLines: anyLines,
@@ -560,10 +641,7 @@ public enum TurnDigest {
         }
         if !c.openAsks.isEmpty {
             b.line("Your open asks:")
-            for a in c.openAsks.prefix(maxAsks) {
-                b.fields("- \(PromptTokens.ref(a.ref)) · \(Untrusted.engine(a.kind.rawValue), max: 40, whenTainted: .frame) · \(a.status) · "
-                         + "\(Untrusted.agent(a.title, a.requesterId, .from(a.filedTaint)), max: 200, whenTainted: .frame)")
-            }
+            for a in c.openAsks.prefix(maxAsks) { b.fields(askLine(a, withheld: false)) }
         }
         // A fresh session always points at the item's progress file, even with nothing else to carry over.
         guard !b.isEmpty || c.progressPath != nil else { return nil }

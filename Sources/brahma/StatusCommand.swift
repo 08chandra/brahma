@@ -15,8 +15,9 @@ struct Status: ParsableCommand {
         let preset = store.activePacing()
         for c in try store.companies() {
             let agents = try store.agents(companyId: c.id)
-            let names = Dictionary(uniqueKeysWithValues: agents.map { ($0.id, $0.name) })
-            var header = "\(c.name) [\(c.slug)]  \(c.status.rawValue)  \(c.usageMode.rawValue) mode  weight \(c.priorityWeight)"
+            let gate = CLITextGate.of(store)
+            let names = Dictionary(uniqueKeysWithValues: agents.map { ($0.id, gate($0.name)) })
+            var header = "\(gate(c.name)) [\(gate(c.slug))]  \(c.status.rawValue)  \(c.usageMode.rawValue) mode  weight \(c.priorityWeight)"
             // A company with its own reserve is paced against that, not the owner-wide share.
             if c.ownerReserve != nil, let pace = store.pacedPace(c, preset: preset, info: try store.latestRateLimit(), now: Date()) {
                 header += "  7D \(pace.text) (reserve \(Int((store.pacedReserve(c, preset: preset) * 100).rounded()))%)"
@@ -26,24 +27,24 @@ struct Status: ParsableCommand {
                 header += "  " + text
             }
             if let text = store.unattendedHoldText(c) { header += "  " + text }   // Ruling 80
-            print(safe(header))
+            print(gate.line(header))
             print("  inbox: \(try store.ownerWaitingCount(companyId: c.id)) waiting")
             print("  merge queue: \(try store.mergeRequests(companyId: c.id, statuses: [.queued, .running, .landing], limit: 1000).count) open")
             if !agents.contains(where: { $0.state == .running }) {
                 let report = try store.stallReport(companyId: c.id)
-                if let first = report.reasons.first { print(safe("  0 running: \(first)")) }
+                if let first = report.reasons.first { print(gate.line("  0 running: \(gate(first))")) }
             }
             for a in agents {
-                var parts = ["  @\(a.name)", a.state.rawValue]
+                var parts = ["  @\(gate(a.name))", a.state.rawValue]
                 if a.paused { parts.append("paused") }
-                let blocker = describe(a.blocker, names: names)
+                let blocker = describe(a.blocker, names: names, gate: gate)
                 if !blocker.isEmpty { parts.append(blocker) }
                 if let t = try store.lastTurn(agentId: a.id) {
                     parts.append("last turn: \(t.outcome.rawValue) \(clock(t.startedAt))")
                 } else {
                     parts.append("no turns yet")
                 }
-                print(safe(parts.joined(separator: "  ")))
+                print(gate.line(parts.joined(separator: "  ")))
             }
         }
         let info = try store.latestRateLimit()
@@ -51,7 +52,8 @@ struct Status: ParsableCommand {
         // Ruling 91: the usage line is main's; the preset is a line of its own after it, once there is usage data.
         if info != nil { print("pacing \(preset.name.rawValue)") }
         if let hold = try store.engineHold() {
-            print(safe("engine paused: \(hold.reason.rawValue) — \(hold.detail)"))
+            let gate = CLITextGate.of(store)
+            print(gate.line("engine paused: \(hold.reason.rawValue) — \(gate(hold.detail))"))
         }
     }
 

@@ -28,7 +28,7 @@ struct ExtNew: ParsableCommand {
     func run() throws {
         guard template == "skill" else { throw fail("the only template in this release is 'skill'") }
         let target = URL(fileURLWithPath: dir ?? FileManager.default.currentDirectoryPath + "/" + id, isDirectory: true)
-        do { try ExtensionTemplates.write(id: id, to: target, withBin: bin) } catch let e as ExtensionError { throw fail(e.message) }
+        do { try ExtensionTemplates.write(id: id, to: target, withBin: bin) } catch let e as ExtensionError { throw fail(text: e.message) }
         print("wrote \(safe(target.path)) (lint it with: brahma ext lint \(safe(target.path)))")
     }
 }
@@ -50,7 +50,7 @@ struct ExtLint: AsyncParsableCommand {
         // the staged copy go through that one descriptor, never through the path again.
         // Ruling S15-R5: the owner's path walked by descriptor from `/` (every mode); a link on the way refuses.
         let package: PackageRoot
-        do { package = try PackageRoot(ownerPath: source) } catch let e as ExtensionError { throw fail(e.message) }
+        do { package = try PackageRoot(ownerPath: source) } catch let e as ExtensionError { throw fail(text: e.message) }
         if lock || fix {
             // Nothing is written into a folder that holds a link (I5): the walk's EXT006 issues refuse both.
             let links = ExtensionValidator.validate(package: package).issues.filter { $0.code == LintCode.linkRefused.rawValue }
@@ -60,7 +60,7 @@ struct ExtLint: AsyncParsableCommand {
             }
         }
         if lock {
-            do { try ExtensionValidator.writeLock(package: package) } catch let e as ExtensionError { throw fail(e.message) }
+            do { try ExtensionValidator.writeLock(package: package) } catch let e as ExtensionError { throw fail(text: e.message) }
             print("wrote \(safe(source.appending(path: ExtensionLock.path).path))")
             return
         }
@@ -68,7 +68,7 @@ struct ExtLint: AsyncParsableCommand {
             // Fixes apply to the folder itself; the lock is written last from the fixed tree.
             let before = ExtensionValidator.validate(package: package)
             let done: [String]
-            do { done = try ExtensionValidator.fix(package: package, result: before) } catch let e as ExtensionError { throw fail(e.message) }
+            do { done = try ExtensionValidator.fix(package: package, result: before) } catch let e as ExtensionError { throw fail(text: e.message) }
             if !ExtensionValidator.validate(package: package).errors.isEmpty || !package.exists(ExtensionLock.path) {
                 try? ExtensionValidator.writeLock(package: package)
             }
@@ -81,7 +81,7 @@ struct ExtLint: AsyncParsableCommand {
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: scratch) }
         let staged = scratch.appending(path: "staged", directoryHint: .isDirectory)
-        do { try ExtensionImporter.copyTree(from: package, to: staged) } catch let e as ExtensionError { throw fail(e.message) }
+        do { try ExtensionImporter.copyTree(from: package, to: staged) } catch let e as ExtensionError { throw fail(text: e.message) }
         var result = ExtensionValidator.validate(staged: staged)
         // I1: Claude's own checks run only on a package the validator passed. S-c1: the store is opened first, which installs
         // the tools with every company workspace and the data home as forbidden roots, so a claude planted there is never
@@ -135,7 +135,7 @@ private func proposeInstall(source: ExtensionSource, company: String, roles: [St
     let staged: StagedExtension
     do {
         staged = try await ExtensionImporter.stage(source: source, paths: paths, helper: store.helper)
-    } catch let e as ExtensionError { throw fail(e.message) }
+    } catch let e as ExtensionError { throw fail(text: e.message) }
     for n in staged.notices { FileHandle.standardError.write(Data("note: \(safe(n))\n".utf8)) }
     var claude: ClaudeCheck?
     if let path = try ExtLint.claudePath() {
@@ -148,13 +148,13 @@ private func proposeInstall(source: ExtensionSource, company: String, roles: [St
     defer { if let s = claude?.scratch { try? FileManager.default.removeItem(at: s) } }
     do {
         let ask = try await ExtensionLibrary.propose(staged: staged, store: store, paths: paths, companyId: c.id, requester: .system, roles: roles, claude: claude)
-        print(safe("\(ask.ref) pending: install \(staged.id) for \(roles.isEmpty ? "no role yet" : roles.joined(separator: ", ")); approve it in the app"))
+        print(shownLine("\(fixed: ask.ref) pending: install \(staged.id) for \(roles.isEmpty ? "no role yet" : roles.joined(separator: ", ")); approve it in the app"))
     } catch let e as ExtensionError {
         try? FileManager.default.removeItem(at: staged.dir)
-        throw fail("refused:\n" + e.message)
+        throw fail("refused:\n\(e.message)")
     } catch let e as WorkError {
         try? FileManager.default.removeItem(at: staged.dir)
-        throw fail(e.message)
+        throw fail(text: e.message)
     }
 }
 
@@ -177,8 +177,8 @@ private func proposeAction(_ action: String, company: String, id: String, role: 
                                 summary: "Owner CLI: brahma ext \(action) \(c.slug) \(id)" + (role.map { " --role \($0)" } ?? ""),
                                 payload: AskPayload(details: String(decoding: encoded, as: UTF8.self), proposal: "\(action) \(id)"),
                                 subjectId: "ext:\(id)", decisionClass: .goalChanging, viaOwner: true)
-    } catch let e as WorkError { throw fail(e.message) }
-    print(safe("\(ask.ref) pending: \(action) \(id); approve it in the app"))
+    } catch let e as WorkError { throw fail(text: e.message) }
+    print(shownLine("\(fixed: ask.ref) pending: \(fixed: action) \(id); approve it in the app"))
 }
 
 struct ExtAdd: AsyncParsableCommand {
@@ -230,18 +230,19 @@ struct ExtList: ParsableCommand {
         let c = try resolveCompany(store, company)
         let installed = try store.installedExtensions(companyId: c.id)
         let bindings = try store.extensionBindings(companyId: c.id)
-        if installed.isEmpty { print(safe("\(c.name): no extensions installed")) }
+        let gate = CLITextGate.of(store)
+        if installed.isEmpty { print(gate.line("\(gate(c.name)): no extensions installed")) }
         for e in installed {
             let p = try store.extensionPackage(hash: e.hash)
-            let roles = bindings.filter { $0.id == e.id && $0.op == "add" && $0.scope == "role" }.map(\.target)
-            let removed = bindings.filter { $0.id == e.id && $0.op == "remove" }.map { "\($0.scope) \($0.target)" }
-            print(safe("\(e.id)  \(p?.version ?? "?")  \(e.publisher.isEmpty ? "?" : e.publisher)  \(e.hash.prefix(12))  \(e.enabled ? "enabled" : "disabled")  "
+            let roles = bindings.filter { $0.id == e.id && $0.op == "add" && $0.scope == "role" }.map { gate($0.target) }
+            let removed = bindings.filter { $0.id == e.id && $0.op == "remove" }.map { "\($0.scope) \(gate($0.target))" }
+            print(gate.line("\(gate(e.id))  \(gate(p?.version) ?? "?")  \(e.publisher.isEmpty ? "?" : gate(e.publisher))  \(e.hash.prefix(12))  \(e.enabled ? "enabled" : "disabled")  "
                        + "roles: \(roles.isEmpty ? "(none)" : roles.joined(separator: ", "))" + (removed.isEmpty ? "" : "  removed for: \(removed.joined(separator: ", "))")))
         }
         let pending = try store.asks(companyId: c.id, statuses: [.pendingInternal, .pendingOwner]).filter { $0.kind == .extension }
         for a in pending {
             let p = ExtensionAskPayload.read(a)
-            print(safe("\(a.ref)  pending  \(p?.action ?? "?") \(p?.extId ?? "?")  (approve in the app)"))
+            print(gate.line("\(a.ref)  pending  \(gate(p?.action) ?? "?") \(gate(p?.extId) ?? "?")  (approve in the app)"))
         }
     }
 }
@@ -257,18 +258,20 @@ struct ExtShow: ParsableCommand {
         let c = try resolveCompany(store, company)
         guard let e = try store.installedExtensions(companyId: c.id).first(where: { $0.id == id }) else { throw fail("no extension '\(id)' in \(c.name)") }
         let p = try store.extensionPackage(hash: e.hash)
-        print(safe("\(e.id) \(p?.version ?? "?")"))
+        let gate = CLITextGate.of(store)
+        func list(_ names: [String]) -> String { names.map { gate($0) }.joined(separator: ", ") }
+        print(gate.line("\(gate(e.id)) \(gate(p?.version) ?? "?")"))
         // m-1: this company's own publisher and source (set at approve), never the shared package row's.
-        print(safe("  publisher: \(e.publisher.isEmpty ? "?" : e.publisher)  source: \(e.sourceType.isEmpty ? "?" : e.sourceType) \(e.sourceUrl ?? "")"))
+        print(gate.line("  publisher: \(e.publisher.isEmpty ? "?" : gate(e.publisher))  source: \(e.sourceType.isEmpty ? "?" : e.sourceType) \(gate(e.sourceUrl) ?? "")"))
         print(safe("  tree: \(e.hash)"))
         if let f = p?.lintFacts {
-            print(safe("  parts: \(f.parts.joined(separator: ", "))  skills: \(f.skills.joined(separator: ", "))  commands: \(f.commands.joined(separator: ", "))  agents: \(f.agents.joined(separator: ", "))"))
+            print(gate.line("  parts: \(f.parts.joined(separator: ", "))  skills: \(list(f.skills))  commands: \(list(f.commands))  agents: \(list(f.agents))"))
             print(safe("  executes: bin \(f.executes.bin), scripts \(f.executes.scripts), ! injection \(f.executes.bangInjection); always-on tokens \(f.alwaysOnTokens)"))
-            if !f.hosts.isEmpty { print(safe("  hosts: \(f.hosts.joined(separator: ", "))")) }
+            if !f.hosts.isEmpty { print(gate.line("  hosts: \(list(f.hosts))")) }
         }
-        for n in p?.notices ?? [] { print(safe("  note: \(n)")) }
-        for b in try store.extensionBindings(companyId: c.id).filter({ $0.id == id }) { print(safe("  binding: \(b.op) \(b.scope) \(b.target)")) }
-        for ev in try store.extensionEvents(companyId: c.id, extId: id).suffix(20) { print(safe("  \(ev.kind)  \(ev.detail ?? "")")) }
+        for n in p?.notices ?? [] { print(gate.line("  note: \(gate(n))")) }
+        for b in try store.extensionBindings(companyId: c.id).filter({ $0.id == id }) { print(gate.line("  binding: \(b.op) \(b.scope) \(gate(b.target))")) }
+        for ev in try store.extensionEvents(companyId: c.id, extId: id).suffix(20) { print(gate.line("  \(ev.kind)  \(gate(ev.detail) ?? "")")) }
     }
 }
 
@@ -343,13 +346,15 @@ struct ExtTry: AsyncParsableCommand {
         defer { sources.forEach { $0.cancel() } }
         do {
             let result = try await trial.value
-            print(safe(ExtensionTry.summary(result)))
+            // It quotes the agent's reply.
+            let gate = CLITextGate.of(store)
+            print(gate.line(gate(ExtensionTry.summary(result))))
         } catch is CancellationError {
             throw fail("interrupted; the trial was stopped and cleaned up")
         } catch let e as ExtensionError {
-            throw fail(e.issues.isEmpty ? e.message : "refused (lint errors):\n" + e.message)
+            throw fail(text: e.issues.isEmpty ? e.message : "refused (lint errors):\n\(e.message)")
         } catch let e as WorkError {
-            throw fail(e.message)
+            throw fail(text: e.message)
         }
     }
 }

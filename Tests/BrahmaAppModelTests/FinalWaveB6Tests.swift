@@ -577,9 +577,10 @@ import Observation
     @Test func markupSplitValuesAreWithheldByTheSharedHelper() {
         for md in Self.splits {
             // Ruling FW-B6-10 (N1): the gate's slug-normalized match (markup characters dropped) catches the bold and the
-            // escape split on its own; the link and the entity split are missed by the raw check and caught by the helper.
-            let slugCaught = md.contains("**") || md.contains("\\-")
-            #expect(Self.splitGate.holdsSecret(md) == slugCaught, Comment(rawValue: "the raw check: \(md)"))
+            // escape split on its own, and its decoded forms (Plan O gate fix) the entity split; the link split is missed by
+            // the raw check and caught by the helper.
+            let rawCaught = !md.contains("](")
+            #expect(Self.splitGate.holdsSecret(md) == rawCaught, Comment(rawValue: "the raw check: \(md)"))
             #expect(SafeMarkdown.holdsSecret(md, gate: Self.splitGate), Comment(rawValue: md))
             #expect(SafeMarkdown.renderGated(md, gate: Self.splitGate) == nil, Comment(rawValue: md))
         }

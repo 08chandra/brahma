@@ -28,17 +28,18 @@ struct ReleaseGroup: ParsableCommand {
         subcommands: [List.self, Show.self, Rollback.self, Smoke.self], defaultSubcommand: List.self)
 
     /// `R-<n>  <version>  <status>  <sha7>  <url|->  smoke <passed|failed|—>  by @<proposer>[  rollback <status>]`.
-    static func line(_ r: Release, names: [String: String]) -> String {
-        let url = r.productionURL ?? r.deployURL ?? "-"
-        var parts = [r.ref, r.version, r.status.rawValue, r.sha7, url, "smoke \(r.smokeStatus ?? "—")",
+    /// `names` come gated.
+    static func line(_ r: Release, names: [String: String], gate: CLITextGate) -> String {
+        let url = gate(r.productionURL ?? r.deployURL) ?? "-"
+        var parts = [r.ref, gate(r.version), r.status.rawValue, r.sha7, url, "smoke \(r.smokeStatus ?? "—")",
                      "by @\(names[r.proposedById] ?? "unknown")"]
         if let rollback = r.rollbackStatus { parts.append("rollback \(rollback.rawValue)") }
-        return safe(parts.joined(separator: "  "))
+        return gate.line(parts.joined(separator: "  "))
     }
 
-    /// The release's agent names by id (the proposer's handle).
-    static func names(_ store: Store, _ company: Company) throws -> [String: String] {
-        Dictionary(try store.agents(companyId: company.id).map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
+    /// The release's agent names by id (the proposer's handle), gated.
+    static func names(_ store: Store, _ company: Company, _ gate: CLITextGate) throws -> [String: String] {
+        Dictionary(try store.agents(companyId: company.id).map { ($0.id, gate($0.name)) }, uniquingKeysWith: { a, _ in a })
     }
 
     static func release(_ store: Store, _ company: Company, _ ref: String) throws -> Release {
@@ -46,9 +47,9 @@ struct ReleaseGroup: ParsableCommand {
         return r
     }
 
-    /// Agent text as indented lines (each through `safe()`).
-    static func block(_ text: String) -> String {
-        text.split(separator: "\n", omittingEmptySubsequences: false).map { "    " + safe(String($0)) }.joined(separator: "\n")
+    /// Agent text as indented lines: gated whole, then each line through the gate's `safe()`.
+    static func block(_ text: String, _ gate: CLITextGate) -> String {
+        gate(text).split(separator: "\n", omittingEmptySubsequences: false).map { "    " + gate.line(String($0)) }.joined(separator: "\n")
     }
 
     struct List: ParsableCommand {
@@ -59,10 +60,11 @@ struct ReleaseGroup: ParsableCommand {
         func run() throws {
             let (store, _) = try openStore()
             let c = try resolveCompany(store, company)
-            let names = try ReleaseGroup.names(store, c)
+            let gate = CLITextGate.of(store)
+            let names = try ReleaseGroup.names(store, c, gate)
             let releases = try store.releases(companyId: c.id)
             if releases.isEmpty { print("(no releases)") }
-            for r in releases { print(ReleaseGroup.line(r, names: names)) }
+            for r in releases { print(ReleaseGroup.line(r, names: names, gate: gate)) }
             let smoke: String
             if c.smokeCheck == nil {
                 smoke = "no smoke check"
@@ -85,18 +87,19 @@ struct ReleaseGroup: ParsableCommand {
             let (store, _) = try openStore()
             let c = try resolveCompany(store, company)
             let r = try ReleaseGroup.release(store, c, ref)
-            print(ReleaseGroup.line(r, names: try ReleaseGroup.names(store, c)))
+            let gate = CLITextGate.of(store)
+            print(ReleaseGroup.line(r, names: try ReleaseGroup.names(store, c, gate), gate: gate))
             print("commit: \(r.commit)")
-            print("provider: \(r.provider.title), project \(safe(r.project))")
-            if let notes = r.notes { print("notes:\n\(ReleaseGroup.block(notes))") }
-            if let reason = r.failedReason { print("failed: \(safe(reason))") }
-            if let url = r.deployURL { print("deploy URL: \(safe(url))") }
-            print("build: \(safe(r.build.map { HostingCommand.oneLine($0, max: 300) } ?? "none")) → \(safe(r.outputDir ?? "-"))")
-            print("deploy (engine, token $\(r.plan.tokenSecret), in order):\n\(ReleaseGroup.block(r.plan.display))")
+            print("provider: \(r.provider.title), project \(gate.line(gate(r.project)))")
+            if let notes = r.notes { print("notes:\n\(ReleaseGroup.block(notes, gate))") }
+            if let reason = r.failedReason { print("failed: \(gate.line(gate(reason)))") }
+            if let url = r.deployURL { print("deploy URL: \(gate.line(gate(url)))") }
+            print("build: \(gate.line(gate(r.build).map { HostingCommand.oneLine($0, max: 300) } ?? "none")) → \(gate.line(gate(r.outputDir) ?? "-"))")
+            print("deploy (engine, token $\(r.plan.tokenSecret), in order):\n\(ReleaseGroup.block(r.plan.display, gate))")
             if r.rollbackPlan.steps.isEmpty {
                 print("rollback (recorded): none; roll back from the provider dashboard")
             } else {
-                print("rollback (recorded):\n\(ReleaseGroup.block(r.rollbackPlan.display))")
+                print("rollback (recorded):\n\(ReleaseGroup.block(r.rollbackPlan.display, gate))")
             }
             var rollback = "rollback: \(r.rollbackStatus?.rawValue ?? "none")"
             if let at = r.rollbackRequestedAt { rollback += ", requested \(clock(at))" }
@@ -106,12 +109,12 @@ struct ReleaseGroup: ParsableCommand {
             if !r.smokeResults.isEmpty {
                 print("smoke results:")
                 for s in r.smokeResults {
-                    let outcome = s.ok ? "ok" : (s.error ?? "failed")
-                    print("    " + safe("\(s.method) \(s.url) \(s.status.map(String.init) ?? "-") \(outcome)"))
+                    let outcome = s.ok ? "ok" : (gate(s.error) ?? "failed")
+                    print("    " + gate.line("\(gate(s.method)) \(gate(s.url)) \(s.status.map(String.init) ?? "-") \(outcome)"))
                 }
             }
-            if let tail = r.outputTail, !tail.isEmpty { print("output (end):\n\(ReleaseGroup.block(tail))") }
-            if let tail = r.rollbackOutputTail, !tail.isEmpty { print("rollback output (end):\n\(ReleaseGroup.block(tail))") }
+            if let tail = r.outputTail, !tail.isEmpty { print("output (end):\n\(ReleaseGroup.block(tail, gate))") }
+            if let tail = r.rollbackOutputTail, !tail.isEmpty { print("rollback output (end):\n\(ReleaseGroup.block(tail, gate))") }
         }
     }
 
@@ -126,9 +129,10 @@ struct ReleaseGroup: ParsableCommand {
             let (store, _) = try openStore()
             let c = try resolveCompany(store, company)
             let r: Release
-            do { r = try store.requestRollback(companyId: c.id, releaseRef: ref, by: .owner) } catch let e as WorkError { throw fail(e.message) }
+            do { r = try store.requestRollback(companyId: c.id, releaseRef: ref, by: .owner) } catch let e as WorkError { throw fail(text: e.message) }
             print("Rolling back \(r.ref); the engine runs:")
-            for line in r.rollbackPlan.display.split(separator: "\n") { print(safe(String(line))) }
+            let gate = CLITextGate.of(store)
+            for line in gate(r.rollbackPlan.display).split(separator: "\n") { print(gate.line(String(line))) }
         }
     }
 
@@ -142,7 +146,7 @@ struct ReleaseGroup: ParsableCommand {
             let (store, _) = try openStore()
             let c = try resolveCompany(store, company)
             let run: MainSmokeRun
-            do { run = try store.requestManualSmoke(companyId: c.id, by: .owner) } catch let e as WorkError { throw fail(e.message) }
+            do { run = try store.requestManualSmoke(companyId: c.id, by: .owner) } catch let e as WorkError { throw fail(text: e.message) }
             print("Smoke run of main \(run.sha7) queued; the engine runs it.")
         }
     }

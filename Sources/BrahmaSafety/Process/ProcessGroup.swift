@@ -10,11 +10,24 @@ import Glibc
 public struct CheckOutcome: Equatable, Sendable {
     public var exitCode: Int32?
     public var timedOut: Bool
-    /// The last `GroupRun.tailChars` characters of the output.
+    /// The last `GroupRun.tailChars` characters of the output, for the engine to read. Never stored or shown: the cut can go
+    /// through a secret value, and what is left of it no gate finds. What is kept of a run's output is made from `captured`
+    /// (`Store.redactedTail`).
     public var tail: String
+    /// Plan O gate fix round 3: the end of the output, everything the runner kept of it, to be gated before it is cut.
+    public var captured: String
+    /// Whether the output began before `captured` does: that start is a cut too.
+    public var cutAtStart: Bool
 
-    public init(exitCode: Int32?, timedOut: Bool, tail: String) {
+    public init(exitCode: Int32?, timedOut: Bool, tail: String, captured: String? = nil, cutAtStart: Bool = false) {
         self.exitCode = exitCode; self.timedOut = timedOut; self.tail = tail
+        self.captured = captured ?? tail; self.cutAtStart = cutAtStart
+    }
+
+    /// The outcome with a line of the engine's after its output, and no exit code.
+    public func inconclusive(adding note: String) -> CheckOutcome {
+        func with(_ text: String) -> String { text.isEmpty ? note : text + "\n" + note }
+        return CheckOutcome(exitCode: nil, timedOut: false, tail: with(tail), captured: with(captured), cutAtStart: cutAtStart)
     }
 }
 
@@ -215,6 +228,7 @@ final class OutputCapture: @unchecked Sendable {
     private let lock = NSLock()
     private var stopFlag = false
     private var tailData = Data()
+    private var dropped = false
     private let done = DispatchSemaphore(value: 0)
     private let tailBytes: Int
 
@@ -254,7 +268,7 @@ final class OutputCapture: @unchecked Sendable {
     private func add(_ chunk: Data) {
         lock.withLock {
             tailData.append(chunk)
-            if tailData.count > tailBytes { tailData.removeFirst(tailData.count - tailBytes) }
+            if tailData.count > tailBytes { tailData.removeFirst(tailData.count - tailBytes); dropped = true }
         }
     }
 
@@ -267,6 +281,9 @@ final class OutputCapture: @unchecked Sendable {
         }
         return lock.withLock { tailData }
     }
+
+    /// Whether the start of the output was let go: `finish` returns its end only.
+    var isCutAtStart: Bool { lock.withLock { dropped } }
 }
 
 /// The physical memory footprint the system charges processes (`proc_pid_rusage`, `ri_phys_footprint`). Darwin only;
@@ -350,11 +367,12 @@ public enum GroupRun {
         return CheckOutcome(exitCode: nil, timedOut: false, tail: message)
     }
 
-    static func tailText(_ data: Data) -> String {
+    /// What a run kept of its output, whole: it is gated before it is cut (`CheckOutcome.captured`).
+    static func capturedText(_ data: Data) -> String {
         var text = String(decoding: data, as: UTF8.self)
         // A cut inside a multi-byte character leaves replacement characters at the start.
         while text.first == "\u{FFFD}" { text.removeFirst() }
-        return String(text.suffix(GroupRun.tailChars))
+        return text
     }
 
     /// `stdout` (C2b fix round 4, R4-4): the run's standard output goes to that file (created anew), at most `cap` bytes;
@@ -450,27 +468,25 @@ public enum GroupRun {
         }
         // The leader is gone (still unreaped): whatever it left in its group goes too, then it is reaped.
         let status = child.finish()
-        let tail = tailText(capture.finish(drain: 2))
+        let captured = capturedText(capture.finish(drain: 2))
+        func outcome(_ exitCode: Int32?, timedOut: Bool = false) -> CheckOutcome {
+            CheckOutcome(exitCode: exitCode, timedOut: timedOut, tail: String(captured.suffix(tailChars)), captured: captured,
+                         cutAtStart: capture.isCutAtStart)
+        }
         // With no standard output apart there is no second stream whose end is in question (it shares `capture`).
         let outputEnded: Bool
         if let capped { outputEnded = capped.finish(drain: 2) } else { outputEnded = true }
         if capped?.exceeded == true { overOutput = true }
 
-        if overMemory { return CheckOutcome(exitCode: nil, timedOut: false, tail: (tail.isEmpty ? "" : tail + "\n") + memoryExceeded) }
-        if overOutput { return CheckOutcome(exitCode: nil, timedOut: false, tail: (tail.isEmpty ? "" : tail + "\n") + outputExceeded) }
-        if cancelled { return CheckOutcome(exitCode: nil, timedOut: false, tail: tail) }
-        if timedOut { return CheckOutcome(exitCode: nil, timedOut: true, tail: tail) }
+        if overMemory { return outcome(nil).inconclusive(adding: memoryExceeded) }
+        if overOutput { return outcome(nil).inconclusive(adding: outputExceeded) }
+        if cancelled { return outcome(nil) }
+        if timedOut { return outcome(nil, timedOut: true) }
         // Its exit was lost (reaped from under us): inconclusive, never a pass (B-M1).
-        if child.lostTrack {
-            let note = tail.isEmpty ? "lost track of the check process" : tail + "\nlost track of the check process"
-            return CheckOutcome(exitCode: nil, timedOut: false, tail: note)
-        }
+        if child.lostTrack { return outcome(nil).inconclusive(adding: "lost track of the check process") }
         // Round 4: a standard output that did not end with the run (something else held it) was not read whole.
-        if !outputEnded {
-            let note = "the run's output did not end with it"
-            return CheckOutcome(exitCode: nil, timedOut: false, tail: tail.isEmpty ? note : tail + "\n" + note)
-        }
-        return CheckOutcome(exitCode: ProcessGroupChild.exitCode(status), timedOut: false, tail: tail)
+        if !outputEnded { return outcome(nil).inconclusive(adding: "the run's output did not end with it") }
+        return outcome(ProcessGroupChild.exitCode(status))
     }
 }
 

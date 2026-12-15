@@ -46,7 +46,7 @@ struct CompanyGroup: ParsableCommand {
                     let (c, task) = try DemoSeed.live(store: store, paths: paths, name: name, goal: goal, log: {
                         FileHandle.standardError.write(Data("brahma: \(safe($0))\n".utf8))
                     }, owner: owner)
-                    print(safe("Created \(c.name) with \(DemoSeed.liveHires.count) agents. Do Inbox task \(task.ref) (hosting account) now; "
+                    print(shownLine("Created \(c.name) with \(DemoSeed.liveHires.count) agents. Do Inbox task \(task.ref) (hosting account) now; "
                                + "approve the brief and the deploy when they arrive."))
                 }
                 return
@@ -54,7 +54,7 @@ struct CompanyGroup: ParsableCommand {
             guard let goal else { throw fail("--goal is required (or use --demo live)") }
             // Checked before anything is planned or fetched (Task 14).
             let source: RepoSource?
-            do { source = try fromRepo.map(RepoSource.parse) } catch { throw fail(safe(error.localizedDescription)) }
+            do { source = try fromRepo.map(RepoSource.parse) } catch { throw fail(text: safe(error.localizedDescription)) }
             let agents = agents ?? 6
             let pack = pack ?? "software"
             guard agents == 0 || OrgGenerator.range.contains(agents) else {
@@ -92,19 +92,20 @@ struct CompanyGroup: ParsableCommand {
             }
             // The engine's own fetch (never an agent turn), refused before the company exists: size, file count, Git LFS.
             let staged: RepoImport.Staged?
-            do { staged = try source.map { try RepoImport.stage($0, paths: paths2) } } catch { throw fail(safe(error.localizedDescription)) }
+            do { staged = try source.map { try RepoImport.stage($0, paths: paths2) } } catch { throw fail(text: safe(error.localizedDescription)) }
             defer { staged?.discard() }
             let c = try store.createCompany(name: name, goal: goal, workspacesRoot: paths2.workspaces, packId: pack, importing: staged)
             // The engine-owned pre-commit hook (Task 5a); a refusal is reported, the company stands.
             do {
                 let layout = SandboxLayout(paths: paths2, company: c, agentHandle: "engine")
                 try CompanyHooks.install(layout: layout, git: GitWorkspace(root: layout.workspace, exportHome: paths2.home))
-            } catch { FileHandle.standardError.write(Data("brahma: could not install the pre-commit hook: \(safe("\(error)"))\n".utf8)) }
+            } catch { FileHandle.standardError.write(Data("brahma: could not install the pre-commit hook: \(shownLine("\(error)"))\n".utf8)) }
             // Brahma's built-in extensions (Task 10b); the engine also writes them at start.
             do { try BuiltinExtensions.materialize(workspace: URL(fileURLWithPath: c.workspacePath, isDirectory: true)) } catch {
-                FileHandle.standardError.write(Data("brahma: could not write the built-in extensions: \(safe("\(error)"))\n".utf8))
+                FileHandle.standardError.write(Data("brahma: could not write the built-in extensions: \(shownLine("\(error)"))\n".utf8))
             }
-            print("\(c.id)  \(c.workspacePath)")
+            // Final review half B: the workspace path is company text (its folder is named from the company), gated like every line.
+            print(shownLine("\(fixed: c.id)  \(c.workspacePath)"))
             if let p = keyProvider, let cap = monthlyCap, let keyName = p.keySecret {
                 try store.setProviderCaps(ProviderCaps(monthlyUSD: cap), companyId: c.id, provider: p.id)
                 // Secrets are per company, so a new company has no key yet: it starts in personal mode (Ruling 72) unless its key is
@@ -118,7 +119,7 @@ struct CompanyGroup: ParsableCommand {
                     // routing a model class to it.
                     let then = p.id == LaunchAuth.anthropic ? "brahma billing \(c.slug) api-key"
                         : "route a model class to it with brahma company models \(c.slug) <class>=\(p.id)/<model>"
-                    print(safe("caps for \(p.id): \(BillingCommand.money(cap))/month. Next: set the key with brahma secret set \(c.slug) "
+                    print(shownLine("caps for \(p.id): \(BillingCommand.money(cap))/month. Next: set the key with brahma secret set \(c.slug) "
                                + "\(keyName), then \(then)"))
                 }
             }
@@ -156,18 +157,19 @@ struct CompanyGroup: ParsableCommand {
             let (store, paths) = try openStore()
             let c = try resolveCompany(store, company)
             guard let summary = try RepoImport.trustSummary(store: store, companyId: c.id) else {
-                print(safe("\(c.name) carries no import mark")); return
+                print(shownLine("\(c.name) carries no import mark")); return
             }
-            for line in summary { print(safe(line)) }
+            let gate = CLITextGate.of(store)
+            for line in summary { print(gate.line(gate(line))) }
             guard yes else {
-                print(safe("Nothing changed. To trust it: brahma company trust-import \(c.slug) --yes"))
+                print(shownLine("Nothing changed. To trust it: brahma company trust-import \(c.slug) --yes"))
                 return
             }
             let source: String?
             do { source = try RepoImport.trust(store: store, paths: paths, companyId: c.id, owner: owner) }
             catch let e as LabProvenance.ClearRefused { throw fail("refused: \(e.message)") }
-            print(safe(source.map { "\(c.name): trusted the imported repo (\($0)); every agent starts a fresh session" }
-                       ?? "\(c.name) carries no import mark"))
+            print(gate.line(source.map { "\(gate(c.name)): trusted the imported repo (\(gate($0))); every agent starts a fresh session" }
+                       ?? "\(gate(c.name)) carries no import mark"))
         }
     }
 
@@ -178,7 +180,8 @@ struct CompanyGroup: ParsableCommand {
             for c in try store.companies() {
                 let agents = try store.agents(companyId: c.id)
                 func n(_ s: AgentState) -> Int { agents.filter { $0.state == s }.count }
-                print(safe("\(c.name)  \(c.status.rawValue)  \(c.usageMode.rawValue)  \(c.priorityWeight)  "
+                let gate = CLITextGate.of(store)
+                print(gate.line("\(gate(c.name))  \(c.status.rawValue)  \(c.usageMode.rawValue)  \(c.priorityWeight)  "
                       + "\(n(.running))/\(n(.ready))/\(n(.blocked))/\(n(.sleeping))"))
             }
         }
@@ -229,7 +232,7 @@ struct CompanyGroup: ParsableCommand {
             let (store, _) = try openStore()
             let c = try resolveCompany(store, company)
             try store.setOwnerReserve(companyId: c.id, value)
-            print(safe("\(c.name): reserve \(value.map { String(format: "%.2f", $0) } ?? "default (\(Int(((1 - store.weeklyShare()) * 100).rounded()))%)")"))
+            print(shownLine("\(c.name): reserve \(value.map { String(format: "%.2f", $0) } ?? "default (\(Int(((1 - store.weeklyShare()) * 100).rounded()))%)")"))
         }
     }
 
@@ -290,7 +293,7 @@ struct CompanyGroup: ParsableCommand {
                 guard let on = OnOff(rawValue: value) else { throw ValidationError(Self.invalidOnOff(value)) }   // `validate` refused it
                 guard !unattended else { throw fail("--unattended goes with auth subscription") }
                 try store.setAutoMergeSmall(companyId: c.id, on == .on)
-                print(safe("\(c.name): auto-merge-small \(on.rawValue) (owner-wide auto-merge: \(store.autoMergeEnabled() ? "on" : "off"))"))
+                print(shownLine("\(c.name): auto-merge-small \(fixed: on.rawValue) (owner-wide auto-merge: \(store.autoMergeEnabled() ? "on" : "off"))"))
             case .auth:
                 // Plan X1 Ruling 7′: the opt-in is recorded with its time; without --unattended it is cleared.
                 guard value == BillingMode.subscription.rawValue else {
@@ -298,7 +301,7 @@ struct CompanyGroup: ParsableCommand {
                 }
                 try store.setBillingMode(.subscription, companyId: c.id)
                 try store.setUnattendedSubscription(unattended, companyId: c.id)
-                print(safe("\(c.name): auth subscription (\(BillingCommand.personalMode)); unattended runs on it: "
+                print(shownLine("\(c.name): auth subscription (\(BillingCommand.personalMode)); unattended runs on it: "
                            + (unattended ? "on (recorded)" : "off (they need an API key)")))
             }
         }
@@ -308,7 +311,7 @@ struct CompanyGroup: ParsableCommand {
         let (store, _) = try openStore()
         let c = try resolveCompany(store, query)
         try store.setAutonomy(companyId: c.id, preset, owner: owner)
-        print(safe("\(c.name) autonomy: \(preset.rawValue)"))
+        print(shownLine("\(c.name) autonomy: \(fixed: preset.rawValue)"))
     }
 
     private static func set(_ query: String, _ status: CompanyStatus) throws {
@@ -320,7 +323,7 @@ struct CompanyGroup: ParsableCommand {
         var c = try resolveCompany(store, query)
         change(&c)
         try store.updateCompany(c)
-        print(safe("\(c.name): \(c.status.rawValue), \(c.usageMode.rawValue) mode, weight \(c.priorityWeight)"))
+        print(shownLine("\(c.name): \(fixed: c.status.rawValue), \(fixed: c.usageMode.rawValue) mode, weight \(c.priorityWeight)"))
     }
 }
 

@@ -273,6 +273,9 @@ extension Store {
         if let d = patch.description, d != item.description {
             item.description = try Self.limited(d, Self.maxDescription, "the description"); specChanged.append("description")
         }
+        // Plan O (O19 fix round 2): the owner confirmed the client's words, not these. Any change of them, the owner's own
+        // included, ends the confirmation in this transaction; the owner confirms the item again to vouch for what it says now.
+        if specChanged.contains("title") || specChanged.contains("description") { item.clientConfirmedAt = nil }
         if let c = patch.acceptanceCriteria, c != item.acceptanceCriteria {
             item.acceptanceCriteria = try Self.limited(c, Self.maxCriteria, "the acceptance criteria"); specChanged.append("acceptance criteria")
         }

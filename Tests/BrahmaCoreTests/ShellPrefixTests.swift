@@ -312,7 +312,7 @@ private struct PrefixWorld {
         // And the orchestrator writes it when it starts.
         let w = try World()
         try? FileManager.default.removeItem(at: w.paths.sentinel)
-        try await w.orchestrator.start()
+        try await w.orchestrator.startForTest()
         #expect(try String(contentsOf: w.paths.sentinel, encoding: .utf8) == "sentinel")
         #expect((try FileManager.default.attributesOfItem(atPath: w.paths.sentinel.path)[.posixPermissions] as? Int) == 0o600)
     }

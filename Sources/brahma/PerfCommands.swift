@@ -21,10 +21,12 @@ struct PerfGroup: ParsableCommand {
             let c = try resolveCompany(store, company)
             let facts = try store.itemFacts(companyId: c.id, limit: limit)
             guard !facts.isEmpty else { print("(no outcome facts yet)"); return }
-            let handles = Dictionary(try store.agents(companyId: c.id).map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
-            for f in facts {
+            let gate = CLITextGate.of(store)
+            let handles = Dictionary(try store.agents(companyId: c.id).map { ($0.id, gate($0.name)) }, uniquingKeysWith: { a, _ in a })
+            for var f in facts {
+                f.checkAuthorRole = gate(f.checkAuthorRole)
                 let key = try store.workItem(id: f.itemId)?.key ?? "?"
-                print(safe(FactsText.line(f, key: key, handles: handles)))
+                print(gate.line(FactsText.line(f, key: key, handles: handles)))
             }
         }
     }

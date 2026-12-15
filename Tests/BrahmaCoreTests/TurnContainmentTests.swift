@@ -43,6 +43,15 @@ private func pid(in file: URL) async throws -> pid_t {
     throw FakeError(description: "no pid in \(file.path)")
 }
 
+/// Whether `pid`'s argv reads as `argv` (it has exec'd), within 10 s: the event a test waits on instead of a fixed sleep.
+private func execed(_ pid: pid_t, as argv: [String]) async -> Bool {
+    for _ in 0..<1000 {
+        if ProcessArguments.once(pid) == argv { return true }
+        try? await Task.sleep(for: .milliseconds(10))
+    }
+    return false
+}
+
 /// A process that is gone (or only a zombie its parent has not reaped yet).
 private func gone(_ pid: pid_t) async -> Bool {
     for _ in 0..<200 {
@@ -105,7 +114,9 @@ private struct SandboxedRequestWorld {
 /// `perl -e 'use POSIX; ...'` (a system binary) stands in for `setsid`, which macOS does not ship.
 private let perl = "/usr/bin/perl"
 
-@Suite(.scratch, .serialized) struct TurnContainmentTests {
+/// Plan P Task 4: real processes, sessions and Seatbelt markers: the process tier (serialized). Security tests: they run in
+/// `scripts/test.sh process` and `all`. The unit siblings are `TurnContainmentLogicTests`.
+@Suite(.scratch, .serialized, .processTier) struct TurnContainmentTests {
     /// `setsid sleep 300 &`: a new session and process group, reparented to launchd once the shell exits.
     @Test func backgroundedSessionLeaderDoesNotSurviveTheTurn() async throws {
         let dir = try tempDir()
@@ -209,7 +220,11 @@ private let perl = "/usr/bin/perl"
         let allowAll = try start(["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)", "/bin/sleep", "30"])
         let plain = try start(["/bin/sleep", "30"])
         defer { for p in [mine, other, allowAll, plain] { p.terminate() } }
-        try await Task.sleep(for: .milliseconds(300))
+        // Plan P Task 4: no fixed wait. `sandbox-exec` applies its profile and then execs the command, so once each one's argv
+        // reads as `/bin/sleep 30` its sandbox is in place.
+        for p in [mine, other, allowAll, plain] {
+            #expect(await execed(p.processIdentifier, as: ["/bin/sleep", "30"]), "\(p.processIdentifier) never became /bin/sleep")
+        }
         let probe = SandboxProbe(machMarker: w.marker)
         #expect(probe.classify(mine.processIdentifier) == .mine)
         #expect(probe.classify(other.processIdentifier) == .notMine, "another turn")
@@ -298,29 +313,6 @@ private let perl = "/usr/bin/perl"
         #expect(try TurnRecords.load(agentId: "a1", in: records).isEmpty)
     }
 
-    /// Fix round 2 (B-N2): a process table that cannot be read rules nothing out: a survivor, and the record is kept.
-    @Test func unreadableProcessTableKeepsTheRecord() throws {
-        let dir = try tempDir()
-        let records = dir.appending(path: "turns")
-        let record = TurnRecord(leader: 4242, leaderStart: 1, since: 1, machMarker: "dev.brahma.turn.0123456789abcdef")
-        try TurnRecords.add(record, agentId: "a1", in: records)
-        let left = try TurnRecords.reap(agentId: "a1", in: records, snapshot: { [] })
-        #expect(left.survivors == [-1])
-        #expect(try TurnRecords.load(agentId: "a1", in: records) == [record])
-        // S4 fix round 1 (I2): a table that could not be read at all (nil, not empty) is the same.
-        let unread = try TurnRecords.reap(agentId: "a1", in: records, snapshot: { nil })
-        #expect(unread.survivors == [-1])
-        #expect(try TurnRecords.load(agentId: "a1", in: records) == [record])
-    }
-
-    /// S4 fix round 1 (I2): a finished turn's sweep that cannot read the process table is inconclusive (`-1`), never "nothing
-    /// left".
-    @Test func sweepWithUnreadableTableIsInconclusive() {
-        let containment = TurnContainment(leader: 4242, markerValue: "m", since: 0)
-        #expect(containment.sweep(rounds: 2, snapshot: { nil }) == [-1])
-        #expect(containment.sweep(rounds: 1, snapshot: { ProcessTable.snapshot() }).isEmpty, "a readable table with nothing of the turn")
-    }
-
     /// S5 fix round 5 (Ruling S5-11): the marker in a process's environment is the last resort, read with KERN_PROCARGS2,
     /// which fails for a live process while it is mid-exec. A process started since the turn whose environment cannot be read
     /// is never "not ours": the sweep is inconclusive (`-1`), and the process is not killed (nothing proves it is the turn's).
@@ -353,50 +345,6 @@ private let perl = "/usr/bin/perl"
         #expect(found == [])
         p.waitUntilExit()
         #expect(p.terminationReason == .uncaughtSignal, "a marked process whose first reads failed outlived its turn")
-    }
-
-    /// Fix round 2 (B-N5): a record that cannot be read is moved aside (never left to block the agent forever); the caller is
-    /// told which file it was.
-    @Test func corruptRecordIsQuarantined() throws {
-        let dir = try tempDir()
-        let records = dir.appending(path: "turns")
-        try FileManager.default.createDirectory(at: records, withIntermediateDirectories: true)
-        try Data("not json".utf8).write(to: records.appending(path: "a1.turn"))
-        do {
-            _ = try TurnRecords.reap(agentId: "a1", in: records)
-            Issue.record("a corrupt record was read")
-        } catch let e as TurnRecords.Corrupt {
-            #expect(e.path.hasSuffix("a1.turn"))
-            #expect(FileManager.default.fileExists(atPath: e.quarantinedTo))
-        }
-        #expect(!FileManager.default.fileExists(atPath: records.appending(path: "a1.turn").path))
-        #expect(try TurnRecords.reap(agentId: "a1", in: records) == TurnLeftovers())
-    }
-
-    /// Fix round 2 (B-N6): a failed containment self-test is retried after a backoff, not remembered for the engine's life.
-    @Test func selfTestRetriesAfterABackoff() {
-        let runs = Counter(), ok = Counter()
-        let test = ContainmentSelfTest(run: { runs.add(); return ok.value > 0 }, backoff: 10)
-        #expect(!test.check(now: 0)); #expect(runs.value == 1)
-        #expect(!test.check(now: 5)); #expect(runs.value == 1, "within the backoff: not re-run")
-        ok.add()
-        #expect(test.check(now: 11)); #expect(runs.value == 2)
-        #expect(test.check(now: 1000)); #expect(runs.value == 2, "a pass is kept")
-    }
-
-    /// M2: a wait that cannot finish fails closed: on its deadline, or when the waiting task is cancelled.
-    @Test func waitFailsClosedOnDeadlineAndCancellation() async throws {
-        let registry = TurnRegistry()
-        try await registry.claim("a1", deadline: .seconds(5))   // an in-flight turn that never ends
-        await #expect(throws: (any Error).self) { _ = try await registry.waitUntilGone("a1", records: nil, deadline: .milliseconds(200)) }
-        let waiter = Task { try await registry.waitUntilGone("a1", records: nil, deadline: .seconds(30)) }
-        waiter.cancel()
-        await #expect(throws: (any Error).self) { _ = try await waiter.value }
-        // M3: claiming is "nothing running, then begin" in one step: a second claim waits for the first to end.
-        await #expect(throws: (any Error).self) { try await registry.claim("a1", deadline: .milliseconds(200)) }
-        registry.end("a1", survivors: [])
-        try await registry.claim("a1", deadline: .seconds(1))
-        registry.end("a1", survivors: [])
     }
 
     /// M13: the wait overlaps a turn whose stream was dropped while its processes are still being swept.
@@ -469,14 +417,14 @@ private let perl = "/usr/bin/perl"
         let out = dir.appending(path: "ids.txt")
         let runner = shRunner("""
             cat > /dev/null
-            echo "$$ $(/bin/ps -o pgid= -p $$) ${BRAHMA_TURN_MARK:-none}" > '\(out.path)'
+            echo "$$ $(/bin/ps -o pgid= -p $$) ${BRAHMA_TURN_MARK:-none}" > '\(out.path).tmp' && mv '\(out.path).tmp' '\(out.path)'
             /bin/sleep 1
             echo '\(initLine)'
             echo '\(resultLine)'
             """)
         let turn = Task { try await collect(runner.run(request(in: dir))) }
-        for _ in 0..<200 where !FileManager.default.fileExists(atPath: out.path) { try await Task.sleep(for: .milliseconds(10)) }
-        try await Task.sleep(for: .milliseconds(50))
+        // Plan P Task 4: the line is renamed into place whole, so its appearance is the event (no fixed 50 ms wait).
+        for _ in 0..<1000 where !FileManager.default.fileExists(atPath: out.path) { try await Task.sleep(for: .milliseconds(10)) }
         let parts = try String(contentsOf: out, encoding: .utf8).split(separator: " ").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         let leader = try #require(pid_t(parts[0]))
         #expect(getsid(leader) == leader, "its own session")
@@ -508,7 +456,7 @@ private let perl = "/usr/bin/perl"
         p.environment = ["PATH": "/usr/bin:/bin", "BRAHMA_TURN_MARK": "abc123"]
         try p.run()
         defer { p.terminate() }
-        try await Task.sleep(for: .milliseconds(100))
+        #expect(await execed(p.processIdentifier, as: ["/bin/sleep", "5"]))
         // Linux shows another process's environment; macOS no longer does (the marker is then only a Linux channel).
         #if os(Linux)
         let env = try #require(ProcessTable.environment(p.processIdentifier))
@@ -518,13 +466,6 @@ private let perl = "/usr/bin/perl"
         #endif
         let e = try #require(ProcessTable.entry(p.processIdentifier))
         #expect(e.ppid == getpid()); #expect(e.start >= ProcessTable.startStamp(slack: 30))
-    }
-
-    @Test func processTableSeesThisProcess() throws {
-        let me = try #require(ProcessTable.entry(getpid()))
-        #expect(me.pid == getpid()); #expect(me.ppid == getppid()); #expect(me.uid == getuid())
-        #expect(ProcessTable.snapshot()?.contains { $0.pid == getpid() } == true)
-        #expect(ProcessTable.entry(-5) == nil)
     }
 
     /// Ruling S5-5: a child's `p_puniqueid` is this process's `p_uniqueid`, and two processes never share a unique id.
@@ -544,8 +485,4 @@ private let perl = "/usr/bin/perl"
     }
 }
 
-private final class Counter: @unchecked Sendable {
-    private let lock = NSLock(); private var n = 0
-    func add() { lock.withLock { n += 1 } }
-    var value: Int { lock.withLock { n } }
-}
+

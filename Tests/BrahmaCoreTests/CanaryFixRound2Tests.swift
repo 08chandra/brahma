@@ -246,7 +246,7 @@ import Foundation
         let claude = try FakeTools.script("claude", "# CanaryFixRound2Tests fixture\nexit 0")
         let gate = SandboxCanaryGate(canary: canary, runner: FakeTurnRunner(), claudePath: claude.path, retryAfter: 0)
         let world = try World(sandboxCanary: gate)
-        try await world.orchestrator.start()
+        try await world.orchestrator.startForTest()
         let calls = recorder.calls
         #expect(calls.contains(CanaryCleanup.Call(executable: ToolPaths.fixedLaunchctl, arguments: ["list"])), "\(calls)")
         #expect(calls.contains(CanaryCleanup.Call(executable: ToolPaths.fixedLaunchctl, arguments: ["remove", stale])), "\(calls)")

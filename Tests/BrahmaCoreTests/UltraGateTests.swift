@@ -318,6 +318,18 @@ private struct ApprovalWorld {
         #expect(try ws.request(i4, "ultra").kind == .ultraUnavailable); #expect(try ws.boosts(i4).isEmpty)
     }
 
+    /// Owner ruling 2026-12-15: a boost ask that carries taint (here its item came from outside content) is never approved by
+    /// policy: the manager's Ultra-small request that policy would approve waits for the owner.
+    @Test func ultraForAnItemFromOutsideContentWaitsForTheOwner() throws {
+        let w = try ApprovalWorld()
+        let item = try w.item()
+        try w.store.writer.write { db in try db.execute(sql: "UPDATE workItem SET taintedOrigin = 1 WHERE id = ?", arguments: [item.id]) }
+        #expect(try w.request(item, "ultra_small", by: w.mgr).kind == .ultraAsked)
+        let ask = try #require(try w.boosts(item).first)
+        #expect(ask.status == .pendingOwner && !ask.fyi && ask.carriesTaint)
+        #expect(try w.store.events(afterId: 0, companyId: w.company.id).allSatisfy { !$0.text.hasPrefix("FYI: \(ask.ref)") })
+    }
+
     @Test func ultraFullAsksOwnerUnderImportant() throws {
         for (preset, expected): (AutonomyPreset, UltraRoute) in [(.everything, .ownerAsk), (.important, .ownerAsk), (.auto, .policy)] {
             #expect(UltraApproval.route(.full, preset: preset, origin: .lead, escalated: false) == expected, "\(preset)")

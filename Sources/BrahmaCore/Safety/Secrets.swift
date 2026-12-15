@@ -268,12 +268,16 @@ public enum SecretInput {
 /// The owner's warning when a short value they want protected is a common token (owner decision 11/22): a whole-token match on
 /// it would withhold ordinary text wherever that token appears.
 public enum ShortSecretAdvice {
+    /// The system word list. A Mac or Linux without one still has `commonWords`.
+    static let systemWords = "/usr/share/dict/words"
     nonisolated(unsafe) private static var dictionary: Set<String>?
     private static let lock = NSLock()
 
     /// Why protecting `value` as a whole token is unwise, or nil: all digits and at most 4 of them; a year (1900–2100); a
-    /// dictionary word (the system word list, when readable).
-    public static func warning(for value: String) -> String? {
+    /// dictionary word (the system word list, or the common words kept here when it can't be read).
+    public static func warning(for value: String) -> String? { warning(for: value, words: words) }
+
+    static func warning(for value: String, words: () -> Set<String>) -> String? {
         guard !value.isEmpty, value.count < Redactor.minLength else { return nil }
         if value.allSatisfy(\.isNumber) {
             if value.count == 4, let year = Int(value), (1900...2100).contains(year) { return "it is a year" }
@@ -287,11 +291,74 @@ public enum ShortSecretAdvice {
     private static func words() -> Set<String> {
         lock.lock(); defer { lock.unlock() }
         if let dictionary { return dictionary }
-        let text = (try? String(contentsOfFile: "/usr/share/dict/words", encoding: .utf8)) ?? ""
-        let set = Set(text.split(separator: "\n").filter { $0.count < Redactor.minLength }.map { $0.lowercased() })
+        let set = words(at: systemWords)
         dictionary = set
         return set
     }
+
+    /// The words shorter than `Redactor.minLength` of the list at `path`, or `commonWords` when it can't be read: the exemption
+    /// for ordinary words never disappears with the file.
+    static func words(at path: String) -> Set<String> {
+        do {
+            let words = Set(try String(contentsOfFile: path, encoding: .utf8).split(separator: "\n")
+                .filter { $0.count < Redactor.minLength }.map { $0.lowercased() })
+            if !words.isEmpty { return words }
+        } catch { FileHandle.standardError.write(Data("brahma: no word list at \(path); using the built-in common words\n".utf8)) }
+        return commonWords
+    }
+
+    /// Common words of 3 to 7 letters: ordinary English, and what a company's own text is full of.
+    static let commonWords = Set("""
+        the and for are but not you all any can her was one our out day get has him his how man new now old see two way who boy did \
+        its let put say she too use able about above accept access account across action active actual add added admin after again \
+        against age agent agree ahead air alert allow almost alone along already also always amount and animal another answer anyone \
+        app apply april area around arrive ask asked attack august author away baby back backup bad bank base basic batch battery bear \
+        beat became become been before began begin behind being believe below best better between beyond big bill black block blood blue \
+        board body book border both bottom box branch break bring brought brown budget bug build built business busy buy call called came \
+        card care career carry case cat cause cell center central certain chain chair chance change channel charge chat check child \
+        choice choose church city claim class clean clear click client close closed cloud club code coffee cold collect college color \
+        come comment commit common company compare config connect contact content control copy correct cost could count country couple \
+        course court cover create created credit cross culture cup current custom cut daily dark data date dead deal death debug decade \
+        decide decision deep default degree delete deliver demo deploy design desk detail develop device dinner direct disk doctor \
+        dog done door double doubt down draft draw dream drive driver drop drug due during each early earth east easy eat edge edit \
+        editor effect effort eight either email empty enable end enemy energy engine english enjoy enough enter entire entry equal \
+        error escape even evening event ever every exact example except expect expert explain export extra eye face fact factor fail \
+        failed fair fall false family far fast faster father fear feature federal feed feel field fight figure file fill film filter \
+        final finally find fine finger finish fire first fish five fix fixed flag flat flight floor flow folder follow food foot force \
+        foreign forget form format former forward found four free friday friend from front full fund future game garden general girl \
+        give glass global goal god gold good great green ground group grow growth guess guest guide gun guy hair half hand handle hang \
+        happen happy hard have head health hear heart heat heavy help here hidden high history hit hold holder home hope horse hospital \
+        host hot hotel hour house huge human hundred husband idea image impact import improve include index info input inside instead \
+        into invite invoice issue item itself january job join july june just keep key keys kid kill kind kitchen know known label land \
+        large last late later latest laugh launch law lawyer lay lead leader learn least leave left leg legal length less letter level \
+        library license lie life light like likely limit line link linux list listen little live load local lock locked log login logo \
+        long look lose loss lost lot love low lower machine made mail main major make manage manager many march mark market master match \
+        matter maybe mean measure media medical meet meeting member memory menu merge message method middle might million mind minute \
+        miss mobile mode model modern module moment monday money monitor month more morning most mother mouth move movie much music must \
+        myself name nation natural nature near nearly need network never news next nice night nine none nor normal north note nothing \
+        notice number object october off offer office officer often oil okay online only open option orange order other others outside \
+        over own owner package page pain paint paper parent part partner party pass past patch path patient pattern pause pay payment \
+        peace pending people per perfect perhaps period person phone photo pick picture piece pink place plan plant platform play player \
+        plugin point police policy poor popular port post power present press pretty price print private problem process produce product \
+        profile program project prompt proof protect proud prove public pull purple push quality queue quick quickly quiet quite race \
+        radio raise random range rate rather reach read reader ready real really reason receive recent record red reduce release relate \
+        remain remind remote remove rename repeat reply report request require reset rest result retry return reveal review rich right \
+        ring rise risk river road rock role room root round route row rule run running safe said same sample sandbox save saved scale \
+        scan scene school science scope score screen script search season seat second secret section secure security seek seem select \
+        sell send senior sense serious serve server service session set seven several shake share shared sheet shell ship shirt shoot \
+        shop short shot should show shown shut sick side sign signal silver similar simple simply since sing single sister site six \
+        size skill skin sleep slow small smile social socket soft some someone son song soon sort sound source south space speak special \
+        speech speed spend sport spring square stable staff stage stand standard star start state status stay step still stock stop \
+        store story street strong student study stuff style subject submit success such sudden suffer sugar suggest summary summer sun \
+        sunday support sure surface switch symbol sync system table tag take taken talk target task teacher team tell ten tenant term \
+        test tested text than thank that their them then theory there these they thing think third this those though thought three \
+        through throw ticket time tired title today token told tomorrow tonight tool top total touch toward town track trade traffic \
+        train travel treat tree trial trip trouble true trust truth try tuesday turn twelve twenty type under unique unit until update \
+        upgrade upload upon user usual usually vacation valid value various vault verify version very video view visit voice vote wait \
+        walk wall want war warning watch water weak weapon wear web website week weight welcome well went were west what when where \
+        which while white whole whom whose why wide wife will win wind window winter wish with within without woman women wonder word \
+        words work worker working world worry would write writer wrong yard yeah year yellow yes yesterday yet york young your yourself zero hello please sorry staging thanks apple banana coconut honey lemon melon tomato
+        """.split(whereSeparator: { $0 == " " || $0 == "\n" }).map(String.init).filter { $0.count < Redactor.minLength })
 
     /// What the owner is told when a value shorter than `Redactor.minLength` is stored with (or without) the opt-in.
     public static func note(value: String, protected: Bool) -> String {
@@ -386,9 +453,7 @@ public final class Redactor: @unchecked Sendable {
         let ns = text as NSString
         let ranges = wholeTokenRanges(of: needle, in: ns)
         guard !ranges.isEmpty else { return text }
-        let out = NSMutableString(string: text)
-        for r in ranges.reversed() { out.replaceCharacters(in: r, with: replacement) }
-        return out as String
+        return text.replacing(ranges.compactMap { r in RedactionMarkers.offsets(r, in: text).map { ($0, replacement) } })
     }
 
     /// Whether `bytes` hold `form` as a whole token. FW-7b (3): the neighbours are read as UTF-8 scalars under the one word rule
@@ -398,7 +463,7 @@ public final class Redactor: @unchecked Sendable {
         var i = bytes.startIndex
         while i + form.count <= bytes.endIndex {
             if bytes[i..<(i + form.count)].elementsEqual(form),
-               !(scalarBefore(bytes, i).map(isWordScalar) ?? false), !(scalarAt(bytes, i + form.count).map(isWordScalar) ?? false) { return true }
+               isWholeToken(i..<(i + form.count), in: bytes) { return true }
             i += 1
         }
         return false
@@ -429,15 +494,29 @@ public final class Redactor: @unchecked Sendable {
         return s
     }
 
+    /// The shortest form of a long value that is protected (`protectDerivedForms`).
+    static let derivedMinLength = 4
+
     /// FW-7b (5): the forms a gate derives from a protected short value (its display spellings, its encodings) are protected
     /// too, decided from the original: a short derived form joins the protected set (a long one is gated by its length).
+    /// Plan O gate fix round 2: so does a short form of a long value (`ab      cd`, drawn `ab cd`; `%41%42%43%44`, read `ABCD`):
+    /// it is what a reader sees of the value. Not one under `derivedMinLength` characters, nor a common word, year or
+    /// number (`ShortSecretAdvice`): matched as whole tokens those would take ordinary text out.
     public static func protectDerivedForms(of value: String, _ forms: [String]) {
-        guard isProtectedShort(value) else { return }
-        protectShortValues(Set(forms.filter { !$0.isEmpty && $0.count < minLength }))
+        let short = forms.filter { !$0.isEmpty && $0.count < minLength }
+        guard !short.isEmpty else { return }
+        if isProtectedShort(value) { return protectShortValues(Set(short)) }
+        guard value.count >= minLength else { return }
+        protectShortValues(Set(short.filter { $0.count >= derivedMinLength && ShortSecretAdvice.warning(for: $0) == nil }))
     }
 
     private let lock = NSLock()
     private var entries: [(needle: String, replacement: String, whole: Bool)] = []
+    /// The redaction markers these entries write that a needle could match (`RedactionMarkers`): never redacted again.
+    private var markers: [String] = []
+    /// The values behind `entries`, and the shared gate over them, built on the first `readerGate()` after a load.
+    private var gateValues: [(name: String, value: String)] = []
+    private var gate: GlobalSearch.TextGate?
     private var currentVersion = ""
     private var loadedOnce = false
     private var failed: [String] = []
@@ -503,6 +582,9 @@ public final class Redactor: @unchecked Sendable {
         tickets += 1
         installedTicket = tickets
         entries = built
+        markers = Self.ownMarkers(values.map(\.name), matched: built)
+        gateValues = values
+        gate = nil
         currentVersion = version
         loadedOnce = true
         failed = []
@@ -551,6 +633,9 @@ public final class Redactor: @unchecked Sendable {
         }
         failures = details
         entries = built
+        markers = Self.ownMarkers(loaded.values.map(\.name), matched: built)
+        gateValues = loaded.values.sorted { $0.name < $1.name }.map { ($0.name, $0.value) }
+        gate = nil
         cache = loaded
         failed = failedNames
         if let version {
@@ -636,11 +721,11 @@ public final class Redactor: @unchecked Sendable {
     private static func build(_ values: [(name: String, value: String)],
                               forms: (String) throws -> [String]) rethrows -> [(needle: String, replacement: String, whole: Bool)] {
         var built: [(needle: String, replacement: String, whole: Bool)] = []
-        var seen = Set<String>()
+        var seen = Set<[UInt8]>()   // bytes: two spellings of one character are two needles
         for (name, value) in values where Self.gates(value) {
             // Final wave B4 item 7: a protected short value is matched as a whole token, in every form.
             let whole = value.count < Self.minLength
-            for form in try forms(value) where seen.insert(form).inserted {
+            for form in try forms(value) where seen.insert(Array(form.utf8)).inserted {
                 built.append((form, "[redacted \(name)]", whole))
             }
         }
@@ -648,30 +733,70 @@ public final class Redactor: @unchecked Sendable {
         return built
     }
 
+    private static func ownMarkers(_ names: [String], matched entries: [(needle: String, replacement: String, whole: Bool)]) -> [String] {
+        RedactionMarkers.all(names: Set(names)).filter { marker in entries.contains { holds(marker as NSString, $0.needle) } }
+    }
+
+    /// Whether `needle` is in `text`, code unit by code unit (`String.contains` takes characters: it misses a value with a
+    /// combining mark after it).
+    private static func holds(_ text: NSString, _ needle: String) -> Bool {
+        text.range(of: needle, options: .literal).location != NSNotFound
+    }
+
     private func snapshot() -> [(needle: String, replacement: String, whole: Bool)] {
         lock.lock(); defer { lock.unlock() }
         return entries
     }
 
+    /// The values loaded, each with its secret's name, for the file scans that name what they find and never the value.
+    var knownValues: [(name: String, value: String)] { lock.withLock { gateValues } }
+
+    /// Whether nothing is loaded to redact.
+    var holdsNoValue: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return entries.isEmpty
+    }
+
+    /// The shared gate over the loaded values (`applyForReader`). Built under the lock, once per load.
+    func readerGate() -> GlobalSearch.TextGate {
+        lock.lock(); defer { lock.unlock() }
+        if let gate { return gate }
+        let built = GlobalSearch.TextGate(knownValues: gateValues)
+        gate = built
+        return built
+    }
+
     public func apply(_ s: String) -> String {
+        let markers = lock.withLock { self.markers }
         var out = s
-        for e in snapshot() where out.contains(e.needle) {
-            out = e.whole ? Self.replacingWholeTokens(in: out, e.needle, with: e.replacement)
-                : out.replacingOccurrences(of: e.needle, with: e.replacement, options: .literal)
+        for e in snapshot() where Self.holds(out as NSString, e.needle) {
+            let own = RedactionMarkers.ranges(of: markers, in: out)
+            if !own.isEmpty {
+                // A marker that spells this value stays as it is; what it stands for is gone already.
+                let ns = out as NSString
+                let text = out
+                let found = (e.whole ? Self.wholeTokenRanges(of: e.needle, in: ns) : ContentScan.literalRanges(of: e.needle, in: ns))
+                    .compactMap { RedactionMarkers.offsets($0, in: text) }
+                out = out.replacing(RedactionMarkers.outside(own, found) { $0 }.map { ($0, e.replacement) })
+            } else {
+                out = e.whole ? Self.replacingWholeTokens(in: out, e.needle, with: e.replacement)
+                    : out.replacingOccurrences(of: e.needle, with: e.replacement, options: .literal)
+            }
         }
         return out
     }
 
-    /// Redacts every string leaf and every object key. Numbers, booleans and nulls are left alone. When a redacted key
+    /// Redacts every string leaf and every object key (`applyForReader`: its one caller writes a transcript an owner reads;
+    /// a leaf loses only the span that spells a value, so the JSON stays JSON). Numbers, booleans and nulls are left alone. When a redacted key
     /// collides with another key of the same object, it gets a ` #2`, ` #3`, … suffix, so no member is dropped.
     public func applyJSON(_ v: JSONValue) -> JSONValue {
         switch v {
-        case .string(let s): return .string(apply(s))
+        case .string(let s): return .string(applyForReader(s))
         case .array(let a): return .array(a.map(applyJSON))
         case .object(let o):
             var out: [String: JSONValue] = [:]
             // Unchanged keys first, so a key that needed no redaction always keeps its exact name.
-            let keyed = o.map { (original: $0.key, redacted: apply($0.key), value: $0.value) }
+            let keyed = o.map { (original: $0.key, redacted: applyForReader($0.key), value: $0.value) }
             for member in keyed where member.redacted == member.original { out[member.original] = applyJSON(member.value) }
             for member in keyed.filter({ $0.redacted != $0.original }).sorted(by: { $0.original < $1.original }) {
                 var key = member.redacted, n = 2
@@ -686,24 +811,56 @@ public final class Redactor: @unchecked Sendable {
     /// Rewrites the file in place (same inode and permissions) when it contains a secret. Works on bytes, so a file
     /// with invalid UTF-8 keeps its other bytes exactly. Throws when the file cannot be read or written, and refuses a
     /// path that is not a regular file (a link planted where a check log should be is never written through).
-    public func scrubFile(_ url: URL) throws {
+    /// A span that still spells a value in an encoded form is replaced too (`TextGate.withholdingEncoded`), unless the engine
+    /// reads the file itself (`parsed`: it is gated where its text is shown).
+    public func scrubFile(_ url: URL, parsed: Bool = false) throws {
         // A redactor that has not loaded cannot tell what to scrub: refusing is the only safe answer (the caller withholds the file).
         guard hasLoaded else { throw SecretError.secretsNotLoaded }
         var st = stat()
         guard lstat(url.path, &st) == 0 else { throw CocoaError(.fileNoSuchFile, userInfo: [NSFilePathErrorKey: url.path]) }
         guard (st.st_mode & S_IFMT) == S_IFREG else { throw CocoaError(.fileReadUnsupportedScheme, userInfo: [NSFilePathErrorKey: url.path]) }
         let original = try Data(contentsOf: url)
-        var data = original
-        for e in snapshot() {
-            let needle = Data(e.needle.utf8)
-            guard data.range(of: needle) != nil else { continue }
-            data = data.replacing(needle, with: Data(e.replacement.utf8))
-        }
+        let data = scrubbed(original, parsed: parsed)
         guard data != original else { return }
         let handle = try FileHandle(forWritingTo: url)
         defer { bestEffort("closing a redacted file") { try handle.close() } }
         try handle.truncate(atOffset: 0)
         try handle.write(contentsOf: data)
+    }
+
+    /// What ends an output file that was cut where its writer's limit was (`OutputCapture`).
+    private static let cutMark = Data("\n\(GroupRun.truncationMarker)\n".utf8)
+
+    /// `apply`, then `applyForReader`'s second step unless `parsed`, on a file's bytes: the other bytes stay exactly as they are,
+    /// invalid UTF-8 included. A marker that spells a value is not redacted again, and a short value is matched as a whole token
+    /// (as `apply` does). A file cut at a limit (`cutMark`) may end in the start of a value: that goes too.
+    func scrubbed(_ data: Data, parsed: Bool = false) -> Data {
+        let markers = lock.withLock { self.markers }.map { Array($0.utf8) }
+        var bytes = Array(data), changed = false
+        for e in snapshot() {
+            let needle = Array(e.needle.utf8)
+            var found = RedactionMarkers.places(of: needle, in: bytes) { !e.whole || Self.isWholeToken($0, in: bytes[...]) }
+            guard !found.isEmpty else { continue }
+            found = RedactionMarkers.outside(markers.flatMap { RedactionMarkers.places(of: $0, in: bytes) }, found) { $0 }
+            guard !found.isEmpty else { continue }
+            let replacement = Array(e.replacement.utf8)
+            var out: [UInt8] = [], at = 0
+            out.reserveCapacity(bytes.count)
+            for r in found { out += bytes[at..<r.lowerBound]; out += replacement; at = r.upperBound }
+            bytes = out + bytes[at...]
+            changed = true
+        }
+        let applied = changed ? Data(bytes) : data
+        guard !parsed, !holdsNoValue else { return applied }
+        let gate = readerGate(), out = gate.withholdingEncoded(applied)
+        guard out.count > Self.cutMark.count, out.suffix(Self.cutMark.count) == Self.cutMark else { return out }
+        let text = String(decoding: out.prefix(out.count - Self.cutMark.count), as: UTF8.self), kept = gate.withholdingCutValue(text)
+        return kept.hasSameScalars(as: text) ? out : Data(kept.utf8) + Self.cutMark
+    }
+
+    /// Whether the bytes on either side of `range` leave it a whole token.
+    private static func isWholeToken(_ range: Range<Int>, in bytes: ArraySlice<UInt8>) -> Bool {
+        !(scalarBefore(bytes, range.lowerBound).map(isWordScalar) ?? false) && !(scalarAt(bytes, range.upperBound).map(isWordScalar) ?? false)
     }
 
     /// The raw value, its percent-encoded form (RFC 3986 unreserved characters stay), and its JSON-string forms. Throws when
@@ -779,16 +936,22 @@ public enum SecretScan {
     /// patterns; known values are matched on the bytes. A (rule, place) pair is reported once.
     ///
     /// Known values shorter than `Redactor.minLength` are skipped, and each is matched raw, percent-encoded and
-    /// JSON-escaped.
+    /// JSON-escaped, and (Plan O gate fix round 2) in any form the text decodes to (`EncodedValueFinder`): on each added line,
+    /// name and message, and over each run of added lines together, for a value written across lines.
     public static func findings(diff: String, knownValues: [(String, String)]) -> [String] {
         scan(diff: diff, known: knownForms(knownValues)).map(\.text)
     }
 
     /// `whole` (final wave B4 item 7): a protected short value, matched as a whole token.
-    typealias KnownForms = [(name: String, forms: [[UInt8]], whole: Bool)]
+    struct KnownForms {
+        var values: [(name: String, forms: [[UInt8]], whole: Bool)]
+        var finder: EncodedValueFinder
+    }
 
     static func knownForms(_ knownValues: [(String, String)]) -> KnownForms {
-        knownValues.filter { Redactor.gates($0.1) }.map { ($0.0, Redactor.scanForms(of: $0.1).map { Array($0.utf8) }, $0.1.count < Redactor.minLength) }
+        KnownForms(values: knownValues.filter { Redactor.gates($0.1) }
+                       .map { ($0.0, Redactor.scanForms(of: $0.1).map { Array($0.utf8) }, $0.1.count < Redactor.minLength) },
+                   finder: EncodedValueFinder(knownValues: knownValues.map { (name: $0.0, value: $0.1) }))
     }
 
     static func scan(diff: String, known: KnownForms) -> [Finding] {
@@ -808,13 +971,29 @@ public enum SecretScan {
             let f = Finding(what: what, place: where_, text: "\(what) in \(where_)" + (detail.isEmpty ? "" : " (\(detail.joined(separator: ", ")))"))
             if seen.insert(f.key).inserted { out.append(f) }
         }
-        func scanAdded(_ added: ArraySlice<UInt8>) { for hit in matches(added, known: known) { report(hit) } }
+        // The added lines in a row, and the values already reported on one of them.
+        var run: [UInt8] = [], runLines = 0, inRun = Set<String>()
+        func scanAdded(_ added: ArraySlice<UInt8>) {
+            for hit in matches(added, known: known) { report(hit); inRun.insert(hit) }
+            run += added
+            run.append(0x0A)
+            runLines += 1
+        }
+        /// Reports, at the run's last line, a value no single line of it holds.
+        func endRun() {
+            defer { run.removeAll(keepingCapacity: true); runLines = 0; inRun = [] }
+            guard runLines > 1 else { return }
+            for name in known.finder.names(in: String(decoding: run, as: UTF8.self)) where !inRun.contains("known secret \(name)") {
+                report("known secret \(name)")
+            }
+        }
 
         let bytes = Array(diff.utf8)
         for raw in bytes.split(separator: 0x0A, omittingEmptySubsequences: false) {
             let line = raw.last == 0x0D ? raw.dropLast() : raw
             defer { previous = line }
             let first = line.first
+            if first != 0x2B { endRun() }   // before the line changes the path or the commit
             if oldLeft > 0 || newLeft > 0 {
                 switch first {
                 case 0x2B: newLeft -= 1; lineNumber += 1; scanAdded(line.dropFirst())   // "+"
@@ -871,6 +1050,7 @@ public enum SecretScan {
             // Outside a counted hunk (a bare fragment): every `+` line is an added line.
             if first == 0x2B { lineNumber += 1; scanAdded(line.dropFirst()) }
         }
+        endRun()
         return out
     }
 
@@ -914,9 +1094,10 @@ public enum SecretScan {
         let text = String(decoding: bytes, as: UTF8.self)
         var hits: [String] = []
         for p in compiled where p.regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil { hits.append(p.label) }
-        for k in known where k.forms.contains(where: { k.whole ? Redactor.holdsWholeToken($0, in: bytes) : lastIndex(of: $0, in: bytes) != nil }) {
+        for k in known.values where k.forms.contains(where: { k.whole ? Redactor.holdsWholeToken($0, in: bytes) : lastIndex(of: $0, in: bytes) != nil }) {
             hits.append("known secret \(k.name)")
         }
+        for name in known.finder.names(in: text) where !hits.contains("known secret \(name)") { hits.append("known secret \(name)") }
         return hits
     }
 

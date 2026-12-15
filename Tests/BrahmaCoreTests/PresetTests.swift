@@ -95,6 +95,31 @@ import GRDB
         #expect(try g.ask("A-3").status == .pendingOwner)
     }
 
+    /// Owner ruling 2026-12-15 (plan ruling a4, independent review F1): an access ask that carries taint (here its item came
+    /// from outside content; the requester's session is clean) is decided by no preset: it waits for the owner. The same request
+    /// with no tainted item is still decided by the preset.
+    @Test func noPresetDecidesAnAccessAskFromOutsideContent() throws {
+        for preset in [AccessPreset.readOnlyWebForEngineers, .autoModeLowRisk] {
+            let g = try GrantWorld()
+            try g.store.setPreset(companyId: g.company.id, preset, enabled: true, owner: .test)
+            if preset == .autoModeLowRisk { try g.store.setAutonomy(companyId: g.company.id, .auto, owner: .test) }
+            let item = try g.store.createWorkItem(companyId: g.company.id, by: .owner, draft: WorkItemDraft(type: .task, title: "Imported"))
+            try g.store.writer.write { db in try db.execute(sql: "UPDATE workItem SET taintedOrigin = 1 WHERE id = ?", arguments: [item.id]) }
+            #expect(try !(try #require(try g.store.agent(id: g.eng.id))).sessionTainted)
+            let host = preset == .readOnlyWebForEngineers ? "docs.stripe.com" : "example.net"
+            _ = try g.request("web_domain", host, item: item.key)
+            let tainted = try g.ask("A-1")
+            #expect(tainted.carriesTaint, "\(preset)")
+            #expect(tainted.status == .pendingOwner && tainted.decidedBy == nil, "\(preset): \(tainted.status)")
+            #expect(try g.store.grants(companyId: g.company.id, includeInactive: true).isEmpty, "\(preset)")
+            #expect(try g.store.events(afterId: 0, companyId: g.company.id).contains { $0.text.hasPrefix("Owner approval needed: A-1 ") }, "\(preset)")
+            // A clean request: the preset decides it, as before.
+            _ = try g.request("web_domain", preset == .readOnlyWebForEngineers ? "react.dev" : "example.org")
+            let clean = try g.ask("A-2")
+            #expect(!clean.carriesTaint && clean.status == .approved && clean.decidedBy == "preset:\(preset.rawValue)", "\(preset)")
+        }
+    }
+
     @Test func floorBlocksMediumAndReserved() throws {
         let store = try Store.inMemory()
         var company = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: try tempDir())

@@ -54,13 +54,16 @@ final class TestPeer: @unchecked Sendable {
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
         #endif
         _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
+        _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
     }
 
     deinit { close() }
 
     func close() {
         let fd: Int32? = lock.withLock { if closed { return nil }; closed = true; return self.fd }
-        if let fd { _ = Darwin_close(fd) }
+        // Hung up before it is closed: a process another suite is starting may hold a copy of the descriptor, and the server would
+        // then see no disconnect (`repeatedCutStreamsReachTheCap` waited its whole 60 s so).
+        if let fd { _ = shutdown(fd, Int32(SHUT_RDWR)); _ = Darwin_close(fd) }
     }
 
     /// Writes everything (or stops at the first hard error, e.g. the server closed). Returns the bytes written.
@@ -815,27 +818,6 @@ func rawRequest(method: String = "POST", target: String = "/t/v1/messages?beta=t
         #expect(h.server.activeConnections == 0)
     }
 
-    /// The accept loop: a real loopback listener, a request served through it, then a clean stop (thread joined, port closed).
-    @Test func acceptLoopServesAndStopsCleanly() async throws {
-        let h = GatewayHarness()
-        let token = h.mint().value
-        let port = try h.server.start()
-        #expect(port > 0)
-        #expect(try h.server.start() == port, "start is idempotent")
-        let fd = try #require(connectLoopback(port: port))
-        let peer = TestPeer(fd: fd)
-        await peer.write(rawRequest(token: token, host: "127.0.0.1:\(port)"))
-        #expect(try await peer.readResponse().status == 200)
-        // `stop` joins the accept thread, closes the port and cuts the open keep-alive connection.
-        h.server.stop()
-        #expect(!h.server.isAccepting)
-        #expect(await peer.seesEOF())
-        let deadline = AwakeTime.deadline(after: .seconds(testPatience))
-        while h.server.activeConnections > 0, AwakeTime.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(h.server.activeConnections == 0)
-        #expect(connectLoopback(port: port) == nil, "nothing listens after stop")
-        h.server.stop()
-    }
 }
 
 /// A blocking TCP connect to 127.0.0.1:port (nil when refused).

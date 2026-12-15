@@ -21,7 +21,7 @@ struct Doctor: AsyncParsableCommand {
             let git = GitWorkspace(root: URL(fileURLWithPath: company.workspacePath, isDirectory: true))
             guard let head = company.mainCommit ?? (try? git.revParse("main")) ?? nil else { throw fail("\(slug) has no main yet") }
             try store.acknowledgeClientConfig(companyId: company.id, commit: head, owner: owner)
-            print(safe("acknowledged the client config files in main of \(company.slug) at \(String(head.prefix(12)))"))
+            print(shownLine("acknowledged the client config files in main of \(company.slug) at \(String(head.prefix(12)))"))
             return
         }
         let hook = Bundle.main.executablePath ?? CommandLine.arguments[0]
@@ -65,7 +65,7 @@ struct Doctor: AsyncParsableCommand {
             helperVerdict = HelperBinary.verifySibling(of: hook, forbiddenRoots: [paths.home, paths.workspaces] + workspaces,
                                                        protected: Orchestrator.ownerSandboxBaseline(store: store, paths: paths)().protected)
         } catch {
-            helperVerdict = .deny("the company list could not be read, so the helper's place cannot be checked (\(error))")
+            helperVerdict = .deny("the company list could not be read, so the helper's place cannot be checked (\(CLITextGate.shown("\(error)")))")
         }
         let helper = BrahmaCore.Doctor.helperItem(helperVerdict)
         print("\(helper.status.rawValue.uppercased().padding(toLength: 4, withPad: " ", startingAt: 0))  \(helper.name)  \(safe(helper.detail))")
@@ -75,7 +75,7 @@ struct Doctor: AsyncParsableCommand {
                 print("WARN  workspaces  \(safe(warning))")
             }
         } catch {
-            print("WARN  workspaces  the company list could not be read (\(safe("\(error)")))")
+            print("WARN  workspaces  the company list could not be read (\(shownLine("\(error)")))")
         }
         // B16/B17: the tested claude build (the newest canary pass) against the installed one; warn-only.
         let build = BrahmaCore.Doctor.claudeBuildItem(store: store, claudePath: claude, installedVersion: report.cliVersion)
@@ -88,11 +88,11 @@ struct Doctor: AsyncParsableCommand {
         let listed = (try? store.companies()) ?? []
         for company in listed where company.status == .running {
             let reasons = store.ultraStatus(companyId: company.id, fingerprint: fingerprint)
-            if !reasons.isEmpty { print("INFO  ultra  \(safe(company.slug)): \(safe(reasons.joined(separator: "; ")))") }
+            if !reasons.isEmpty { print(shownLine("INFO  ultra  \(company.slug): \(fixed: reasons.joined(separator: "; "))")) }
         }
         // Ruling S15-R6: stored workspace paths through a link (warn-only).
         for item in BrahmaCore.Doctor.workspaceLinkItems(companies: listed) {
-            print("\(item.status.rawValue.uppercased().padding(toLength: 4, withPad: " ", startingAt: 0))  \(item.name)  \(safe(item.detail))")
+            print("\(item.status.rawValue.uppercased().padding(toLength: 4, withPad: " ", startingAt: 0))  \(item.name)  \(shownLine(CLIMessage(item.detail)))")
         }
         for item in await BrahmaCore.Doctor.backupItems(store: store) {
             print("\(item.status.rawValue.uppercased().padding(toLength: 4, withPad: " ", startingAt: 0))  \(item.name)  \(safe(item.detail))")
@@ -104,7 +104,7 @@ struct Doctor: AsyncParsableCommand {
         // gateway that did not start holds only API and routed turns, never the subscription's (no engine hold, no re-probe).
         // T17 fix round 1: a read error here is a `warn` item, never an abort before the passing doctor clears the hold.
         func readItem(_ name: String, _ read: () throws -> DoctorItem) -> DoctorItem {
-            do { return try read() } catch { return DoctorItem(name: name, status: .warn, detail: "could not be read: \(error)") }
+            do { return try read() } catch { return DoctorItem(name: name, status: .warn, detail: "could not be read: \(CLITextGate.shown("\(error)"))") }
         }
         let gatewayItems = [readItem("gateway") { try BrahmaCore.Doctor.gatewayItem(store: store, paths: paths) },
                             readItem("model-prices") { try BrahmaCore.Doctor.modelPricesItem(store: store, now: Date()) }]

@@ -72,7 +72,7 @@ struct AutoWorld {
     func requests(_ a: Agent) -> [TurnRequest] { world.fake.requests.filter { $0.agent.id == a.id } }
     func idle() async throws { try await world.orchestrator.waitUntilIdle(timeout: .seconds(300)) }
     func start() async throws {
-        try await world.orchestrator.start()
+        try await world.orchestrator.startForTest()
         try await idle()
     }
     func sandboxCheckAlerts(_ c: Company, open: Bool = false) throws -> [Ask] {

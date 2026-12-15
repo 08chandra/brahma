@@ -14,19 +14,20 @@ struct Timers: ParsableCommand {
         let timers = try store.timers(companyId: selected?.id)
         guard !timers.isEmpty else { print("no timers"); return }
         let zone = store.ownerTimeZone()
-        let slugs = Dictionary(uniqueKeysWithValues: try store.companies().map { ($0.id, $0.slug) })
+        let gate = CLITextGate.of(store)
+        let slugs = Dictionary(uniqueKeysWithValues: try store.companies().map { ($0.id, gate($0.slug)) })
         print("timer  company  schedule  next fire (\(zone.identifier))  last fired  enabled  action")
         for t in timers {
             var action: String
             switch t.action {
             case .job(let name): action = "job \(name)"
-            case .turn(let agentId, _): action = "turn @\(try store.agent(id: agentId)?.name ?? "?")"
+            case .turn(let agentId, _): action = "turn @\(gate(try store.agent(id: agentId)?.name) ?? "?")"
             }
             let parts = [
-                t.name, t.companyId.flatMap { slugs[$0] } ?? "all", t.schedule.summary(timeZone: zone),
+                gate(t.name), t.companyId.flatMap { slugs[$0] } ?? "all", t.schedule.summary(timeZone: zone),
                 stamp(t.nextFireAt, zone), t.lastFiredAt.map { stamp($0, zone) } ?? "never", t.enabled ? "yes" : "no", action,
             ]
-            print(safe(parts.joined(separator: "  ")))
+            print(gate.line(parts.joined(separator: "  ")))
         }
     }
 

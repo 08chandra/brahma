@@ -358,6 +358,32 @@ import GRDB
         #expect(w.model.autonomy == .auto)
     }
 
+    /// Final cross-lane review, low 2: on an ask that carries taint, the internal approver's note is shown with the engine's
+    /// words saying it was written after reading outside content (a relay-exempt approver may have written it); a clean ask's
+    /// note, or a tainted ask's empty one, is shown as before.
+    @Test func approversNoteOnATaintedAskSaysItFollowedOutsideContent() async throws {
+        let w = try await WorkWorld.make()
+        func filed(_ title: String) throws -> Ask {
+            try w.store.propose(companyId: w.company.id, by: .agent(w.eng.id), kind: .other, risk: .high, category: "general",
+                                title: title, summary: "why")
+        }
+        let tainted = try filed("Tainted"), clean = try filed("Clean"), silent = try filed("Silent")
+        for a in [tainted, clean, silent] {
+            let approver = try #require(a.internalApproverId)
+            try w.store.internalDecide(askId: a.id, by: .agent(approver), approve: true, note: a.id == silent.id ? "" : "looks fine")
+        }
+        try await w.store.writer.write { db in
+            try db.execute(sql: "UPDATE ask SET taintedOrigin = 1 WHERE id IN (?, ?)", arguments: [tainted.id, silent.id])
+        }
+        await w.refresh()
+        let rows = InboxRows.make(w.model.work, handles: w.model.handles)
+        func line(_ a: Ask) throws -> String { try #require(rows.first { $0.id.raw == a.id }).internalLine }
+        let who = "@" + (w.model.handles[try #require(tainted.internalApproverId)] ?? "?")
+        #expect(try line(tainted) == "Reviewed by \(who) (written after reading outside content): looks fine")
+        #expect(try line(clean) == "Approved by \(who): looks fine")
+        #expect(try line(silent) == "Reviewed by \(who)")
+    }
+
     @Test func badgeIncludesInbox() async throws {
         let w = try await WorkWorld.make()
         try w.ask(title: "One"); try w.ask(title: "Two")

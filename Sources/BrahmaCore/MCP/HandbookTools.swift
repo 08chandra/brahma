@@ -130,7 +130,8 @@ extension CompanyTools {
             backlinks += (k == 0 ? FieldLine("kb:") : FieldLine(", kb:")) + pathField(Untrusted(link, from: .engine, taint: .clean))
         }
         let trailer: [FieldLine] = [backlinks, "To edit: kb_write with base_revision: \(page.revision)."]
-        let textLines = view.text.split(separator: "\n", omittingEmptySubsequences: false)
+        // Gated whole, before any cut below.
+        let textLines = store.redactor.applyForReader(view.text).split(separator: "\n", omittingEmptySubsequences: false)
         var truncated = textLines.count > MemoryPolicy.readLines
         let shown = textLines.prefix(MemoryPolicy.readLines).joined(separator: "\n")
         var block = PromptBuilder()
@@ -184,6 +185,8 @@ extension CompanyTools {
 
     // MARK: kb_write
 
+    static let redactedNote: Trusted = " Part of your text matched a stored secret and was saved as [redacted …]: read the page, and write it again without it."
+
     private func kbWrite(_ args: [String: JSONValue]) throws -> ToolOutput {
         let path = try string(args, "path")
         guard let body = try rawString(args, "body") else { throw ToolError(message: "missing required argument: body") }
@@ -217,7 +220,12 @@ extension CompanyTools {
                                        section: try optionalString(args, "section"), title: try optionalString(args, "title"),
                                        itemId: itemId, baseRevision: base, summary: try optionalString(args, "summary"),
                                        sources: sources, status: status, release: release, knownValues: known, paths: paths)
-        let saved: FieldLine = "Saved kb:\(echo(result.page.path)) rev \(result.revision)."
+        var saved: FieldLine = "Saved kb:\(echo(result.page.path)) rev \(result.revision)."
+        // Plan O gate fix round 2: what the store took out of the text is said, never left for the writer to find. A value of this
+        // company's is refused above; this is one the engine holds besides (the page itself shows the marker too).
+        let sent = [body, try optionalString(args, "section"), try optionalString(args, "title"), try optionalString(args, "summary")]
+            .compactMap { $0 } + (sources ?? [])
+        if sent.contains(where: { !store.redactor.applyForReader($0).hasSameScalars(as: $0) }) { saved += FieldLine(Self.redactedNote) }
         guard !release, let lease = try store.kbLeaseDescription(companyId: companyId, pageId: result.page.id) else {
             return out(saved + " Lease released.")
         }

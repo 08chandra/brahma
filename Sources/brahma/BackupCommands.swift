@@ -283,7 +283,7 @@ private func walRestore(paths: BrahmaPaths, at when: Date, dryRun: Bool) -> URL?
     do {
         return try WALShipping.restoreFile(paths: paths, replica: replica, timestamp: when)
     } catch {
-        print(safe("warning: \(error); using the newest snapshot instead"))
+        print(shownLine("warning: \(error); using the newest snapshot instead"))
         return nil
     }
 }
@@ -311,7 +311,7 @@ struct ExportCommand: ParsableCommand {
             let result = try CompanyExporter.export(store: store, paths: paths, company: c, to: URL(fileURLWithPath: to),
                                                     includeWorkspace: !noWorkspace)
             for entry in result.skipped { print(safe("warning: not exported: \(entry)")) }
-            print(safe("\(c.name): exported to \(result.directory.path)"))
+            print(shownLine("\(c.name): exported to \(result.directory.path)"))
         } catch { throw fail("export failed: \(error)") }
     }
 }

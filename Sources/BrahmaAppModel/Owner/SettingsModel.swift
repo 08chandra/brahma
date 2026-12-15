@@ -18,6 +18,8 @@ public final class SettingsModel {
     /// The role ids of this company (its agents' roles and the pack's), for the role overrides.
     private(set) var roles: [String] = []
     public private(set) var prefs = OwnerPrefs.defaults
+    /// Plan O Task O7: "Decide from notifications" (`ownerSettings.notificationActions`), off by default.
+    public private(set) var decideFromNotifications = false
     public private(set) var secrets: [SecretMeta] = []
     /// The owner's time zone (every calendar-facing string here).
     public private(set) var timeZone: TimeZone = .current
@@ -103,7 +105,10 @@ public final class SettingsModel {
     private func reload(keepingError: Bool) async {
         let store = self.store
         let companyId = self.companyId
-        struct Read: Sendable { var company: Company?; var roles: [String]; var prefs: OwnerPrefs; var secrets: [SecretMeta]; var zone: TimeZone }
+        struct Read: Sendable {
+            var company: Company?; var roles: [String]; var prefs: OwnerPrefs; var secrets: [SecretMeta]; var zone: TimeZone
+            var decide = false
+        }
         do {
             let read: Read = try await Task.detached {
                 var company: Company?
@@ -116,11 +121,13 @@ public final class SettingsModel {
                     roles = set.sorted()
                     secrets = try store.secrets(companyId: companyId)
                 }
-                return Read(company: company, roles: roles, prefs: try store.ownerPrefs(), secrets: secrets, zone: store.ownerTimeZone())
+                return Read(company: company, roles: roles, prefs: try store.ownerPrefs(), secrets: secrets, zone: store.ownerTimeZone(),
+                            decide: try store.notificationActionsEnabled())
             }.value
             company = read.company
             roles = read.roles
             prefs = read.prefs
+            decideFromNotifications = read.decide
             secrets = read.secrets
             timeZone = read.zone
             if !keepingError { error = nil }
@@ -254,6 +261,19 @@ public final class SettingsModel {
     public func savePrefs(_ prefs: OwnerPrefs) async -> Bool {
         let store = self.store
         let ok = await run("save the preferences") { try store.updateOwnerPrefs(prefs) } != nil
+        await reload(keepingError: true)
+        return ok
+    }
+
+    /// Plan O Task O7: turns "Decide from notifications" on or off, under the owner's principal.
+    @discardableResult
+    public func setDecideFromNotifications(_ on: Bool) async -> Bool {
+        let store = self.store, owner = self.owner
+        let ok = await run("change decide-from-notifications") { () throws -> Bool in
+            guard let owner else { throw WorkError.forbidden(OwnerPrincipal.refusal) }
+            try store.setNotificationActions(on, owner: owner)
+            return true
+        } != nil
         await reload(keepingError: true)
         return ok
     }

@@ -94,6 +94,7 @@ public enum AskInspection {
         case .request: "brahma secret provide \(companySlug) \(ref)  (or brahma approve \(companySlug) \(ref) --reject)"
         case .info: "brahma answer \(companySlug) \(ref) <answer>"
         case .engineAlert: "brahma approve \(companySlug) \(ref)  (to acknowledge it)"
+        case .next: "brahma inbox choose \(companySlug) \(ref) <1-3>  (or --none to reject them all)"
         case .extension: "brahma approve \(companySlug) \(ref) --reject  (to reject it; an extension install is approved only in the app)"
         default: "brahma approve \(companySlug) \(ref)  (--reject to reject)"
         }

@@ -20,6 +20,11 @@ public struct GatedNotice: Equatable, Sendable {
 
     /// Whether the fallback was posted in place of the title and body.
     public var isFallback: Bool
+    /// Plan O Task O7: Approve and Deny (`actionable`) or Open in Brahma only; set by `AppModel.planActions` before posting.
+    public var action: NotificationAction = .openOnly(reason: NotificationActionPolicy.Reason.notPending)
+    /// Plan O Task O7: the post token of an actionable notice (`NotificationActionPolicy.postToken`), nil otherwise. A value
+    /// for the banner's `userInfo`, never drawn.
+    public var postToken: String? = nil
 
     /// `gate` is the notice's company's (for a summary across companies, a gate that withholds what any company's values
     /// hold: `AppModel.noticeGate`); `companyName` is that company's name, nil for a summary.
@@ -34,6 +39,19 @@ public struct GatedNotice: Equatable, Sendable {
                            body: .empty, target: notice.target, companyId: notice.companyId, askIds: notice.askIds,
                            noticeIds: notice.noticeIds, isFallback: true)
     }
+
+    /// Controller ruling (final review half B): the notice posted while a stored secret of any company can't be read. No
+    /// company text at all (no title, no body, no company name): engine words only, and never actionable.
+    public static func held(_ notice: PostedNotice) -> GatedNotice {
+        let n = notice.askIds.count + notice.noticeIds.count
+        let body: Shown = n > 1 ? heldItemsBody : notice.askIds.isEmpty ? heldNoticeBody : heldAskBody
+        return GatedNotice(id: notice.id, title: fallback(count: n, companyName: nil, gate: .unread), body: body, target: notice.target,
+                           companyId: notice.companyId, askIds: notice.askIds, noticeIds: notice.noticeIds, isFallback: true)
+    }
+
+    public static let heldAskBody = Shown.engine("An ask is waiting. Its text is held: a stored secret can't be read.")
+    public static let heldNoticeBody = Shown.engine("A notice is waiting. Its text is held: a stored secret can't be read.")
+    public static let heldItemsBody = Shown.engine("Items are waiting. Their text is held: a stored secret can't be read.")
 
     /// `Brahma: 1 item needs you in Initech`, `Brahma: 3 items need you`.
     static func fallback(count: Int, companyName: String?, gate: DisplayGate) -> Shown {

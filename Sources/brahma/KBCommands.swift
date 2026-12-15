@@ -67,9 +67,9 @@ struct KBCommand: ParsableCommand {
         let owner = try requireOwnerShell()
         let (store, _) = try openStore()
         let c = try resolveCompany(store, company)
+        var gate: CLITextGate { .of(store) }   // only a command that prints company text reads the vault
         func show(_ text: String) {
-            // Fail closed: text the redactor could not check is not printed.
-            print(safe(store.redactedForDisplay(text) ?? "[withheld: secrets are not loaded; run `brahma secret load`]"))
+            print(gate.line(gate(text)))   // fail closed: `(held)` when a stored secret can't be read
         }
         do {
             switch action {
@@ -85,34 +85,35 @@ struct KBCommand: ParsableCommand {
                 }
             case .show(let path):
                 guard let view = try store.kbRead(companyId: c.id, reader: .owner, path: path, revision: rev) else {
-                    throw fail(safe("no handbook page \(path)"))
+                    throw fail("no handbook page \(path)")
                 }
                 var head = "kb:\(view.page.path) · \(view.page.title) · \(view.page.status.rawValue) · rev \(view.revision) of \(view.page.revision) · \(day(view.revisionDate))"
                 if view.page.autoKind != nil { head += " · auto" }
                 if view.tainted { head += " · tainted (\(view.taintReason ?? "outside content"))" }
                 show(head)
                 print("")
-                for line in view.text.components(separatedBy: "\n") { show(line) }
+                // Redacted whole, so a value that spans lines goes too; `show` then checks each line as before.
+                for line in gate(view.text).components(separatedBy: "\n") { show(line) }
             case .export(let dir):
                 let url = URL(fileURLWithPath: (dir as NSString).expandingTildeInPath, isDirectory: true)
                 let n = try HandbookExporter.export(store: store, companyId: c.id, to: url, force: force)
                 print(safe("exported \(n) file\(n == 1 ? "" : "s") to \(url.path)"))
             case .rollback(let path, let n):
                 let r = try store.kbRollback(companyId: c.id, path: path, to: n)
-                print(safe("rolled kb:\(r.page.path) back to rev \(n) (now rev \(r.revision))"))
+                print(shownLine("rolled kb:\(r.page.path) back to rev \(n) (now rev \(r.revision))"))
             case .vouch(let path):
                 try store.kbVouch(companyId: c.id, path: path, owner: owner)
-                print(safe("vouched for kb:\(try HandbookPath.normalize(path))"))
+                print(shownLine("vouched for kb:\(try HandbookPath.normalize(path))"))
             case .status(let path, let status):
                 try store.kbSetStatus(companyId: c.id, path: path, status: status)
-                print(safe("kb:\(try HandbookPath.normalize(path)) is \(status.rawValue)"))
+                print(shownLine("kb:\(try HandbookPath.normalize(path)) is \(fixed: status.rawValue)"))
             }
         } catch let e as WorkError {
-            throw fail(safe(e.message))
+            throw fail(text: e.message)
         } catch let e as ExitCode {
             throw e
         } catch {
-            throw fail(safe("\(error)"))
+            throw fail("\(error)")
         }
     }
 

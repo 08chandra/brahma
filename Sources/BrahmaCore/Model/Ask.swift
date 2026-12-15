@@ -35,9 +35,12 @@ public struct AskKind: RawRepresentable, Hashable, Codable, Sendable, DatabaseVa
     /// A GitHub action of PR mode the gate asked about (Plan X8 Ruling 26: `push-branch`, `open-pr`, later `merge-pr`), filed
     /// by the engine: reserved, owner-only under every preset; the owner's approval runs exactly that action once.
     public static let prAction = AskKind("prAction")
+    /// Plan O Task O13 (spec §6.6): "Next task", the engine's ask carrying the concierge's What next options; reserved, so
+    /// the owner chooses under every preset (`Store.ownerChoose`).
+    public static let next = AskKind("next")
 
     public static let reserved: [AskKind] = [.request, .grant, .deploy, .humanTask, .outbox, .spend, .staffing, .stage, .role, .extension,
-                                             .prAction]
+                                             .prAction, .next]
     public static let gates: [AskKind] = [.prd, .architecture, .sprintPlan, .release]
 
     public var isReservedKind: Bool { Self.reserved.contains(self) }
@@ -67,6 +70,7 @@ public struct AskKind: RawRepresentable, Hashable, Codable, Sendable, DatabaseVa
         case "role": "Role"
         case "extension": "Extension"
         case "prAction": "GitHub action"
+        case "next": "Next task"
         default: rawValue
         }
     }
@@ -212,7 +216,8 @@ public struct Ask: Codable, Equatable, Sendable, FetchableRecord, PersistableRec
     /// Plan O review item 3: set when the ask is filed, from the requester's session taint and the ask's item at that moment
     /// (`Store.askTaintAtFiling`); never recomputed. A client-filed ask is always tainted.
     public var taintedOrigin: Bool = false
-    /// Plan O second review item 1: when the owner confirmed a client-filed ask (`Store.confirmClientProposal`).
+    /// Plan O second review item 1: when the owner confirmed a client-filed ask (`Store.confirmClientProposal`). A record only:
+    /// nothing reads it, and agents are shown the ask the same either way.
     public var clientConfirmedAt: Date? = nil
     /// Plan O second review item 2: filed by a client while the owner allowed clients on Workspace/Full profiles.
     public var clientUnauthenticated: Bool = false
@@ -225,4 +230,23 @@ public struct Ask: Codable, Equatable, Sendable, FetchableRecord, PersistableRec
 
     /// "A-<number>".
     public var ref: String { "A-\(number)" }
+
+    /// O19 fix round 2: whether its text is outside content to whoever reads it: the mark it was filed with. The engine's own
+    /// asks are its own words, whatever item they are about; a What next ask's are the concierge's, so it keeps its mark.
+    public var carriesTaint: Bool { taintedOrigin && (requesterId != "system" || kind == .next) }
+    /// What tainted it, as a source: its requester's session as it filed it, or the owner's client itself.
+    public var taintSource: String { filedTaint ?? (Sender.isOwnerClientActor(requesterId) ? Self.clientSource : "outside content") }
+    /// A client's own words with no session taint recorded: the client is the source, not a session that read something.
+    var taintedByClientAlone: Bool { carriesTaint && clientTaintSource == nil && taintSource == Self.clientSource }
+    static let clientSource = "the owner's client"
+    /// Ruling 44, as `WorkItem.listedTitle`: a listing names a tainted ask by its ref and `(untrusted)` only.
+    public var listedTitle: String { carriesTaint ? "(untrusted)" : title }
+    /// Final cross-lane review, low 2: engine words shown with the internal approver's note on an ask that carries taint. The
+    /// approver read the ask (outside content to it) before it wrote the note, and may decide it anyway (the relay exemption).
+    public static let noteAfterOutsideContent = "(written after reading outside content)"
+    /// The owner's surfaces (the Inbox's approver line, `brahma inbox list`) show the internal approver's note with
+    /// `noteAfterOutsideContent`: a non-empty note on an ask that carries taint.
+    public var marksInternalNote: Bool {
+        carriesTaint && !(internalNote ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 }

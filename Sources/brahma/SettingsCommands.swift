@@ -105,7 +105,8 @@ extension SettingsGroup {
                 catch let SettingsError.invalid(why) { throw fail("invalid hot paths: \(why)") }
             }
             let (store, _) = try openStore()
-            for g in store.hotPaths() { print(safe(g)) }
+            let gate = CLITextGate.of(store)
+            for g in store.hotPaths() { print(gate.line(gate(g))) }
         }
     }
 }
@@ -147,7 +148,8 @@ extension SettingsGroup {
             }
             let (store, _) = try openStore()
             let company = try store.companies().first
-            for p in store.autoMergePaths(companyId: company?.id ?? "") { print(safe(p)) }
+            let gate = CLITextGate.of(store)
+            for p in store.autoMergePaths(companyId: company?.id ?? "") { print(gate.line(gate(p))) }
         }
     }
 

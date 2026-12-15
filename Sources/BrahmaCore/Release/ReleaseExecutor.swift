@@ -1035,7 +1035,9 @@ final class EngineLogs: @unchecked Sendable {
     }
 
     /// Scrubs, reads and removes each of `raw`; appends `header` and their text to the log `name`, writes that log under the
-    /// data home and its copy to the workspace. Returns each file's redacted text and the redacted end of the whole log.
+    /// data home and its copy to the workspace. Returns each file's redacted text (for the engine, which takes the deploy's
+    /// URL and the provider's verdicts from it) and the end of the whole log as a reader may see it: in the log and its tail
+    /// each span that spells a value in an encoded form is replaced too (`Redactor.applyForReader`).
     /// `pinned` (secret name → value): values replaced as well as the store's redactor's, whatever the redactor holds by now
     /// (a token step's own token, read before it ran: Task 8, the Task 7 re-review carry-over).
     func publish(raw: [URL], as name: String, header: String?, pinned: [String: String] = [:]) async -> (parts: [String], tail: String) {
@@ -1047,7 +1049,9 @@ final class EngineLogs: @unchecked Sendable {
                 return pin.apply(Self.scrubbedText(url, under: releaseDir, store: store))
             }
             var added = header.map { $0 + "\n" } ?? ""
-            for part in parts where !part.isEmpty { added += part.hasSuffix("\n") ? part : part + "\n" }
+            for part in parts.map({ pin.applyForReader(store.redactor.applyForReader($0)) }) where !part.isEmpty {
+                added += part.hasSuffix("\n") ? part : part + "\n"
+            }
             let whole = lock.withLock { () -> String in
                 texts[name, default: ""] += added
                 return texts[name] ?? ""
@@ -1064,13 +1068,15 @@ final class EngineLogs: @unchecked Sendable {
             } catch {
                 FileHandle.standardError.write(Data("brahma release: could not write \(name) of R-\(number): \(error)\n".utf8))
             }
-            return (parts, pin.apply(store.redactor.apply(String(whole.suffix(Self.tailChars)))))
+            return (parts, pin.applyForReader(store.redactor.applyForReader(String(whole.suffix(Self.tailChars)))))
         }
     }
 
     /// A raw output file scrubbed in place, then read (at most `readLimit`); "" when it is absent, unsafe or not scrubbable.
+    /// For the engine to parse: `publish` withholds what a reader must not see.
     static func scrubbedText(_ url: URL, under root: URL, store: Store) -> String {
-        guard store.scrubOrRemoveSmokeLog(url), let data = EngineFiles.readNoFollow(url, under: root, limit: readLimit) else { return "" }
-        return store.redactor.apply(String(decoding: data, as: UTF8.self))
+        guard store.scrubOrRemoveSmokeLog(url, parsed: true), let data = EngineFiles.readNoFollow(url, under: root, limit: readLimit) else { return "" }
+        let text = store.redactor.apply(String(decoding: data, as: UTF8.self))
+        return data.count == readLimit ? store.redactor.readerGate().withholdingCutValue(text) : text
     }
 }

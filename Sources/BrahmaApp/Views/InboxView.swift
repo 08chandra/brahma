@@ -90,6 +90,9 @@ struct InboxRowCard: View {
             FileRequestCardView(model: model, row: shown, readOnly: readOnly).id(row.id).environment(\.askCardInRefBody, inRefBody)
         case .secretRequest(let shown, let readOnly):
             SecretRequestCard(model: model, row: shown, readOnly: readOnly).environment(\.askCardInRefBody, inRefBody)
+        case .generic(let shown, let readOnly) where shown.kind == .next && shown.section == .pending:
+            // Plan O Task O14: a pending What next ask is answered by choosing an option, never Approve.
+            NextOptionsCard(model: model, row: shown, readOnly: readOnly).id(row.id).environment(\.askCardInRefBody, inRefBody)
         case .generic(let shown, let readOnly):
             InboxCard(model: model, row: shown, readOnly: readOnly).environment(\.askCardInRefBody, inRefBody)
         }
@@ -301,6 +304,12 @@ private struct InboxCard: View {
                     Text(verbatim: "·").foregroundStyle(BrahmaTheme.text2)
                     Text(shown: gate.line(row.gatedDecidedLine, max: 400)).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text1)
                 }
+            }
+            // Final review half B: what the owner's MCP client filed says so, with the command that confirms it.
+            if let client = row.gatedClientLine {
+                Text(shown: gate.line(client, max: 400)).font(BrahmaTheme.monoSmall)
+                    .foregroundStyle(row.isClientUnconfirmed ? BrahmaTheme.warning : BrahmaTheme.text1)
+                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
         }
     }

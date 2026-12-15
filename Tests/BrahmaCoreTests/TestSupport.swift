@@ -168,6 +168,19 @@ final class OwnedFD: @unchecked Sendable {
     deinit { close() }
 }
 
+extension Orchestrator {
+    /// `start()` for a test: the engine is shut down when the test case ends, however it ends, before its directories are
+    /// removed. A started engine runs until its `shutdown` (its request pump holds it and polls the database every tick), so one
+    /// left running logs `disk I/O error` for the rest of the process once its data home is gone.
+    func startForTest() async throws {
+        try #require(ScratchScope.current, "startForTest() needs a @Suite(.scratch) test").atEnd { [self] in
+            let running = await shutdown(bound: .seconds(30))
+            if !running.isEmpty { Issue.record("the engine still ran at test end: \(running.joined(separator: ", "))") }
+        }
+        try await start()
+    }
+}
+
 /// A child process a test starts and ends itself: its own process group, no inherited stdio, watched by pid (`waitid`), ended
 /// by SIGKILL to its group, then a bounded awake-time wait, then reaped. Not Foundation's `Process`: it reports the child's
 /// exit through the run loop of the thread that launched it, so in an async test that resumed on another Swift-concurrency

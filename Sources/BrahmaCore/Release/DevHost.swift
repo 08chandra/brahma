@@ -175,6 +175,15 @@ final class DevHostServer: @unchecked Sendable {
         thread.start()
     }
 
+    /// A server with no socket (Plan P Task 3): `serve(connection:)` on a descriptor the caller made (a test's socket pair)
+    /// is all it does; `url` names port 0 and `stop()` has nothing to stop.
+    init(unlistened base: URL) {
+        self.base = base
+        fd = -1
+        port = 0
+        stopped = true
+    }
+
     var url: URL { URL(string: "http://127.0.0.1:\(port)/")! }
 
     /// Serves `base/<folder>` at the root from now on (`R-<n>`: one path part, no `.` or `/`).
@@ -204,12 +213,13 @@ final class DevHostServer: @unchecked Sendable {
             guard poll(&p, 1, 100) > 0 else { continue }
             let client = accept(fd, nil, nil)
             guard client >= 0 else { continue }
-            handle(client)
+            serve(connection: client)
             close(client)
         }
     }
 
-    private func handle(_ client: Int32) {
+    /// Answers the one request on `client` (the caller closes it): the accept loop's per-connection body.
+    func serve(connection client: Int32) {
         var timeout = timeval(tv_sec: 5, tv_usec: 0)
         _ = setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         _ = setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))

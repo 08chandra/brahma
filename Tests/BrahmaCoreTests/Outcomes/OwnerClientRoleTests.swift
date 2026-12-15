@@ -135,6 +135,12 @@ import Testing
             ("revokeOwnerClient", { _ = try store.revokeOwnerClient(name: "c", owner: owner, keys: keys, paths: paths) }),
             ("setOwnerClientOnWeakProfiles", { try store.setOwnerClientOnWeakProfiles(true, owner: owner) }),
             ("refuseForgedOwner", { try ProcessRole.refuseForgedOwner(.owner) }),
+            // Plan O Task O13 fix round.
+            ("requestNextTasks", { _ = try store.requestNextTasks(companyId: "x", owner: owner) }),
+            ("ownerChoose", { _ = try store.ownerChoose(askId: "x", option: 1, owner: owner) }),
+            // Plan O Task O15.
+            ("dismissSetup", { try store.dismissSetup(companyId: "x", owner: owner) }),
+            ("restoreSetup", { try store.restoreSetup(companyId: "x", owner: owner) }),
         ]
         var notRefused: [String] = []
         OwnerPrincipal.simulatingOwnerClientProcess {

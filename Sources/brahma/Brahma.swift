@@ -14,6 +14,25 @@ struct Brahma: AsyncParsableCommand {
             MemoryCommand.self, KBCommand.self, ResourceCommand.self, ReplayCommand.self, MergeGroup.self, ArtifactsGroup.self, VouchGroup.self, IssuesGroup.self,
             WorkspacesGroup.self, ProvidersGroup.self, AgentGroup.self, BillingCommand.self, MeasureCommand.self,
             OwnerMCPGroup.self,
+            ReplayExportCommand.self,  // Plan O Task O9
+            ApprovalsCommand.self,
+            NextCommand.self,
+            SetupCommand.self,
+            ResultsCommand.self,
         ]
     )
+
+    /// ArgumentParser's own `main`, with an error no command caught printed as `fail` prints one (`CLITextGate.uncaught`).
+    static func main() async {
+        let command: any ParsableCommand
+        do { command = try await asyncParseAsRoot() } catch { exit(withError: error) }
+        do {
+            if var command = command as? any AsyncParsableCommand {
+                try await command.run()
+            } else {
+                var command = command
+                try command.run()
+            }
+        } catch { exit(withError: CLITextGate.uncaught(error)) }
+    }
 }

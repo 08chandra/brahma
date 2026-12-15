@@ -56,41 +56,42 @@ struct IssuesGroup: ParsableCommand {
         let owner = try requireOwnerShell()
         let (store, _) = try openStore()
         let c = try resolveCompany(store, company)
+        let gate = CLITextGate.of(store)
         switch action {
         case .list:
-            try list(store, c)
+            try list(store, c, gate)
         case .trust:
             // Every login is checked before any is written: `trust a web-flow b` adds nothing (Task 10: the app's check too).
-            if let why = TrustList.trustRefusal(arguments) { throw fail(safe(why)) }
+            if let why = TrustList.trustRefusal(arguments) { throw fail(text: why) }
             for login in arguments {
-                do { try store.addTrustedLogin(login, companyId: c.id, owner: owner) } catch let e as WorkError { throw fail(e.message) }
+                do { try store.addTrustedLogin(login, companyId: c.id, owner: owner) } catch let e as WorkError { throw fail(text: e.message) }
             }
-            print(safe(TrustList.trustedText(company: c.name, logins: arguments, now: try store.trustedLogins(companyId: c.id))))
+            print(gate.line(TrustList.trustedText(company: gate(c.name), logins: gate.isHeld ? [CLITextGate.held] : arguments, now: try store.trustedLogins(companyId: c.id))))
             if TrustList.listsEmail(arguments) { print(TrustList.emailNote) }
         case .untrust:
             // Every login must be listed before any is removed.
-            if let why = TrustList.untrustRefusal(arguments, listed: try store.trustedLogins(companyId: c.id)) { throw fail(safe(why)) }
+            if let why = TrustList.untrustRefusal(arguments, listed: try store.trustedLogins(companyId: c.id)) { throw fail(text: why) }
             for login in arguments {
-                do { try store.removeTrustedLogin(login, companyId: c.id, owner: owner) } catch let e as WorkError { throw fail(e.message) }
+                do { try store.removeTrustedLogin(login, companyId: c.id, owner: owner) } catch let e as WorkError { throw fail(text: e.message) }
             }
-            print(safe(TrustList.untrustedText(company: c.name, logins: arguments, now: try store.trustedLogins(companyId: c.id))))
+            print(gate.line(TrustList.untrustedText(company: gate(c.name), logins: gate.isHeld ? [CLITextGate.held] : arguments, now: try store.trustedLogins(companyId: c.id))))
         case .link:
             try link(store, c, provider: arguments[0], target: arguments[1], owner: owner)
         case .unlink:
             guard let provider = IssueProvider(rawValue: arguments[0]) else { throw fail("the provider is github or linear") }
             let link: IssueLink
-            do { link = try IssueLinkSwitch.unlink(companyId: c.id, provider: provider, store: store, owner: owner) } catch let e as WorkError { throw fail(e.message) }
+            do { link = try IssueLinkSwitch.unlink(companyId: c.id, provider: provider, store: store, owner: owner) } catch let e as WorkError { throw fail(text: e.message) }
             let kept = try store.workItems(companyId: c.id, filter: WorkItemFilter()).filter { $0.originURL != nil }.count
-            print(safe("\(c.name): unlinked \(provider.rawValue) (\(link.target)); \(kept) imported item\(kept == 1 ? "" : "s") kept"))
+            print(gate.line("\(gate(c.name)): unlinked \(provider.rawValue) (\(gate(link.target))); \(kept) imported item\(kept == 1 ? "" : "s") kept"))
         case .skipComment:
             // Task 10 fix round 1 (X8-54): the owner drops a held status comment; it is never sent. Fix round 2: one whose POST
             // went out with no known answer is never sent again, and may already be on GitHub.
             let skipped: IssueComment
-            do { skipped = try store.skipIssueComment(companyId: c.id, requestId: arguments[0], owner: owner) } catch let e as WorkError { throw fail(safe(e.message)) }
+            do { skipped = try store.skipIssueComment(companyId: c.id, requestId: arguments[0], owner: owner) } catch let e as WorkError { throw fail(text: e.message) }
             if skipped.lastError == IssueComment.skippedUnknownText {
-                print(safe("\(c.name): skipped issue comment \(arguments[0]); outcome unknown — it may already be on GitHub, it is never sent again"))
+                print(shownLine("\(c.name): skipped issue comment \(arguments[0]); outcome unknown — it may already be on GitHub, it is never sent again"))
             } else {
-                print(safe("\(c.name): skipped issue comment \(arguments[0]); it is never sent"))
+                print(shownLine("\(c.name): skipped issue comment \(arguments[0]); it is never sent"))
             }
         }
     }
@@ -108,8 +109,8 @@ struct IssuesGroup: ParsableCommand {
             let link: IssueLink
             do {
                 link = try IssueLinkSwitch.linkLinear(companyId: c.id, team: target, store: store, checker: NoChannelLinearChecker(store: store), owner: owner)
-            } catch let e as WorkError { throw fail(e.message) }
-            print(safe("\(c.name): linked linear team \(link.target); its open issues import as backlog items (outside content)"))
+            } catch let e as WorkError { throw fail(text: e.message) }
+            print(shownLine("\(c.name): linked linear team \(link.target); its open issues import as backlog items (outside content)"))
             return
         }
         let label = self.label ?? IssueImport.defaultLabel
@@ -120,28 +121,28 @@ struct IssuesGroup: ParsableCommand {
         let link: IssueLink
         do {
             link = try IssueLinkSwitch.link(companyId: c.id, repo: repo, label: label, store: store, checker: NoChannelIssueReadChecker(store: store), owner: owner)
-        } catch let e as WorkError { throw fail(e.message) }
-        print(safe("\(c.name): linked github \(link.target) · label \(link.label ?? IssueImport.defaultLabel); open issues with that label import as backlog items"))
+        } catch let e as WorkError { throw fail(text: e.message) }
+        print(shownLine("\(c.name): linked github \(link.target) · label \(link.label ?? IssueImport.defaultLabel); open issues with that label import as backlog items"))
     }
 
     /// The trusted logins (one per line, who added each) and the linked trackers.
-    private func list(_ store: Store, _ c: Company) throws {
+    private func list(_ store: Store, _ c: Company, _ gate: CLITextGate) throws {
         let logins = try store.trustedLogins(companyId: c.id)
-        print(safe("\(c.name): \(TrustList.countText(logins))"))
-        for login in logins { print(safe("  \(login.login)  (added by \(login.addedBy))")) }
+        print(gate.line("\(gate(c.name)): \(TrustList.countText(logins))"))
+        for login in logins { print(gate.line("  \(gate(login.login))  (added by \(gate(login.addedBy)))")) }
         var links: [String] = []
         for provider in IssueProvider.allCases {
             guard let link = try store.issueLink(companyId: c.id, provider: provider) else { continue }
-            let label = link.label.map { " · label \($0)" } ?? ""
-            links.append("  \(provider.rawValue): \(link.target)\(label)")
+            let label = gate(link.label).map { " · label \($0)" } ?? ""
+            links.append("  \(provider.rawValue): \(gate(link.target))\(label)")
         }
         print(links.isEmpty ? "linked trackers: none" : "linked trackers:")
-        for line in links { print(safe(line)) }
+        for line in links { print(gate.line(line)) }
         // X8-54: the status comments that wait, with why (skip one with `skip-comment <requestId>`).
         let held = try store.heldIssueComments(companyId: c.id)
         if !held.isEmpty {
             print("held issue comments:")
-            for comment in held { print(safe("  \(comment.requestId)  \(comment.repo)#\(comment.issueNumber): \(comment.lastError ?? "")")) }
+            for comment in held { print(gate.line("  \(comment.requestId)  \(gate(comment.repo))#\(comment.issueNumber): \(gate(comment.lastError) ?? "")")) }
         }
     }
 }

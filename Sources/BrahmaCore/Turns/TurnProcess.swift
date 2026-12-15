@@ -290,11 +290,23 @@ final class TurnRegistry: @unchecked Sendable {
     private let lock = NSLock()
     private var running: Set<String> = []
     private var survivors: [String: [ProcessEntry]] = [:]
+    /// Awake time (Plan P Task 4: injected; tests give a manual clock).
+    private let clock: any AwakeClock
+    /// A poll step's wait (Plan P Task 4: injected; tests give one that moves the manual clock).
+    private let sleep: @Sendable (Duration) async throws -> Void
+
+    init(clock: any AwakeClock = SystemAwakeClock(),
+         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
+        self.clock = clock
+        self.sleep = sleep
+    }
+
+    private func now() -> Duration { clock.now }
 
     /// Waits (on an awake-time deadline, and never past a cancellation) until no turn of the agent is in flight, then marks
     /// one in flight. Throws `TurnError.earlierTurnInFlight` on the deadline, `CancellationError` when cancelled.
     func claim(_ agentId: String, deadline: Duration) async throws {
-        let end = AwakeTime.deadline(after: deadline)
+        let end = now() + deadline
         while true {
             if lock.withLock({ running.insert(agentId).inserted }) { return }
             try await pause(until: end)
@@ -308,20 +320,20 @@ final class TurnRegistry: @unchecked Sendable {
         }
     }
 
-    private func pause(until end: SuspendingClock.Instant) async throws {
+    private func pause(until end: Duration) async throws {
         try Task.checkCancellation()
         // The earlier turn's slot is still held: it has not ended, so there is no pid to name (it reported "(pid )" before).
-        guard AwakeTime.now < end else {
+        guard now() < end else {
             throw TurnError.earlierTurnInFlight(waitedSeconds: Int(ClaudeProcessRunner.turnWaitDeadline.components.seconds))
         }
-        try await Task.sleep(for: .milliseconds(20))
+        try await sleep(.milliseconds(20))
     }
 
     /// Waits until no turn of the agent is in flight (their sweeps done; fail closed on the deadline or a cancellation), then
     /// kills what is left of its earlier turns: what an in-flight sweep could not kill, and (`records`) whatever a recorded
     /// turn of this or an earlier engine left. Returns what it killed and what is still alive.
     func waitUntilGone(_ agentId: String, records: URL?, deadline: Duration) async throws -> TurnLeftovers {
-        let end = AwakeTime.deadline(after: deadline)
+        let end = now() + deadline
         while lock.withLock({ running.contains(agentId) }) { try await pause(until: end) }
         var out = TurnLeftovers()
         let left = lock.withLock { survivors[agentId] ?? [] }
@@ -332,7 +344,7 @@ final class TurnRegistry: @unchecked Sendable {
             out.killed.append(p.pid)
             alive.append(p)
         }
-        if !alive.isEmpty { try? await Task.sleep(for: .milliseconds(100)) }
+        if !alive.isEmpty { try? await sleep(.milliseconds(100)) }
         let still = alive.filter { p in ProcessTable.entry(p.pid).map { $0.start == p.start && !$0.isZombie } ?? false }
         lock.withLock { survivors[agentId] = still.isEmpty ? nil : still }
         out.survivors += still.map(\.pid)

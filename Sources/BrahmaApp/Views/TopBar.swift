@@ -7,6 +7,8 @@ import BrahmaAppModel
 struct TopBar: View {
     let model: AppModel
     @State private var confirmAuto = false
+    /// Plan O Task O12: the approvals page's "Change it" points here (`AppModel.autonomyAttention`): a short accent ring.
+    @State private var autonomyRing = false
     @State private var showWhy = false
     @State private var showSettings = false
     @State private var confirmStop = false
@@ -112,6 +114,15 @@ struct TopBar: View {
                     if preset == .auto { confirmAuto = true } else { Task { await model.setAutonomy(preset) } }
                 }
                 .help(shown: model.autonomy.shownTitle)
+                .overlay(RoundedRectangle(cornerRadius: 4).stroke(BrahmaTheme.accent, lineWidth: 2).padding(-3)
+                    .opacity(autonomyRing ? 1 : 0))
+                .onChange(of: model.autonomyAttention) { _, _ in
+                    withAnimation(.easeOut(duration: 0.2)) { autonomyRing = true }
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .seconds(1.6))
+                        withAnimation(.easeIn(duration: 0.4)) { autonomyRing = false }
+                    }
+                }
             }
             Spacer(minLength: BrahmaTheme.spaceM)
             if let why = model.shownStallLine { whyChip(why) }

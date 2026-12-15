@@ -178,11 +178,13 @@ public struct DisplayGate: Sendable, Equatable {
     /// One line as drawn (the shape of `TextGate.final`): the display pipeline, the whole text gated, cut to `max` characters
     /// and the cut gated again, then marked. A value anywhere, or no values read: `Shown.withheldLine`.
     public func line(_ raw: String, max: Int = SafeTitle.max) -> Shown {
-        guard let gate, !holdsValuePart(raw) else { return .withheldLine }
+        guard let gate else { return .withheldLine }
+        let decoded = GlobalSearch.TextGate.decodedForms(raw)   // once: for the value's pieces here and the gate below
+        guard !holdsValuePart(raw), !decoded.contains(where: holdsValuePart) else { return .withheldLine }
         // `TextGate.final`'s steps (display pipeline, gate the whole, cut, gate the cut), with the second gate skipped when
         // nothing was cut (the same string, so the same answer): G6's backlog budget. `ShownTests.lineMatchesFinal` pins it.
         let full = GlobalSearch.TextGate.display(raw, inert: false)
-        guard !gate.holdsSecret(full) else { return .withheldLine }
+        guard !(full == raw ? gate.holdsSecret(full, decoded: decoded) : gate.holdsSecret(full)) else { return .withheldLine }
         guard full.count > max else { return Shown(text: InvisibleMarkers.marked(full), isWithheld: false) }
         let cut = String(full.prefix(max - 1)) + "\u{2026}"
         guard !gate.holdsSecret(cut) else { return .withheldLine }
@@ -236,7 +238,29 @@ public struct DisplayGate: Sendable, Equatable {
     /// read (fail closed). For read-only decisions (FW-B6-2/3b), on the raw field.
     public func holds(_ raw: String) -> Bool {
         guard let gate else { return true }
-        return gate.holdsSecret(raw) || holdsValuePart(raw)
+        // Plan O gate fix: `holdsSecret` reads the text's decoded forms too; a piece of a multi-line value is looked for in
+        // them as well (a PEM key in a JSON string, its lines joined by `\n` escapes). Decoded once for both.
+        let decoded = GlobalSearch.TextGate.decodedForms(raw)
+        return gate.holdsSecret(raw, decoded: decoded) || holdsValuePart(raw) || decoded.contains(where: holdsValuePart)
+    }
+
+    /// `holds` of a text that is not decoded here: the caller checks its decoded forms itself (`StreamGate.holds`, which
+    /// decodes the whole text once and not each window of it).
+    func holdsAsWritten(_ raw: String) -> Bool {
+        guard let gate else { return true }
+        return gate.holdsSecret(raw, decoded: []) || holdsValuePart(raw)
+    }
+
+    /// Whether the whole of a text read in windows spells a value in escapes that white space breaks.
+    func holdsBrokenValue(_ raw: String) -> Bool {
+        guard let gate else { return true }
+        return gate.holdsBrokenValue(raw)
+    }
+
+    /// `holdsAsWritten` for a window of a decoded form (`TextGate.holdsSecretDecoded`: as it would be drawn too).
+    func holdsDecodedForm(_ form: String) -> Bool {
+        guard let gate else { return true }
+        return gate.holdsSecretDecoded(form) || holdsValuePart(form)
     }
 
     /// Plan G10 (spec §6.7): the text for the redacted editor. Clean text is itself (placeholders: none). Text holding a value

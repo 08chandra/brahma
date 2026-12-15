@@ -141,22 +141,23 @@ import GRDB
                                                                      type: .task, principal: r.principal) }
         let ask = try r.asClient { try r.store.fileClientAsk(companyId: r.company.id, kind: .info, category: nil, title: "Q",
                                                             question: "q", principal: r.principal) }
+        let read = try r.store.clientProposalText(companyId: r.company.id, ref: item.key)
         // Refused in the client's own process and an agent's.
         #expect(throws: (any Error).self) {
-            try r.asClient { try r.store.confirmClientProposal(companyId: r.company.id, ref: item.key, owner: try OwnerPrincipal.test) }
+            try r.asClient { try r.store.confirmClientProposal(companyId: r.company.id, ref: item.key, shownDigest: read.digest, owner: try OwnerPrincipal.test) }
         }
         #expect(throws: (any Error).self) {
-            try OwnerPrincipal.simulatingAgentProcess { try r.store.confirmClientProposal(companyId: r.company.id, ref: item.key, owner: try OwnerPrincipal.test) }
+            try OwnerPrincipal.simulatingAgentProcess { try r.store.confirmClientProposal(companyId: r.company.id, ref: item.key, shownDigest: read.digest, owner: try OwnerPrincipal.test) }
         }
-        try r.store.confirmClientProposal(companyId: r.company.id, ref: item.key, owner: .test)
-        try r.store.confirmClientProposal(companyId: r.company.id, ref: ask.ref, owner: .test)
+        try confirmShown(r.store, r.company.id, item.key)
+        try confirmShown(r.store, r.company.id, ask.ref)
         let confirmed = try #require(try r.store.workItem(id: item.id))
         #expect(confirmed.clientConfirmedAt != nil)
         #expect(confirmed.taintedOrigin, "confirming is not a vouch: the sticky taint stays")
         #expect(try r.store.ask(id: ask.id)?.clientConfirmedAt != nil)
         // An owner-filed item is not the client's.
         let mine = try r.store.createWorkItem(companyId: r.company.id, by: .owner, draft: WorkItemDraft(type: .task, title: "Mine"))
-        #expect(throws: WorkError.self) { try r.store.confirmClientProposal(companyId: r.company.id, ref: mine.key, owner: .test) }
+        #expect(throws: WorkError.self) { try r.store.confirmClientProposal(companyId: r.company.id, ref: mine.key, shownDigest: read.digest, owner: .test) }
     }
 
     @Test func unauthenticatedClientRowsAreMarked() throws {
@@ -168,7 +169,7 @@ import GRDB
 
     @Test func listsReadAndProposeTools() throws {
         let r = try Rig()
-        #expect(try r.tools().specs().map(\.name) == ["status", "facts", "search", "open", "file_item", "file_ask", "comment"])
+        #expect(try r.tools().specs().map(\.name) == ["status", "facts", "search", "open", "results", "file_item", "file_ask", "comment"])
     }
 
     // MARK: Fix round 1
@@ -257,7 +258,7 @@ import GRDB
         let tools = CompanyTools(store: r.store, companyId: r.company.id, agentId: r.eng.id)
         let got = try tools.call(name: "show_work_item", arguments: ["key": .string(item.key)])
         #expect(got.contains("not confirmed by the owner"))
-        _ = try r.store.confirmClientProposal(companyId: r.company.id, ref: item.key, owner: .test)
+        try confirmShown(r.store, r.company.id, item.key)
         let after = try tools.call(name: "list_work", arguments: ["scope": .string("all")])
         #expect(after.contains("confirmed by the owner") && !after.contains("not confirmed by the owner"))
     }

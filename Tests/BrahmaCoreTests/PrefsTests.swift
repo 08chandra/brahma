@@ -100,7 +100,7 @@ private func brahma(_ args: [String], home: URL) throws -> (status: Int32, stdou
         let paths = BrahmaPaths(home: root.appending(path: "home"), workspaces: root.appending(path: "ws"))
         let orchestrator = Orchestrator(store: store, runner: FakeTurnRunner(), paths: paths, mcpExecutable: "/usr/local/bin/brahma",
                                         clock: clock.function)
-        try await orchestrator.start()
+        try await orchestrator.startForTest()
         func digest(_ id: String) throws -> EngineTimer {
             try #require(try store.timers(companyId: id).first { $0.name == "digest.daily" && $0.companyId == id })
         }

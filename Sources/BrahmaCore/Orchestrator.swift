@@ -183,6 +183,14 @@ public actor Orchestrator {
     var secretsTask: Task<Void, Never>? { didSet { resumeIdleWaitersIfIdle() } }
     /// C3b Ruling 48: the pass answering turns' gate requests (`Store.serveGateRequests`), off the actor; never overlaps itself.
     var gateTask: Task<Void, Never>? { didSet { resumeIdleWaitersIfIdle() } }
+    /// The scan of archives waiting to be mirrored (`scanMirrorArchives`), off the actor: it sweeps each company of `mirrorQueue`
+    /// in turn until the queue is empty. While it runs the tick's refresh sweeps no resource mirror itself (one sweep of a
+    /// mirror at a time); a company it skips is queued instead.
+    var mirrorTask: Task<Void, Never>? { didSet { resumeIdleWaitersIfIdle() } }
+    /// The companies `mirrorTask` still sweeps, in order, each once.
+    var mirrorQueue: [String] = []
+    /// Tests only: awaited by `mirrorTask`, in its own task, just before it sweeps a company.
+    var mirrorScanWillSweep: (@Sendable (String) async -> Void)?
     /// Plan S Task S10a: the pump answering turns' engine requests (`Store.serveEngineRequests`) every
     /// `engineRequestInterval`, from the engine's start to its shutdown (not counted as in-flight work).
     var requestPump: Task<Void, Never>?
@@ -622,7 +630,7 @@ public actor Orchestrator {
     private var isIdle: Bool {
         tasks.isEmpty && healthTasks.isEmpty && gitTasks.isEmpty && checkTasks.isEmpty && mergeTasks.isEmpty && timerTasks.isEmpty
             && secretsTask == nil && pushTask == nil && stopObserverTask == nil && previewTask == nil && smokeTasks.isEmpty
-            && releaseTasks.isEmpty && gateTask == nil && conciergeTasks.isEmpty && taintRetryTask == nil
+            && releaseTasks.isEmpty && gateTask == nil && mirrorTask == nil && conciergeTasks.isEmpty && taintRetryTask == nil
     }
 
     private func resumeIdleWaitersIfIdle() {
@@ -715,6 +723,7 @@ public actor Orchestrator {
         add("stop observers", stopObserverTask)
         add("preview pass", previewTask)
         add("engine requests", requestPump)
+        add("resource mirror scan", mirrorTask)
         steps.append(EngineShutdown.Step(name: "previews") { [previewRunner] in await previewRunner.stopAll() })
         steps.append(EngineShutdown.Step(name: "turn children") { [runner] in await runner.waitForChildren() })
         if let gateway = engineGateway { steps.append(EngineShutdown.Step(name: "model gateway") { await gateway.stop() }) }
@@ -849,7 +858,12 @@ public actor Orchestrator {
                 let active = store.activeNow(companyId: c.id)
                 guard HandbookRefresh.isDue(active: active, last: lastHandbookRefresh[c.id]) else { continue }
                 lastHandbookRefresh[c.id] = active
-                HandbookRefresh.run(store: store, company: c, now: now, contentVault: ContentVault(paths: paths))
+                // While the archive scan runs it does the reading: this sweep reads and writes nothing, it only takes out what
+                // is due (a file a new secret may be in), and the company is swept by the scan after the ones before.
+                let scanning = mirrorTask != nil
+                let swept = HandbookRefresh.run(store: store, company: c, now: now, mirrorFault: nil, contentVault: ContentVault(paths: paths),
+                                                archives: scanning ? .held : .later).resources
+                if scanning || swept?.waiting.isEmpty == false { scanMirrorArchives(companyId: c.id) }
             }
         }
 
@@ -1132,6 +1146,33 @@ public actor Orchestrator {
 
     private func gateDone() { gateTask = nil }
 
+    /// Sweeps a company's resource mirror once more off the actor, opening the archives (each in the sandboxed reader) and reading
+    /// the large files the tick's sweep left waiting. Queued: one task sweeps every queued company in turn, one at a time, and
+    /// stops at the engine's shutdown (`shutdown` cancels and awaits it) between two companies.
+    private func scanMirrorArchives(companyId: String) {
+        if !mirrorQueue.contains(companyId) { mirrorQueue.append(companyId) }
+        guard mirrorTask == nil else { return }
+        let (store, paths, blocking) = (self.store, self.paths, self.blocking)
+        mirrorTask = Task.detached { [self] in   // scope-escape: the engine's scan of its own resource mirror
+            while let next = await nextMirrorScan() {
+                await next.willSweep?(next.companyId)
+                // The time it is swept at, not the time it was queued at (the queue may be long).
+                _ = await blocking.run { store.syncResourceMirror(companyId: next.companyId, contentVault: ContentVault(paths: paths), now: Store.now()) }
+            }
+        }
+    }
+
+    /// The next company `mirrorTask` sweeps; nil (and the task is over, in the same actor step) once none is queued or the task
+    /// was cancelled.
+    private func nextMirrorScan() -> (companyId: String, willSweep: (@Sendable (String) async -> Void)?)? {
+        guard !Task.isCancelled, !mirrorQueue.isEmpty else {
+            mirrorQueue = []
+            mirrorTask = nil
+            return nil
+        }
+        return (mirrorQueue.removeFirst(), mirrorScanWillSweep)
+    }
+
     /// The engine's archive reader for gate requests: `unzip` and the PDF helper (`brahma-pdf` beside the engine's binary)
     /// under the owner's sandbox runner, each read in a fresh private vault temp directory. Where no sandbox or helper
     /// exists it refuses what it can't read (fail closed).
@@ -1349,14 +1390,16 @@ public actor Orchestrator {
             } else {
                 // Reads the item's recent commits (git): off the cooperative pool.
                 let paths = self.paths
-                var c = try await blocking.tryRun { try TurnContext.load(store: store, paths: paths, agent: agent, company: company) }
+                var c = try await blocking.tryRun {
+                    try TurnContext.load(store: store, paths: paths, agent: agent, company: company).redacted(by: store.redactor)
+                }
                 if showTurn {
                     // Plan C Task C4c: the request is the turn's only inbox content. No item, lease, notice or message is shown,
                     // and nothing is delivered (the rest waits for the next ordinary turn); the turn reads no relayed text.
                     c.item = nil; c.lease = nil; c.playbook = nil
                     c.inbox = []; c.inboxOverflow = 0; c.channelCounts = []; c.threadRoots = [:]; c.attachments = [:]
                     c.notices = []; c.collapsedNotices = 0; c.inboxItemIds = []; c.quietItemIds = []; c.noticeIds = []
-                    c.pendingReviewCount = 0; c.newResources = []
+                    c.pendingReviewCount = 0; c.newResources = []; c.askRelays = []; c.asksToDecide = []; c.asksToDecideCount = 0
                     c.relayedTaint = try store.importTaint(companyId: company.id)
                 }
                 let workspace = URL(fileURLWithPath: company.workspacePath, isDirectory: true)
@@ -1588,8 +1631,12 @@ public actor Orchestrator {
             // The turn's request; `mcpConfigPath` is the one string not known before the gate (the shape ignores strings).
             let settingsFile = SettingsFile.path(paths: paths, agentId: agent.id)
             func turnRequest(mcpConfigPath: String) throws -> TurnRequest {
+                // Plan O gate fix round 2: the last gate on what the agent reads (its inbox, items, check output, summaries): a
+                // row stored before its value was a secret, or before the gate read its encoding, was never redacted. No turn
+                // is admitted before the secrets are loaded (`Store.secretsHeld`).
                 var request = TurnRequest(
-                    agent: sent, company: company, prompt: turnPrompt, appendSystemPrompt: systemPrompt,
+                    agent: sent, company: company, prompt: turnPrompt.redacted(by: store.redactor),
+                    appendSystemPrompt: systemPrompt.redacted(by: store.redactor),
                     mcpConfigPath: mcpConfigPath,
                     workingDirectory: workingDirectory, profile: profile, addDirs: addDirs,
                     environment: ["BRAHMA_AGENT_ID": agent.id, "BRAHMA_HOME": paths.home.path,
@@ -1849,6 +1896,8 @@ public actor Orchestrator {
             // I2: the turn reads what a tainted session wrote (a message, a work notice, the item's hand-off or review notes).
             if !taintMarked, let relayed = ctx?.relayedTaint {
                 try markTaintedOrFlag(agent: agent, source: relayed)
+                // O19 final review: every ask relay the turn reads is a source of its own (the decide exemption reads all).
+                for more in ctx?.askRelays ?? [] where more != relayed { try markTaintedOrFlag(agent: agent, source: more) }
                 taintMarked = true
             }
             // S19: a review or audit of marked work is tainted at launch too (its verdict tool stays exempt).

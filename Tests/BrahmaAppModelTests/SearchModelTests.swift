@@ -140,7 +140,8 @@ import BrahmaCore
         search.beforeSearch = { query in if query == "alpha" { await gate.wait() } }
         search.query = "alpha"
         let first = Task { try await search.run(companyId: w.acme.id) }
-        try await eventually { gate.isWaiting }
+        await gate.waiting.wait()
+        #expect(gate.isWaiting)
         search.query = "beta"
         try await search.run(companyId: w.acme.id)
         #expect(search.groups.flatMap(\.hits).map(\.ref).contains { $0.hasPrefix("kb:Engineering/Beta") })
@@ -157,20 +158,23 @@ import BrahmaCore
 /// Holds a search until the test opens it.
 final class Gate: @unchecked Sendable {
     private let lock = NSLock()
-    private var waiting = false
+    private var blocked = false
     private var opened = false
     private var continuation: CheckedContinuation<Void, Never>?
+    /// Fired inside `wait()` once the caller is parked (Plan P Task 2): a test awaits it instead of polling `isWaiting`.
+    let waiting = Signal()
 
-    var isWaiting: Bool { lock.withLock { waiting } }
+    var isWaiting: Bool { lock.withLock { blocked } }
 
     func wait() async {
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
             let resume: Bool = lock.withLock {
                 if opened { return true }
-                waiting = true
+                blocked = true
                 continuation = c
                 return false
             }
+            waiting.fire()
             if resume { c.resume() }
         }
     }

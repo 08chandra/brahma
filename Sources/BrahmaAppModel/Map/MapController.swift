@@ -294,7 +294,7 @@ public final class MapController {
             redactionVersion = version
         }
         if let hit = redactionCache[raw] { return hit }
-        let out = store.redactor.apply(raw)
+        let out = store.redactor.applyForReader(raw)
         if redactionCache.count >= Self.redactionCacheLimit { redactionCache = [:] }
         redactionCache[raw] = out
         return out

@@ -62,9 +62,9 @@ struct MemoryCommand: ParsableCommand {
         try requireOwnerShell()
         let (store, _) = try openStore()
         let c = try resolveCompany(store, company)
+        var gate: CLITextGate { .of(store) }   // only a command that prints company text reads the vault
         func show(_ text: String) {
-            // Fail closed: text the redactor could not check is not printed.
-            print(safe(store.redactedForDisplay(text) ?? "[withheld: secrets are not loaded; run `brahma secret load`]"))
+            print(gate.line(gate(text)))   // fail closed: `(held)` when a stored secret can't be read
         }
         do {
             switch action {
@@ -82,7 +82,8 @@ struct MemoryCommand: ParsableCommand {
                     } else {
                         show("\(hit.ref) · \(hit.source) · \(who) · \(day(hit.updatedAt)) — \(hit.title)")
                     }
-                    if let snippet = hit.snippet { show("    | " + snippet) }
+                    // A snippet is a piece of a longer text, so a value can stand cut at its ends, which the redactor can't see.
+                    if let snippet = hit.snippet { show("    | " + gate.withoutCutValues(snippet, isPiece: true)) }
                 }
             case .list:
                 let agentId = try agent.map { try resolveAgent(store, company: c, handle: $0).id }
@@ -110,10 +111,10 @@ struct MemoryCommand: ParsableCommand {
             case .inherit(let from, let to):
                 let old = try resolveAgent(store, company: c, handle: from), new = try resolveAgent(store, company: c, handle: to)
                 let copied = try store.inheritMemory(companyId: c.id, from: old.id, to: new.id)
-                print(safe("copied \(copied) memory entr\(copied == 1 ? "y" : "ies") from @\(old.name) to @\(new.name)"))
+                print(shownLine("copied \(copied) memory entr\(copied == 1 ? "y" : "ies") from @\(old.name) to @\(new.name)"))
             }
         } catch let e as WorkError {
-            throw fail(e.message)
+            throw fail(text: e.message)
         }
     }
 

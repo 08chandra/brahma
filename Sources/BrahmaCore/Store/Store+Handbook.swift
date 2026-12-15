@@ -81,7 +81,7 @@ extension Store {
                           revisionDate: row?.createdAt ?? page.updatedAt)
         }
         guard var view else { return nil }
-        view.text = redactor.apply(view.text)
+        view.text = redactor.applyForReader(view.text)
         // No field of a view carries what the reader may not see: the page's body is the filtered text.
         view.page.body = view.text
         return view
@@ -200,8 +200,11 @@ extension Store {
         // A path becomes file names and link targets that cannot be redacted (the mirror, the export), and refusals echo it:
         // a path that looks like it holds a secret is refused first, whoever writes, with the body's wording.
         // Each part, and the whole path once (a known value holding `/` spans parts).
+        // Plan O gate fix round 2: a value written in an encoded form is refused the same way; `redact` would otherwise take it out
+        // of the page without a word to the writer.
+        let finder = EncodedValueFinder(knownValues: knownValues)
         for segment in PathBytes.components(path) + [path] {
-            if let f = SecretScan.textFindings(segment, knownValues: knownValues).first {
+            if let f = SecretScan.readableFindings(segment, knownValues: knownValues, finder: finder).first {
                 throw WorkError.invalid("that text contains what looks like a secret (\(f.label), line \(f.line)); remove it")
             }
         }
@@ -322,7 +325,7 @@ extension Store {
             }
             let flatSources = rawSources.map { $0.map { Store.flat($0, max: Int.max) }.filter { !$0.isEmpty } }
             for text in [rawText, rawTitle ?? "", summary ?? "", sectionName ?? ""] + (flatSources ?? []) {
-                if let f = SecretScan.textFindings(text, knownValues: knownValues).first {
+                if let f = SecretScan.readableFindings(text, knownValues: knownValues, finder: finder).first {
                     throw WorkError.invalid("that text contains what looks like a secret (\(f.label), line \(f.line)); remove it")
                 }
             }

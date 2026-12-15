@@ -19,12 +19,18 @@ struct DigestCommand: ParsableCommand {
         try requireOwnerShell()
         let (store, _) = try openStore()
         let c = try resolveCompany(store, company)
+        let gate = CLITextGate.of(store)
         if preview {
-            print(safe(try buildDigest(store: store, company: c).markdown), terminator: "")
+            print(shownDigest(try buildDigest(store: store, company: c).markdown, gate), terminator: "")
         } else if let latest = try store.latestDigest(companyId: c.id) {
-            print(safe(latest.markdown), terminator: "")
+            print(shownDigest(latest.markdown, gate), terminator: "")
         } else {
-            print("no digest yet for \(safe(c.name)); try --preview")
+            print("no digest yet for \(gate.line(gate(c.name))); try --preview")
         }
     }
+}
+
+/// The whole digest is company text: held as one line when a stored secret can't be read.
+func shownDigest(_ markdown: String, _ gate: CLITextGate) -> String {
+    gate.isHeld ? CLITextGate.held + "\n" : gate.line(gate(markdown))
 }

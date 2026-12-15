@@ -107,11 +107,11 @@ struct ProvidersGroup: ParsableCommand {
             try requireOwnerShell()
             let (store, _) = try openStore()
             guard let provider = try store.provider(id: id) else { throw fail("no such provider: \(id) (see `brahma providers`)") }
-            if let why = ModelProbe.refusal(provider: provider, model: model) { throw fail(why) }
+            if let why = ModelProbe.refusal(provider: provider, model: model) { throw fail(text: why) }
             let selected = try resolveCompany(store, company)
             let requestId: String
             do { requestId = try store.queueProbe(provider: id, model: model, requestedBy: "owner", companyId: selected.id) } catch { throw fail("\(error)") }
-            print(safe("probe queued: \(id)/\(model) under \(selected.name)'s key and caps (request \(requestId))"))
+            print(shownLine("probe queued: \(id)/\(model) under \(selected.name)'s key and caps (request \(requestId))"))
             guard wait else { return }
             // The queued line reaches the owner (or a pipe) before the long poll starts.
             fflush(stdout)
@@ -170,22 +170,22 @@ struct ProvidersGroup: ParsableCommand {
 
         func run() throws {
             try refuseInsideAgentTurn()  // first: inside a turn nothing else is checked (Ruling 21)
-            guard Provider.isValidId(id) else { throw fail(Provider.idRule) }
+            guard Provider.isValidId(id) else { throw fail(CLIMessage(fixed: Provider.idRule)) }
             guard let url = URL(string: baseURL, encodingInvalidCharacters: false) else { throw fail("--base-url is not a URL") }
             let host: String
             switch ProviderHost.validate(baseURL: url, adapter: AdapterId(rawValue: adapter), lan: false, keySecret: nil) {
-            case .failure(let refusal): throw fail(refusal.reason)
+            case .failure(let refusal): throw fail(text: refusal.reason)
             case .success(let pinned): host = pinned
             }
             if let keySecret {
-                guard SecretName.isValid(keySecret) else { throw fail(SecretError.invalidName.message) }
+                guard SecretName.isValid(keySecret) else { throw fail(CLIMessage(fixed: SecretError.invalidName.message)) }
                 guard ProviderHost.isProviderKeyName(keySecret) else {
                     throw fail("--key-secret must be \(Provider.anthropicKeyName) or \(Provider.keyNamePrefix)<PROVIDER>: "
                                + "use \(Self.suggestedKeyName(for: keySecret, id: id, host: host, adapter: AdapterId(rawValue: adapter)))")
                 }
                 // The key-to-host binding (Ruling X1-38), the same rule the store and the gateway apply.
                 if let why = ProviderHost.bindingRefusal(keySecret: keySecret, host: host, adapter: AdapterId(rawValue: adapter)) {
-                    throw fail(why)
+                    throw fail(text: why)
                 }
             }
             try requireOwnerShell()

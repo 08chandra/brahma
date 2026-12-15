@@ -12,7 +12,9 @@ struct Notices: ParsableCommand {
         let (store, _) = try openStore()
         let notices = all ? try store.allNotices() : try store.undeliveredNotices()
         guard !notices.isEmpty else { print(all ? "no notices" : "no undelivered notices"); return }
-        let slugs = Dictionary(uniqueKeysWithValues: try store.companies().map { ($0.id, $0.slug) })
+        // A notice with no company can name any of them.
+        let gate = CLITextGate.of(store)
+        let slugs = Dictionary(uniqueKeysWithValues: try store.companies().map { ($0.id, gate($0.slug)) })
         let zone = store.ownerTimeZone()
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
@@ -24,7 +26,7 @@ struct Notices: ParsableCommand {
                 f.string(from: n.createdAt), n.companyId.flatMap { slugs[$0] } ?? "all", n.kind.rawValue, n.urgency.rawValue,
                 n.deliveredAt == nil ? "no" : "yes",
             ]
-            print(safe(parts.joined(separator: "  ") + "  \(n.title): \(n.body)"))
+            print(gate.line(parts.joined(separator: "  ") + "  \(gate(n.title)): \(gate(n.body))"))
         }
     }
 }

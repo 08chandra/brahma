@@ -12,6 +12,10 @@ public enum AppSheet: Identifiable, Hashable, Sendable {
     case fillVacancy(handle: EntityID)
     /// Work › Merge queue › Settings (Plan 4a): batch size, strategy and the main check.
     case mergeSettings
+    /// Plan O Task O10: Export replay… for one item (its key), from the item inspector.
+    case replayExport(itemKey: String)
+    /// The same sheet for this week (the owner's, Monday on), from the Results strip's Shipped tile.
+    case replayExportWeek
 
     public var id: EntityID { EntityID(idText) }
 
@@ -23,13 +27,15 @@ public enum AppSheet: Identifiable, Hashable, Sendable {
         case .vacancy(let managerHandle): "vacancy:\(managerHandle ?? "board")"
         case .fillVacancy(let handle): "fill:\(handle.raw)"
         case .mergeSettings: "mergeSettings"
+        case .replayExport(let key): "replayExport:\(key)"
+        case .replayExportWeek: "replayExportWeek"
         }
     }
 
     /// Bound to the company (and map) it was opened for: dismissed when the selected company changes.
     var isCompanyBound: Bool {
         switch self {
-        case .vacancy, .fillVacancy, .mergeSettings: true
+        case .vacancy, .fillVacancy, .mergeSettings, .replayExport, .replayExportWeek: true
         case .newCompany, .hire, .newItem: false
         }
     }

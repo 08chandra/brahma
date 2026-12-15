@@ -83,12 +83,17 @@ enum CodeFixtures {
         #expect(nested[0].map(\.kind) == [.comment, .plain, .keyword])
     }
 
-    @Test func highlighterFuzz() {
+    /// Plan P: the outputs here; the 1 s time budget per input is `CodeHighlighterTimingTests.highlighterFuzzWithinBudget`
+    /// (process tier: a wall-clock bound flakes on a loaded machine), which runs this same body with the budget.
+    @Test func highlighterFuzz() { Self.fuzz(budget: nil) }
+
+    /// The fuzz inputs and their expected outputs; with `budget`, each input is also highlighted within it.
+    nonisolated static func fuzz(budget: Duration?) {
         func timed(_ what: String, _ body: () -> [[CodeSpan]]) -> [[CodeSpan]] {
             let start = AwakeTime.now
             let out = body()
             let took = start.duration(to: AwakeTime.now)
-            #expect(took < .seconds(1), "\(what) took \(took)")
+            if let budget { #expect(took < budget, "\(what) took \(took)") }
             return out
         }
         // Unterminated strings and block comments.

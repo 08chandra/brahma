@@ -7,9 +7,12 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 NAME="${1:?usage: ui-snapshot.sh <name> [select]}"
+# BRAHMA_SNAPSHOT_HOLD=<s>: how long the window settles before it is read (a busy Mac needs longer for a whole text dump).
+HOLD="${BRAHMA_SNAPSHOT_HOLD:-4}"
+[[ "$HOLD" =~ ^[0-9]+$ ]] || { echo "BRAHMA_SNAPSHOT_HOLD takes whole seconds" >&2; exit 1; }
 SELECT="${2:-}"
-mkdir -p .superpowers/ui
 OUT=".superpowers/ui/$NAME.png"
+mkdir -p "$(dirname "$OUT")"
 rm -f "$OUT"
 
 TMP="$(mktemp -d)"
@@ -23,10 +26,48 @@ if [ "${BRAHMA_SNAPSHOT_REUSE_HOME:-}" = "1" ] && [ -n "${BRAHMA_HOME:-}" ]; the
   if [ -d "$BRAHMA_HOME" ]; then RESOLVED="$(cd "$BRAHMA_HOME" && pwd -P)"; fi
   REAL_DEFAULT="$DEFAULT_HOME"
   if [ -d "$DEFAULT_HOME" ]; then REAL_DEFAULT="$(cd "$DEFAULT_HOME" && pwd -P)"; fi
-  if [ "${BRAHMA_HOME%/}" = "$DEFAULT_HOME" ] || [ "$RESOLVED" = "$REAL_DEFAULT" ]; then
+  lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+  # The disk is case-insensitive: ~/brahma and ~/Brahma are one folder, so paths are compared lowercased too.
+  if [ "${BRAHMA_HOME%/}" = "$DEFAULT_HOME" ] || [ "$RESOLVED" = "$REAL_DEFAULT" ] || [ "$(lower "$RESOLVED")" = "$(lower "$REAL_DEFAULT")" ]; then
     echo "ui-snapshot.sh: refusing to run the fake engine against the real data home: $DEFAULT_HOME" >&2
     exit 1
   fi
+  # Final review half B: a reused home needs its own workspaces root too. Unset, the engine would use the default ~/Brahma,
+  # the owner's real workspaces (and, on a case-insensitive disk, ~/brahma).
+  DEFAULT_WORKSPACES="$HOME/Brahma"
+  if [ -z "${BRAHMA_WORKSPACES:-}" ]; then
+    echo "ui-snapshot.sh: BRAHMA_SNAPSHOT_REUSE_HOME=1 needs BRAHMA_WORKSPACES set too (unset, the fake engine would use $DEFAULT_WORKSPACES)" >&2
+    exit 1
+  fi
+  # Review minor 4: an absolute path only (a relative one, a literal "~" or a ".." component could land anywhere); resolved
+  # through its deepest existing folder; refused when it is the real root, inside it or above it (case-insensitive).
+  case "$BRAHMA_WORKSPACES" in
+    /*) ;;
+    *) echo "ui-snapshot.sh: BRAHMA_WORKSPACES must be an absolute path: $BRAHMA_WORKSPACES" >&2; exit 1 ;;
+  esac
+  case "/$BRAHMA_WORKSPACES/" in
+    *"~"*|*/../*) echo "ui-snapshot.sh: BRAHMA_WORKSPACES may not hold \"~\" or \"..\": $BRAHMA_WORKSPACES" >&2; exit 1 ;;
+  esac
+  # The path with its deepest existing folder resolved (symlinks, /tmp -> /private/tmp); the rest kept as written.
+  resolve() {
+    local p="${1%/}" rest=""
+    [ -n "$p" ] || p="/"
+    while [ ! -d "$p" ]; do rest="/${p##*/}$rest"; p="${p%/*}"; [ -n "$p" ] || p="/"; done
+    p="$(cd "$p" && pwd -P)"
+    printf '%s' "${p%/}$rest"
+  }
+  WS_RESOLVED="$(lower "$(resolve "$BRAHMA_WORKSPACES")")"
+  REAL_DEFAULT_WS="$(lower "$(resolve "$DEFAULT_WORKSPACES")")"
+  for ws in "$(lower "${BRAHMA_WORKSPACES%/}")" "$WS_RESOLVED"; do
+    for real in "$(lower "$DEFAULT_WORKSPACES")" "$REAL_DEFAULT_WS"; do
+      if [ -z "$ws" ] || [ "$ws" = "$real" ] || [ "${ws#"$real"/}" != "$ws" ] || [ "${real#"$ws"/}" != "$real" ]; then
+        echo "ui-snapshot.sh: refusing to run the fake engine with workspaces at, inside or above the real ones: $DEFAULT_WORKSPACES" >&2
+        exit 1
+      fi
+    done
+  done
+  # Tests: stop once the checks pass (nothing is launched).
+  if [ "${BRAHMA_SNAPSHOT_CHECK_ONLY:-}" = "1" ]; then echo "ui-snapshot.sh: checks passed"; exit 0; fi
 else
   # Fresh seeded temp home only: its owner-key hash lives in the home, not the login Keychain (which prompts for the
   # password after every rebuild). The CLI and app refuse this for the default data home. A REUSED home may be
@@ -52,7 +93,8 @@ if [ -n "$COMPANY" ]; then ARGS+=(--company "$COMPANY"); fi
 # pasteboard there (`--ui-text-dump`).
 if [ -n "${BRAHMA_SNAPSHOT_TEXT_DUMP:-}" ]; then ARGS+=(--ui-text-dump "$BRAHMA_SNAPSHOT_TEXT_DUMP"); fi
 # Order matters: AppKit mis-parses a bare "--flag=value" before a "--flag value" pair as a file to open.
-"$HARNESS_APP" "${ARGS[@]}" --smoke-hold=4
+# BRAHMA_SNAPSHOT_HEIGHT=<points> makes the window taller than the default 800.
+"$HARNESS_APP" "${ARGS[@]}" --smoke-hold="$HOLD" "--ui-snapshot-height=${BRAHMA_SNAPSHOT_HEIGHT:-800}"
 if [ ! -s "$OUT" ]; then
   echo "snapshot missing or empty: $OUT" >&2
   exit 1

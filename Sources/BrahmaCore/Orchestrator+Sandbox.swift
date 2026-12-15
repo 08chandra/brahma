@@ -36,14 +36,18 @@ public struct SandboxEnvironment: Sendable {
         return env
     }
 
-    public static var current: SandboxEnvironment {
+    public static var current: SandboxEnvironment { current(claudeTmpRoot: defaultClaudeTmpRoot) }
+
+    /// `current` with the agents' private temp root at `claudeTmpRoot` (Plan P Task 1): tests give a root of their own, so two
+    /// test processes (two worktrees) never share `/private/tmp/b-<uid>`. The engine keeps the default.
+    public static func current(claudeTmpRoot: URL?) -> SandboxEnvironment {
         #if canImport(Darwin)
         let temp = SandboxBaseline.darwinDirectory(_CS_DARWIN_USER_TEMP_DIR)
         #else
         let temp: URL? = nil
         #endif
         return SandboxEnvironment(userHome: FileManager.default.homeDirectoryForCurrentUser, darwinUserTemp: temp,
-                                  shell: ShellPrefix.shell(), claudeTmpRoot: defaultClaudeTmpRoot)
+                                  shell: ShellPrefix.shell(), claudeTmpRoot: claudeTmpRoot)
     }
 
     /// `/private/tmp/b-<uid>` (`SandboxBaseline.defaultClaudeTmpRoot`).

@@ -23,9 +23,11 @@ struct CompanySettingsView: View {
                     HostingPanel(model: model).id(model.selectedCompany?.id)
                     LandingPanel(pr: model.pr, gate: gate).id(model.selectedCompany?.id)
                     IssuesPanel(pr: model.pr, gate: gate).id(model.selectedCompany?.id)
-                    NotificationsPanel(settings: settings, gate: gate)
+                    NotificationsPanel(settings: settings, gate: gate).id(SettingsSection.notifications)
                     BillingPanel(billing: model.billing, gate: gate).id(SettingsSection.billing)
                     ModelsPanel(billing: model.billing, gate: gate) { model.settingsScroll = .secrets }.id(SettingsSection.models)
+                    // Plan O Task O16: brings a hidden setup card back.
+                    SetupRestorePanel(model: model)
                 }
                 .padding(BrahmaTheme.spaceS)
             }
@@ -361,6 +363,14 @@ private struct NotificationsPanel: View {
                     Text(verbatim: "Desktop banners for asks and notices").font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0)
                 }
                 .toggleStyle(.switch).tint(BrahmaTheme.accent).controlSize(.small)
+                // Plan O Task O7 (spec §6.2, N7): opt-in, off by default; written at once under the owner's principal.
+                Toggle(isOn: Binding(get: { settings.decideFromNotifications },
+                                     set: { on in Task { await settings.setDecideFromNotifications(on) } })) {
+                    Text(verbatim: "Decide from notifications").font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0)
+                }
+                .toggleStyle(.switch).tint(BrahmaTheme.accent).controlSize(.small)
+                Text(verbatim: "For every company: Approve and Deny on a banner only for a plain decision that says it can be undone, isn't high risk, and whose banner shows all of it (no proposal, stakes, options or document). Anything else opens in Brahma. macOS asks you to unlock the Mac first. Brahma's approvals come only from the Brahma app icon.")
+                    .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: BrahmaTheme.spaceM) {
                     Toggle(isOn: $draft.quietEnabled) {
                         Text(verbatim: "Quiet hours").font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0)

@@ -31,11 +31,12 @@ struct VouchGroup: ParsableCommand {
             let c = try resolveCompany(store, company)
             let open = try store.openRestoreEpochList(companyId: c.id)
             guard !open.isEmpty else {
-                print(safe("\(c.name): no restore left anything to vouch for."))
+                print(shownLine("\(c.name): no restore left anything to vouch for."))
                 return
             }
-            print(safe("\(c.name): open restore epochs:"))
-            for e in open { print(safe("  \(e.id)  restored \(e.createdAt.formatted(.iso8601))  \(e.source)")) }
+            let gate = CLITextGate.of(store)
+            print(gate.line("\(gate(c.name)): open restore epochs:"))
+            for e in open { print(gate.line("  \(e.id)  restored \(e.createdAt.formatted(.iso8601))  \(gate(e.source))")) }
             let chosen: [String]
             if all {
                 guard epochs.isEmpty else { throw fail("give --epoch <id> or --all, not both") }
@@ -51,9 +52,9 @@ struct VouchGroup: ParsableCommand {
             }
             let cleared = try store.vouchRestoredCommits(companyId: c.id, epochIds: chosen, now: Date(), owner: owner)
             if cleared.epochs == 0 && cleared.commits == 0 {
-                print(safe("\(c.name): nothing left to vouch for in the epochs named."))
+                print(shownLine("\(c.name): nothing left to vouch for in the epochs named."))
             } else {
-                print(safe("\(c.name): vouched for the commits a restore could not place (\(cleared.epochs) restore(s), "
+                print(shownLine("\(c.name): vouched for the commits a restore could not place (\(cleared.epochs) restore(s), "
                            + "\(cleared.commits) commit(s)); they now read by the usual rules."))
             }
         }
@@ -73,7 +74,7 @@ struct VouchGroup: ParsableCommand {
             let (store, _) = try openStore()
             let c = try resolveCompany(store, company)
             let cleared = try store.clearTaintHolds(companyId: c.id, now: Date(), owner: owner)
-            print(safe(cleared == 0 ? "\(c.name): no taint hold to clear." : "\(c.name): cleared the taint hold (\(cleared) turn(s)); turns may start again."))
+            print(shownLine(cleared == 0 ? "\(c.name): no taint hold to clear." : "\(c.name): cleared the taint hold (\(cleared) turn(s)); turns may start again."))
         }
     }
 
@@ -109,9 +110,9 @@ struct VouchGroup: ParsableCommand {
                 vouch = try store.vouchFile(companyId: c.id, fileId: id, sha256: sha256, name: path, acknowledgeAmbiguity: ambiguousOK,
                                             now: Date(), owner: owner)
             } catch let e as WorkError {
-                throw fail(e.message)
+                throw fail(text: e.message)
             }
-            print(safe("\(c.name): vouched for \(vouch.shown) (sha256 \(vouch.sha256.prefix(12))…). " + Store.vouchedLine(vouch)))
+            print(shownLine("\(c.name): vouched for \(vouch.shown) (sha256 \(vouch.sha256.prefix(12))…). " + CLIMessage(fixed: Store.vouchedLine(vouch))))
         }
     }
 }

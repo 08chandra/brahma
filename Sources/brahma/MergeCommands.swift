@@ -13,11 +13,11 @@ struct MergeGroup: ParsableCommand {
 
     /// `main <sha7> · batch <n> · <strategy title> · main check: <cmd|none>[ · HELD: <reason>]`. Frozen output: a later plan
     /// adds lines (`landingLine`), never fields to this one.
-    static func header(_ c: Company) -> String {
+    static func header(_ c: Company, _ gate: CLITextGate) -> String {
         var parts = ["main \(c.mainCommit.map { String($0.prefix(7)) } ?? "-")", "batch \(c.mergeBatchSize)", c.mergeStrategy.title,
-                     "main check: \(c.mainCheck?.command ?? "none")"]
-        if let hold = c.mergeHold { parts.append("HELD: \(hold)") }
-        return safe(parts.joined(separator: " · "))
+                     "main check: \(gate(c.mainCheck?.command) ?? "none")"]
+        if let hold = c.mergeHold { parts.append("HELD: \(gate(hold))") }
+        return gate.line(parts.joined(separator: " · "))
     }
 
     /// Plan X8 (final wave): the additional line printed right after `header` for a PR-mode company,
@@ -27,21 +27,21 @@ struct MergeGroup: ParsableCommand {
     }
 
     /// `header`, then `landingLine` when there is one.
-    static func printHeader(_ c: Company) {
-        print(header(c))
+    static func printHeader(_ c: Company, _ gate: CLITextGate) {
+        print(header(c, gate))
         if let line = landingLine(c) { print(line) }
     }
 
-    /// `M-<n>  <KEY>  <status>  @<owner>  <detail|sha7>`.
-    static func line(_ r: MergeRequest, item: WorkItem?, names: [String: String]) -> String {
+    /// `M-<n>  <KEY>  <status>  @<owner>  <detail|sha7>`. `names` come gated; the detail is gated before it is cut.
+    static func line(_ r: MergeRequest, item: WorkItem?, names: [String: String], gate: CLITextGate) -> String {
         let owner = item?.ownerId.flatMap { names[$0] }.map { "@\($0)" } ?? "-"
         let detail: String
         switch r.status {
-        case .bounced, .failed: detail = String((r.detail ?? r.failure?.rawValue ?? "").split(whereSeparator: \.isNewline).joined(separator: " ").prefix(200))
+        case .bounced, .failed: detail = String((gate(r.detail) ?? r.failure?.rawValue ?? "").split(whereSeparator: \.isNewline).joined(separator: " ").prefix(200))
         case .merged: detail = String((r.mergedCommit ?? r.headCommit).prefix(7))
         default: detail = String(r.headCommit.prefix(7))
         }
-        return safe(["\(r.ref)", item?.key ?? "-", r.status.rawValue, owner, detail].joined(separator: "  "))
+        return gate.line(["\(r.ref)", item?.key ?? "-", r.status.rawValue, owner, detail].joined(separator: "  "))
     }
 
     struct List: ParsableCommand {
@@ -51,14 +51,15 @@ struct MergeGroup: ParsableCommand {
         func run() throws {
             let (store, _) = try openStore()
             let c = try resolveCompany(store, company)
-            MergeGroup.printHeader(c)
-            let names = Dictionary(try store.agents(companyId: c.id).map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
+            let gate = CLITextGate.of(store)
+            MergeGroup.printHeader(c, gate)
+            let names = Dictionary(try store.agents(companyId: c.id).map { ($0.id, gate($0.name)) }, uniquingKeysWith: { a, _ in a })
             let requests = try store.mergeRequests(companyId: c.id)
             // The open ones and the latest few that finished.
             let open = requests.filter { $0.status.isOpen }
             let recent = requests.filter { !$0.status.isOpen }.suffix(20)
             for r in (Array(recent) + open).sorted(by: { $0.number < $1.number }) {
-                print(MergeGroup.line(r, item: try store.workItem(id: r.itemId), names: names))
+                print(MergeGroup.line(r, item: try store.workItem(id: r.itemId), names: names, gate: gate))
             }
         }
     }
@@ -79,7 +80,7 @@ struct MergeGroup: ParsableCommand {
             let (store, _) = try openStore()
             let c = try resolveCompany(store, company)
             guard changing else {
-                MergeGroup.printHeader(c)
+                MergeGroup.printHeader(c, CLITextGate.of(store))
                 print("strategy: \(c.mergeStrategy.rawValue)")
                 if let check = c.mainCheck { print(safe("main check timeout: \(check.timeoutSeconds) s")) }
                 return
@@ -100,9 +101,9 @@ struct MergeGroup: ParsableCommand {
                 check.timeoutSeconds = mainTimeout
                 settings.mainCheck = check
             }
-            do { try store.setMergeSettings(companyId: c.id, settings, by: .owner) } catch let e as WorkError { throw fail(e.message) }
+            do { try store.setMergeSettings(companyId: c.id, settings, by: .owner) } catch let e as WorkError { throw fail(text: e.message) }
             guard let fresh = try store.company(id: c.id) else { return }
-            MergeGroup.printHeader(fresh)
+            MergeGroup.printHeader(fresh, CLITextGate.of(store))
         }
     }
 
@@ -116,7 +117,7 @@ struct MergeGroup: ParsableCommand {
             let (store, _) = try openStore()
             let c = try resolveCompany(store, company)
             guard let r = try store.mergeRequest(companyId: c.id, ref: request) else { throw fail("no merge request \(request)") }
-            do { try store.requestMergeRetry(requestId: r.id, by: .owner) } catch let e as WorkError { throw fail(e.message) }
+            do { try store.requestMergeRetry(requestId: r.id, by: .owner) } catch let e as WorkError { throw fail(text: e.message) }
             let fresh = try store.latestMergeRequest(itemId: r.itemId)
             print(safe("\(r.ref) is back in the queue as \(fresh?.ref ?? "a new request"); the engine merges it next."))
             // `M-2 queued` for scripts: the new request's ref and status on one line.
@@ -138,7 +139,7 @@ struct MergeGroup: ParsableCommand {
             let (store, _) = try openStore()
             let c = try resolveCompany(store, company)
             guard let i = try store.workItem(companyId: c.id, key: item.uppercased()) else { throw fail("no item \(item)") }
-            do { try store.abandonPRLanding(itemId: i.id, reason: reason, owner: owner) } catch let e as WorkError { throw fail(e.message) }
+            do { try store.abandonPRLanding(itemId: i.id, reason: reason, owner: owner) } catch let e as WorkError { throw fail(text: e.message) }
             print(safe("\(i.key): PR landing abandoned; nothing was closed on GitHub."))
         }
     }
@@ -155,8 +156,8 @@ struct MergeGroup: ParsableCommand {
             let (store, _) = try openStore()
             let c = try resolveCompany(store, company)
             let adopted: String
-            do { adopted = try store.adoptMain(companyId: c.id, commit: commit, owner: owner) } catch let e as WorkError { throw fail(e.message) }
-            print(safe("\(c.name): main adopted at \(adopted.prefix(7)) (\(adopted))"))
+            do { adopted = try store.adoptMain(companyId: c.id, commit: commit, owner: owner) } catch let e as WorkError { throw fail(text: e.message) }
+            print(shownLine("\(c.name): main adopted at \(adopted.prefix(7)) (\(adopted))"))
         }
     }
 
@@ -169,7 +170,7 @@ struct MergeGroup: ParsableCommand {
             let (store, _) = try openStore()
             let c = try resolveCompany(store, company)
             let changed: Bool
-            do { changed = try store.resumeMergeQueue(companyId: c.id, by: .owner) } catch let e as WorkError { throw fail(e.message) }
+            do { changed = try store.resumeMergeQueue(companyId: c.id, by: .owner) } catch let e as WorkError { throw fail(text: e.message) }
             guard changed else {
                 // Final review M3: an interrupted batch the engine is still finishing needs no command; say so.
                 if try !store.openMergeBatches(companyId: c.id).isEmpty {

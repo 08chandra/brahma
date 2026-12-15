@@ -17,7 +17,7 @@ struct PushGroup: AsyncParsableCommand {
             do {
                 result = try await PushDispatcher.sendTest(store: store, vault: try cliSecretVault(interactive: true))
             } catch let e as PushError {
-                throw fail(e.description)
+                throw fail(text: e.description)
             }
             if result.ok {
                 print("sent (HTTP \(result.status ?? 0))")

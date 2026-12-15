@@ -505,11 +505,12 @@ public enum HandbookRefresh {
     /// which runs right after the handbook mirror's.
     @discardableResult
     public static func run(store: Store, company: Company, now: Date, contentVault: ContentVault? = nil) -> Report {
-        run(store: store, company: company, now: now, mirrorFault: nil, contentVault: contentVault)
+        run(store: store, company: company, now: now, mirrorFault: nil, contentVault: contentVault, archives: .now(nil))
     }
 
     static func run(store: Store, company: Company, now: Date,
-                    mirrorFault: ((HandbookExporter.MirrorPhase, String) throws -> Void)?, contentVault: ContentVault? = nil) -> Report {
+                    mirrorFault: ((HandbookExporter.MirrorPhase, String) throws -> Void)?, contentVault: ContentVault? = nil,
+                    archives: Store.MirrorArchives = .now(nil)) -> Report {
         var report = Report()
         do {
             report.pages = try store.refreshAutoPages(companyId: company.id, now: now)
@@ -524,7 +525,7 @@ public enum HandbookRefresh {
             trace(store: store, companyId: company.id, "could not refresh the handbook mirror: \(error)", now: now)
         }
         if let contentVault {
-            report.resources = store.syncResourceMirror(companyId: company.id, contentVault: contentVault, now: now)
+            report.resources = store.syncResourceMirror(companyId: company.id, contentVault: contentVault, now: now, archives: archives)
         }
         return report
     }

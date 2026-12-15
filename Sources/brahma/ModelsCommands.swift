@@ -30,7 +30,7 @@ private func requireRoutable(_ store: Store, _ target: (provider: String, model:
 /// one line.
 private func setAndQueue(_ store: Store, _ route: ModelRoute, label: String) throws {
     try owned { try BillingSettings.setRoute(store, route) }
-    print(safe("\(route.modelClass) → \(route.provider)/\(route.model) for \(label); probe queued"))
+    print(shownLine("\(fixed: "\(route.modelClass)") → \(fixed: "\(route.provider)/\(route.model)") for \(label); probe queued"))
 }
 
 /// What serves a class and where that was found, or the runtime default.
@@ -79,7 +79,7 @@ extension CompanyGroup {
 
         func run() throws {
             try refuseInsideAgentTurn()  // first: inside a turn nothing else is checked (Ruling 21)
-            if let role, !BillingSettings.isRoleName(role) { throw fail(BillingSettings.roleRule) }
+            if let role, !BillingSettings.isRoleName(role) { throw fail(CLIMessage(fixed: BillingSettings.roleRule)) }
             guard !assignments.isEmpty else { return try show() }
             let scope: RouteScope = role == nil ? .company : .role
             let subject = role ?? ""
@@ -89,7 +89,7 @@ extension CompanyGroup {
                 let (store, _) = try openStore()
                 let c = try resolveCompany(store, company)
                 do { try store.clearRoutes(companyId: c.id, scope: scope, subject: subject) } catch { throw fail("\(error)") }
-                print(safe(role.map { "cleared the routes of role \($0) in \(c.name)" } ?? "cleared the company routes of \(c.name)"))
+                print(shownLine(role.map { "cleared the routes of role \($0) in \(c.name)" } ?? "cleared the company routes of \(c.name)"))
                 return
             }
             var parsed: [(ModelClass, (provider: String, model: String))] = []
@@ -109,7 +109,7 @@ extension CompanyGroup {
             }
             if let role {
                 let held = try store.agents(companyId: c.id).contains { ($0.actingRole ?? $0.role) == role }
-                if !held { print(safe("note: no agent in \(c.name) has role \(role) now")) }
+                if !held { print(shownLine("note: no agent in \(c.name) has role \(role) now")) }
             }
         }
 
@@ -118,7 +118,7 @@ extension CompanyGroup {
             let (store, _) = try openStore()
             let c = try resolveCompany(store, company)
             let routes = try store.routes(companyId: c.id)
-            print(safe(role.map { "model routes for role \($0) in \(c.name)" } ?? "model routes for \(c.name)"))
+            print(shownLine(role.map { "model routes for role \($0) in \(c.name)" } ?? "model routes for \(c.name)"))
             for cls in ModelClass.allCases {
                 print(routeLine(cls, RouteResolver.resolve(companyId: c.id, role: role, class: cls, routes: routes), role: role))
             }
@@ -132,9 +132,10 @@ extension CompanyGroup {
             }
             guard !overrides.isEmpty else { return }
             print("overrides:")
+            let gate = CLITextGate.of(store)
             for r in overrides {
-                let who = r.scope == .role ? "role \(r.subject)" : "@" + (agents.first { $0.id == r.subject }?.name ?? r.subject)
-                print(safe("  \(who)  \(r.modelClass) → \(r.provider)/\(r.model)"))
+                let who = r.scope == .role ? "role \(gate(r.subject))" : "@" + (gate(agents.first { $0.id == r.subject }?.name) ?? r.subject)
+                print(gate.line("  \(who)  \(r.modelClass) → \(r.provider)/\(r.model)"))
             }
         }
     }
@@ -186,7 +187,7 @@ struct AgentGroup: ParsableCommand {
                     throw fail("\(error)")
                 }
                 let now = RouteResolver.resolve(agent: agent, class: cls, routes: try store.routes(companyId: c.id))
-                print(safe("\(cls.rawValue) for @\(agent.name) inherits: ") + describe(now, role: agent.actingRole ?? agent.role))
+                print(shownLine("\(fixed: cls.rawValue) for @\(agent.name) inherits: ") + describe(now, role: agent.actingRole ?? agent.role))
                 return
             }
             try requireRoutable(store, target)

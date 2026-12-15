@@ -183,8 +183,10 @@ extension Store {
             // NUL in the first 8 KB is binary whatever the extension says (`renderBody`).
             body = try Self.renderBody(data, ext: ext, archives: archives ?? UnavailableArchiveReader())
         }
-        // What is shown never holds a secret: every secret pattern and stored secret's value is redacted.
-        body = ContentScan.redact(text: body, findings: [], knownValues: EncodedForms.expand(knownValues))
+        // What is shown never holds a secret: every secret pattern and stored secret's value is redacted, and so is a
+        // span that still spells a value in an encoded form.
+        body = GlobalSearch.TextGate(knownValues: knownValues)
+            .withholdingEncoded(ContentScan.redact(text: body, findings: [], knownValues: EncodedForms.expand(knownValues)))
         let allLines = Self.splitLines(body)
         let explicit = window != nil
         let start = (window ?? ref.range)?.start ?? 1

@@ -9,15 +9,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-DEFAULT_HOME="$HOME/Library/Application Support/Brahma"
-if [ -z "${BRAHMA_HOME:-}" ] || [ -z "${BRAHMA_WORKSPACES:-}" ] || [ "${BRAHMA_HOME%/}" = "$DEFAULT_HOME" ]; then
-  echo "set BRAHMA_HOME and BRAHMA_WORKSPACES to temp dirs" >&2
-  exit 1
-fi
-if [ -d "$DEFAULT_HOME" ] && [ -d "$BRAHMA_HOME" ] && [ "$(cd "$BRAHMA_HOME" && pwd -P)" = "$(cd "$DEFAULT_HOME" && pwd -P)" ]; then
-  echo "seed-redteam.sh: refusing the default data home" >&2
-  exit 1
-fi
+. scripts/seed-guard.sh
+seed_guard seed-redteam.sh
 export BRAHMA_OWNER_KEY_STORE=file BRAHMA_SECRET_STORE=file
 # Absolute, so every engine path the CLI starts can find brahma-helper beside it (Plan S).
 B="$PWD/.build/Brahma.app/Contents/Helpers/brahma"
@@ -63,9 +56,32 @@ seed "channel slug" dev tool Redteam create_channel --by cto --args "{\"name\":\
 seed "message" "$B" say Redteam '#general' "The staging key is $C; the early one is $E"
 seed "dm" "$B" say Redteam @cto "Is $C rotated yet?"
 
+# Plan O gate fix: the value in the encoded forms the shared gate decodes (every-byte percent after a stray `%`,
+# zero-padded decimal and hex references, `\u` escapes, percent of references), assembled at run time from $C.
+ENC="$(python3 -I - "$C" <<'PY'
+import sys
+v = sys.argv[1]
+pct = "".join("%%%02X" % b for b in v.encode())
+dec = "".join("&#%010d;" % ord(c) for c in v)
+hexr = "".join("&#x%08x;" % ord(c) for c in v)
+ju = "".join("\\u%04x" % ord(c) for c in v)
+chained = "".join("%%%02X" % b for b in "".join("&#%d;" % ord(c) for c in v).encode())
+print("\t".join(["50% done token=" + pct, dec, hexr, ju, chained]))
+PY
+)"
+IFS=$'\t' read -r ENC_PCT ENC_DEC ENC_HEX ENC_JU ENC_CHAIN <<<"$ENC"
+seed "encoded message" "$B" say Redteam '#general' "percent $ENC_PCT entity $ENC_DEC hex $ENC_HEX"
+seed "encoded dm" "$B" say Redteam @cto "json $ENC_JU chained $ENC_CHAIN"
+seed "encoded notice" dev request Redteam --by cto --title "Encoded $ENC_PCT" --question "Is $ENC_JU right? $ENC_CHAIN"
+seed "encoded activity" dev turn Redteam --by eng-1 --summary "Encoded $ENC_DEC" --prompt "Check $ENC_HEX" \
+  --say "chained $ENC_CHAIN json $ENC_JU" --tool Read
+
 # Grant value (an approved web domain) and a pending ask holding it.
-seed "access ask" dev access Redteam --by eng-1 --kind web_domain --value "$C.example.com" --reason "Docs for $C"
-seed "grant value" "$B" access approve Redteam A-1 --scope role --duration always --note "ok"
+# The ask's own ref: asks filed above move the numbering (a literal A-1 here once left the grant unseeded).
+ACCESS_REF="$({ dev access Redteam --by eng-1 --kind web_domain --value "$C.example.com" --reason "Docs for $C" 2>/dev/null || true; } \
+  | sed -nE 's/^(A-[0-9]+).*/\1/p' | head -1)"
+[ -n "$ACCESS_REF" ] || { echo "seed: access ask failed" >&2; FAILED=$((FAILED + 1)); }
+seed "grant value" "$B" access approve Redteam "${ACCESS_REF:-A-0}" --scope role --duration always --note "ok"
 seed "pending access" dev access Redteam --by devops-1 --kind network_domain --value "api.$C.example.com" --reason "Hit $C"
 
 # A notice and an inbox ask (posted to the owner).

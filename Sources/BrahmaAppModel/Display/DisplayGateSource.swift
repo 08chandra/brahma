@@ -22,6 +22,28 @@ public enum DisplayGateReader {
         }.value
     }
 
+    /// Final review half B (the CLI's rule, `CLITextGate`): one gate over every company's stored values, each secret read
+    /// (`allKnownSecretValues`), for text that leaves the Mac (the replay export): one company's text can hold another's.
+    /// Nil when a stored secret can't be read, or there is no vault while a company holds one (the caller refuses). Blocking:
+    /// call it off the main actor.
+    public static func allCompaniesStrict(store: Store, vault: (any SecretVault)?) -> DisplayGate? {
+        var all: [(name: String, value: String)] = []
+        do {
+            for company in try store.companies() where try !store.secrets(companyId: company.id).isEmpty {
+                guard let vault else { return nil }
+                all += try store.allKnownSecretValues(companyId: company.id, vault: vault)
+            }
+        } catch { return nil }
+        return DisplayGate(knownValues: all)
+    }
+
+    /// `allCompaniesStrict` off the main actor, with the vault's non-interactive reads (never a Keychain prompt): the gate of
+    /// everything that leaves Brahma (a desktop notice and its action, Open in…, the handbook export, the pasteboard).
+    public static func allCompaniesStrictNow(store: Store, vault: any SecretVault) async -> DisplayGate? {
+        let quiet = vault.nonInteractive()
+        return await Task.detached { allCompaniesStrict(store: store, vault: quiet) }.value
+    }
+
     /// `Store.secretsVersion()`, off the main actor; nil when it can't be read (a read is then always made).
     public static func version(store: Store) async -> String? {
         await Task.detached { try? store.secretsVersion() }.value

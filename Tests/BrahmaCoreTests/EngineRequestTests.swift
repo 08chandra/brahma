@@ -551,7 +551,7 @@ import Testing
         let paths = BrahmaPaths(home: root.appending(path: "home"), workspaces: root.appending(path: "ws"))
         let orchestrator = Orchestrator(store: f.store, runner: FakeTurnRunner(), paths: paths, mcpExecutable: "/usr/local/bin/brahma",
                                         vault: MemoryVault())
-        try await orchestrator.start()
+        try await orchestrator.startForTest()
         let turn = try f.store.startTurn(agentId: f.fx.eng1.id, now: f.cf.now)
         let token = try f.store.issueTurnCredential(turnId: turn.id)
         let route = QueuedEngineRoute(store: f.store, companyId: f.c.id, agentId: f.fx.eng1.id, turnId: turn.id, token: token, timeout: .seconds(30))

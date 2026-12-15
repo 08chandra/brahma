@@ -23,7 +23,7 @@ struct CanaryGroup: ParsableCommand {
                 print(safe("created \(created.url.path) (header comments only; no probe lines: the built-in and generated probes run by themselves, lines here are optional extras)"))
             }
             // Checked before the editor opens it: never hand an editor a link or a file that is not the owner's own.
-            if case .failure(let error) = CanaryProbes.load(paths: paths), case .refused = error { throw fail(error.description) }
+            if case .failure(let error) = CanaryProbes.load(paths: paths), case .refused = error { throw fail(text: error.description) }
             let editor = ProcessInfo.processInfo.environment["EDITOR"].flatMap { $0.isEmpty ? nil : $0 } ?? "vi"
             // As git runs an editor: the owner's $EDITOR through the shell (`ToolPaths.sh`, by absolute path through `Spawn`),
             // the file as its one argument (never spliced), on this terminal, with this command's environment, in its own
@@ -48,7 +48,7 @@ struct CanaryGroup: ParsableCommand {
                 print(safe("no extra probe lines in \(created.url.path); the built-in and generated probes run by themselves "
                            + "(this file is optional). Any edit needs a new canary run: `brahma canary run`."))
             case .failure(let error):
-                throw fail(error.description)
+                throw fail(text: error.description)
             }
         }
     }
@@ -76,7 +76,7 @@ struct CanaryGroup: ParsableCommand {
             var passed: [SandboxCanaryKey] = []
             var failed = 0
             for (index, entry) in specs.enumerated() {
-                if specs.count > 1 { print(safe("== the work turn shape of \(entry.name) (\(index + 1) of \(specs.count))")) }
+                if specs.count > 1 { print(shownLine("== the work turn shape of \(entry.name) (\(index + 1) of \(specs.count))")) }
                 // The canary verifies its own key (this CLI build, the probe set, the turn's shape, this macOS and its build); that
                 // key is recorded, with the CLI build alone (what the hold on claude updates calls tested).
                 let asked = SandboxCanaryKey(fingerprint: "", shape: SandboxCanary.anyShape, osVersion: "", macOSBuild: "")

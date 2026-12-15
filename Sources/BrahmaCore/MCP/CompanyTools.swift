@@ -212,7 +212,15 @@ public struct CompanyTools: Sendable {
     /// The same list for every role (a stable prompt prefix); `call` enforces what the caller's role may use.
     public func specs() -> [ToolSpec] {
         // The concierge sees its four tools only (`CompanyToolNames.concierge` is served to no one else).
-        if conciergeRequestId != nil { return Self.conciergeSpecs() }
+        // Plan O Task O13: a What next run lists propose_next instead of show (a request that can't be read lists the read
+        // tools only).
+        if let request = conciergeRequestId {
+            switch conciergeRunIsNext(request) {
+            case false?: return Self.conciergeSpecs()
+            case true?: return Self.conciergeNextSpecs()
+            case nil: return Self.conciergeSpecs().filter { $0.name != "show" }
+            }
+        }
         let all = Self.allSpecs()
         // An audit turn sees the audit tool only (`audit` is listed only here).
         if auditTurnId != nil { return [Self.auditSpec()] }
@@ -288,7 +296,7 @@ public struct CompanyTools: Sendable {
             }
             guard live else { throw ToolError(engineText: Self.turnEndedMessage) }
         }
-        try refuseUnderTaint(name, me)
+        try refuseUnderTaint(name, me, arguments)
         if auditTurnId != nil { return try callInAuditTurn(name: name, arguments: arguments) }
         if reviewItemId != nil { return try callInReviewTurn(name: name, arguments: arguments) }
         if name == "review" { throw ToolError(engineText: Store.reviewTurnOnlyMessage) }
@@ -317,21 +325,24 @@ public struct CompanyTools: Sendable {
 
     /// Task 10's gate: a high-risk tool (anything outside `TaintPolicy.taintSafeTools`) on a tainted session (the agent row or
     /// the flag file) is refused, and the turn's end starts a fresh session.
-    private func refuseUnderTaint(_ name: String, _ me: Agent) throws {
+    private func refuseUnderTaint(_ name: String, _ me: Agent, _ arguments: [String: JSONValue]) throws {
         guard TaintPolicy.isHighRisk(name) else { return }
+        // DB1-R16 wave: a post-tool hook that met a schema mismatch hands its source over in a pending file
+        // (`PendingTaint`) the engine absorbs only at turn end: until then it taints the session here too (fail closed).
+        let pending = pendingTaint.map(TaintFlag.exists) ?? false
+        let flagged = taintFlag.map(TaintFlag.exists) ?? false || pending
         // S19: the verdict of a review or audit turn is the only high-risk call a tainted session keeps (refusing it would
         // deadlock the review); everything else the turn writes carries the taint.
         if name == "review" || name == "audit", try verdictTurn(name) {
             // S22: the verdict is exempt only when the session's every taint source is the relay of the work under this review
             // or audit; a flag file, a direct read or any other relay refuses it.
-            let flagged = taintFlag.map(TaintFlag.exists) ?? false || pendingTaint.map(TaintFlag.exists) ?? false
             let relayOnly = me.sessionTainted ? try verdictRelayOnly(name, me) : true
             if !flagged, relayOnly { return }
         }
-        // DB1-R16 wave: a post-tool hook that met a schema mismatch hands its source over in a pending file
-        // (`PendingTaint`) the engine absorbs only at turn end: until then it taints the session here too (fail closed).
-        let pending = pendingTaint.map(TaintFlag.exists) ?? false
-        let flagged = taintFlag.map(TaintFlag.exists) ?? false || pending
+        // O19 final review (the S22 ruling, for an agent approver): the engine's DM that hands a tainted ask over taints its
+        // reader, so `decide` is exempt only when every source of the session is the relay of an ask addressed to this agent and
+        // the ask decided is one of them (`decideRelayOnly`). A flag file or a pending taint refuses it, as any other source does.
+        if name == "decide", me.sessionTainted, !flagged, decideRelayOnly(arguments, me) { return }
         guard me.sessionTainted || flagged else { return }
         do { try store.requestFreshSession(agentId: agentId) } catch {
             diagnostics("brahma mcp: could not request a fresh session for \(agentId): \(error)")
@@ -366,6 +377,33 @@ public struct CompanyTools: Sendable {
         guard !keys.isEmpty else { return false }
         return sources.allSatisfy { s in
             s == TaintPolicy.auditRelaySource && name == "audit" || keys.contains { s.hasPrefix("relayed: \($0) ") }
+        }
+    }
+
+    /// O19 final review: whether every taint source of the session is the relay of an ask addressed to this agent (the
+    /// engine's DM handing it over, `TaintPolicy.askRelaySource`, or `open_ref` of the ask, `ref:A-<n>`), each ask readable
+    /// now and still this agent's to decide, and the ask `decide` names is one of them (its note, a tainted session's words, is
+    /// then stored on an ask that carries taint). Anything else, `(more sources)` included, or a read that fails: false.
+    func decideRelayOnly(_ args: [String: JSONValue], _ me: Agent) -> Bool {
+        let sources = me.taintSources.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
+        guard !sources.isEmpty else { return false }
+        var relayed: [String] = []
+        for source in sources {
+            guard let asked = TaintPolicy.askRelayRef(source) else { return false }
+            relayed.append(asked)
+        }
+        do {
+            var numbers: Set<Int> = []
+            for asked in relayed {
+                guard let ask = try store.ask(companyId: companyId, ref: asked), ask.internalApproverId == agentId else { return false }
+                numbers.insert(ask.number)
+            }
+            guard let named = args["ask"]?.stringValue, let decided = try store.ask(companyId: companyId, ref: named),
+                  numbers.contains(decided.number), decided.status == .pendingInternal, decided.internalApproverId == agentId else { return false }
+            return true
+        } catch {
+            diagnostics("brahma mcp: could not read the asks relayed to @\(me.name): \(error)")
+            return false
         }
     }
 
@@ -429,13 +467,16 @@ public struct CompanyTools: Sendable {
 
     /// Plan S Task S14a: the 12 relaying tools of spec §6.6.5 (the thread read is `read_channel`'s `thread`), typed. Nil for
     /// any other tool.
+    /// Plan O gate fix round 2: each reply of stored rows goes through the redactor, as the memory and handbook tools' do: a
+    /// row stored before its value was a secret, or before the gate read its encoding, was never redacted.
     private func dispatchRelaying(_ name: String, _ args: [String: JSONValue]) throws -> ToolOutput? {
         switch name {
         case "read_channel":
             return try readChannel(try string(args, "channel"), limit: try limit(args), thread: try optionalString(args, "thread"))
-        case "list_channels": return try listChannels()
-        case "list_agents": return try listAgents()
-        case "list_work", "show_work_item": return try callWorkRelaying(name, args)
+                .redacted(by: store.redactor)
+        case "list_channels": return try listChannels().redacted(by: store.redactor)
+        case "list_agents": return try listAgents().redacted(by: store.redactor)
+        case "list_work", "show_work_item": return try callWorkRelaying(name, args).redacted(by: store.redactor)
         case "search_memory", "recall": return try dispatchMemoryRelaying(name, args)
         case "search_kb", "kb_read": return try dispatchHandbookRelaying(name, args)
         case "open_ref", "search": return try collabGeneric { try dispatchCollabRelaying(name, args) }
@@ -547,16 +588,22 @@ public struct CompanyTools: Sendable {
             messages = try store.messages(channelId: channel.id, limit: limit)
         }
         // I2: reading what a tainted session wrote taints this one (before the text is returned; fail closed).
-        if let m = messages.first(where: Self.writtenTainted) {
-            try relayTaint("relayed: #\(channel.name) message from @\(handles[m.senderId] ?? "unknown")")
+        // O19 final review: every tainted message read is a source of its own; the engine's DM handing an ask to its approver
+        // names that ask (`TaintPolicy.askRelaySource`), the others their channel and sender.
+        var sources: [String] = []
+        for m in messages where Self.writtenTainted(m) {
+            let source = Store.askRelayRef(m).map { TaintPolicy.askRelaySource(ref: $0) }
+                ?? "relayed: #\(channel.name) message from @\(handles[m.senderId] ?? "unknown")"
+            if !sources.contains(source) { sources.append(source) }
         }
+        for source in sources { try relayTaint(source) }
         // Plan S Task S14a: the body is the sender's text, framed by the renderer when a tainted session wrote it.
         var entries: [PromptJSON] = messages.map { m in
             let sender = m.senderId == "owner" ? "owner" : handles[m.senderId] ?? m.senderId
             let from: Provenance = m.senderId == "owner" ? .owner : .agent(m.senderId)
             let taint = TaintState.marked(Self.writtenTainted(m), "relayed: #\(channel.name) message from @\(sender)")
             var o: [String: PromptJSON] = ["sender": .engine("@" + sender),
-                                           "text": .value(Untrusted(m.text, from: from, taint: taint), whenTainted: .frame),
+                                           "text": .value(Untrusted(store.redactor.applyForReader(m.text), from: from, taint: taint), whenTainted: .frame),
                                            "at": .engine(iso.string(from: m.createdAt)), "id": .engine("msg:" + m.id)]
             if let root = m.parentId { o["thread"] = .engine("msg:" + root) }
             if m.flag == OwnerImpersonation.flag { o["unverified"] = .trusted("claims to be the owner; it is not") }

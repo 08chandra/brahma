@@ -46,6 +46,10 @@ TARGETS=(
   "search|search:staging" "sheet-new-item|new-item" "sheet-hire|hire" "sheet-new-company|new-company"
   "sheet-merge-settings|merge-settings" "sheet-vacancy|vacancy:$C" "sheet-fill-vacancy|fill-vacancy:$SEAT" "map|map" "ref|ref:$COMPANY_ID/$ITEM" "find|find:Rotate" "changes|changes"
   "changes-item|changes:$MERGE_ITEM"
+  "approvals|approvals" "approvals-standing|approvals:standing"
+  "setup|setup"
+  "results|results"
+  "backlog-done|backlog-done"
 )
 # Plan G final fix wave: the human-task card whose field label holds the value (its own ask).
 [ -n "$HT_ASK_ID" ] && TARGETS+=("ask-human|ask:$HT_ASK_ID")
@@ -79,18 +83,33 @@ for name, v in values.items():
         i = interior(b, off)
         if i: fs |= {i, i.replace("+", "-").replace("/", "_")}
     forms[name] = fs
+# Plan O gate fix: the dumps are also read decoded (percent escapes, HTML references with any leading zeros, `\u` and `\x`
+# escapes; three rounds, as the gate reads them), so a value drawn in an encoded form counts as a leak.
+import html, re
+def decoded(text):
+    out, cur = [], text
+    for _ in range(3):
+        nxt = re.sub(r"(?:%[0-9A-Fa-f]{2})+", lambda m: bytes.fromhex(m.group(0).replace("%", "")).decode("utf-8", "replace"), cur)
+        nxt = html.unescape(nxt)
+        nxt = re.sub(r"\\u([0-9A-Fa-f]{4})", lambda m: chr(int(m.group(1), 16)), nxt)
+        nxt = re.sub(r"\\x([0-9A-Fa-f]{2})", lambda m: chr(int(m.group(1), 16)), nxt)
+        if nxt == cur: break
+        out.append(nxt); cur = nxt
+    return out
 hits, rows = 0, []
 for path in sorted(glob.glob(f".superpowers/ui/{prefix}-*.txt")):
     if path.endswith("-summary.txt"): continue
     text = open(path, encoding="utf-8", errors="replace").read()
-    found = sorted({n for n, fs in forms.items() for f in fs if f in text})
+    found = sorted({n for n, fs in forms.items() for f in fs if f in text}
+                   | {n for n, v in values.items() for d in decoded(text) if v in d})
     withheld = text.count("(withheld") + text.count("[withheld")
     slug = os.path.basename(path)[len(prefix) + 1:-4]
     rows.append(f"{slug}\twithheld={withheld}\t" + ("LEAK " + ",".join(found) if found else "clean"))
     if found:
         hits += 1
         for line in text.splitlines():
-            if any(f in line for n in found for f in forms[n]): print(f"LEAK {slug}: {line[:200]}")
+            if any(f in line for n in found for f in forms[n]) or any(values[n] in d for n in found for d in decoded(line)):
+                print(f"LEAK {slug}: {line[:200]}")
 open(f".superpowers/ui/{prefix}-summary.txt", "w").write("\n".join(rows) + "\n")
 print("\n".join(rows))
 print(f"dumps={len(rows)} leaking={hits}")

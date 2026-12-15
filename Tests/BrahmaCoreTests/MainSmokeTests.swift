@@ -319,7 +319,7 @@ import GRDB
         run.status = .running; run.startedAt = fx.w.clock.now; run.outputPath = log.path
         let running = run
         try await fx.store.writer.write { db in try running.update(db) }
-        try await fx.w.orchestrator.start()
+        try await fx.w.orchestrator.startForTest()
         let recovered = try #require(try fx.store.mainSmokeRun(id: run.id))
         #expect(recovered.status == .queued)
         #expect(!FileManager.default.fileExists(atPath: stale.path))

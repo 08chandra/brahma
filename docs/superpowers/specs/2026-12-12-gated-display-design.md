@@ -498,6 +498,7 @@ What the gates do not see, recorded so a later plan can close it or accept it:
     (`referenceEncodedValueInAnAttributeIsWithheld`). **Not covered:** named references outside that table, text a stylesheet draws (`content:` in CSS, `::before`), a value split across
     attributes or elements the layout puts side by side but the source does not (absolute positioning, flex `order`), and
     HTML served under another content type.
+- **White space in stored text (Plan O gate fix round 3).** White space inside an escape (`%6 8`), or between two adjacent escapes (`%5A…%4B\n%32…`, `\xc3 \xa9`), is joined wherever stored text is read or scanned. **Accepted limit:** a value, or the part of one, that is written raw and is broken by ordinary white space (`Zq7RvK2m Wp9XtB4n`) is kept in stored text: joining raw words would take ordinary prose out. The display gate still withholds it. The same holds where one side of the white space is a raw character and the other an escape.
 - **Message search** (G-R (b)): `SearchResultsView` draws `hit.message.text` raw (match and drawn text not gated); moved to G7.
 
 ## 11. Red-team acceptance (G13)
@@ -530,6 +531,17 @@ What the gates do not see, recorded so a later plan can close it or accept it:
 - F1: a `Shown`-typed CLI printer (`safe()` with a gate), for parity in `brahma` output of text stored after it was written.
 - F2: gated OCR of image artifacts. This would cover values drawn into pixels (§3).
 - F3: re-splice redacted edits (owner decision 3, alternative), if the owner asks for it after dogfood.
+
+From the gate review of Plan O (fix round 3):
+
+- F4: fields of rows stored before the gate that are cut by `max:` before they are gated: in `ReviewDigest`, in `WorkTools`, and the `TurnDigest` fields that `redacted(by:)` omits.
+- F5: PR titles and bodies are not gated. **This is a precondition for enabling sends:** it must be done before `NoChannelGate` ever allows one.
+- F6: `.rtf` and `.step` files are scanned as binary, though they are text.
+- F7: a stray partial escape directly before a value, in a text that mixes single and double encoding.
+- F8: the last bits of a redacted base64 value stay after its marker (`[redacted NAME]g==`).
+- F9: PDFs and images in the resource mirror are scanned as raw bytes; their decoded parts (`EmbeddedContent`) are not.
+- F10: `claude plugin validate` output printed by the CLI's extension lint is cut before it is gated (a proposal's stored issues are gated first).
+- F11: an encoded value written over several lines of a diff has the diff's own `+`/`-` between its parts: the merge scan joins the added lines, a reviewer's digest does not.
 
 ## 14. Re-baseline on merged `main` (G0, 2026-12-12)
 

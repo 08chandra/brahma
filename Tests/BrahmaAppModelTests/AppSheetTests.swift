@@ -25,5 +25,7 @@ import Foundation
         #expect(SelectTarget("new-item") == .sheet(.newItem))
         #expect(SelectTarget("hire") == .sheet(.hire))
         #expect(SelectTarget("new-company") == .sheet(.newCompany))
+        #expect(SelectTarget("replay-export:week") == .sheet(.replayExportWeek))
+        #expect(SelectTarget("replay-export:acme-1") == .sheet(.replayExport(itemKey: "ACME-1")))
     }
 }

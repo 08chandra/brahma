@@ -20,9 +20,15 @@ public struct InboxRow: Equatable, Identifiable, Sendable {
     var riskLabel: String
     var title: String
     var summary: String
-    /// "@eng-1", or "Brahma" for an engine-filed ask.
+    /// "@eng-1", "Brahma" for an engine-filed ask, or "your client <name>" for one the owner's MCP client filed.
     var requester: String
-    /// What the internal approver said ("@cto approved: looks fine"), or empty.
+    /// Final review half B: a client-filed ask's line (`ClientLabel.line`): who filed it and whether the owner confirmed it,
+    /// with the command that does. Nil for any other ask.
+    var clientLine: String? = nil
+    /// The client-filed ask is not confirmed by the owner yet (the line's tone).
+    public var isClientUnconfirmed = false
+    /// What the internal approver said ("Approved by @cto: looks fine"; on an ask that carries taint, "Reviewed by @cto (written
+    /// after reading outside content): looks fine"), or empty.
     var internalLine: String
     var question: String?
     var documentPath: String?
@@ -83,6 +89,7 @@ public enum InboxRows {
     public static func make(_ work: WorkSnapshot, handles: [String: String]) -> [InboxRow] {
         func handle(_ id: String) -> String {
             if id == "system" { return "Brahma" }
+            if let client = ClientLabel.clientId(actor: id) { return ClientLabel.who(work.clientNames[client]) }
             if id == "owner" { return "you" }
             return "@" + (handles[id] ?? "?")
         }
@@ -91,7 +98,11 @@ public enum InboxRows {
             var internalLine = ""
             if let approver = a.internalApproverId, a.internalDecidedAt != nil {
                 let note = (a.internalNote ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                internalLine = "Approved by \(handle(approver))" + (note.isEmpty ? "" : ": \(note)")
+                // The marker (engine words) goes before the note, so a line cut to its shown length keeps it. An ask that carries
+                // taint waits for the owner whatever its approver said (owner ruling 2026-12-15): the approver reviewed it, its
+                // recommendation is in the owner's approval-needed line.
+                let marker = a.marksInternalNote ? " " + Ask.noteAfterOutsideContent : ""
+                internalLine = "\(a.carriesTaint ? "Reviewed" : "Approved") by \(handle(approver))\(marker)" + (note.isEmpty ? "" : ": \(note)")
             } else if let approver = a.internalApproverId, a.status == .pendingInternal {
                 internalLine = "Waiting for \(handle(approver))"
             }
@@ -105,12 +116,16 @@ public enum InboxRows {
             }
             let pending = section == .pending
             let quarantine = Store.quarantineRef(of: a) != nil
-            return InboxRow(
+            let clientLine = a.viaClientId.map {
+                ClientLabel.line(ref: a.ref, companySlug: work.companySlug, name: work.clientNames[$0], confirmed: a.clientConfirmedAt != nil)
+            }
+            let requester = a.viaClientId.map { ClientLabel.who(work.clientNames[$0]) } ?? handle(a.requesterId)
+            var row = InboxRow(
                 idText: a.id, ref: a.ref, kind: a.kind, section: section,
                 kindTitle: work.displayTitles[a.id] ?? a.kind.title,
                 categoryLabel: (a.category ?? "").capitalized, isReserved: reserved, riskLabel: riskLabel(a.risk),
                 // Final wave B4, item 6: the owner-shown title (gated), never the stored text.
-                title: work.shownTitles[a.id] ?? Store.titleHeldText, summary: a.summary, requester: handle(a.requesterId), internalLine: internalLine,
+                title: work.shownTitles[a.id] ?? Store.titleHeldText, summary: a.summary, requester: requester, internalLine: internalLine,
                 question: a.payload?.question, documentPath: a.payload?.documentPath,
                 documentChanged: pending && work.changedDocuments.contains(a.id),
                 details: a.payload?.details, options: a.payload?.options ?? [], recommendation: a.payload?.recommendation,
@@ -131,6 +146,9 @@ public enum InboxRows {
                     FileVouchSide(shown: f.shown, idText: f.canonicalHash, sha256: f.sha256, refusedAt: f.refusedAt, vouched: f.vouchedAt != nil,
                                   isThisAlert: k == 0)
                 } : [])
+            row.clientLine = clientLine
+            row.isClientUnconfirmed = a.viaClientId != nil && a.clientConfirmedAt == nil
+            return row
         }
         return work.inbox.map { row($0, .pending) } + work.fyi.map { row($0, .fyi) } + work.recentDecided.map { row($0, .recent) }
     }

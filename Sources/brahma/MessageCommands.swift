@@ -2,15 +2,15 @@ import ArgumentParser
 import Foundation
 import BrahmaCore
 
-/// Sender id -> handle for a company, plus the owner.
-private func handles(_ store: Store, _ company: Company) throws -> [String: String] {
+/// Sender id -> handle (gated) for a company, plus the owner.
+private func handles(_ store: Store, _ company: Company, _ gate: CLITextGate) throws -> [String: String] {
     var map = ["owner": "owner", "system": "system"]
-    for a in try store.agents(companyId: company.id) { map[a.id] = a.name }
+    for a in try store.agents(companyId: company.id) { map[a.id] = gate(a.name) }
     return map
 }
 
-private func line(_ m: Message, handles: [String: String]) -> String {
-    safe("\(clock(m.createdAt, seconds: true)) @\(handles[m.senderId] ?? m.senderId): \(m.text)")
+private func line(_ m: Message, handles: [String: String], gate: CLITextGate) -> String {
+    gate.line("\(clock(m.createdAt, seconds: true)) @\(handles[m.senderId] ?? m.senderId): \(gate(m.text))")
 }
 
 struct Say: ParsableCommand {
@@ -63,8 +63,9 @@ struct Log: ParsableCommand {
         guard let channel = try store.channel(companyId: c.id, name: name) else {
             throw fail("no such channel or conversation '\(target)' in \(c.name)")
         }
-        let map = try handles(store, c)
-        for m in try store.messages(channelId: channel.id, limit: limit) { print(line(m, handles: map)) }
+        let gate = CLITextGate.of(store)
+        let map = try handles(store, c, gate)
+        for m in try store.messages(channelId: channel.id, limit: limit) { print(line(m, handles: map, gate: gate)) }
     }
 }
 
@@ -77,10 +78,11 @@ struct Search: ParsableCommand {
     func run() throws {
         let (store, _) = try openStore()
         let c = try resolveCompany(store, company)
-        let map = try handles(store, c)
-        let channels = Dictionary(uniqueKeysWithValues: try store.channels(companyId: c.id).map { ($0.id, $0.name) })
+        let gate = CLITextGate.of(store)
+        let map = try handles(store, c, gate)
+        let channels = Dictionary(uniqueKeysWithValues: try store.channels(companyId: c.id).map { ($0.id, gate($0.name)) })
         for m in try store.searchMessages(companyId: c.id, query: query) {
-            print(safe("#\(channels[m.channelId] ?? "?") ") + line(m, handles: map))
+            print(gate.line("#\(channels[m.channelId] ?? "?") " + line(m, handles: map, gate: gate)))
         }
     }
 }

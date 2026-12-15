@@ -32,7 +32,7 @@ extension ItemsGroup {
             let c = try resolveCompany(store, company)
             do {
                 try store.linkItem(companyId: c.id, itemKey: key, kind: kind, targetKey: target, owner: owner)
-            } catch let e as WorkError { throw fail(e.message) }
+            } catch let e as WorkError { throw fail(text: e.message) }
             print(safe("\(key.uppercased()) \(kind.cliName) \(target.uppercased())"))
         }
     }
@@ -61,7 +61,7 @@ extension ItemsGroup {
             let c = try resolveCompany(store, company)
             do {
                 try store.unlinkItem(companyId: c.id, itemKey: key, kind: kind, targetKey: target, owner: owner)
-            } catch let e as WorkError { throw fail(e.message) }
+            } catch let e as WorkError { throw fail(text: e.message) }
             print(safe("\(key.uppercased()) no longer \(kind.cliName) \(target.uppercased())"))
         }
     }

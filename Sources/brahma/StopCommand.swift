@@ -42,7 +42,7 @@ struct StopCommand: ParsableCommand {
     private func stopWithoutDatabase(_ error: StoreError) throws {
         let paths = BrahmaPaths.fromEnvironment()
         let (signalled, engine) = EmergencyStop.signalWithoutDatabase(paths: paths)
-        print("brahma stop: cannot record the stop: \(safe("\(error)")).")
+        print("brahma stop: cannot record the stop: \(shownLine("\(error)")).")
         if let engine { print("asked the engine (pid \(engine)) to quit") } else { print("no running engine found") }
         let killed = signalled.killed.isEmpty ? "" : " (\(signalled.killed.count) needed SIGKILL)"
         print("signalled \(signalled.terminated.count) turn, check or merge process group(s)\(killed)")

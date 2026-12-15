@@ -45,6 +45,8 @@ extension AppModel {
     /// G12a review: under an unread gate the engine's sentence; a read gate withholds a message holding a value (D1).
     public var shownError: Shown? {
         errorMessage.map { raw in
+            // Controller ruling (final review half B): the hand-off refusals are engine words, drawn as they are.
+            if let known = Self.engineRefusals.first(where: { $0.text == raw }) { return known }
             let gate = appWideGate
             return gate.isRead ? gate.show(raw) : EngineLabels.errorHidden
         }
@@ -52,6 +54,12 @@ extension AppModel {
 
     /// Reports an error to the owner (drawn through `shownError`). For text from outside the model (a view's failure).
     public func report(_ message: String) { errorMessage = message }
+
+    /// The refusals a view reports in engine words (`reportEngine`), drawn as they are whatever the gate.
+    nonisolated static var engineRefusals: [Shown] { [copyHeld, copyHolds, handoffHeld, NoticeRefusal.heldLine] }
+
+    /// Reports one of `engineRefusals` (anything else is reported as company text, through `report`).
+    public func reportEngine(_ shown: Shown) { errorMessage = shown.text }
 
     /// The owner dismissed the error.
     public func dismissError() { errorMessage = nil }

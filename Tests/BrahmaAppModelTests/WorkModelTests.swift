@@ -142,13 +142,11 @@ private let failing = DoctorReport(cliVersion: "2.1.306", items: [DoctorItem(nam
         #expect(w.model.ownerTimeZone == w.store.ownerTimeZone())
     }
 
+    /// Plan P Task 2: Retry against a fixed passing check (`recheckOverride`, standing in for R's `FakeEngineClient`), so
+    /// no engine process, lock or tick loop races the assertions.
     @Test func retryEngineClearsAccountHold() async throws {
         let w = try await WorkWorld.make()
-        let tools = Result<EngineTools, EngineSetupError>.success(EngineTools(claudePath: "claude", mcpExecutable: "/tmp/brahma"))
-        let ok = EngineHost(paths: w.paths, store: w.store, makeRunner: { _ in StubRunner(mode: .hangUntilCancelled) },
-                            tickInterval: .milliseconds(50), probe: { _ in passing }, ownerKeyStore: InMemoryOwnerKeyStore(), ownerPresence: .present)
-        await ok.start(tools: tools)
-        w.model.engine = ok
+        w.model.recheckOverride = { passing }
         try w.store.setHold(reason: .account, detail: "logged out", now: Date())
         await w.refresh()
         #expect(w.model.work.hold?.reason == .account)
@@ -156,7 +154,7 @@ private let failing = DoctorReport(cliVersion: "2.1.306", items: [DoctorItem(nam
         #expect(w.model.errorMessage == nil)
         #expect(try w.store.engineHold() == nil)
         #expect(w.model.work.hold == nil && w.model.holdBanner == nil)
-        await ok.stop()
+        #expect(try w.store.events(afterId: 0).contains { $0.kind == .usage && $0.text == "engine resumed" })
     }
 
     @Test func retryEngineKeepsHoldWhenDoctorFails() async throws {

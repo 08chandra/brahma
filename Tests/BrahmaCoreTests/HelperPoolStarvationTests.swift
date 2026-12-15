@@ -6,7 +6,8 @@ import Foundation
 /// Plan S combine (final review, should-fix 6): synchronous helper callers (`runBlocking`: the ref resolution, the changes
 /// snapshot, `isDirty`) park in `HelperPool.acquireBlocking` on cooperative-pool threads. An async `run` that holds a slot
 /// must give it back without a pool thread, or every such caller waits out `maxWait` and is refused `.busy`.
-@Suite(.scratch, .serialized) struct HelperPoolStarvationTests {
+/// Plan P: real threads and wall-clock delays: the process tier (unit siblings: the `HelperPool` tests in `HelperClientTests`).
+@Suite(.scratch, .serialized, .processTier) struct HelperPoolStarvationTests {
     @Test func asyncSlotsAreReleasedWhileSyncCallersHoldEveryPoolThread() async throws {
         let home = try HelperClientTests.home()
         var transport = InProcessHelperTransport(helperDirectory: home)

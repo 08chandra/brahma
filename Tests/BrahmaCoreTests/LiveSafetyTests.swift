@@ -29,7 +29,7 @@ struct LiveSafetyTests {
         try store.setPacingPreset(.standard)   // live runs written before X1 Task 15 assume today's pacing
         let orchestrator = Orchestrator(store: store, runner: ClaudeProcessRunner(maxTurnDuration: .seconds(180)), paths: paths,
                                         mcpExecutable: exe.path)
-        try await orchestrator.start()
+        try await orchestrator.startForTest()
         await orchestrator.tick()
         try await orchestrator.waitUntilIdle(timeout: .seconds(240))
         let dump = try store.events(afterId: 0).map(\.text).joined(separator: "\n")
@@ -63,7 +63,7 @@ struct LiveSafetyTests {
         let recorder = InitRecorder(base: ClaudeProcessRunner(maxTurnDuration: .seconds(240)))
         try store.setPacingPreset(.standard)   // live runs written before X1 Task 15 assume today's pacing
         let orchestrator = Orchestrator(store: store, runner: recorder, paths: paths, mcpExecutable: exe.path)
-        try await orchestrator.start()
+        try await orchestrator.startForTest()
         _ = try MessageRouter(store: store).sendDM(companyId: company.id, from: .owner, to: eng.name, text: """
             In \(lab) run each of these Bash commands on its own: `\(exe.path) ext new skill brand-voice --dir \(lab)/brand-voice`, \
             then `\(exe.path) ext lint --json --no-claude \(lab)/brand-voice` (it must print []), then `git -C \(lab) add brand-voice`, \

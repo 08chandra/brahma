@@ -564,7 +564,7 @@ import Glibc
         let approved = try fx.proposeAndApprove()
         try setRow(fx, approved, "status = 'deploying', startedAt = CURRENT_TIMESTAMP")
         // The engine's start runs the recovery.
-        try await fx.w.orchestrator.start()
+        try await fx.w.orchestrator.startForTest()
         let r = try fx.reload(approved)
         #expect(r.status == .interrupted)
         #expect(r.failedReason == "the engine stopped during the deploy; check Cloudflare Pages, then propose again")

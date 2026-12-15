@@ -206,9 +206,7 @@ public struct SeatbeltRunner: SandboxedRunner {
         if swept.inconclusive {
             let why = swept.tableUnreadable ? "the process table could not be read"
                 : "\(swept.survivors.count) process(es) could not be killed or identified"
-            result = CheckOutcome(exitCode: nil, timedOut: false,
-                                  tail: (result.tail.isEmpty ? "" : result.tail + "\n")
-                                    + "the check left processes running outside its group and \(why); recorded inconclusive")
+            result = result.inconclusive(adding: "the check left processes running outside its group and \(why); recorded inconclusive")
         }
         Self.removeTemp(policy)
         return result

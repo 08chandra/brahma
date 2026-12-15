@@ -4,6 +4,8 @@ import GRDB
 /// What the owner asked for: something shown, or something explained ("Ask to explain" on a ref; design §2.4).
 public enum ShowKind: String, Codable, Sendable, DatabaseValueConvertible {
     case show, explain
+    /// Plan O Task O13: the owner's "What next?" (`Store.requestNextTasks`): the concierge answers only with `propose_next`.
+    case next
 }
 
 /// Who answers an owner's show request: the concierge (Brahma), or one agent.

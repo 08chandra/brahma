@@ -114,7 +114,8 @@ extension Store {
 
     private func pack(for company: Company) -> IndustryPack? { catalog.pack(company.packId) }
 
-    private static func companyIsSmall(_ db: Database, companyId: String) throws -> Bool {
+    /// Plan O Task O15: internal (was private), so the setup checklist reads the same rule.
+    static func companyIsSmall(_ db: Database, companyId: String) throws -> Bool {
         let n = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM agent WHERE companyId = ? AND state != 'killed'", arguments: [companyId]) ?? 0
         return n <= combinedGateMaxAgents
     }
@@ -244,16 +245,38 @@ extension Store {
     /// injected vault) or the engine's loaded copy (`engineKnownValues`); nil (they could not be read in full) holds the title
     /// back (`titleHeldText`), never showing it raw.
     func enterPendingOwner(_ db: Database, ask: inout Ask, company: Company, knownValues: [(name: String, value: String)]?,
-                           now: Date) throws {
+                           recommendation: String? = nil, now: Date) throws {
         ask.status = .pendingOwner
         ask.statusSinceActive = try Store.activeNow(db: db, companyId: company.id)
         ask.remindCount = 0
         ask.notifiedAt = nil
-        let verb = ask.kind == .info || FileRequests.isFileRequest(ask) ? "answer" : ask.kind == .humanTask ? "task show" : "approve"
+        let verb = ask.kind == .info || FileRequests.isFileRequest(ask) ? "answer" : ask.kind == .humanTask ? "task show"
+            : ask.kind == .next ? "inbox choose" : "approve"
         let text = "Owner approval needed: \(ask.ref) \(try Store.displayTitle(db, ask)): \(Self.ownerShownTitle(ask, knownValues: knownValues)) "
             + "(brahma \(verb) \(company.slug) \(ask.ref))"
+            + (recommendation.map { ". \($0); it came from outside content, so it waits for you" } ?? "")
         try ActivityEvent(companyId: company.id, agentId: nil, turnId: nil, kind: .approval, text: text, createdAt: now).insert(db)
-        try MessageRouter(store: self).sendDM(db: db, companyId: company.id, from: .system, to: "owner", text: text, now: now)
+        try tellOfAsk(db, ask, to: "owner", text: text, now: now)
+    }
+
+    /// The engine's DM about `ask` to the owner, whom it quotes the title to, or to the agent that decides it, for whom a tainted
+    /// ask's title is withheld (Ruling 44). O19 fix rounds 2 and 3: the message carries the ask's taint. The concierge, which reads
+    /// the owner's DMs, is shown none of it in a listing, and whoever reads it is tainted by it.
+    /// O19 final review: the ask an engine DM hands to its agent approver (`tellOfAsk`'s `<ref> needs your decision: …` or
+    /// `<ref> (…) was escalated to you …`), or nil. Only the engine sends as `system`, and only `tellOfAsk` marks a system
+    /// message tainted, so a tainted one starting with an ask ref is that DM. Whether the ask is addressed to its reader is
+    /// judged when `decide` is called (`CompanyTools.decideRelayOnly`), not here.
+    public static func askRelayRef(_ m: Message) -> String? {
+        guard m.senderId == "system", m.taintedOrigin, !m.fromTaintedSession,
+              let r = m.text.range(of: #"^A-[1-9][0-9]{0,8} (needs your decision: |\()"#, options: .regularExpression) else { return nil }
+        return String(m.text[r].prefix { $0 != " " })
+    }
+
+    func tellOfAsk(_ db: Database, _ ask: Ask, to handle: String, text: String, now: Date) throws {
+        let message = try MessageRouter(store: self).sendDM(db: db, companyId: ask.companyId, from: .system, to: handle, text: text, now: now)
+        guard ask.carriesTaint else { return }
+        try db.execute(sql: "UPDATE message SET taintedOrigin = 1, taintSource = ? WHERE id = ? AND companyId = ?",
+                       arguments: [ask.taintSource, message.id, ask.companyId])
     }
 
     /// An ask's title as the owner's lines show it (`enterPendingOwner`): gated final display string, flagged when an agent's
@@ -315,11 +338,48 @@ extension Store {
     }
 
     /// DMs the requester when the ask reaches a final status (unless the engine filed it).
-    func tellRequester(_ db: Database, _ ask: Ask, text: String, now: Date) throws {
+    @discardableResult
+    func tellRequester(_ db: Database, _ ask: Ask, text: String, now: Date) throws -> Message? {
         guard ask.requesterId != "system", let requester = try Agent.fetchOne(db, key: ask.requesterId),
-              requester.state != .killed else { return }
-        try MessageRouter(store: self).sendDM(db: db, companyId: ask.companyId, from: .system, to: requester.name, text: text, now: now)
+              requester.state != .killed else { return nil }
+        return try MessageRouter(store: self).sendDM(db: db, companyId: ask.companyId, from: .system, to: requester.name, text: text, now: now)
     }
+
+    /// O19 final review (independent review, item 1, and its re-review): the taint the requester's DM of a decision carries, or
+    /// nil. Only a DM that quotes the internal approver's note (no owner note, a non-empty internal one) can carry taint: a
+    /// relay-tainted approver may have written it (the S22-style `decide` exemption). Then it is tainted when the ask carries
+    /// taint (its own source), or when the approver's session was tainted when it wrote the note: now, in the deciding
+    /// transaction (`writesTainted`: the row or the flag file), or in the approver's turn history at `internalDecidedAt`
+    /// (`taintAt`); a note whose writer or time isn't recorded, or a read that fails, can't be judged clean. The owner's note,
+    /// or none, is the owner's or the engine's text: clean, whatever the ask carries. The DM's text (`<ref> <status> by …`)
+    /// never reads as an ask hand-over (`askRelayRef`).
+    func decisionDMTaint(_ db: Database, _ ask: Ask, now: Date) -> String? {
+        guard ask.ownerNote == nil else { return nil }
+        return internalNoteTaint(db, ask, now: now)
+    }
+
+    /// The taint of the internal approver's note wherever it is quoted (the decision DM, `decisionDMTaint`; the ask's memory
+    /// doc, `MemoryIngest.asks`), or nil: none for an empty note or the engine's own words (`engineMergeOffVoidText`, set with
+    /// no approver's time); else the ask's own source when it carries taint; else
+    /// `decisionNoteSource` when the approver's session was tainted when it wrote the note (now, in the deciding transaction:
+    /// `writesTainted`, the row or the flag file; or in its turn history at `internalDecidedAt`), or when that can't be told (no
+    /// recorded writer or time, a failed read).
+    func internalNoteTaint(_ db: Database, _ ask: Ask, now: Date) -> String? {
+        guard let note = ask.internalNote, !note.isEmpty, note != Self.engineMergeOffVoidText else { return nil }
+        if ask.carriesTaint { return ask.taintSource }
+        let source = Self.decisionNoteSource(ask)
+        guard let approver = ask.internalApproverId, let at = ask.internalDecidedAt else { return source }
+        do {
+            if at == now, try writesTainted(db: db, actorId: approver) { return source }
+            return try Store.taintAt(db: db, agentId: approver, at: at) == nil ? nil : source
+        } catch {
+            return source
+        }
+    }
+
+    /// The taint source of an internal approver's note its writer's session tainted (`internalNoteTaint`); the decision DM that
+    /// quotes such a note keeps it, the record of a taint (a flag file) the turn history may never hold.
+    static func decisionNoteSource(_ ask: Ask) -> String { "relayed: \(ask.ref) decision note" }
 
     static func deciderText(_ ask: Ask) -> String {
         guard let by = ask.decidedBy else { return "the owner" }
@@ -341,7 +401,11 @@ extension Store {
         if tellRequesterToo {
             let note = ask.ownerNote ?? ask.internalNote
             let tail = (note?.isEmpty ?? true) ? "" : ": \(Store.flat(note ?? ""))"
-            try tellRequester(db, ask, text: "\(ask.ref) \(status.rawValue) by \(Store.deciderText(ask))\(tail)", now: now)
+            let message = try tellRequester(db, ask, text: "\(ask.ref) \(status.rawValue) by \(Store.deciderText(ask))\(tail)", now: now)
+            if let message, let source = decisionDMTaint(db, ask, now: now) {
+                try db.execute(sql: "UPDATE message SET taintedOrigin = 1, taintSource = ? WHERE id = ? AND companyId = ?",
+                               arguments: [source, message.id, ask.companyId])
+            }
         }
         try applyAskEffects(db, ask: ask, justStored: justStored, now: now)
     }
@@ -454,8 +518,8 @@ extension Store {
         if let approver {
             ask.internalApproverId = approver.id
             try ask.insert(db)
-            let text = "\(ask.ref) needs your decision: \(try Store.displayTitle(db, ask)): \(ask.title) (decide with the decide tool)"
-            try MessageRouter(store: self).sendDM(db: db, companyId: companyId, from: .system, to: approver.name, text: text, now: now)
+            let text = "\(ask.ref) needs your decision: \(try Store.displayTitle(db, ask)): \(ask.listedTitle) (decide with the decide tool)"
+            try tellOfAsk(db, ask, to: approver.name, text: text, now: now)
         } else if announce {
             // The caller's values (read from its vault), else the engine's loaded copy (fix round 2).
             try enterPendingOwner(db, ask: &ask, company: company,
@@ -627,15 +691,26 @@ extension Store {
             }
             ask.internalNote = Store.flat(note, max: Store.maxAskField)
             ask.internalDecidedAt = now
+            // Owner ruling (2026-12-15, `AutonomyPolicy.outsideContentRule`): an ask that carries taint always waits for the owner,
+            // whatever the preset. The approver's decide (an approval or a rejection, the relay exemption's included) is only its
+            // recommendation and note: never a policy approval, never a settled rejection.
+            if ask.carriesTaint {
+                ask.updatedAt = now
+                try enterPendingOwner(db, ask: &ask, company: company, knownValues: engineKnownValues(db: db, companyId: company.id),
+                                      recommendation: "@\(agent.name) recommends \(approve ? "approving" : "rejecting") it", now: now)
+                try ask.update(db)
+                return ask
+            }
             guard approve else {
                 try settle(db, ask: &ask, status: .rejected, decidedBy: "@\(agent.name)", now: now)
                 return ask
             }
             var role = AutonomyPolicy.ownerRole(kind: ask.kind, risk: ask.risk, category: ask.category, preset: company.autonomy,
                                                 extraReserved: extra, decisionClass: ask.decisionClass)
-            // An ask that replaces one the owner decided (or is still deciding) always goes back to the owner.
+            // An ask that replaces one the owner decided (or is still deciding) always goes back to the owner
+            // (`AutonomyPolicy.supersedeRule`, shown on the approvals page).
             if role == .fyi, let oldId = ask.supersedesId, let old = try Ask.fetchOne(db, key: oldId),
-               old.status == .pendingOwner || old.decidedBy == "owner" || old.ownerDecidedAt != nil {
+               AutonomyPolicy.supersedeReturnsToOwner(old) {
                 role = .approve
             }
             switch role {
@@ -716,6 +791,11 @@ extension Store {
         }
         // A human task is answered only by doing it (`completeHumanTask`, values to the vault) or declining it (Task 9).
         if ask.kind == .humanTask { throw Self.humanTaskConflict(ask) }
+        // Plan O Task O13: a What next ask is approved only by choosing an option (`ownerChoose`); a reject rejects them all.
+        if approve, ask.kind == .next {
+            let slug = try Company.fetchOne(db, key: ask.companyId)?.slug ?? "<co>"
+            throw WorkError.invalid("choose an option: brahma inbox choose \(slug) \(ask.ref) <1-\(ask.payload?.options.count ?? 3)> (or --none)")
+        }
         // A secret request is approved only by providing the secret (`Store.provideSecret`): a bare approve has no value to give.
         if approve, ask.kind == .request, SecretRequests.requested(ask) != nil, !providingSecret {
             let slug = try Company.fetchOne(db, key: ask.companyId)?.slug ?? "<co>"

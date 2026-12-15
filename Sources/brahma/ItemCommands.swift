@@ -32,16 +32,16 @@ private func resolveItem(_ store: Store, _ company: Company, _ key: String) thro
 
 /// Runs a store call, turning a refused work operation into a plain CLI error.
 private func refusing<T>(_ body: () throws -> T) throws -> T {
-    do { return try body() } catch let e as WorkError { throw fail(e.message) }
+    do { return try body() } catch let e as WorkError { throw fail(text: e.message) }
 }
 
 private func agentId(_ store: Store, _ company: Company, _ handle: String) throws -> String {
     try resolveAgent(store, company: company, handle: handle).id
 }
 
-private func handleMap(_ store: Store, _ company: Company) throws -> [String: String] {
+private func handleMap(_ store: Store, _ company: Company, _ gate: CLITextGate) throws -> [String: String] {
     var map = ["owner": "owner", "system": "system"]
-    for a in try store.agents(companyId: company.id) { map[a.id] = a.name }
+    for a in try store.agents(companyId: company.id) { map[a.id] = gate(a.name) }
     return map
 }
 
@@ -68,7 +68,7 @@ struct ItemsGroup: ParsableCommand {
             do {
                 let adopted = try store.readoptBranch(itemId: i.id, by: .owner, head: try git.head(of: git.branchRef(key: i.key)))
                 print("re-adopted item/\(adopted.key) at \(adopted.leaseHeadCommit?.prefix(7) ?? "?")")
-            } catch let e as WorkError { throw fail(e.message) }
+            } catch let e as WorkError { throw fail(text: e.message) }
         }
     }
 
@@ -93,12 +93,13 @@ struct ItemsGroup: ParsableCommand {
             if let owner { filter.ownerId = try agentId(store, c, owner) }
             if let team { filter.team = team }
             if let type { filter.type = WorkItemType(type.lowercased()) }
-            let names = try handleMap(store, c)
             let items = try store.workItems(companyId: c.id, filter: filter)
-            if items.isEmpty { print("(no work items)") }
+            if items.isEmpty { print("(no work items)"); return }
+            let gate = CLITextGate.of(store)
+            let names = try handleMap(store, c, gate)
             for i in items {
                 let owner = i.ownerId.map { "@" + (names[$0] ?? "?") } ?? "unassigned"
-                print(safe("\(i.key)  \(i.status.title)  \(i.type.rawValue)  p\(i.priority)  \(i.tier.label)  \(owner)  \(markedTitle(i))"))
+                print(gate.line("\(i.key)  \(i.status.title)  \(i.type.rawValue)  p\(i.priority)  \(i.tier.label)  \(owner)  \(markedTitle(i, gate))"))
             }
         }
     }
@@ -117,43 +118,44 @@ struct ItemsGroup: ParsableCommand {
             let (store, _) = try openStore()
             let c = try resolveCompany(store, company)
             let i = try resolveItem(store, c, key)
-            let names = try handleMap(store, c)
+            let gate = CLITextGate.of(store)
+            let names = try handleMap(store, c, gate)
             func who(_ id: String?) -> String { id.map { "@" + (names[$0] ?? "?") } ?? "none" }
-            print(safe("\(i.key)  \(markedTitle(i))"))
-            print(safe("type: \(i.type.rawValue)  status: \(i.status.title)  priority: \(i.priority)  tier: \(i.tier.label)  points: \(i.points.map(String.init) ?? "none")"))
-            print(safe("assignee: \(who(i.ownerId))  reviewer: \(who(i.reviewerId))  author: \(who(i.authorId))  team: \(i.team ?? "none")"))
+            print(gate.line("\(i.key)  \(markedTitle(i, gate))"))
+            print(gate.line("type: \(i.type.rawValue)  status: \(i.status.title)  priority: \(i.priority)  tier: \(i.tier.label)  points: \(i.points.map(String.init) ?? "none")"))
+            print(gate.line("assignee: \(who(i.ownerId))  reviewer: \(who(i.reviewerId))  author: \(who(i.authorId))  team: \(gate(i.team) ?? "none")"))
             if let p = i.parentId, let parent = try store.workItem(id: p) { print(safe("parent: \(parent.key)")) }
-            print(safe("intensity: \(i.intensity.rawValue)  spec: \(i.specConfirmedBy.map { "confirmed by \(who(String($0.split(separator: ":").first ?? "")))" } ?? "unconfirmed")"))
+            print(gate.line("intensity: \(i.intensity.rawValue)  spec: \(i.specConfirmedBy.map { "confirmed by \(who(String($0.split(separator: ":").first ?? "")))" } ?? "unconfirmed")"))
             // Plan X8 Task 7: where an imported item came from, and the EXTERNAL marker when its content is outside content.
             if let origin = i.origin {
-                print(safe("origin: \(origin.url)  author: \(origin.author ?? "unknown")  \(origin.trusted ? "trusted author" : "untrusted author")"))
+                print(gate.line("origin: \(gate(origin.url))  author: \(gate(origin.author) ?? "unknown")  \(origin.trusted ? "trusted author" : "untrusted author")"))
             }
-            if let marker = i.untrustedMarker { print(safe("untrusted: \(marker)")) }
-            if i.status == .blocked { print(safe("blocked: \(i.blockedReason ?? "(no reason)")")) }
-            if let stopped = i.stopReason { print(safe("Stopped: \(stopped)")) }
+            if let marker = i.untrustedMarker { print(gate.line("untrusted: \(gate(marker))")) }
+            if i.status == .blocked { print(gate.line("blocked: \(gate(i.blockedReason) ?? "(no reason)")")) }
+            if let stopped = i.stopReason { print(gate.line("Stopped: \(gate(stopped))")) }
             if let check = i.checkSpec {
-                var line = "check (revision \(i.checkRevision)): \(check.command)  timeout: \(check.timeoutSeconds)s"
-                if !check.paths.isEmpty { line += "  paths: \(check.paths.joined(separator: ", "))" }
-                print(safe(line))
+                var line = "check (revision \(i.checkRevision)): \(gate(check.command))  timeout: \(check.timeoutSeconds)s"
+                if !check.paths.isEmpty { line += "  paths: \(gate(check.paths.joined(separator: ", ")))" }
+                print(gate.line(line))
             } else {
                 print("check: none")
             }
-            if !i.reviewFlags.isEmpty { print(safe("review flags: \(i.reviewFlags.joined(separator: ", "))")) }
-            for d in try store.dependencies(itemId: i.id) { print(safe("waits for: \(d.key) (\(d.status.title)) \(markedTitle(d))")) }
-            for d in try store.dependents(itemId: i.id) { print(safe("blocks: \(d.key) (\(d.status.title)) \(markedTitle(d))")) }
+            if !i.reviewFlags.isEmpty { print(gate.line("review flags: \(gate(i.reviewFlags.joined(separator: ", ")))")) }
+            for d in try store.dependencies(itemId: i.id) { print(gate.line("waits for: \(d.key) (\(d.status.title)) \(markedTitle(d, gate))")) }
+            for d in try store.dependents(itemId: i.id) { print(gate.line("blocks: \(d.key) (\(d.status.title)) \(markedTitle(d, gate))")) }
             if !i.description.isEmpty {
                 print("description:")
-                for line in i.description.components(separatedBy: .newlines) { print(safe("    | " + line)) }
+                for line in gate(i.description).components(separatedBy: .newlines) { print(gate.line("    | " + line)) }
             }
             if !i.acceptanceCriteria.isEmpty {
                 print("acceptance criteria:")
-                for line in i.acceptanceCriteria.components(separatedBy: .newlines) { print(safe("    | " + line)) }
+                for line in gate(i.acceptanceCriteria).components(separatedBy: .newlines) { print(gate.line("    | " + line)) }
             }
             let recent = try store.itemEvents(itemId: i.id, limit: events)
             if !recent.isEmpty {
                 print("events:")
                 for e in recent {
-                    print(safe("  \(clock(e.createdAt, seconds: true)) \(e.kind.rawValue) by @\(names[e.actorId] ?? "?"): \(e.text)"))
+                    print(gate.line("  \(clock(e.createdAt, seconds: true)) \(e.kind.rawValue) by @\(names[e.actorId] ?? "?"): \(gate(e.text))"))
                 }
             }
         }
@@ -194,7 +196,7 @@ struct ItemsGroup: ParsableCommand {
             if let owner { draft.ownerId = try agentId(store, c, owner) }
             if let reviewer { draft.reviewerId = try agentId(store, c, reviewer) }
             let item = try refusing { try store.createWorkItem(companyId: c.id, by: .owner, draft: draft) }
-            print(safe("created \(item.key) (\(item.type.rawValue)): \(item.title)"))
+            print(shownLine("created \(fixed: item.key) (\(fixed: item.type.rawValue)): \(item.title)"))
         }
     }
 
@@ -294,16 +296,44 @@ struct ItemsGroup: ParsableCommand {
     struct ConfirmClient: ParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "confirm-client",
-            abstract: "Confirm an item, ask or comment your MCP client filed, so agents read it as yours (owner only).")
+            abstract: "Read and confirm the exact text of an item, ask or comment your MCP client filed (owner only).",
+            discussion: """
+                Prints the text and asks. Without a terminal, pass --digest with the digest it prints; a text that changed since is \
+                refused. Agents then read an item's or a comment's text as confirmed by you. For an ask only your confirmation is \
+                recorded: \(Self.askNote).
+                """)
+        static let askNote = "agents are shown the ask as they were before"
         @Argument var company: String
         @Argument(help: "Item key, ask ref (A-n), or KEY#<event id> for one comment.") var ref: String
+        @Option(help: "Confirm without asking: the digest printed with the text you read.") var digest: String?
 
         func run() throws {
             let owner = try requireOwnerShell()
             let (store, _) = try openStore()
             let c = try resolveCompany(store, company)
-            try refusing { _ = try store.confirmClientProposal(companyId: c.id, ref: ref, owner: owner) }
-            print(safe("confirmed \(ref.uppercased()) as yours"))
+            let read = try refusing { try store.clientProposalText(companyId: c.id, ref: ref) }
+            // The owner confirms what they can read: a text the gate withholds, or can't check, is not confirmed.
+            let shown = CLITextGate.of(store)
+            guard let gate = shown.textGate else {
+                throw fail("the text can't be checked for stored values, so it can't be shown or confirmed")
+            }
+            guard !read.parts.contains(where: { gate.holdsSecret($0.text) || shown($0.text) != $0.text }) else {
+                throw fail("\(read.ref) holds a stored value, so it can't be shown or confirmed; edit it first")
+            }
+            print(safe("\(read.ref), filed by your client" + (read.edited ? "; its title or description was edited after it was filed" : "")))
+            for part in read.parts {
+                print("\(part.label):")
+                print(part.text.isEmpty ? "  (empty)" : TerminalText.quoted(part.text))
+            }
+            if digest == nil {
+                guard isatty(STDIN_FILENO) == 1, isatty(STDOUT_FILENO) == 1 else {
+                    throw fail("not a terminal: nothing was confirmed; to confirm the text above, pass --digest \(read.digest)")
+                }
+                print("confirm this text? [y/N] ", terminator: "")
+                guard readLine()?.trimmingCharacters(in: .whitespaces).lowercased() == "y" else { throw fail("nothing was confirmed") }
+            }
+            try refusing { _ = try store.confirmClientProposal(companyId: c.id, ref: ref, shownDigest: digest ?? read.digest, owner: owner) }
+            print(safe("confirmed \(read.ref): " + (read.kind == .ask ? "recorded; \(Self.askNote)" : "agents read this text as confirmed by you")))
         }
     }
 }
@@ -311,4 +341,5 @@ struct ItemsGroup: ParsableCommand {
 /// X8 final wave: an item's title as the owner's listings print it — followed by `  [EXTERNAL]` when the item carries outside
 /// content (`WorkItem.carriesTaint`: an untrusted import, or written by a tainted session). Additive: a clean item's line is as
 /// before.
-func markedTitle(_ i: WorkItem) -> String { i.carriesTaint ? "\(i.title)  [EXTERNAL]" : i.title }
+/// The title is gated (`CLITextGate`); the marker stays whatever became of it.
+func markedTitle(_ i: WorkItem, _ gate: CLITextGate) -> String { i.carriesTaint ? "\(gate(i.title))  [EXTERNAL]" : gate(i.title) }

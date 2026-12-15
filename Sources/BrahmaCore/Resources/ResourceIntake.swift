@@ -214,7 +214,7 @@ public enum ResourceIntake {
         let quarantined = Quarantine.isQuarantined(fd: fd)
         let trust = DropTrust.defaultProvenance(ext: ext, bytes: identity.size, quarantined: quarantined, inAgentArea: inAgentArea)
         let isText = !isZip && ArtifactKind.isText(ext: ext)
-        guard let findings = try? ContentScan.scan(fd: fd, isText: isText, knownValues: knownValues) else {
+        guard let findings = try? ContentScan.scanDropped(fd: fd, bytes: identity.size, isText: isText, knownValues: knownValues) else {
             return refuse("\(display) can't be read")
         }
         var after = stat()

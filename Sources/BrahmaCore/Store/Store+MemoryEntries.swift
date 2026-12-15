@@ -31,27 +31,32 @@ public struct MemoryEntryFilter: Sendable {
 }
 
 extension Store {
-    /// The company's stored secrets as `(name, value)`, read from `vault` (`SecretScan.textFindings` matches them). A vault that
-    /// cannot be read throws: the caller refuses what it was about to check (fail closed).
-    /// Plan C Task C4a (R-3): every stored secret's value, or a refusal when the vault can't give one of them (search never
-    /// checks its output against a partial list).
+    /// Plan C Task C4a (R-3): every stored secret of the company as `(name, value)`, or a refusal when the vault can't give one of
+    /// them (search never checks its output against a partial list). The opted-in short values are protected as below.
     public func allKnownSecretValues(companyId: String, vault: any SecretVault) throws -> [(name: String, value: String)] {
-        try secrets(companyId: companyId).map { meta in
-            guard let value = try vault.value(companyId: companyId, name: meta.name) else {
-                throw WorkError.invalid("a stored secret's value can't be read")
-            }
-            return (name: meta.name, value: value)
-        }
+        try loadSecretValues(companyId: companyId, vault: vault) { _ in throw WorkError.invalid("a stored secret's value can't be read") }
     }
 
+    /// The company's stored secrets as `(name, value)`, read from `vault` (`SecretScan.textFindings` matches them); a secret the
+    /// vault has no value for is left out. A vault that cannot be read throws: the caller refuses what it was about to check
+    /// (fail closed).
     public func knownSecretValues(companyId: String, vault: any SecretVault) throws -> [(name: String, value: String)] {
+        try loadSecretValues(companyId: companyId, vault: vault) { _ in }
+    }
+
+    /// The one loader behind both. Final wave B4 item 7: the gates this process builds from these values protect the opted-in short
+    /// ones as whole tokens, whichever of the two loaded them (Plan O review: `allKnownSecretValues` did not).
+    private func loadSecretValues(companyId: String, vault: any SecretVault,
+                                  missing: (SecretMeta) throws -> Void) throws -> [(name: String, value: String)] {
         var short = Set<String>()
         let values: [(name: String, value: String)] = try secrets(companyId: companyId).compactMap { meta in
-            guard let value = try vault.value(companyId: companyId, name: meta.name) else { return nil }
+            guard let value = try vault.value(companyId: companyId, name: meta.name) else {
+                try missing(meta)
+                return nil
+            }
             if meta.protectShort { short.insert(value) }
             return (name: meta.name, value: value)
         }
-        // Final wave B4 item 7: the gates this process builds from these values protect the opted-in short ones as whole tokens.
         Redactor.protectShortValues(short)
         return values
     }
@@ -105,8 +110,9 @@ extension Store {
                 access = .item(current)
                 itemId = current
             }
-            let findings = SecretScan.textFindings(fact, knownValues: knownValues)
-                + (key.map { SecretScan.textFindings($0, knownValues: knownValues) } ?? [])
+            let finder = EncodedValueFinder(knownValues: knownValues)
+            let findings = SecretScan.readableFindings(fact, knownValues: knownValues, finder: finder)
+                + (key.map { SecretScan.readableFindings($0, knownValues: knownValues, finder: finder) } ?? [])
             if let first = findings.first {
                 throw WorkError.invalid("that looks like a secret (\(first.label)); secrets belong in the Keychain: use request_secret")
             }

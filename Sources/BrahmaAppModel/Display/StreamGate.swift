@@ -20,12 +20,17 @@ public enum StreamGate {
 
     /// Whether the text, read as `chunks` in order, holds a stored value or a pattern. An unread gate holds everything.
     public static func scan(chunks: [String], gate: DisplayGate) -> Bool {
+        scan(chunks: chunks, gate: gate, holds: gate.holds)
+    }
+
+    /// `holds`: what decides one window (`holds` below reads the whole text's decoded forms on their own, not each window's).
+    private static func scan(chunks: [String], gate: DisplayGate, holds: (String) -> Bool) -> Bool {
         guard gate.isRead else { return true }
         guard let overlap = overlap(for: gate) else { return gate.holds(chunks.joined()) }
         var carry = ""
         for chunk in chunks {
             let window = carry + chunk
-            if gate.holds(window) { return true }
+            if holds(window) { return true }
             carry = String(window.suffix(overlap))
         }
         return false
@@ -36,10 +41,19 @@ public enum StreamGate {
     /// spelled with more hidden characters between its characters than the overlap allows for (more than 3 per character)
     /// is contiguous in the skeleton, so it is seen there across any boundary.
     public static func holds(_ text: String, gate: DisplayGate, chunk size: Int = LineGateLimits.chunk) -> Bool {
-        if scan(chunks: chunks(text, size: size), gate: gate) { return true }
+        if scan(chunks: chunks(text, size: size), gate: gate, holds: gate.holdsAsWritten) { return true }
         guard overlap(for: gate) != nil else { return false }   // scanned whole: the gate's own skeleton check saw it
-        let skeleton = ValuePieces.compact(text)
-        return skeleton.unicodeScalars.count != text.unicodeScalars.count && scan(chunks: chunks(skeleton, size: size), gate: gate)
+        // Plan O gate fix: an encoded value can be longer than the overlap (`&#0000000115;` per character), so each decoded
+        // form of the whole text (`TextGate.decodedForms`, where the value is back to its own length) is scanned too. The text
+        // is decoded once, here: no window of it or of a form is decoded again. A form's own skeleton is scanned as the text's is.
+        if gate.holdsBrokenValue(text) { return true }
+        for form in [text] + GlobalSearch.TextGate.decodedForms(text) {
+            if form != text, scan(chunks: chunks(form, size: size), gate: gate, holds: gate.holdsDecodedForm) { return true }
+            let skeleton = ValuePieces.compact(form)
+            if skeleton.unicodeScalars.count != form.unicodeScalars.count,
+               scan(chunks: chunks(skeleton, size: size), gate: gate, holds: gate.holdsAsWritten) { return true }
+        }
+        return false
     }
 
     static func chunks(_ text: String, size: Int) -> [String] {

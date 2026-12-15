@@ -6,10 +6,17 @@ import BrahmaKeychain
 /// Agent-controlled text must never reach the terminal raw.
 func safe(_ text: String) -> String { TerminalText.sanitize(text) }
 
-func fail(_ message: String) -> ExitCode {
-    FileHandle.standardError.write(Data("brahma: \(safe(message))\n".utf8))
+/// A refusal or an error, on stderr: through the gate, so no stored value, no database row (`ErrorText`) and, while a stored secret
+/// can't be read, no company text is printed.
+func fail(_ message: CLIMessage) -> ExitCode {
+    FileHandle.standardError.write(Data("brahma: \(shownLine(message))\n".utf8))
     return .failure
 }
+/// `fail` for a text composed elsewhere, all of which may be company text.
+func fail(text: String) -> ExitCode { fail(CLIMessage(text)) }
+
+/// A line composed around company text, ready to print.
+func shownLine(_ message: CLIMessage) -> String { safe(CLITextGate.shown(message)) }
 
 /// The owner's time zone for `clock()`, set by `openStore()`. A CLI process is single-threaded for output.
 nonisolated(unsafe) var cliTimeZone: TimeZone = .current
@@ -24,13 +31,14 @@ func openStore(lazySecrets: Bool = true) throws -> (Store, BrahmaPaths) {
     // The secret store is chosen before anything else: a refused choice fails the command, never falls back.
     do { try PlatformSecretVault.refuseMemory(try PlatformSecretVault.resolve(paths: paths)) } catch { throw fail("\(error)") }
     // Plan S step 0: the data home and the workspaces folder are never a source tree; refused before anything is created.
-    if let why = SourceTreeGuard.refusal(root: paths.home, what: "the data home", variable: "BRAHMA_HOME") { throw fail(why) }
+    if let why = SourceTreeGuard.refusal(root: paths.home, what: "the data home", variable: "BRAHMA_HOME") { throw fail(text: why) }
     try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
     let catalog = PackCatalog.loadOrBuiltin(directory: paths.packsDir) { FileHandle.standardError.write(Data(($0 + "\n").utf8)) }
     let store = try Store(path: paths.database.path, catalog: catalog, backupsDir: paths.backupsDir,
                           migrations: MigrationPolicy.forCLI(environment: ProcessInfo.processInfo.environment,
                                                              ancestors: ProcessAncestry.chain(of: getpid()),
                                                              runningTurnPids: Store.recordedTurnLeaders(paths: paths)))
+    CLITextGate.opened = store
     cliTimeZone = store.ownerTimeZone()
     // The data home must lie outside every workspace, its private directories 0700 (Task 3).
     let workspacePaths: [String]
@@ -53,7 +61,7 @@ func openStore(lazySecrets: Bool = true) throws -> (Store, BrahmaPaths) {
                                             log: { FileHandle.standardError.write(Data("brahma: \($0)\n".utf8)) }).1)
     // A data-home directory that is not private is fixed; one that cannot be (a link, a file) is reported, never followed.
     do { try DataHomeGuard.lockDown(paths: paths) } catch {
-        FileHandle.standardError.write(Data("brahma: \(safe("\(error)"))\n".utf8))
+        FileHandle.standardError.write(Data("brahma: \(shownLine("\(error)"))\n".utf8))
     }
     // Every write of redactable text fails closed until the redactor has loaded the secrets (`Store.secretsHeld`). The load
     // is lazy: it runs once, non-interactively, on the first redacting write, so read-only commands never touch the vault.
@@ -72,25 +80,26 @@ func openStore(lazySecrets: Bool = true) throws -> (Store, BrahmaPaths) {
     return (store, paths)
 }
 
+/// Final wave B4, item 6: an ask's title as the owner's terminal shows it (`Store.ownerShownTitle`: one line, gated against the
+/// stored values, `CLITextGate`; `titleHeldText` when any of them can't be read). Never the stored text.
+func cliShownTitle(_ store: Store, _ ask: Ask) -> String {
+    Store.ownerShownTitle(ask, knownValues: CLITextGate.of(store).known)
+}
+
 nonisolated(unsafe) private var cliSecretWarned = false
 
 /// The secret store for this process (`PlatformSecretVault`: the Keychain, or a dev/demo home's file store chosen by
 /// `BRAHMA_SECRET_STORE`, refused for the default data home, for unknown values and, in the CLI, for `memory`).
 /// `interactive` only for explicit owner actions (`brahma secret set|rm|load`): every other read never prompts. Prints the
 /// dev/demo warning once, the first time a non-production store is used.
-/// Final wave B4, item 6: an ask's title as the owner's terminal shows it (`Store.ownerShownTitle`: one line, gated against the
-/// company's stored values read from the CLI's vault; `titleHeldText` when they can't be read). Never the stored text.
-func cliShownTitle(_ store: Store, _ ask: Ask) -> String {
-    let known = try? store.knownSecretValues(companyId: ask.companyId, vault: cliSecretVault(interactive: false))
-    return Store.ownerShownTitle(ask, knownValues: known)
+func cliSecretVault(interactive: Bool) throws -> any SecretVault {
+    do { return try resolvedSecretVault(interactive: interactive) } catch { throw fail("\(error)") }
 }
 
-func cliSecretVault(interactive: Bool) throws -> any SecretVault {
-    let selection: PlatformSecretVault.Selection
-    do {
-        selection = try PlatformSecretVault.resolve(paths: BrahmaPaths.fromEnvironment(), interactive: interactive)
-        try PlatformSecretVault.refuseMemory(selection)
-    } catch { throw fail("\(error)") }
+/// `cliSecretVault` for `CLITextGate`: a refusal is thrown, not printed.
+func resolvedSecretVault(interactive: Bool) throws -> any SecretVault {
+    let selection = try PlatformSecretVault.resolve(paths: BrahmaPaths.fromEnvironment(), interactive: interactive)
+    try PlatformSecretVault.refuseMemory(selection)
     if let warning = selection.warning, !cliSecretWarned {
         cliSecretWarned = true
         FileHandle.standardError.write(Data("brahma: \(safe(warning))\n".utf8))
@@ -119,11 +128,12 @@ func resolveAgent(_ store: Store, company: Company, handle: String) throws -> Ag
     return agent
 }
 
-func describe(_ blocker: Blocker?, names: [String: String] = [:]) -> String {
+/// `names` (agent handles by id) come gated; the rest of a blocker's company text goes through `gate` here.
+func describe(_ blocker: Blocker?, names: [String: String], gate: CLITextGate) -> String {
     switch blocker {
     case nil: return ""
     case .agent(let id)?: return "waiting on @\(safe(names[id] ?? String(id.prefix(8))))"
-    case .owner(let reason, _)?: return "waiting on owner: \(safe(reason))"
+    case .owner(let reason, _)?: return "waiting on owner: \(safe(gate(reason)))"
     case .workItem(_, let key)?: return "waiting on \(safe(key))"
     case .usageLimit(let until)?: return "usage limit until \(clock(until))"
     case .turnBudget(let until)?: return "turn budget until \(clock(until))"
@@ -161,7 +171,7 @@ func ownerKeyStore(for paths: BrahmaPaths) throws -> any OwnerKeyStore {
 /// shows owner-only detail to the owner (`brahma org vacancies` and its notes). Key-store warnings and errors still print.
 @discardableResult
 func requireOwnerShell(quietly: Bool = false) throws -> OwnerPrincipal {
-    func refuse(_ why: String) -> ExitCode { quietly ? ExitCode.failure : fail(why) }
+    func refuse(_ why: String) -> ExitCode { quietly ? ExitCode.failure : fail(CLIMessage(fixed: why)) }
     let paths = BrahmaPaths.fromEnvironment()
     let running = Store.recordedTurnLeaders(paths: paths)
     if let why = agentTurnRefusal(runningTurnPids: running) { throw refuse(why) }
@@ -174,7 +184,7 @@ func requireOwnerShell(quietly: Bool = false) throws -> OwnerPrincipal {
     }
     // Controller Ruling C6-3: the owner principal the owner-only Store APIs take, minted only here and in the app.
     OwnerPrincipal.enterOwnerProcess()
-    do { return try OwnerPrincipal.mint(runningTurnPids: running) } catch { throw refuse("\(error)") }
+    do { return try OwnerPrincipal.mint(runningTurnPids: running) } catch { throw refuse(ErrorText.shown(error)) }
 }
 
 /// Why this process is inside an agent turn (its environment, or an ancestor that is one of `running`), or nil.
@@ -187,13 +197,13 @@ func agentTurnRefusal(runningTurnPids running: Set<Int32>) -> String? {
 /// command's error; other errors propagate.
 @discardableResult
 func owned<T>(_ body: () throws -> T) throws -> T {
-    do { return try body() } catch SettingsError.invalid(let why) { throw fail(why) }
+    do { return try body() } catch SettingsError.invalid(let why) { throw fail(text: why) }
 }
 
 /// Plan X1 Ruling 21: a read-only owner command refuses inside an agent turn (its environment or its ancestry), with no owner
 /// key needed; a state-changing one calls `requireOwnerShell()` instead.
 func refuseInsideAgentTurn() throws {
     if let why = agentTurnRefusal(runningTurnPids: Store.recordedTurnLeaders(paths: BrahmaPaths.fromEnvironment())) {
-        throw fail(why)
+        throw fail(CLIMessage(fixed: why))
     }
 }

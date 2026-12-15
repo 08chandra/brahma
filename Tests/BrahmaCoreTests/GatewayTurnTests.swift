@@ -35,7 +35,7 @@ import Glibc
             let probeGate = probing ? ModelProbeGate(gateway: model, runner: FakeTurnRunner(), claudePath: "claude", baseURL: gateway.baseURL,
                                                      claudeProxy: { _ in "http://127.0.0.1:1" }, fingerprint: CLIVersion().fingerprint) : nil
             world = try World(store: store, vault: vault, modelProbe: probeGate, gateway: gateway, ownerPresence: presence)
-            try await world.orchestrator.start()
+            try await world.orchestrator.startForTest()
         }
 
         var store: Store { world.store }
@@ -329,7 +329,7 @@ import Glibc
         let claude = try FakeTools.script("claude", "# GatewayTurnTests fingerprint fixture\nexit 0")
         let world = try World(store: store, vault: vault, sandboxCanary: SandboxCanaryGate(canary: canary, runner: FakeTurnRunner(), claudePath: claude.path),
                               gateway: gateway)
-        try await world.orchestrator.start()
+        try await world.orchestrator.startForTest()
         let c = try world.company("Acme", profile: .sandboxed)
         try store.setProviderCaps(ProviderCaps(monthlyUSD: 100), companyId: c.id, provider: "anthropic")
         try vault.set(companyId: c.id, name: Provider.anthropicKeyName, value: AnthropicFixture.key)
@@ -460,7 +460,7 @@ import Glibc
         // A dead engine's reading (no shutdown ran): the next start clears it.
         try rig.store.setOwnerAwaySince(rig.world.clock.now)
         let next = try World(store: rig.store)
-        try await next.orchestrator.start()
+        try await next.orchestrator.startForTest()
         #expect(try rig.store.ownerAwaySince() == nil)
     }
 }

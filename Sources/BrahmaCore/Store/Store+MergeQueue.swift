@@ -579,9 +579,10 @@ extension Store {
         return pairs
     }
 
+    /// A tail the queue made from the run's whole capture (`redactedTail(_: CheckOutcome)`), or wrote itself: gated again.
     private func redactedTail(_ tail: String?) throws -> String? {
         guard let tail else { return nil }
-        return String(try redact(tail).suffix(Self.tailLimit))   // redacted raw, before the cut
+        return String(try redact(tail).suffix(Self.tailLimit))
     }
 
     private func appendActivity(_ db: Database, _ event: ActivityEvent) throws {

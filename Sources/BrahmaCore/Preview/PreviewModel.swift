@@ -49,6 +49,9 @@ public struct SmokeRequest: Codable, Equatable, Sendable {
     public static let max = 10
     /// How much of a response body a `SmokeResult` keeps (characters).
     public static let bodyKept = 4096
+
+    /// Whether a kept body is at the helper's limit (`LoopbackHTTP.kept`, at most 3 bytes short of it), so its end may be cut.
+    static func mayBeCut(_ body: String) -> Bool { body.utf8.count > HelperLimits.LoopbackHTTP.bodyKept - 4 }
     /// The methods a smoke request may use.
     public static let methods: Set<String> = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
 

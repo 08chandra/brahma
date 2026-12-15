@@ -100,7 +100,7 @@ struct LiveCollabTests {
 
         /// Runs the engine around `body`; on any failure the company is stopped and every child of this run is signalled.
         func running(_ body: () async throws -> String?) async throws {
-            try await orchestrator.start()
+            try await orchestrator.startForTest()
             let loop = Task { await orchestrator.runForever(interval: .milliseconds(500)) }
             let failure: String?
             do { failure = try await body() } catch {

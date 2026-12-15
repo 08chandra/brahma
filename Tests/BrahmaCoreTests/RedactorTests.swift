@@ -116,7 +116,7 @@ import GRDB
         let paths = BrahmaPaths(home: dir.appending(path: "home"), workspaces: ws)
         let orchestrator = Orchestrator(store: engine, runner: FakeTurnRunner(), paths: paths, mcpExecutable: "/usr/local/bin/brahma",
                                         vault: vault)
-        try await orchestrator.start()
+        try await orchestrator.startForTest()
         // Added through a different Store handle (the owner's CLI or app).
         try other.setSecret(companyId: company.id, name: "API_TOKEN", value: "tok-0123456789", isTest: false, vault: vault)
         #expect(engine.redactor.apply("x tok-0123456789 y") == "x tok-0123456789 y")

@@ -37,30 +37,6 @@ import Glibc
         return try condition()
     }
 
-    @Test func stopKillsProcessGroup() async throws {
-        let dir = try tempDir()
-        let sandbox = FakeSandbox()
-        let log = dir.appending(path: "logs/web.log")
-        let process = try sandbox.spawn(command: "sleep 300 & sleep 300 & wait", cwd: dir, environment: ["PATH": "/bin:/usr/bin"],
-                                        logURL: log, policy: Self.policy)
-        let pgid = process.pid
-        #expect(try await Self.waitUntil(.seconds(5)) { try Self.members(of: pgid).count >= 3 }, "the shell and its two sleeps")
-        #expect(process.isAlive() && process.exitStatus() == nil)
-        let started = AwakeTime.now
-        await process.terminate(grace: .seconds(5))
-        // A hang bound only: under the full suite's load the cooperative pool (and `ps`) can be slow, so the wall time of
-        // the stop is not what is asserted; that the group is gone once `terminate` has returned is.
-        #expect(AwakeTime.now - started < .seconds(60))
-        #expect(try await Self.waitUntil(.seconds(6)) { try Self.members(of: pgid).isEmpty }, "no process is left in the group")
-        #expect(!process.isAlive())
-        #expect(process.exitStatus() != nil)
-        // FakeSandbox recorded the spawn as it was asked.
-        let calls = sandbox.calls
-        #expect(calls.count == 1 && calls[0].kind == .spawn && calls[0].command == "sleep 300 & sleep 300 & wait")
-        try #require(calls.count > 0)
-        #expect(calls[0].cwd == dir && calls[0].output == log && calls[0].policy == Self.policy)
-    }
-
     @Test func environmentAndCwd() async throws {
         let dir = try tempDir()
         let run = dir.appending(path: "run", directoryHint: .isDirectory)

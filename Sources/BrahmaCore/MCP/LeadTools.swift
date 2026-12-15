@@ -229,6 +229,9 @@ extension CompanyTools {
         let done = try store.internalDecide(askId: ask.id, by: .agent(agentId), approve: approve, note: try optionalText(args, "note") ?? "",
                                             category: try optionalText(args, "category"), risk: risk)
         switch done.status {
+        case .pendingOwner where done.carriesTaint:
+            // Owner ruling 2026-12-15: a tainted ask always waits for the owner; the decide is a recommendation.
+            return out("\(engine: done.ref) came from outside content, so it waits for the owner's decision; your decision and note go with it as a recommendation.")
         case .pendingOwner: return out("\(engine: done.ref) approved by you; it now waits for the owner's decision.")
         case .approved: return out("\(engine: done.ref) approved under the company's autonomy setting; the owner is only informed.")
         case .rejected: return out("\(engine: done.ref) rejected; the requester has been told.")

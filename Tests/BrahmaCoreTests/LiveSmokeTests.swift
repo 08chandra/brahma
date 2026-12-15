@@ -92,7 +92,7 @@ struct LiveSmokeTests {
         let orchestrator = Orchestrator(
             store: store, runner: ClaudeProcessRunner(maxTurnDuration: .seconds(150)), paths: paths,
             mcpExecutable: try brahmaExecutable())
-        try await orchestrator.start()
+        try await orchestrator.startForTest()
 
         let deadline = AwakeTime.now + .seconds(240)
         while true {
@@ -160,7 +160,7 @@ struct LiveSmokeTests {
         try store.setPacingPreset(.standard)   // live runs written before X1 Task 15 assume today's pacing
         let orchestrator = Orchestrator(store: store, runner: ClaudeProcessRunner(maxTurnDuration: .seconds(150)), paths: paths,
                                         mcpExecutable: try brahmaExecutable())
-        try await orchestrator.start()
+        try await orchestrator.startForTest()
         let deadline = AwakeTime.now + .seconds(180)
         while AwakeTime.now < deadline {
             await orchestrator.tick()
@@ -281,7 +281,7 @@ struct LiveSmokeTests {
 
         try store.setPacingPreset(.standard)   // live runs written before X1 Task 15 assume today's pacing
         let orchestrator = Orchestrator(store: store, runner: runner, paths: paths, mcpExecutable: mcp)
-        try await orchestrator.start()
+        try await orchestrator.startForTest()
         let loop = Task { await orchestrator.runForever(interval: .milliseconds(500)) }
         let deadline = AwakeTime.now + .seconds(330)
         var finished = false
@@ -423,7 +423,7 @@ struct LiveSmokeTests {
         try store.setPacingPreset(.standard)   // live runs written before X1 Task 15 assume today's pacing
         let orchestrator = Orchestrator(store: store, runner: runner, paths: paths, mcpExecutable: mcp, vault: vault, releaseDeps: releaseDeps,
                                         mcpEnvironment: [SecretStore.environmentVariable: "file"])
-        try await orchestrator.start()
+        try await orchestrator.startForTest()
         let loop = Task { await orchestrator.runForever(interval: .milliseconds(500)) }
         func waitFor(_ what: String, seconds: Int, _ done: () throws -> Bool) async throws -> Bool {
             let deadline = AwakeTime.now + .seconds(seconds)
@@ -593,7 +593,7 @@ struct LiveSmokeTests {
         let orchestrator = Orchestrator(store: store, runner: ClaudeProcessRunner(maxTurnDuration: .seconds(150)), paths: paths,
                                         mcpExecutable: mcp, vault: secretVault,
                                         mcpEnvironment: [SecretStore.environmentVariable: "file"])
-        try await orchestrator.start()
+        try await orchestrator.startForTest()
         let loop = Task { await orchestrator.runForever(interval: .milliseconds(500)) }
         let started = Date()
         let deadline = AwakeTime.now + .seconds(320)
@@ -850,7 +850,7 @@ struct LiveSmokeTests {
         let orchestrator = Orchestrator(store: store, runner: runner, paths: paths, mcpExecutable: mcp, vault: vault, releaseDeps: releaseDeps,
                                         mcpEnvironment: [SecretStore.environmentVariable: "file"])
         monitor.set(phase: "engine start")
-        try await orchestrator.start()
+        try await orchestrator.startForTest()
         let loop = Task { await orchestrator.runForever(interval: .seconds(2)) }
         monitor.set(phase: "owner loop")
         print("ENGINE started at \(monitor.elapsedText); the owner loop ends by +\(Int(Self.ownerLoopDeadline / 60))m (wall) after the start")

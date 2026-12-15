@@ -141,20 +141,36 @@ public struct GlobalSearch: Sendable {
             ["AKIA", "-----BEGIN ", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "xoxa-", "xoxb-", "xoxp-", "xoxr-", "xoxs-",
              "sk-", "sk_live_", "AIza"])
 
-        public init(knownValues: [(name: String, value: String)]) {
+        /// Plan O gate fix round 2: the values alone, without the patterns and slug spellings: where they stand in a text
+        /// (`ReaderRedaction`), in one pass over a text that holds none.
+        let finder: EncodedValueFinder
+
+        /// Every spelling of `knownValues` the gate looks for.
+        static func expandedForms(_ knownValues: [(name: String, value: String)]) -> [(name: String, value: String)] {
             var forms: [(name: String, value: String)] = []
-            var seen = Set<String>()
+            var seen = Set<[UInt8]>()   // bytes: two spellings of one character are two forms
             for (name, value) in knownValues {
                 let nfkc = value.precomposedStringWithCompatibilityMapping
                 // The value as the display pipeline would print it, so a form the pipeline produces is caught.
-                let derived = [value, nfkc, Self.display(value, inert: false), Self.display(value, inert: true)]
-                for form in derived where !form.isEmpty && seen.insert(name + "\u{0}" + form).inserted {
+                // Plan O gate fix: and the value decoded as a text is (`decodedForms`): a value that itself holds an escape
+                // (`p%40ss` in a database address) and is written encoded decodes past its own spelling. Each form also with
+                // `+` for a space (a form-encoded text whose escapes are decoded: `correct+%68orse`).
+                let shown = [value, nfkc, Self.display(value, inert: false), Self.display(value, inert: true)]
+                    + Self.decodedForms(value)
+                let derived = shown + shown.filter { $0.contains(" ") }.map { $0.replacingOccurrences(of: " ", with: "+") }
+                for form in derived where !form.isEmpty && seen.insert(Array((name + "\u{0}" + form).utf8)).inserted {
                     forms.append((name, form))
                 }
-                // FW-7b (5): the display forms of a protected short value are protected too (decided from the original).
+                // FW-7b (5): the display forms of a protected short value are protected too (decided from the original), and
+                // those of a long value that come out short.
                 Redactor.protectDerivedForms(of: value, derived)
             }
-            expanded = EncodedForms.expand(forms)
+            return EncodedForms.expand(forms)
+        }
+
+        public init(knownValues: [(name: String, value: String)]) {
+            expanded = Self.expandedForms(knownValues)
+            finder = EncodedValueFinder(expanded)
             var slugs: [String] = []
             var shortSlugs: [String] = []
             for (_, value) in knownValues where value.count >= Redactor.minLength {
@@ -298,25 +314,108 @@ public struct GlobalSearch: Sendable {
 
         /// The text holds a pattern or a value: as written, without the characters a display drops, or in the inert
         /// spelling (`"` ↔ `'`, brackets ↔ parentheses), so a value differing only by those is withheld everywhere.
+        /// Plan O gate fix: also in any form the text decodes to (`decodedForms`: percent escapes, HTML references, backslash
+        /// escapes, alone and chained), so a value written encoded is withheld wherever this gate is.
         public func holdsSecret(_ s: String) -> Bool {
+            holdsSecretAsWritten(s) || Self.decodedForms(s).contains(where: holdsSecretDecoded) || finder.holdsBroken(s)
+        }
+
+        /// `holdsSecret(s)` for a caller that has `s`'s decoded forms (`decodedForms(s)`) already, so a text is decoded once.
+        public func holdsSecret(_ s: String, decoded: [String]) -> Bool {
+            holdsSecretAsWritten(s) || decoded.contains(where: holdsSecretDecoded) || finder.holdsBroken(s)
+        }
+
+        /// Whether `s` spells a value in escapes that white space breaks: part of `holdsSecret`, alone for a text its caller
+        /// reads in windows (`StreamGate`), which such a value can be longer than.
+        public func holdsBrokenValue(_ s: String) -> Bool { finder.holdsBroken(s) }
+
+        /// One decoded form holds a pattern or a value: as it is, or as it would be drawn (the display pipeline: NFKC, hidden
+        /// characters dropped, white space collapsed), which no caller has applied to it.
+        public func holdsSecretDecoded(_ form: String) -> Bool {
+            if holdsSecretAsWritten(form) { return true }
+            let drawn = Self.display(form, inert: false)
+            return !drawn.hasSameScalars(as: form) && mayHold(drawn) && ContentScan.redact(text: drawn, findings: [], knownValues: expanded) != drawn
+        }
+
+        /// Plan O gate fix: what `s` decodes to (`EncodedText.decodedForms`), and what it decodes to without the characters
+        /// that can split an escape: the hidden ones (G-R13: `%7\u{200B}3`), removed before every round, so one that a round
+        /// itself produced (`%7&#8203;3`) splits nothing either; and white space, when it stands inside an escape. Empty when
+        /// `s` holds no escape: the common text pays one byte scan, and ordinary white space costs no second decode. Each form
+        /// is no longer than `s`, and there are at most `3 × EncodedText.maxRounds`.
+        public static func decodedForms(_ s: String) -> [String] {
+            guard EncodedText.mayDecode(s) else { return [] }
+            return distinct(formsKeepingSpace(s).dropFirst() + formsJoiningSplitEscapes(s))
+        }
+
+        /// `s`, what it decodes to, and what it decodes to without its hidden characters.
+        static func formsKeepingSpace(_ s: String) -> [String] {
+            guard EncodedText.mayDecode(s) else { return [s] }
+            let levels = [s] + EncodedText.decodedForms(s)
+            return distinct(levels + decoded(levels, where: EncodedText.holdsHidden, removing: EncodedText.isHidden))
+        }
+
+        /// What `s` decodes to without its white space, when white space stands inside an escape. Every other space is gone
+        /// too, so ordinary words run together in these forms: a value found in one counts for stored text only when a split
+        /// escape is part of it (`EncodedValueFinder`).
+        static func formsJoiningSplitEscapes(_ s: String) -> [String] {
+            guard EncodedText.mayDecode(s) else { return [] }
+            return decoded([s] + EncodedText.decodedForms(s), where: EncodedText.whiteSpaceSplitsEscape, removing: SecretGate.isInvisible)
+        }
+
+        /// `formsJoiningSplitEscapes` for `EncodedValueFinder`, which tells such a value from words run together: also when the
+        /// white space stands between two escapes.
+        static func formsJoiningBrokenEscapes(_ s: String) -> [String] {
+            guard EncodedText.mayDecode(s) else { return [] }
+            return decoded([s] + EncodedText.decodedForms(s), where: EncodedText.whiteSpaceBreaksEscapes, removing: SecretGate.isInvisible)
+        }
+
+        /// Decodes again from the first round's text `splits` holds for, `removed` characters taken out before each round.
+        private static func decoded(_ levels: [String], where splits: (String) -> Bool, removing removed: (Unicode.Scalar) -> Bool) -> [String] {
+            func strip(_ t: String) -> String { String(String.UnicodeScalarView(t.unicodeScalars.filter { !removed($0) })) }
+            guard let start = levels.prefix(EncodedText.maxRounds).firstIndex(where: splits) else { return [] }
+            var forms: [String] = []
+            var current = strip(levels[start])
+            for _ in start..<EncodedText.maxRounds {
+                guard let next = EncodedText.decodedOnce(current) else { break }
+                current = strip(next)
+                forms.append(current)
+            }
+            return forms
+        }
+
+        private static func distinct(_ forms: some Sequence<String>) -> [String] {
+            var out: [String] = []
+            for form in forms where !out.contains(where: { $0.hasSameScalars(as: form) }) { out.append(form) }
+            return out
+        }
+
+        func holdsSecretAsWritten(_ s: String) -> Bool {
             if mayHold(s), ContentScan.redact(text: s, findings: [], knownValues: expanded) != s { return true }
             // Ruling G-R8 (bench): with nothing invisible the skeleton is `s`, already checked on the line above.
             if (s.unicodeScalars.contains(where: SecretGate.isInvisible) && skeletonHolds(s)) || slugHolds(s) || !shortSlugRefs(s).isEmpty {
                 return true
             }
             let inert = Self.display(s, inert: true)
-            return inert != s && mayHold(inert) && ContentScan.redact(text: inert, findings: [], knownValues: expanded) != inert
+            return !inert.hasSameScalars(as: s) && mayHold(inert) && ContentScan.redact(text: inert, findings: [], knownValues: expanded) != inert
         }
 
         /// G12b review: `holdsSecret` without any G-R8/G-R9 fast path (needle-by-needle scans, the general display and slug
         /// paths, the skeleton always checked, every `kb:` ref looked for), kept for the end-to-end equivalence test.
         func holdsSecretByScan(_ s: String) -> Bool {
+            holdsSecretByScanAsWritten(s) || Self.decodedForms(s).contains { form in
+                if holdsSecretByScanAsWritten(form) { return true }
+                let drawn = Self.displayScalars(form, inert: false)
+                return mayHoldByScan(drawn) && ContentScan.redact(text: drawn, findings: [], knownValues: expanded) != drawn
+            } || finder.holdsBroken(s)
+        }
+
+        func holdsSecretByScanAsWritten(_ s: String) -> Bool {
             if mayHoldByScan(s), ContentScan.redact(text: s, findings: [], knownValues: expanded) != s { return true }
             let skeleton = String(String.UnicodeScalarView(s.unicodeScalars.filter { !SecretGate.isInvisible($0) }))
             if mayHoldByScan(skeleton), ContentScan.redact(text: skeleton, findings: [], knownValues: expanded) != skeleton { return true }
             if slugHoldsByScan(s) || !shortSlugRefs(s, fastPath: false).isEmpty { return true }
             let inert = Self.displayScalars(s, inert: true)
-            return inert != s && mayHoldByScan(inert) && ContentScan.redact(text: inert, findings: [], knownValues: expanded) != inert
+            return !inert.hasSameScalars(as: s) && mayHoldByScan(inert) && ContentScan.redact(text: inert, findings: [], knownValues: expanded) != inert
         }
 
         /// Ruling FW-B6-10 (N1): the text, slug-normalized (`KBMarkdown.slug`, as written and NFKC), holds a value's slug: a
@@ -326,7 +425,7 @@ public struct GlobalSearch: Sendable {
         func slugHolds(_ s: String) -> Bool {
             guard !slugNeedles.isEmpty else { return false }
             let nfkc = Self.nfkc(s)
-            for candidate in nfkc == s ? [s] : [s, nfkc] where slugNeedleSet.matches(Self.slug(candidate)) { return true }
+            for candidate in nfkc.hasSameScalars(as: s) ? [s] : [s, nfkc] where slugNeedleSet.matches(Self.slug(candidate)) { return true }
             return false
         }
 
@@ -334,7 +433,7 @@ public struct GlobalSearch: Sendable {
         func slugHoldsByScan(_ s: String) -> Bool {
             guard !slugNeedles.isEmpty else { return false }
             let nfkc = s.precomposedStringWithCompatibilityMapping
-            for candidate in nfkc == s ? [s] : [s, nfkc] {
+            for candidate in nfkc.hasSameScalars(as: s) ? [s] : [s, nfkc] {
                 let slug = KBMarkdown.slug(candidate) as NSString
                 if slugNeedles.contains(where: { slug.range(of: $0, options: .literal).location != NSNotFound }) { return true }
             }
@@ -359,7 +458,7 @@ public struct GlobalSearch: Sendable {
             }
             // A full-width or otherwise compatibility-spelled `kb:` (or segment): checked as NFKC, the whole text withheld.
             let nfkc = s.precomposedStringWithCompatibilityMapping
-            if found.isEmpty, nfkc != s, !shortSlugRefs(nfkc, fastPath: fastPath).isEmpty { found.append(s.startIndex..<s.endIndex) }
+            if found.isEmpty, !nfkc.hasSameScalars(as: s), !shortSlugRefs(nfkc, fastPath: fastPath).isEmpty { found.append(s.startIndex..<s.endIndex) }
             return found
         }
 
@@ -386,7 +485,8 @@ public struct GlobalSearch: Sendable {
         public func final(_ raw: String, max: Int, inert: Bool = false) -> String? {
             let full = Self.display(raw, inert: inert)
             guard !holdsSecret(full) else { return nil }
-            let cut = full.count > max ? String(full.prefix(max - 1)) + "\u{2026}" : full
+            guard full.count > max else { return full }   // not cut: the same text, the same answer
+            let cut = String(full.prefix(max - 1)) + "\u{2026}"
             guard !holdsSecret(cut) else { return nil }
             return cut
         }
@@ -399,8 +499,9 @@ public struct GlobalSearch: Sendable {
             for r in shortSlugRefs(d).reversed() { d.replaceSubrange(r, with: " ") }
             guard holdsSecret(d) else { return d }
             let r = ContentScan.redact(text: d, findings: [], knownValues: expanded)
-            if r == d { return skeletonHolds(d) || slugHolds(d) ? "" : d }
-            let blanked = r.replacingOccurrences(of: #"\[redacted [^\]]*\]"#, with: " ", options: .regularExpression)
+            // A value only a decoded form holds can't be located either.
+            if r == d { return skeletonHolds(d) || slugHolds(d) || Self.decodedForms(d).contains(where: holdsSecretDecoded) || finder.holdsBroken(d) ? "" : d }
+            let blanked = r.replacingOccurrences(of: #"\[redacted [^\[\]]*\]"#, with: " ", options: .regularExpression)
             return holdsSecret(blanked) ? "" : blanked
         }
 

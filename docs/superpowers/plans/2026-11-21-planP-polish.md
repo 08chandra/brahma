@@ -270,6 +270,77 @@ README.md
 - [ ] **Step 5:** Run the unit tier and `scripts/test.sh process`. Run the unit siblings 50 times. Expected: green, 50/50.
 - [ ] **Step 6:** Regenerate the baseline. Commit.
 
+### As implemented (pre-R): Tasks 1–4
+
+Tasks 1–4 were pulled forward and landed before Plan R. R's targets (`BrahmaDomain`, `BrahmaEngine`, `BrahmaTestSupport`, `BrahmaGuardTests`) and `FakeEngineClient` did not exist yet, so the work was adapted to the targets on `main`. Each seam is a protocol or an injected default, and no file was moved. R relocates them later.
+
+**Paths**
+- Test support went where the helpers already lived. `TestTier`, `.processTier`/`.liveTier`, `Signal`, `waitFor` and `TemplateRepo` were appended to `TestScratch.swift`, which keeps its four byte-identical copies (`TempHygieneTests.scratchSupportTwinsAreIdentical`). `RangePortAllocator` is `Tests/BrahmaCoreTests/RangePortAllocator.swift`.
+- `UnitTierHygieneTests` is in `BrahmaCoreTests` and its baseline is `Tests/BrahmaCoreTests/Fixtures/unit-tier-baseline.tsv`, because `BrahmaGuardTests` does not exist yet.
+- `PortAllocating`/`SystemPortAllocator` are `Sources/BrahmaCore/Preview/PortAllocating.swift`. `PortAllocator` stays as the static facade. `PortAllocator.port(for:store:allocator:)` and `PreviewRunner(…, ports:)` take the allocator.
+- `ProcessInspecting`/`SystemProcesses` are `Sources/BrahmaCore/Backup/ProcessInspecting.swift`. Besides argv, alive and signal, the protocol also carries `lookup` (uid, start time), `uptime` and `pause`, because the reap reads all of them.
+- `TurnRegistry` is `Sources/BrahmaCore/Turns/TurnProcess.swift`. It takes `clock: any AwakeClock` and `sleep:` as `init` arguments, not as arguments to `claim`. The per-Orchestrator instance is left to R: `ClaudeProcessRunner.registry` is still the shared default.
+
+**Tiers**
+- A process-tier test moves to its own `@Suite(.scratch, .processTier)` in `<File>+Process.swift`, never to a single `@Test` trait. This lets the hygiene scan classify whole files, and lets `scripts/test.sh process` filter by suite name.
+- Controller ruling (review fix): when `BRAHMA_TEST_TIER` is unset, a plain `swift test` runs the process tier too, so every security test runs by default. The fast unit-only run is opt-in, through `scripts/test.sh unit` (`BRAHMA_TEST_TIER=unit`). `scripts/test.sh` defaults to `all`.
+- The live tier keeps its existing inline `BRAHMA_LIVE` gate. The scan treats that gate the same as `.liveTier`.
+- Construct patterns are shared by `scripts/unit-tier-scan.sh` and `UnitTierHygieneTests`:
+  - `Task.sleep`, `Thread.sleep`, `usleep(`, `Process()`;
+  - shell `sleep <digit>`;
+  - `bind(`;
+  - `Date().addingTimeInterval(` and `Date() <|>`.
+
+**Seams**
+- `claudeTmpRoot`: `SandboxEnvironment.current(claudeTmpRoot:)` was added, and `current` keeps `/private/tmp/b-<uid>`. The non-live tests already inject a root (`World`) or never launch a sandboxed turn, so no test call site changed. The live tests, which are owner-run, still use the default.
+- Scratch sweep: each root gets a `.owner` file holding the checkout path, and the sweep removes only dead-pid roots whose marker names this checkout. A root with no marker predates the marker and goes once it is a day old.
+
+**Task 2**
+- There is no `FakeEngineClient`. `AppModel.recheckOverride` (internal) stands in for the engine's recheck, and `retryEngine` now uses `clock()`.
+- The activity text is `"engine resumed"`, from `Store.clearHold`, which `clearHoldAfterDoctor` calls.
+
+**Task 3**
+- The stop's TERM, grace and KILL logic was extracted to `GroupStop.stop` in `Spawn.swift`, with uptime and pause injected. `PreviewStopLogicTests` drives it on a manual clock.
+- `demoTimeout` uses `FakeSandbox.scriptedRun` and has no `Date()` assertion. Enforcement is covered by the new `GroupRunTests.timeoutKillsOnSteppingClock` (process tier).
+- `DevHostServer(unlistened:)` plus `serve(connection:)` carry the socket-pair unit leg. The TCP leg is `LiveCLIProcessTests.devHostServesOverTCP`.
+- `realServerIfPythonAvailable` keeps `exitCode != 0` and adds the `Operation not permitted` check.
+- The kernel loopback test, and the two whole-toolchain builds (`swiftBuildAndXcodebuildUnderToolchain`, `swiftBuildChecksStillWorkUnderTheCheckReadScope`), are in `SeatbeltRunnerProcessTests`.
+
+**Task 4**
+- The whole `TurnContainmentTests` suite is `.processTier, .serialized`, because every test left in it spawns.
+- Its pure tests moved to `TurnContainmentLogicTests` (unit): the registry wait on `ManualAwakeClock`, the records, the sweep over a given table, and the self-test backoff.
+- The 300 ms, 100 ms and 50 ms fixed sleeps became event waits:
+  - the argv reads as the exec'd command, which happens after `sandbox-exec` has applied its profile;
+  - an atomically renamed ids file.
+
+**Security tests and their tiers.** All of these run in `scripts/test.sh process` and `all`:
+- `TurnContainmentTests` (process);
+- `SeatbeltRunnerProcessTests` (process);
+- `BackupTargetProcessTests.stalePidHandled` (process);
+- `WebAdapterProcessTests` (process).
+
+Their unit siblings run in the default tier:
+- `TurnContainmentLogicTests`;
+- `SeatbeltProfileLoopbackTests`;
+- `WALReapTests`;
+- the rest of `SeatbeltRunnerTests`.
+
+**Extra flakes (outside the plan's list)**
+
+These moved to the process tier. Every assertion was kept, and each test's unit siblings stay in the default tier.
+- `highlighterFuzz`: the outputs stay unit. The 1 s per-input budget is `CodeHighlighterTimingTests.highlighterFuzzWithinBudget`, which runs the same body.
+- `asyncSlots…` and `offPoolThreadsAreCapped`: the whole `HelperPoolStarvationTests` suite moved.
+- `helperBoundHoldsWhilePoolStarved` and `misbehavingHelperNeverYieldsSuccess` are in `HelperClientProcessTests` (security).
+- `acceptLoopServesAndStopsCleanly` is in `GatewayServerProcessTests`.
+- `keyNowhereAfterTurn`: the whole `GatewayKeyLeakTests` suite moved (security). Its own doc already called it process tier.
+- `stopHaltsRunningDemo` and `stopCancelsCLIStartInFlight` are in `DemoProcessTests`.
+
+These stay open:
+- `helperIsBuilt`: it fails only while another build rewrites `.build` in the same checkout.
+- `boardReloadsOffTheTick`: it needs a clock seam in `ChangesTabModel`'s board loop.
+- `becomesRunningWhenReachable` and `smokeResultsRecorded`: not reproduced.
+- `smokeGoesThroughHelperOnce` and `poolLimitsConcurrency`: both failed in the load-50 full run.
+
 ### Task 5: Change topics (migration, map, triggers)
 
 **Files:**

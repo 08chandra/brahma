@@ -119,7 +119,10 @@ enum Harness {
             await model.selectCompany(company.id)
         }
         if let target = options.select { model.apply(target) }
-        window.setContentSize(NSSize(width: 1280, height: 800))
+        // Stage Manager parks an inactive app's window in its strip, where `screencapture` gets a small tilted thumbnail: the
+        // snapshot's window joins every stage instead, so the shot is the window itself.
+        window.collectionBehavior.insert([.canJoinAllApplications, .canJoinAllSpaces])
+        window.setContentSize(NSSize(width: 1280, height: options.snapshotHeight))
         window.makeKeyAndOrderFront(nil)
         if options.mapDemo { NSApp.activate() }
         try? await Task.sleep(for: .seconds(max(1.5, options.smokeHold)))

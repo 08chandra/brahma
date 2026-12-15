@@ -295,7 +295,13 @@ extension Store {
             details.tainted = true
             details.taintReason = taint.reason
             // Ruling 16: an artifact tainted by its source, not only by its row, never shows its agent-written title either.
-            if case .artifact(let a) = found.subject.record { details.title = "\(a.ref) (untrusted)" }
+            // Ruling 44 (O19 fix round 3): nor does a release its version or a preview its path (a sprint's title is its number).
+            switch found.subject.record {
+            case .artifact(let a): details.title = "\(a.ref) (untrusted)"
+            case .release: details.title = Self.safe("R-\(ref.id) (untrusted)")
+            case .preview(let surface, _): details.title = Self.safe("\(WorkRef(kind: .preview, id: surface.name).canonical) (untrusted)")
+            default: break
+            }
         }
         if let source = ref.params["taint"] { details.provenance = .external("tainted-session:\(source)") }
         let resolved = ResolvedRef(ref: ref, reader: reader, visibility: .full, title: details.title, subtitle: details.subtitle,
@@ -343,7 +349,8 @@ extension Store {
         case .ask(let ask):
             var pinned = ref
             pinned.params["was"] = ask.status.rawValue
-            return Details(title: Self.safe("\(ask.ref) \(ask.title)"), subtitle: ask.status.rawValue,
+            // Ruling 44 (O19 fix round 2): as an item's, a tainted ask's title is withheld; `resolveDetailed` adds its taint.
+            return Details(title: Self.safe("\(ask.ref) \(ask.listedTitle)"), subtitle: ask.status.rawValue,
                            provenance: ask.requesterId == "system" ? .engine : .agent(ask.requesterId), pinned: pinned)
         case .kb(let page, let section):
             let title = page.tainted ? "kb:\(page.path) (untrusted)" : page.title + (section.map { " · \($0)" } ?? "")

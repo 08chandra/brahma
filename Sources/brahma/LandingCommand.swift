@@ -30,8 +30,8 @@ extension CompanyGroup {
             do {
                 try LandingSwitch.apply(mode, engineMerge: engineMerge, companyId: c.id, store: store, checker: NoChannelGrantChecker(store: store),
                                         owner: owner)
-            } catch let e as WorkError { throw fail(e.message) }
-            print(safe(LandingSwitch.appliedText(company: c.name, mode: mode, engineMerge: engineMerge)))
+            } catch let e as WorkError { throw fail(text: e.message) }
+            print(safe(LandingSwitch.appliedText(company: CLITextGate.of(store)(c.name), mode: mode, engineMerge: engineMerge)))
         }
 
         /// A read: the mode, the engine-merge flag and what the grant checker reports (never a secret's value).

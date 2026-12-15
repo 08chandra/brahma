@@ -9,6 +9,10 @@ public final class AppModel {
     @ObservationIgnored let clock: @Sendable () -> Date
 
     public private(set) var snapshot: Snapshot = .empty
+    /// Plan O Task O18: bumped when something the Results read changed (`OutcomeStamp`, read with the snapshot while Mission
+    /// Control is shown), never by a poll that found nothing new; the Results strip refreshes with it (`ResultsModel.refreshKey`).
+    private(set) var outcomeGeneration = 0
+    @ObservationIgnored private var outcomeStamp: (companyId: String, value: OutcomeStamp)?
     public private(set) var loaded = false
     public private(set) var activity: [ActivityEvent] = []
     private(set) var selectedCompanyId: String?
@@ -19,6 +23,11 @@ public final class AppModel {
     public var presentedSheet: AppSheet?
     /// The last error, raw (Plan G11: drawn only as `shownError`, gated against every company's values).
     var errorMessage: String?
+    /// Plan O Task O7: the per-banner nonces of actionable notices, in this process's memory only (a restart forgets them).
+    @ObservationIgnored let noticeNonces = NoticeNonces()
+    /// A test seam: sees every `decide` call's arguments and the principal it runs under (O6/O7 review item 2).
+    @ObservationIgnored var decideObserver: ((_ askId: String, _ approve: Bool, _ note: String, _ acknowledgeChange: Bool,
+                                              _ owner: OwnerPrincipal?) -> Void)?
     /// A standing startup warning (e.g. the dev/demo owner-key store is in use), shown above the detail pane (raw; drawn as
     /// `shownStartupNotice`).
     var startupNotice: String?
@@ -75,6 +84,10 @@ public final class AppModel {
     public private(set) var settings: SettingsModel
     /// The Company › Settings panel to scroll to (the view clears it once scrolled).
     public var settingsScroll: SettingsSection?
+    /// Plan O Task O12: the approvals page's panel to scroll to (`approvals:<section>`), cleared once scrolled.
+    public var approvalsScroll: ApprovalsSection?
+    /// Plan O Task O12: bumped by the approvals page's "Change it": the top bar's Autonomy control draws attention to itself.
+    public var autonomyAttention = 0
     /// Company › Settings › BILLING and MODELS, Budget › PACING and the agent inspector's MODEL row (Plan X1 Task 18).
     public private(set) var billing: BillingModel
     /// Company › Settings › LANDING and ISSUES (Plan X8 Task 10).
@@ -187,6 +200,9 @@ public final class AppModel {
 
     /// The embedded engine, when this app hosts one. Set by the app delegate.
     public var engine: EngineHost?
+    /// What Retry re-runs instead of `engine.recheck()` (Plan P Task 2, pre-R seam; R's `EngineClient` replaces it). Nil: the
+    /// embedded engine's own check. Tests pass a fixed report, so Retry needs no engine process.
+    @ObservationIgnored var recheckOverride: (@MainActor () async -> DoctorReport?)?
     /// Runs after each tick that read the database without error.
     @ObservationIgnored public var afterTick: (@MainActor () async -> Void)?
     /// Posts owner banners. Nil in headless runs and before the app has set one up: nothing is delivered or marked then.
@@ -566,6 +582,15 @@ public final class AppModel {
         case .grants: select(.inboxGrants)
         case .digest: select(.inboxDigest)
         case .companySettings: select(.companySettings)
+        case .approvals: select(.approvals)
+        case .setup: select(.missionControl)
+        case .results: select(.missionControl)
+        case .backlogDone:
+            showDoneItems = true
+            select(.backlog)
+        case .approvalsSection(let section):
+            select(.approvals)
+            approvalsScroll = section
         case .settingsSection(let section):
             select(.companySettings)
             settingsScroll = section
@@ -802,9 +827,24 @@ public final class AppModel {
     private func refreshSnapshot() async throws {
         let store = self.store
         let id = selectedCompanyId
-        let new = try await Task.detached { try Snapshot.load(store: store, selectedCompanyId: id) }.value
+        let outcomeCompany = sidebarSelection == .missionControl ? id : nil
+        let lastStamp = outcomeStamp.flatMap { $0.companyId == outcomeCompany ? $0.value : nil }
+        let (new, stamp) = try await Task.detached {
+            // Read before the Results are: a change in between moves the next poll's stamp.
+            let stamp = outcomeCompany.flatMap {
+                try? OutcomeStamp.read(store: store, companyId: $0, after: lastStamp, now: Store.now(), tz: store.ownerTimeZone())
+            }
+            return (try Snapshot.load(store: store, selectedCompanyId: id), stamp)
+        }.value
         guard id == selectedCompanyId else { return }  // selection changed mid-load: the stale snapshot is dropped
         if new != snapshot { snapshot = new }
+        if let outcomeCompany, stamp == nil || stamp != lastStamp {
+            // A stamp that can't be read counts as a change: the strip is never left stale on a guess.
+            outcomeStamp = stamp.map { (outcomeCompany, $0) }
+            outcomeGeneration &+= 1
+        } else if let outcomeCompany, let stamp {
+            outcomeStamp = (outcomeCompany, stamp)          // equal, but the next read starts at its last event
+        }
         // Plan G2: the display gates follow the stored values (and the company set) before anything is drawn from the snapshot.
         await refreshDisplayGates()
         refreshOpenAPI()

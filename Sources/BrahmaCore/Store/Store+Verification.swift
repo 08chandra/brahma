@@ -405,7 +405,7 @@ extension Store {
             let held = try EngineHold.fetchOne(db, key: 1) != nil
             let infra = !exitedClean && (couldNotRun || held || EngineHealth.classify(text: outcome.tail, apiErrorStatus: nil) == .network)
             run.exitCode = outcome.exitCode.map(Int.init)
-            run.outputTail = String(try redact(outcome.tail).suffix(Self.tailLimit))   // redacted raw, before the cut
+            run.outputTail = try redactedTail(outcome)
             run.finishedAt = now
             run.status = exitedClean ? .passed : infra ? .inconclusive : outcome.timedOut ? .timedOut : .failed
             guard var item = try WorkItem.fetchOne(db, key: run.itemId), try !Self.isStale(db, run: run, item: item) else {

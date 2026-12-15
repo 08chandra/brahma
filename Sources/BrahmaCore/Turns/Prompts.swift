@@ -235,18 +235,19 @@ public enum WorkNoticeDigest {
             let actorId = n.event.actorId
             let isClient = Sender.isOwnerClientActor(actorId)
             let actor = PromptTokens.handle(actorId == "owner" || actorId == "system" ? actorId : handles[actorId] ?? "unknown")
-            // Plan O: an owner client renders as @client:<name> (the name the owner gave it, a field: not a handle's grammar).
-            let who: FieldLine = isClient ? "@\(Untrusted.owner(handles[actorId] ?? "client"), max: 80, whenTainted: .frame)" : "@\(actor)"
+            // Plan O: an owner client renders as @client:<name>, the name the owner gave it.
+            let client = ClientText(handle: handles[actorId] ?? "client", confirmed: n.event.clientConfirmedAt != nil,
+                                    unauthenticated: n.event.clientUnauthenticated)
+            let who: FieldLine = !isClient ? "@\(actor)" : client.confirmed ? client.attribution : client.who
             let head: FieldLine = "\(PromptTokens.key(n.itemKey)) \(n.event.kind) by \(who):"
             let text = Untrusted.agent(n.event.text, actorId, .marked(n.event.taintedOrigin, "relayed: \(n.itemKey) \(n.event.kind.rawValue)"))
             let quoted = Untrusted.engine(PromptBuilder.flatten(.engine(n.event.text), max: maxText, style: style))
-            if isClient {
-                // Plan O (spec §6.1.3): an owner client's words are never the owner's: relayed, untrusted, labelled.
-                let label: FieldLine = n.event.clientUnauthenticated ? "\(who) (unauthenticated client)" : "\(who), the owner's client"
-                let state: Trusted = n.event.clientConfirmedAt == nil ? "not confirmed by the owner" : "confirmed by the owner"
+            if isClient, !client.confirmed {
+                // Plan O (spec §6.1.3): an owner client's words are never the owner's: relayed, untrusted, labelled, until the
+                // owner confirms them; then the line below shows them, attributed.
                 b.fields("- \(PromptBuilder.relayedPrefix)\(head)")
-                b.untrustedBlock(sourceLine: label + ", \(state)", quoted, maxLines: 1)
-            } else if n.event.taintedOrigin {
+                b.untrustedBlock(sourceLine: client.source, quoted, maxLines: 1)
+            } else if n.event.taintedOrigin, !isClient {
                 b.fields("- \(PromptBuilder.relayedPrefix)\(head)")
                 if n.event.kind == .prFeedback {
                     // Plan X8 Task 4: GitHub's feedback names GitHub (the event's own source line), not a session.

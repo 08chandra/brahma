@@ -12,6 +12,7 @@ extension InboxRow {
     public var gatedTitle: CompanyText { CompanyText(title) }
     public var gatedSummary: CompanyText { CompanyText(summary) }
     public var gatedRequester: CompanyText { CompanyText(requester) }
+    public var gatedClientLine: CompanyText? { clientLine.map(CompanyText.init) }
     public var gatedInternalLine: CompanyText { CompanyText(internalLine) }
     public var gatedQuestion: CompanyText? { question.map(CompanyText.init) }
     public var gatedDetails: CompanyText? { details.map(CompanyText.init) }

@@ -61,9 +61,9 @@ struct Run: AsyncParsableCommand {
         do {
             gateway = try EngineGateway.start(try EngineGateway.makeGateway(store: store, vault: vault))
         } catch {
-            FileHandle.standardError.write(Data((safe("brahma: the model gateway did not start (\(error)); gateway turns are refused") + "\n").utf8))
+            FileHandle.standardError.write(Data((shownLine("brahma: the model gateway did not start (\(error)); gateway turns are refused") + "\n").utf8))
             gateway = nil
-            gatewayProblem = "\(error)"
+            gatewayProblem = ErrorText.shown(error)
         }
         let orchestrator = Orchestrator(
             store: store, runner: runner, paths: paths, config: config,
@@ -149,7 +149,8 @@ final class EventPrinter: @unchecked Sendable {
         while let events = try? store.events(afterId: lastId, limit: 200), !events.isEmpty {
             for e in events {
                 if slugs[e.companyId] == nil { slugs[e.companyId] = (try? store.company(id: e.companyId))?.slug ?? "?" }
-                print(safe("\(clock(e.createdAt, seconds: true)) [\(slugs[e.companyId] ?? "?")] \(e.text)"))
+                let gate = CLITextGate.of(store)
+                print(gate.line("\(clock(e.createdAt, seconds: true)) [\(gate(slugs[e.companyId] ?? "?"))] \(gate(e.text))"))
                 lastId = e.id ?? lastId
             }
             fflush(stdout)
@@ -163,13 +164,16 @@ final class EventPrinter: @unchecked Sendable {
         for n in notices where (n.id ?? 0) > lastNoticeId {
             if let companyId = n.companyId, slugs[companyId] == nil { slugs[companyId] = (try? store.company(id: companyId))?.slug ?? "?" }
             let slug = n.companyId.flatMap { slugs[$0] } ?? "all"
-            print(safe("notice: [\(slug)] \(n.title): \(n.body)"))
+            // A notice with no company can name any of them.
+            let gate = CLITextGate.of(store)
+            print(gate.line("notice: [\(n.companyId == nil ? slug : gate(slug))] \(gate(n.title)): \(gate(n.body))"))
             lastNoticeId = n.id ?? lastNoticeId
         }
         // Owner-pending asks, once each per process (read-only: the app's delivery plan owns `notifiedAt`).
         for company in (try? store.companies()) ?? [] {
             for ask in (try? store.asks(companyId: company.id, statuses: [.pendingOwner])) ?? [] where printedAsks.insert(ask.id).inserted {
-                print(safe("notice: [\(company.slug)] \(ask.ref) \(ask.kind.title) waits for you: \(cliShownTitle(store, ask))"))
+                let gate = CLITextGate.of(store)
+                print(gate.line("notice: [\(gate(company.slug))] \(ask.ref) \(ask.kind.title) waits for you: \(cliShownTitle(store, ask))"))
             }
         }
         fflush(stdout)

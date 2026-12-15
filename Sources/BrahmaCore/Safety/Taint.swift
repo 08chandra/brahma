@@ -83,6 +83,17 @@ public enum TaintPolicy {
     /// The launch source of an audit of marked items (S22: a relay its verdict may carry).
     public static let auditRelaySource = "relayed: audited items written by a session that read outside content"
 
+    /// O19 final review: the source the engine's DM handing ask `ref` to its agent approver taints the reader with (a relay
+    /// `decide` may carry; `CompanyTools.decideRelayOnly`).
+    public static func askRelaySource(ref: String) -> String { "relayed: ask \(ref) handed to its approver" }
+
+    /// The ask a session source names as a relay of it, or nil: `askRelaySource(ref:)` or `open_ref`'s `ref:A-<n>`.
+    public static func askRelayRef(_ source: String) -> String? {
+        if let m = source.wholeMatch(of: #/ref:(A-[1-9][0-9]{0,8})/#) { return String(m.1) }
+        if let m = source.wholeMatch(of: #/relayed: ask (A-[1-9][0-9]{0,8}) handed to its approver/#) { return String(m.1) }
+        return nil
+    }
+
     /// The digest's prefix for an item a tainted session wrote (I2).
     public static let relayedPrefix = PromptBuilder.literal(PromptBuilder.relayedPrefix).text
 

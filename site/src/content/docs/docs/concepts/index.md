@@ -30,6 +30,10 @@ The pieces, in the order most people meet them:
 | [Resources](/docs/concepts/resources/) | Files, folders, zips and links you give the company, with scopes and trust. |
 | [Previews and hosting](/docs/concepts/previews-and-hosting/) | A preview the engine keeps running from `main`, a smoke check, and a deploy you approve. |
 | [Agent map](/docs/concepts/agent-map/) | A live org chart of one company, with traffic drawn along the reporting lines. |
+| [Results](/docs/concepts/results/) | What shipped this week, what is live, what it cost and what waits for you. |
+| [Setup](/docs/concepts/setup/) | Six stages from a goal to the first deploy, and who each one waits for. |
+| [Approvals](/docs/concepts/approvals/) | What always comes to you, and what your autonomy setting changes. |
+| [What next](/docs/concepts/what-next/) | Two or three proposed next tasks, with reasons that cite the records. You pick. |
 
 A few rules run through all of them:
 

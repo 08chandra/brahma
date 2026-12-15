@@ -72,6 +72,38 @@ import GRDB
         #expect(try store.secrets(companyId: company.id).first { $0.name == "LONG_ONE" }?.protectShort == false)
     }
 
+    /// Plan O review minor: the refusing loader (`allKnownSecretValues`: the MCP servers, the orchestrator, `brahma results`)
+    /// registers the opted-in short values as `knownSecretValues` does, so a fresh process gates them too. The row and the vault
+    /// are written directly: `setSecret` would register the value in this process and hide the fault.
+    @Test func allKnownSecretValuesProtectsOptedInShortValues() throws {
+        let store = try Store.inMemory()
+        let company = try store.createCompany(name: "Acme", goal: "Ship it", workspacesRoot: try tempDir())
+        let vault = MemoryVault()
+        let (opted, plain) = ("hw" + "38", "hw" + "39")   // unique to this test
+        for (name, value, short) in [("GATE_PIN", opted, true), ("PLAIN_PIN", plain, false)] {
+            try vault.set(companyId: company.id, name: name, value: value)
+            _ = try store.writer.write { db in
+                try store.upsertSecretMeta(db, companyId: company.id, name: name, isTest: false, protectShort: short, now: Date())
+            }
+        }
+        try #require(!Redactor.isProtectedShort(opted))
+        let known = try store.allKnownSecretValues(companyId: company.id, vault: vault)
+        #expect(Set(known.map(\.value)) == [opted, plain])
+        let gate = GlobalSearch.TextGate(knownValues: known)
+        #expect(gate.holdsSecret("the pin is \(opted)."))
+        #expect(!gate.holdsSecret("the pin is \(plain)."), "only the opted-in value")
+    }
+
+    /// The refusing loader still refuses when one value can't be read, and nothing partial is returned.
+    @Test func allKnownSecretValuesRefusesAPartialVault() throws {
+        let store = try Store.inMemory()
+        let company = try store.createCompany(name: "Acme", goal: "Ship it", workspacesRoot: try tempDir())
+        try store.writer.write { db in
+            _ = try store.upsertSecretMeta(db, companyId: company.id, name: "GONE", isTest: false, now: Date())
+        }
+        #expect(throws: WorkError.self) { try store.allKnownSecretValues(companyId: company.id, vault: MemoryVault()) }
+    }
+
     // MARK: Controller Ruling FW-7b (gate parity, scalar boundaries, overlaps, derived forms)
 
     /// FW-7b (1, 2): the gate every dropped file, archive member and remembered fact goes through checks a protected short value
@@ -235,6 +267,11 @@ import GRDB
             #expect(ShortSecretAdvice.warning(for: "horse") == "it is a dictionary word")
         }
         #expect(ShortSecretAdvice.note(value: "1234", protected: true).contains("Careful"))
+        // A machine whose word list can't be read still knows the common ones.
+        let fallback = ShortSecretAdvice.words(at: "/nonexistent/words")
+        #expect(fallback.count > 500 && fallback.allSatisfy { $0.count < Redactor.minLength && $0 == $0.lowercased() })
+        for word in ["the", "secret", "please", "hello", "friday", "staging"] { #expect(ShortSecretAdvice.warning(for: word, words: { fallback }) == "it is a dictionary word" , "\(word)") }
+        #expect(ShortSecretAdvice.warning(for: "zq47x", words: { fallback }) == nil)
         #expect(ShortSecretAdvice.note(value: "1234", protected: false).contains("--protect-short"))
         #expect(ShortSecretAdvice.note(value: "long-enough-value", protected: true).isEmpty)
     }

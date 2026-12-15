@@ -94,7 +94,8 @@ public enum ShownRows {
                 ShownItemDetail.Dependency(id: dep.key, key: cache.line(dep.key), title: gate.line(dep.title, max: 400), status: dep.status)
             },
             checkTail: d.checkTail.map { gate.show($0) }, branch: d.branch.map { gate.line($0, max: 400) },
-            worktree: d.worktree.map { gate.line($0, max: 400) }, parentKey: d.parentKey.map { gate.line($0, max: 400) })
+            worktree: d.worktree.map { gate.line($0, max: 400) }, parentKey: d.parentKey.map { gate.line($0, max: 400) },
+            clientLine: d.clientLine.map { gate.line($0, max: 400) }, clientUnconfirmed: d.clientUnconfirmed)
     }
 
     static func mergeLines(_ l: ItemMergeLines, gate: DisplayGate) -> ShownItemMergeLines {
@@ -385,6 +386,9 @@ public struct ShownItemDetail: Equatable, Sendable {
     public var branch: Shown?
     public var worktree: Shown?
     public var parentKey: Shown?
+    /// Final review half B: who filed it when the owner's MCP client did, gated (`ClientLabel.line`).
+    public var clientLine: Shown? = nil
+    public var clientUnconfirmed = false
 }
 
 public struct ShownItemMergeLines: Equatable, Sendable {

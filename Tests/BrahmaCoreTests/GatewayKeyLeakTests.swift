@@ -8,7 +8,7 @@ import GRDB
 /// (it calls the gateway with `curl`, reading `ANTHROPIC_BASE_URL`/`ANTHROPIC_API_KEY` as claude does, and records its argv
 /// and environment), in front of a `FakeUpstream` (no network). Then `KeyLeakScan` looks for the key everywhere a turn leaves
 /// something. Process tier: it spawns the fake and binds the gateway's loopback port.
-@Suite(.scratch, .serialized) struct GatewayKeyLeakTests {
+@Suite(.scratch, .serialized, .processTier) struct GatewayKeyLeakTests {
     static let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     static let ok = FakeUpstream.json(200, #"{"type":"message","usage":{"input_tokens":100,"output_tokens":20}}"#)
 
@@ -131,7 +131,7 @@ import GRDB
         let world = try World(store: store, vault: vault, gateway: gateway, runner: runner,
                               claudeTmpRoot: SandboxEnvironment.defaultClaudeTmpRoot)
         world.orchestrator.logSink = { log.append($0) }
-        try await world.orchestrator.start()
+        try await world.orchestrator.startForTest()
         let record = root.appending(path: "fake-claude.record")
         try FileManager.default.createDirectory(at: world.paths.home, withIntermediateDirectories: true)
         try "FAKE_CLAUDE_RECORD='\(record.path)'\n".write(to: world.paths.home.appending(path: "fake-claude.env"), atomically: true, encoding: .utf8)

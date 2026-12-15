@@ -23,7 +23,7 @@ struct SecretGroup: ParsableCommand {
 
         func run() throws {
             try requireOwnerShell()
-            guard SecretName.isValid(name) else { throw fail(SecretError.invalidName.message) }
+            guard SecretName.isValid(name) else { throw fail(CLIMessage(fixed: SecretError.invalidName.message)) }
             let (store, _) = try openStore()
             let selected = try resolveCompany(store, company)
             let value: String
@@ -40,9 +40,9 @@ struct SecretGroup: ParsableCommand {
                 try store.setSecret(companyId: selected.id, name: name, value: value, isTest: test, protectShort: protectShort,
                                     vault: try cliSecretVault(interactive: true))
             } catch let e as SecretError {
-                throw fail(e.message)
+                throw fail(text: e.message)
             }
-            print("stored \(name) for \(safe(selected.name)) (\(test ? "test key: agents may be given it for an item" : "engine-held: agents never receive it"))")
+            print(shownLine("stored \(fixed: name) for \(selected.name) (\(fixed: test ? "test key: agents may be given it for an item" : "engine-held: agents never receive it"))"))
             // Final wave B4 item 7: the short-value note (never the value).
             let note = ShortSecretAdvice.note(value: value, protected: protectShort)
             if !note.isEmpty { print(note) }
@@ -52,7 +52,7 @@ struct SecretGroup: ParsableCommand {
                 // Task 15 fix-in (T14 minor): only the Anthropic key switches the company's billing; another provider's key is used
                 // by routing a model class to that provider.
                 if name == Provider.anthropicKeyName {
-                    print(safe("this company is in personal mode; switch with brahma billing \(c.slug) api-key --monthly-cap <usd>"))
+                    print(shownLine("this company is in personal mode; switch with brahma billing \(c.slug) api-key --monthly-cap <usd>"))
                 } else {
                     let provider = try store.providers().first { $0.keySecret == name }?.id ?? "<provider>"
                     print(safe("this company is in personal mode; to use this key, route a model class to it with brahma company models "
@@ -101,7 +101,7 @@ struct SecretGroup: ParsableCommand {
             if let company { _ = try resolveCompany(store, company) }
             let report: (loaded: Int, failed: [(name: String, reason: String)])
             do { report = try store.ownerLoadSecrets(vault: try cliSecretVault(interactive: true)) } catch let e as SecretError {
-                throw fail(e.message)
+                throw fail(text: e.message)
             }
             guard report.failed.isEmpty else {
                 for f in report.failed { FileHandle.standardError.write(Data("brahma: \(safe(f.name)): \(safe(f.reason))\n".utf8)) }
@@ -124,7 +124,7 @@ struct SecretGroup: ParsableCommand {
             let owner = try requireOwnerShell()
             let (store, _) = try openStore()
             let selected = try resolveCompany(store, company)
-            guard let found = try store.ask(companyId: selected.id, ref: ask.uppercased()) else { throw fail("no ask \(safe(ask)) in \(safe(selected.name))") }
+            guard let found = try store.ask(companyId: selected.id, ref: ask.uppercased()) else { throw fail("no ask \(ask) in \(selected.name)") }
             guard let request = SecretRequests.requested(found) else { throw fail("\(found.ref) is not a secret request") }
             let value: String
             do {
@@ -138,11 +138,11 @@ struct SecretGroup: ParsableCommand {
                 }
                 _ = try store.provideSecret(askId: found.id, value: value, isTest: test, vault: try cliSecretVault(interactive: true), owner: owner)
             } catch let e as SecretError {
-                throw fail(e.message)
+                throw fail(text: e.message)
             } catch let e as WorkError {
-                throw fail(e.message)
+                throw fail(text: e.message)
             }
-            print("provided \(request.name) for \(safe(selected.name)) (\(test ? "test key" : "engine-held")); \(found.ref) approved")
+            print(shownLine("provided \(fixed: request.name) for \(selected.name) (\(fixed: test ? "test key" : "engine-held")); \(fixed: found.ref) approved"))
         }
     }
 
@@ -153,15 +153,15 @@ struct SecretGroup: ParsableCommand {
 
         func run() throws {
             try requireOwnerShell()
-            guard SecretName.isValid(name) else { throw fail(SecretError.invalidName.message) }
+            guard SecretName.isValid(name) else { throw fail(CLIMessage(fixed: SecretError.invalidName.message)) }
             let (store, _) = try openStore()
             let selected = try resolveCompany(store, company)
             do {
                 try store.deleteSecret(companyId: selected.id, name: name, vault: try cliSecretVault(interactive: true))
             } catch let e as SecretError {
-                throw fail(e.message)
+                throw fail(text: e.message)
             }
-            print("removed \(name) from \(safe(selected.name))")
+            print(shownLine("removed \(fixed: name) from \(selected.name)"))
         }
     }
 }

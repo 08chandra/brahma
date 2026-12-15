@@ -113,9 +113,9 @@ struct ResourceCommand: ParsableCommand {
         let (store, paths) = try openStore()
         let c = try resolveCompany(store, company)
         let contentVault = ContentVault(paths: paths)
+        var gate: CLITextGate { .of(store) }   // only a command that prints company text reads the vault
         func show(_ text: String) {
-            // Fail closed: text the redactor could not check is not printed.
-            print(safe(store.redactedForDisplay(text) ?? "[withheld: secrets are not loaded; run `brahma secret load`]"))
+            print(gate.line(gate(text)))   // fail closed: `(held)` when a stored secret can't be read
         }
         func warn(_ text: String) { FileHandle.standardError.write(Data("brahma: \(safe(text))\n".utf8)) }
         func resolvedScope() throws -> AccessClass {
@@ -175,9 +175,9 @@ struct ResourceCommand: ParsableCommand {
                 print("Claude Code's own unredacted session logs under ~/.claude/projects are not scrubbed by a purge.")
             }
         } catch let e as ResourceError {
-            throw fail(e.message)
+            throw fail(text: e.message)
         } catch let e as WorkError {
-            throw fail(e.message)
+            throw fail(text: e.message)
         } catch let e as ExitCode {
             throw e
         } catch {

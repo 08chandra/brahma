@@ -11,8 +11,9 @@ struct HumanTaskGroup: ParsableCommand {
         commandName: "task", abstract: "Human tasks the agents asked you to do: list them, show one, mark it done or decline it.",
         subcommands: [List.self, Show.self, Done.self, Decline.self], defaultSubcommand: List.self)
 
-    static func names(_ store: Store, _ company: Company) throws -> [String: String] {
-        Dictionary(try store.agents(companyId: company.id).map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
+    /// Agent handles by id, gated.
+    static func names(_ store: Store, _ company: Company, _ gate: CLITextGate) throws -> [String: String] {
+        Dictionary(try store.agents(companyId: company.id).map { ($0.id, gate($0.name)) }, uniquingKeysWith: { a, _ in a })
     }
 
     static func itemKey(_ store: Store, _ ask: Ask) throws -> String {
@@ -21,9 +22,9 @@ struct HumanTaskGroup: ParsableCommand {
     }
 
     /// `A-<n>  <title>  @<requester>  <item|->`.
-    static func line(_ store: Store, _ ask: Ask, names: [String: String]) throws -> String {
+    static func line(_ store: Store, _ ask: Ask, names: [String: String], gate: CLITextGate) throws -> String {
         let who = ask.requesterId == "system" ? "system" : names[ask.requesterId] ?? "unknown"
-        return safe([ask.ref, cliShownTitle(store, ask), "@\(who)", try itemKey(store, ask)].joined(separator: "  "))
+        return gate.line([ask.ref, cliShownTitle(store, ask), "@\(who)", try itemKey(store, ask)].joined(separator: "  "))
     }
 
     static func task(_ store: Store, _ company: Company, _ ref: String) throws -> (Ask, HumanTask) {
@@ -40,10 +41,11 @@ struct HumanTaskGroup: ParsableCommand {
         func run() throws {
             let (store, _) = try openStore()
             let c = try resolveCompany(store, company)
-            let names = try HumanTaskGroup.names(store, c)
+            let gate = CLITextGate.of(store)
+            let names = try HumanTaskGroup.names(store, c, gate)
             let pending = try store.asks(companyId: c.id, statuses: [.pendingOwner, .pendingInternal]).filter { $0.kind == .humanTask }
             if pending.isEmpty { print("(no human tasks)") }
-            for ask in pending { print(try HumanTaskGroup.line(store, ask, names: names)) }
+            for ask in pending { print(try HumanTaskGroup.line(store, ask, names: names, gate: gate)) }
         }
     }
 
@@ -56,34 +58,35 @@ struct HumanTaskGroup: ParsableCommand {
             let (store, _) = try openStore()
             let c = try resolveCompany(store, company)
             let (ask, task) = try HumanTaskGroup.task(store, c, ref)
-            print(try HumanTaskGroup.line(store, ask, names: try HumanTaskGroup.names(store, c)))
+            let gate = CLITextGate.of(store)
+            print(try HumanTaskGroup.line(store, ask, names: try HumanTaskGroup.names(store, c, gate), gate: gate))
             print("status: \(ask.status.rawValue)")
-            print("why: \(safe(HostingCommand.oneLine(ask.summary, max: 1000)))")
+            print("why: \(gate.line(HostingCommand.oneLine(gate(ask.summary), max: 1000)))")
             if !task.steps.isEmpty {
                 print("steps:")
-                for (i, step) in task.steps.enumerated() { print("    \(i + 1). \(safe(step))") }
+                for (i, step) in task.steps.enumerated() { print("    \(i + 1). \(gate.line(gate(step)))") }
             }
             if !task.links.isEmpty {
                 print("links:")
-                for link in task.links { print("    " + safe("\(link.title) — \(link.host)  \(link.url)")) }
+                for link in task.links { print("    " + gate.line("\(gate(link.title)) — \(gate(link.host))  \(gate(link.url))")) }
             }
             if let post = task.postText {
                 print("post:")
-                for line in post.split(separator: "\n", omittingEmptySubsequences: false) { print("    | " + safe(String(line))) }
+                for line in gate(post).split(separator: "\n", omittingEmptySubsequences: false) { print("    | " + gate.line(String(line))) }
             }
             if !task.fields.isEmpty {
                 if task.template == nil { print(HumanTaskPolicy.customFieldCaption) }
                 print("fields:")
                 for f in task.fields {
-                    let how = f.isSecret ? "--secret \(f.name) (read from standard input)" : "--field \(f.name)=…"
-                    var parts = ["\(f.name) (\(f.kind.rawValue)\(f.required ? ", required" : ""))", f.label]
-                    if let p = f.prefix { parts.append("starts with \(p)") }
+                    let how = f.isSecret ? "--secret \(gate(f.name)) (read from standard input)" : "--field \(gate(f.name))=…"
+                    var parts = ["\(gate(f.name)) (\(f.kind.rawValue)\(f.required ? ", required" : ""))", gate(f.label)]
+                    if let p = f.prefix { parts.append("starts with \(gate(p))") }
                     parts.append(how)
-                    print("    " + safe(parts.joined(separator: "  ")))
+                    print("    " + gate.line(parts.joined(separator: "  ")))
                 }
             }
-            if let answer = ask.ownerAnswer { print("answer: \(safe(answer))") }
-            if ask.status.isPending { print("Mark it done: brahma task done \(c.slug) \(ask.ref) …  or decline: brahma task decline \(c.slug) \(ask.ref) --note …") }
+            if let answer = ask.ownerAnswer { print("answer: \(gate.line(gate(answer)))") }
+            if ask.status.isPending { print(shownLine("Mark it done: brahma task done \(c.slug) \(fixed: ask.ref) …  or decline: brahma task decline \(c.slug) \(fixed: ask.ref) --note …")) }
         }
     }
 
@@ -119,7 +122,7 @@ struct HumanTaskGroup: ParsableCommand {
             let done: Ask
             do {
                 done = try store.completeHumanTask(companyId: c.id, askId: ask.id, values: values, vault: try cliSecretVault(interactive: true), owner: owner)
-            } catch let e as WorkError { throw fail(e.message) } catch let e as SecretError { throw fail(e.message) }
+            } catch let e as WorkError { throw fail(text: e.message) } catch let e as SecretError { throw fail(text: e.message) }
             print(safe("\(done.ref) done: \(cliShownTitle(store, done))"))
             let saved = task.fields.filter { $0.isSecret && values[$0.name] != nil }.map(\.name)
             if !saved.isEmpty { print("saved to the vault: \(saved.joined(separator: ", "))") }
@@ -129,7 +132,7 @@ struct HumanTaskGroup: ParsableCommand {
         static func readSecret(_ f: HumanTaskField) throws -> String {
             if isatty(STDIN_FILENO) != 0 {
                 guard let line = getpass("\(f.label) (\(f.name)): ") else { throw fail("no value for \(f.name)") }
-                guard let typed = String(validatingCString: line) else { throw fail(SecretError.notUTF8.message) }
+                guard let typed = String(validatingCString: line) else { throw fail(CLIMessage(fixed: SecretError.notUTF8.message)) }
                 return typed
             }
             guard let line = readLine(strippingNewline: true) else { throw fail("no value for \(f.name) on standard input") }
@@ -148,7 +151,7 @@ struct HumanTaskGroup: ParsableCommand {
             let (store, _) = try openStore()
             let c = try resolveCompany(store, company)
             let (ask, _) = try HumanTaskGroup.task(store, c, ref)
-            do { _ = try store.declineHumanTask(companyId: c.id, askId: ask.id, note: note, owner: owner) } catch let e as WorkError { throw fail(e.message) }
+            do { _ = try store.declineHumanTask(companyId: c.id, askId: ask.id, note: note, owner: owner) } catch let e as WorkError { throw fail(text: e.message) }
             print(safe("\(ask.ref) declined: \(cliShownTitle(store, ask))"))
         }
     }

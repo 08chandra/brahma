@@ -281,6 +281,8 @@ public final class WALShipper: @unchecked Sendable {
     private let startTimeProbe: @Sendable (Int32) -> Double?
     /// One raw argv read (`ProcessArguments.once`); tests inject transient failures.
     private let argvProbe: @Sendable (Int32) -> [String]?
+    /// What the stale reap looks at and signals (Plan P Task 4): `SystemProcesses` over `argvProbe` unless a test gives one.
+    private let processes: any ProcessInspecting
     private let launchProbe: (@Sendable () -> Void)?
 
     /// Why `start` or a restart launched nothing.
@@ -314,9 +316,11 @@ public final class WALShipper: @unchecked Sendable {
                 awakeUptime: @escaping @Sendable () -> TimeInterval = { AwakeTime.uptime() },
                 onPaused: (@Sendable (PauseReason) -> Void)? = nil,
                 startTimeProbe: (@Sendable (Int32) -> Double?)? = nil,
-                argvProbe: (@Sendable (Int32) -> [String]?)? = nil) {
+                argvProbe: (@Sendable (Int32) -> [String]?)? = nil,
+                processes: (any ProcessInspecting)? = nil) {
         self.onPaused = onPaused
         self.argvProbe = argvProbe ?? { ProcessArguments.once($0) }
+        self.processes = processes ?? SystemProcesses(arguments: argvProbe)
         self.startTimeProbe = startTimeProbe ?? { ProcessTable.entry($0)?.start }
         self.executable = executable
         self.arguments = WALShipping.replicateArguments(paths: paths)
@@ -342,7 +346,7 @@ public final class WALShipper: @unchecked Sendable {
     public func start() {
         let paused: PauseReason? = lock.withLock {
             guard task == nil else { return nil }
-            let outcome = Self.reapStale(paths: paths, grace: grace, argv: argvProbe)
+            let outcome = Self.reapStale(paths: paths, grace: grace, processes: processes)
             if let text = outcome.text { note(text) }
             if case .unprovenLive(let pid, _) = outcome { return .foreign(pid: pid) }
             if case .argvUnreadable(let pid) = outcome { return .argvUnreadable(pid: pid) }
@@ -566,7 +570,12 @@ public final class WALShipper: @unchecked Sendable {
     /// proof this engine started it, so a later start can still stop it. In every other case the pid file is removed.
     /// `argv` is one raw read (`ProcessArguments.once`), injectable for tests.
     static func reapStale(paths: BrahmaPaths, grace: TimeInterval,
-                          argv once: (Int32) -> [String]? = { ProcessArguments.once($0) }) -> StaleOutcome {
+                          argv once: @escaping @Sendable (Int32) -> [String]? = { ProcessArguments.once($0) }) -> StaleOutcome {
+        reapStale(paths: paths, grace: grace, processes: SystemProcesses(arguments: once))
+    }
+
+    /// `reapStale` with every look at, and signal to, the process through `processes` (Plan P Task 4).
+    static func reapStale(paths: BrahmaPaths, grace: TimeInterval, processes: any ProcessInspecting) -> StaleOutcome {
         let file = pidFile(paths: paths)
         guard let data = EngineFiles.readNoFollow(file, under: paths.runDir, limit: 4096) else { return .nothing }
         var keepRecord = false
@@ -574,27 +583,27 @@ public final class WALShipper: @unchecked Sendable {
         let config = WALShipping.configURL(paths: paths).path
         let lines = String(decoding: data, as: UTF8.self).split(separator: "\n")
         guard let pid = lines.first.flatMap({ Int32($0) }), pid > 1 else { return .removedUnreadable }
-        guard kill(pid, 0) == 0 || errno == EPERM else { return .nothing }          // gone already
+        guard processes.isAlive(pid) else { return .nothing }                       // gone already
         // Another user's process holds the pid now: not ours (this engine's litestream runs as this user), and its argv never
         // reads, so it is not "unreadable" either.
-        if let row = ProcessTable.entry(pid), row.uid != getuid() { return .leftAlone(pid) }
+        if let row = processes.entry(pid), row.uid != getuid() { return .leftAlone(pid) }
         // An unreadable argv is not "not litestream" (KERN_PROCARGS2 fails for a live process while it is mid-exec): it is
         // retried for `ProcessArguments.patience`, then fails closed.
-        switch ProcessArguments.read(pid, once: once) {
+        switch ProcessArguments.read(pid, processes: processes) {
         case .gone: return .nothing
         case .unreadable: keepRecord = true; return .argvUnreadable(pid)
         case .argv(let argv): guard isLitestream(argv, config: config) else { return .leftAlone(pid) }
         }
         guard lines.count > 2, let recordedStart = Double(lines[2]), recordedStart > 0 else { return .unprovenLive(pid, .missing) }
-        guard ProcessTable.entry(pid)?.start == recordedStart else { return .unprovenLive(pid, .mismatched) }
-        kill(pid, SIGTERM)
-        let soft = AwakeTime.uptime() + grace
-        while kill(pid, 0) == 0, AwakeTime.uptime() < soft { Thread.sleep(forTimeInterval: 0.01) }
-        if kill(pid, 0) == 0, case .argv(let again) = ProcessArguments.read(pid, once: once), isLitestream(again, config: config),
-           ProcessTable.entry(pid)?.start == recordedStart {
-            kill(pid, SIGKILL)
-            let hard = AwakeTime.uptime() + 2
-            while kill(pid, 0) == 0, AwakeTime.uptime() < hard { Thread.sleep(forTimeInterval: 0.01) }
+        guard processes.entry(pid)?.start == recordedStart else { return .unprovenLive(pid, .mismatched) }
+        processes.signal(pid, SIGTERM)
+        let soft = processes.uptime() + grace
+        while processes.isAlive(pid), processes.uptime() < soft { processes.pause(0.01) }
+        if processes.isAlive(pid), case .argv(let again) = ProcessArguments.read(pid, processes: processes), isLitestream(again, config: config),
+           processes.entry(pid)?.start == recordedStart {
+            processes.signal(pid, SIGKILL)
+            let hard = processes.uptime() + 2
+            while processes.isAlive(pid), processes.uptime() < hard { processes.pause(0.01) }
         }
         return .stopped(pid)
     }
@@ -644,6 +653,20 @@ enum ProcessArguments {
 
     /// `once` (a raw argv read by default; `TurnContainment` passes `ProcessTable.environment`, another KERN_PROCARGS2 read)
     /// retried every 10 ms for `patience` while the process lives.
+    static func read(_ pid: Int32, patience: TimeInterval = patience, processes: any ProcessInspecting) -> Read {
+        let deadline = processes.uptime() + patience
+        while true {
+            if let argv = processes.arguments(of: pid) { return .argv(argv) }
+            switch processes.lookup(pid) {
+            case .absent: return .gone
+            case .found(let e) where e.isZombie: return .gone
+            default: break
+            }
+            if processes.uptime() >= deadline { return .unreadable }
+            processes.pause(0.01)
+        }
+    }
+
     static func read(_ pid: Int32, patience: TimeInterval = patience,
                      once: (Int32) -> [String]? = { ProcessArguments.once($0) }) -> Read {
         let deadline = AwakeTime.uptime() + patience

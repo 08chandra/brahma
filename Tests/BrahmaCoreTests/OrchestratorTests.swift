@@ -673,7 +673,7 @@ import GRDB
         let stale = try first.store.startTurn(agentId: ceo.id, now: first.clock.now.addingTimeInterval(-60))
 
         let w = try World(store: Store(path: path, migrations: .apply))
-        try await w.orchestrator.start()
+        try await w.orchestrator.startForTest()
         #expect(try w.agent(ceo).state == .ready)
         #expect(try w.pending(ceo) == 1)
         #expect(try w.turns(ceo).first { $0.id == stale.id }?.outcome == .interrupted)

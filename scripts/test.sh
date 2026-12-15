@@ -1,0 +1,134 @@
+#!/bin/bash
+# Plan P Task 1: runs a test tier.
+#   scripts/test.sh [all|unit|process] [--changed] [--report] [-- extra swift test args]
+#   all      (default; what a plain `swift test` runs too) unit + process. The live tier stays owner-run: BRAHMA_LIVE=1.
+#   unit     the fast, opt-in run: every test without .processTier/.liveTier (BRAHMA_TEST_TIER=unit)
+#   process  only the .processTier suites (real processes, ports, Seatbelt, timing)
+#   --changed  only the test targets the change since main touches (committed, uncommitted, untracked), plus the lint suites of
+#              both lint targets (BrahmaCoreTests and BrahmaAppModelTests: they read every target's sources); when that cannot be
+#              told (no git, no main, or a change outside Sources/ and Tests/, such as Package.swift) the whole tier runs
+#   --report   the 15 slowest suites, and the test count per tier
+#   --dry-run  prints the swift test command it would run (and checks the sleep detector), runs nothing
+# Exits with swift test's status. Keeps the Mac awake (caffeinate -i) and warns when it slept anyway.
+set -uo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$root"
+export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
+
+tier=all changed=0 report=0 dry=0 extra=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    unit|process|all) tier="$1" ;;
+    --changed) changed=1 ;;
+    --report) report=1 ;;
+    --dry-run) dry=1 ;;
+    --) shift; extra=("$@"); break ;;
+    *) echo "scripts/test.sh: unknown argument '$1'. Use: scripts/test.sh [unit|process|all] [--changed] [--report] [-- args]" >&2; exit 64 ;;
+  esac
+  shift
+done
+export BRAHMA_TEST_TIER="$tier"
+
+filters=()
+if [ "$tier" = process ]; then
+  # The suites that carry .processTier (the @Suite line, then the type it names within 4 lines).
+  while IFS= read -r name; do filters+=(--filter "\\.$name/"); done < <(
+    find Tests -name '*.swift' -type f -print0 | xargs -0 awk '
+      /^[[:space:]]*(@[A-Za-z]+[[:space:]]+)*@Suite\(.*\.processTier/ { want = 5 }
+      want > 0 { if (match($0, /(struct|class|enum|actor) [A-Za-z_][A-Za-z0-9_]*/)) { split(substr($0, RSTART, RLENGTH), p, " "); print p[2]; want = 0 } else want-- }
+    ' | LC_ALL=C sort -u)
+  if [ ${#filters[@]} -eq 0 ]; then echo "scripts/test.sh: no .processTier suites found: the tier scan is broken" >&2; exit 70; fi
+fi
+if [ "$changed" = 1 ]; then
+  # Which targets the change touches; any doubt runs the whole tier (never "nothing to run").
+  targets="" whole=""
+  # Committed and uncommitted changes since the branch left main (and new untracked files).
+  if ! base=$(git merge-base main HEAD 2>/dev/null) || ! diff_names=$( { git diff --name-only "$base" && git ls-files --others --exclude-standard; } 2>/dev/null); then
+    whole="git diff against main failed"
+  elif [ -z "$diff_names" ]; then
+    whole="no change against main"
+  else
+    while IFS= read -r path; do
+      case "$path" in
+        Sources/brahma/*|Sources/brahma-helper/*|Sources/brahma-pdf/*|Sources/BrahmaKeychain/*) targets+=" BrahmaCoreTests" ;;
+        Sources/BrahmaApp/*) targets+=" BrahmaAppModelTests" ;;
+        Sources/BrahmaSafety/*|Sources/CSandboxCheck/*) targets+=" BrahmaSafetyTests BrahmaCoreTests" ;;
+        Sources/BrahmaCore/*) targets+=" BrahmaCoreTests BrahmaAppModelTests" ;;
+        Sources/BrahmaAppModel/*) targets+=" BrahmaAppModelTests BrahmaMapKitTests" ;;
+        Sources/BrahmaMapKit/*) targets+=" BrahmaMapKitTests" ;;
+        Tests/Fixtures/*) whole="shared test fixtures changed" ;;
+        Tests/*/*) t="${path#Tests/}"; targets+=" ${t%%/*}" ;;
+        docs/*|*.md) ;;                                                     # prose: no test reads it
+        *) whole="$path changed" ;;
+      esac
+    done <<< "$diff_names"
+  fi
+  if [ -z "$whole" ] && [ -z "$targets" ]; then whole="only prose changed"; fi
+  if [ -n "$whole" ]; then
+    echo "scripts/test.sh: --changed: $whole; running the whole $tier tier"
+  else
+    target_filters=()
+    for t in $(printf '%s\n' $targets | LC_ALL=C sort -u); do
+      if [ -d "Tests/$t" ]; then target_filters+=(--filter "^$t\\."); else whole="unknown test target $t"; fi
+    done
+    if [ -n "$whole" ]; then
+      echo "scripts/test.sh: --changed: $whole; running the whole $tier tier"
+    elif [ "$tier" = process ]; then
+      # Never wider than the process tier: keep the process suites of the changed targets only (Swift Testing ORs filters,
+      # so the target is folded into each suite filter rather than added beside it).
+      narrowed=()
+      for ((i = 1; i < ${#filters[@]}; i += 2)); do
+        suite="${filters[$i]}"
+        for ((j = 1; j < ${#target_filters[@]}; j += 2)); do
+          narrowed+=(--filter "${target_filters[$j]%\\.}(\\..*)?${suite}")
+        done
+      done
+      filters=("${narrowed[@]}")
+    else
+      # The source lints read every target's sources, whichever test target holds them (SafetyLint and the other core lints in
+      # BrahmaCoreTests; DisplayLint and Plan O's display lint in BrahmaAppModelTests), so a change anywhere runs both lint
+      # targets' lint suites.
+      filters+=("${target_filters[@]}" --filter '^BrahmaCoreTests\.[A-Za-z0-9_]*LintTests' --filter '^BrahmaAppModelTests\.[A-Za-z0-9_]*LintTests')
+    fi
+  fi
+fi
+
+# The sleep detector: awake time is CLOCK_UPTIME_RAW (mach_absolute_time, which stops while the Mac sleeps); the wall
+# clock does not stop. A gap between the two over the run, or a new kern.waketime (the last wake), means it slept.
+awake() { perl -MTime::HiRes -e 'printf "%d", Time::HiRes::clock_gettime(Time::HiRes::CLOCK_UPTIME_RAW())' 2>/dev/null; }
+waketime() { sysctl -n kern.waketime 2>/dev/null | sed -E 's/^\{ sec = ([0-9]+),.*/\1/'; }
+wall0=$(date +%s) awake0=$(awake) woke0=$(waketime)
+mkdir -p .build/test-logs
+log=".build/test-logs/$tier-$(date +%Y%m%d-%H%M%S).log"
+echo "scripts/test.sh: tier $tier, log $log"
+if [ "$dry" = 1 ]; then
+  echo "BRAHMA_TEST_TIER=$tier caffeinate -i swift test ${filters[*]+"${filters[*]}"} ${extra[*]+"${extra[*]}"}"
+  echo "sleep detector: awake ${awake0:-?}s, wall ${wall0}s, last wake ${woke0:-?}"
+  exit 0
+fi
+caffeinate -i swift test ${filters[@]+"${filters[@]}"} ${extra[@]+"${extra[@]}"} 2>&1 | tee "$log"
+status=${PIPESTATUS[0]}
+wall1=$(date +%s) awake1=$(awake) woke1=$(waketime)
+wall=$((wall1 - wall0))
+if [ -n "$awake0" ] && [ -n "$awake1" ]; then
+  awoke=$((awake1 - awake0))
+  if [ $((wall - awoke)) -gt 30 ] || { [ -n "$woke0" ] && [ "$woke0" != "$woke1" ]; }; then
+    echo "scripts/test.sh: machine slept during run: rerun (wall ${wall}s, awake ${awoke}s)" >&2
+  fi
+elif [ -n "$woke0" ] && [ "$woke0" != "$woke1" ]; then
+  echo "scripts/test.sh: machine slept during run: rerun (it woke at $woke1)" >&2
+fi
+
+if [ "$report" = 1 ]; then
+  echo "== slowest suites (tier $tier, wall ${wall}s)"
+  grep -E 'Suite .* (passed|failed) after [0-9.]+ seconds' "$log" \
+    | sed -E 's/.*Suite ("?[^"]*"?|[^ ]+) (passed|failed) after ([0-9.]+) seconds.*/\3 \1/' \
+    | LC_ALL=C sort -rn | head -15
+  echo "== tests per tier"
+  ran=$(grep -cE 'Test [^ ].* (passed|failed) after' "$log" || true)
+  proc=$(grep -cE 'skipped: "process tier' "$log" || true)
+  live=$(grep -cE 'skipped: "live tier|skipped$' "$log" || true)
+  echo "ran $ran; skipped as process tier $proc; skipped otherwise (live and other gates) $live"
+  grep -E 'Test run with [0-9]+ tests' "$log" | tail -1
+fi
+exit "$status"

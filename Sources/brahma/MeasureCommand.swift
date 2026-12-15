@@ -72,7 +72,7 @@ struct MeasureCommand: ParsableCommand {
             do {
                 try SoakCheckpoint.take(store: store, companyId: c.id, now: now, engineStartedAt: OrchestratorLock.holderStart(paths: paths))
                     .write(to: url)
-            } catch let e as MeasureError { throw fail(e.description) } catch { throw fail(Measure.flat("the soak checkpoint failed: \(error)", max: 600)) }
+            } catch let e as MeasureError { throw fail(text: e.description) } catch { throw fail(CLIMessage(fixed: Measure.flat(CLITextGate.shown("the soak checkpoint failed: \(error)"), max: 600))) }
             print(safe("soak checkpoint written: \(url.path)"))
             return
         }
@@ -83,7 +83,7 @@ struct MeasureCommand: ParsableCommand {
                 let before = try SoakCheckpoint.decode(json: try Data(contentsOf: url))
                 verdict = try SoakVerify.run(before, store: store, companyId: c.id, now: now,
                                              engineStartedAt: OrchestratorLock.holderStart(paths: paths))
-            } catch let e as MeasureError { throw fail(e.description) } catch { throw fail(Measure.flat("the soak verify failed: \(error)", max: 600)) }
+            } catch let e as MeasureError { throw fail(text: e.description) } catch { throw fail(CLIMessage(fixed: Measure.flat(CLITextGate.shown("the soak verify failed: \(error)"), max: 600))) }
             for line in verdict.lines { print(safe(line)) }
             if verdict.wait { throw ExitCode(2) }
             if !verdict.passed { throw ExitCode(1) }
@@ -91,14 +91,20 @@ struct MeasureCommand: ParsableCommand {
         }
         if verifyLandings {
             // The walk is bounded by commit count, never by date (`validate` refuses --since here).
-            let result: LandingAuditResult
+            var result: LandingAuditResult
             do {
                 result = try LandingAudit.run(store: store, companyId: c.id)
-            } catch let e as MeasureError { throw fail(e.description) } catch {
-                throw fail(Measure.flat("the landing audit could not read main: \(error)", max: 600))
+            } catch let e as MeasureError { throw fail(text: e.description) } catch {
+                throw fail(CLIMessage(fixed: Measure.flat(CLITextGate.shown("the landing audit could not read main: \(error)"), max: 600)))
+            }
+            // `<sha12> <subject>`: a commit's subject is agent text, gated before either form is built.
+            let gate = CLITextGate.of(store)
+            result.unverified = result.unverified.map { commit in
+                let parts = commit.split(separator: " ", maxSplits: 1).map(String.init)
+                return parts.count == 2 ? "\(parts[0]) \(gate(parts[1]))" : commit
             }
             switch format {
-            case .md: for line in result.summary { print(safe(line)) }
+            case .md: for line in result.summary { print(gate.line(line)) }
             case .json:
                 let encoder = JSONEncoder()
                 encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -107,16 +113,18 @@ struct MeasureCommand: ParsableCommand {
             if result.exitCode != 0 { throw ExitCode(result.exitCode) }
             return
         }
-        let report: MeasureReport
+        var report: MeasureReport
         do {
             report = mission ? try MissionReport.make(store: store, companyId: c.id, window: window, now: now)
                 : try Measure.report(store: store, companyId: c.id, window: window, now: now)
         } catch let e as MeasureError {
-            throw fail(e.description)
+            throw fail(text: e.description)
         }
+        let gate = CLITextGate.of(store)
+        report.company = gate(report.company)
         switch format {
         case .md:
-            for line in report.markdown().split(separator: "\n", omittingEmptySubsequences: false).dropLast() { print(safe(String(line))) }
+            for line in report.markdown().split(separator: "\n", omittingEmptySubsequences: false).dropLast() { print(gate.line(String(line))) }
         case .json:
             print(String(decoding: try report.json(), as: UTF8.self))
         }

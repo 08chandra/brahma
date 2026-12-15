@@ -28,7 +28,7 @@ struct MCP: ParsableCommand {
             launch = try MCPLaunch.resolve(db: db, company: company, agent: agent, reviewItem: reviewItem, audit: audit,
                                            showRequest: showRequest, environment: ProcessInfo.processInfo.environment)
         } catch {
-            FileHandle.standardError.write(Data("brahma mcp: \(error)\n".utf8))
+            FileHandle.standardError.write(Data("brahma mcp: \(ErrorText.shown(error))\n".utf8))
             throw ExitCode.failure
         }
         let db = launch.db, company = launch.company, agent = launch.agent
@@ -49,12 +49,12 @@ struct MCP: ParsableCommand {
         // owner-only Store API is reachable from a tool, however one were wired. An unknown role here refuses (fail closed).
         OwnerPrincipal.enterAgentProcess()
         do { try OwnerPrincipal.requireAgentProcess() } catch {
-            FileHandle.standardError.write(Data("brahma mcp: \(error)\n".utf8))
+            FileHandle.standardError.write(Data("brahma mcp: \(ErrorText.shown(error))\n".utf8))
             throw ExitCode.failure
         }
         // Plan S step 0 fix round 1: no server over a workspaces folder or data home that is a source tree.
         do { try SourceTreeGuard.check(paths: BrahmaPaths.fromEnvironment()) } catch {
-            FileHandle.standardError.write(Data("brahma mcp: \(error)\n".utf8))
+            FileHandle.standardError.write(Data("brahma mcp: \(ErrorText.shown(error))\n".utf8))
             throw ExitCode.failure
         }
         let store = try Store(path: db, catalog: catalog, migrations: .refuseIfPending)
@@ -76,7 +76,7 @@ struct MCP: ParsableCommand {
                 try PlatformSecretVault.refuseMemory(selection)
                 vault = selection.vault
             } catch {
-                FileHandle.standardError.write(Data("brahma mcp: \(error)\n".utf8))
+                FileHandle.standardError.write(Data("brahma mcp: \(ErrorText.shown(error))\n".utf8))
                 throw ExitCode.failure
             }
             let check: @Sendable () throws -> Void = {
@@ -158,7 +158,7 @@ struct MCP: ParsableCommand {
             try PlatformSecretVault.refuseMemory(selection)
             vault = selection.vault
         } catch {
-            FileHandle.standardError.write(Data("brahma mcp: \(error)\n".utf8))
+            FileHandle.standardError.write(Data("brahma mcp: \(ErrorText.shown(error))\n".utf8))
             throw ExitCode.failure
         }
         let check: @Sendable () throws -> Void = {

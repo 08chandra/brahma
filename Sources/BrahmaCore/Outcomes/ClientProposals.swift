@@ -106,7 +106,7 @@ extension Store {
             ask.clientUnauthenticated = principal.unauthenticated
             ask.clientTaintSource = sessionTaint
             // Plan S S14 (item 5): what the tools echo of the ask is framed with its filing taint: a client's is always set.
-            ask.filedTaint = sessionTaint ?? "the owner's client"
+            ask.filedTaint = sessionTaint ?? Ask.clientSource
             ask.fyi = false
             try ask.update(db)
             try Store.recordClientCall(db: db, clientId: principal.clientId, companyId: companyId, tool: "file_ask", outcome: .ok,

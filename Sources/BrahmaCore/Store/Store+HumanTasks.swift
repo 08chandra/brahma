@@ -163,10 +163,11 @@ extension Store {
             _ = try vault.value(companyId: companyId, name: f.name)
         }
         var answer: [String: String] = [:]
-        for f in task.fields { if let v = values[f.name] { answer[f.name] = f.isSecret ? "saved" : v } }
+        // Each value as a reader will see it; the document is then redacted as text only, so it stays JSON.
+        for f in task.fields { if let v = values[f.name] { answer[f.name] = f.isSecret ? "saved" : try redact(v) } }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let answerJSON = try redact(String(decoding: try encoder.encode(answer), as: UTF8.self))
+        let answerJSON = try redactForEngine(String(decoding: try encoder.encode(answer), as: UTF8.self))
 
         var priors: [(name: String, value: String?)] = []
         do {

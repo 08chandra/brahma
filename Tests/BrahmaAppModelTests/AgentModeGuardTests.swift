@@ -30,7 +30,11 @@ import GRDB
                                           "requestPreviewRestart(owner)", "readoptBranch(owner)", "setPlanTier", "setWeeklyShare",
                                           "setOwnerReserve", "setManager", "hire",
                                           // Final wave B4 (item 28 remainder, B3 re-review m-3): the lower-value owner mutators.
-                                          "kbRollback", "kbSetStatus", "ownerDeleteMemory", "inheritMemory", "setActingCEO"]
+                                          "kbRollback", "kbSetStatus", "ownerDeleteMemory", "inheritMemory", "setActingCEO",
+                                          // Plan O Task O13 fix round: What next.
+                                          "requestNextTasks", "ownerChoose",
+                                          // Plan O Task O15: the setup card's dismissal.
+                                          "dismissSetup", "restoreSetup"]
 
     @Test func mintRefusesInAgentModeWhateverTheArguments() throws {
         // The simulation exists only in debug builds (round 5, R4-1): a release test build (`swift test -c release -Xswiftc
@@ -176,6 +180,10 @@ import GRDB
             case "ownerDeleteMemory": _ = try s.ownerDeleteMemory(companyId: cId, number: 999, now: now)
             case "inheritMemory": _ = try s.inheritMemory(companyId: cId, from: "nope", to: "nope-2", now: now)
             case "setActingCEO": _ = try s.setActingCEO(companyId: cId, agentId: "nope", now: now)
+            case "requestNextTasks": _ = try s.requestNextTasks(companyId: cId, now: now, owner: owner)
+            case "ownerChoose": _ = try s.ownerChoose(askId: "nope", option: 1, now: now, owner: owner)
+            case "dismissSetup": try s.dismissSetup(companyId: cId, now: now, owner: owner)
+            case "restoreSetup": try s.restoreSetup(companyId: cId, owner: owner)
             default: Issue.record("unknown entry point \(api)")
             }
         }

@@ -73,7 +73,7 @@ public enum PRFeedback {
     public static func make(checks: [GitHubCheckRun], reviews: [GitHubReview], trust: TrustList, redactor: Redactor) throws -> Message {
         guard redactor.hasLoaded else { throw SecretError.secretsNotLoaded }
         func redacted(_ text: String) -> String {
-            ContentScan.redact(text: redactor.apply(text), findings: [], knownValues: [])
+            ContentScan.redact(text: redactor.applyForReader(text), findings: [], knownValues: [])
         }
         var all: [Message.Part] = []
         for check in checks {

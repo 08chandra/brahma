@@ -131,7 +131,7 @@ struct EngineShutdownTests {
         let w = try World()
         let never = Gate()
         w.fake.childrenGate = never
-        try await w.orchestrator.start()
+        try await w.orchestrator.startForTest()
         let loop = Task { await w.orchestrator.runForever(interval: .milliseconds(20), shutdownBound: .milliseconds(300)) }
         try await Task.sleep(for: .milliseconds(100))
         loop.cancel()
@@ -266,7 +266,7 @@ struct EngineShutdownTests {
         try env.store.setWALShipping(WALShippingConfig(replica: replica.path))
         let engine = Orchestrator(store: env.store, runner: FakeTurnRunner(), paths: env.paths, mcpExecutable: "/usr/local/bin/brahma",
                                   vault: MemoryVault(), backupTools: tools)
-        try await engine.start()
+        try await engine.startForTest()
         func recordedPID() -> Int32? {
             guard let text = try? String(contentsOf: WALShipper.pidFile(paths: env.paths), encoding: .utf8) else { return nil }
             return text.split(separator: "\n").first.flatMap { Int32($0) }

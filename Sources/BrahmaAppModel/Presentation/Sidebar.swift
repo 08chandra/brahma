@@ -19,6 +19,8 @@ public enum SidebarItem: Hashable, Sendable {
     case settingsBackups
     /// Company › Settings: permissions, network, secrets, notifications.
     case companySettings
+    /// Settings › What needs your approval (Plan O Task O12, symbol `checkmark.shield`).
+    case approvals
     case channel(id: String)
     case dm(handle: String)
 }

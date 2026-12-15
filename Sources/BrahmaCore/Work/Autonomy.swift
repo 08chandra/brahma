@@ -18,6 +18,19 @@ public enum AutonomyPreset: String, Codable, CaseIterable, Sendable, DatabaseVal
 public enum OwnerRole: String, Sendable, Equatable { case approve, fyi }
 
 public enum AutonomyPolicy {
+    /// Plan O review (O11/O12): the supersede rule `Store.internalDecide` applies, in the words the approvals page shows.
+    public static let supersedeRule = "An ask that replaces one you decided, or are still deciding, always comes back to you."
+
+    /// Owner ruling (2026-12-15): an ask that carries taint (it came from outside content) always waits for the owner, whatever
+    /// the preset; its agent approver's decide records a recommendation and a note only (`Store.internalDecide`), and an Ultra
+    /// boost it files is never approved by policy (`Store.routeUltra`). Shown on the approvals page.
+    public static let outsideContentRule = "An ask that came from outside content always waits for you; an agent approver only adds its note."
+
+    /// The supersede rule itself: an ask that replaces `old` goes to the owner when the owner decided `old` or is deciding it.
+    static func supersedeReturnsToOwner(_ old: Ask) -> Bool {
+        old.status == .pendingOwner || old.decidedBy == "owner" || old.ownerDecidedAt != nil
+    }
+
     /// The table, in order:
     /// ```
     /// reserved category (any kind)       → approve under every preset
@@ -27,6 +40,7 @@ public enum AutonomyPolicy {
     /// important:   prd, architecture, release → approve; sprintPlan → fyi; other, boost → risk == .high ? approve : fyi
     /// auto:        every decision kind   → fyi
     /// ```
+    /// An ask that carries taint is the owner's whatever this table says (`outsideContentRule`).
     public static func ownerRole(kind: AskKind, risk: AskRisk, category: String?, preset: AutonomyPreset, pack: IndustryPack?,
                                  decisionClass: DecisionClass = .taste) -> OwnerRole {
         ownerRole(kind: kind, risk: risk, category: category, preset: preset, extraReserved: pack?.reservedCategories ?? [],

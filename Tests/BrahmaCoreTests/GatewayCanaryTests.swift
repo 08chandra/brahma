@@ -358,7 +358,7 @@ import Glibc
         let claude = try FakeTools.script("claude", "# GatewayCanaryTests fingerprint fixture\nexit 0")
         let gate = SandboxCanaryGate(canary: canary, runner: FakeTurnRunner(), claudePath: claude.path, retryAfter: 0)
         let world = try World(store: store, vault: vault, profile: .sandboxed, sandboxCanary: gate, gateway: g)
-        try await world.orchestrator.start()
+        try await world.orchestrator.startForTest()
         let c = try world.company("Acme", profile: .sandboxed)
         try store.setProviderCaps(ProviderCaps(monthlyUSD: 100), companyId: c.id, provider: "anthropic")
         try vault.set(companyId: c.id, name: Provider.anthropicKeyName, value: AnthropicFixture.key)

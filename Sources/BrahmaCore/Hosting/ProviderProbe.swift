@@ -49,9 +49,19 @@ public enum ProviderProbe {
     /// when it was read. Every current line is already redacted where it is written; this keeps a future line that bypasses
     /// `tokenStep` from carrying the token.
     static func seal(_ lines: [String], token: String?, redactor: Redactor) -> [String] {
+        lines.map { gated($0, token: token, redactor: redactor) }
+    }
+
+    /// Most bytes read of one step's output.
+    static let readLimit = 1 << 20
+
+    /// Plan O gate fix round 2: a tool's output with every stored value and the token taken out, in any form. The whole text, as
+    /// soon as it is read: the report shows ends and single lines of it, and a value a cut went through is no longer one a
+    /// gate can find.
+    static func gated(_ text: String, token: String?, redactor: Redactor, cutAtStart: Bool = false, cutAtEnd: Bool = false) -> String {
         let pin = Redactor()
         if let token, !token.isEmpty { pin.update([(name: "VERCEL_TOKEN", value: token)], version: "pinned") }
-        return lines.map { pin.apply(redactor.apply($0)) }
+        return pin.applyForReader(redactor.applyForReader(text, cutAtStart: cutAtStart, cutAtEnd: cutAtEnd), cutAtStart: cutAtStart, cutAtEnd: cutAtEnd)
     }
 
     /// Why the `.env` item is a NOTE (fix round 1, I3): the probe cannot decide it, and a real release never uploads one.
@@ -426,7 +436,9 @@ public enum ProviderProbe {
             let outcome = await sandbox.run(command: command, cwd: tools, environment: env, timeout: ReleasePolicy.stepTimeout, outputURL: out,
                                             decision: decision)
             _ = try? EngineFiles.removeNoFollow(tools.appending(path: ".brahma-tmp"), under: layout.root)
-            let text = store.redactor.apply(EngineFiles.readNoFollow(out, under: layout.root, limit: 1 << 20).map { String(decoding: $0, as: UTF8.self) } ?? outcome.tail)
+            let data = EngineFiles.readNoFollow(out, under: layout.root, limit: ProviderProbe.readLimit)
+            let text = ProviderProbe.gated(data.map { String(decoding: $0, as: UTF8.self) } ?? outcome.captured, token: token,
+                                           redactor: store.redactor, cutAtStart: data == nil && outcome.cutAtStart, cutAtEnd: data?.count == ProviderProbe.readLimit)
             _ = try? EngineFiles.removeNoFollow(out, under: layout.root)
             return StepResult(exit: outcome.exitCode, timedOut: outcome.timedOut, stdout: text, stderr: "")
         }
@@ -452,12 +464,11 @@ public enum ProviderProbe {
                                                         network: plan.network, baseline: sandbox.policyBaseline())
             let outcome = await sandbox.run(command: command, cwd: cwd, environment: env, timeout: ReleasePolicy.stepTimeout, outputURL: out,
                                             decision: decision)
-            let pin = Redactor()
-            pin.update([(name: plan.tokenSecret, value: token)], version: "pinned")
             func text(_ url: URL) -> String {
                 defer { _ = try? EngineFiles.removeNoFollow(url, under: probeDir) }
-                guard let data = EngineFiles.readNoFollow(url, under: probeDir, limit: 1 << 20) else { return "" }
-                return pin.apply(store.redactor.apply(String(decoding: data, as: UTF8.self)))
+                guard let data = EngineFiles.readNoFollow(url, under: probeDir, limit: ProviderProbe.readLimit) else { return "" }
+                return ProviderProbe.gated(String(decoding: data, as: UTF8.self), token: token, redactor: store.redactor,
+                                           cutAtEnd: data.count == ProviderProbe.readLimit)
             }
             let stdout = text(out), stderr = text(err)
             return StepResult(exit: outcome.exitCode, timedOut: outcome.timedOut, stdout: stdout, stderr: stderr)

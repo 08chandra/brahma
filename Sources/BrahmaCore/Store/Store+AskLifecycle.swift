@@ -62,7 +62,7 @@ extension Store {
             // values aren't loaded in full), never raw a day later.
             let text = "Reminder: \(ask.ref) has waited \(Store.ageText(age)): "
                 + Self.ownerShownTitle(ask, knownValues: engineKnownValues(db: db, companyId: company.id))
-            try MessageRouter(store: self).sendDM(db: db, companyId: company.id, from: .system, to: "owner", text: text, now: now)
+            try tellOfAsk(db, ask, to: "owner", text: text, now: now)
             try ActivityEvent(companyId: company.id, agentId: nil, turnId: nil, kind: .approval, text: text, createdAt: now).insert(db)
             return true
         case .pendingInternal:
@@ -120,8 +120,8 @@ extension Store {
         ask.remindCount = 0
         ask.updatedAt = now
         try ask.update(db)
-        let text = "\(ask.ref) needs your decision: \(try Store.displayTitle(db, ask)): \(ask.title) (rerouted to you; decide with the decide tool)"
-        try MessageRouter(store: self).sendDM(db: db, companyId: company.id, from: .system, to: approver.name, text: text, now: now)
+        let text = "\(ask.ref) needs your decision: \(try Store.displayTitle(db, ask)): \(ask.listedTitle) (rerouted to you; decide with the decide tool)"
+        try tellOfAsk(db, ask, to: approver.name, text: text, now: now)
     }
 
     // MARK: Escalation
@@ -179,8 +179,8 @@ extension Store {
                 ask.statusSinceActive = try Store.activeNow(db: db, companyId: company.id)
                 ask.remindCount = 0
                 try ask.update(db)
-                let text = "\(ask.ref) (\(try Store.displayTitle(db, ask)): \(ask.title)) was escalated to you by @\(agent.name): \(flatWhy) (decide with the decide tool)"
-                try MessageRouter(store: self).sendDM(db: db, companyId: company.id, from: .system, to: target.name, text: text, now: now)
+                let text = "\(ask.ref) (\(try Store.displayTitle(db, ask)): \(ask.listedTitle)) was escalated to you by @\(agent.name): \(flatWhy) (decide with the decide tool)"
+                try tellOfAsk(db, ask, to: target.name, text: text, now: now)
             } else {
                 try enterPendingOwner(db, ask: &ask, company: company, knownValues: engineKnownValues(db: db, companyId: company.id), now: now)
                 try ask.update(db)

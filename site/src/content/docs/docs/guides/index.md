@@ -1,6 +1,6 @@
 ---
 title: Guides
-description: "Short task guides for the owner: add an agent, keep main green with a smoke check, give agents files, purge a resource, run a preview, run the engine from the terminal, and back up and restore."
+description: "Short task guides for the owner: add an agent, keep main green with a smoke check, give agents files, purge a resource, run a preview, run the engine from the terminal, back up and restore, connect an MCP client, export a replay, and decide from notifications."
 sidebar:
   order: 2
   label: Overview
@@ -19,6 +19,9 @@ Every command and flag in these guides was taken from the `brahma` CLI's own `--
 | [Deploy a preview](/docs/guides/deploy-a-preview/) | A web preview the engine builds from `main` and keeps running on a loopback port. |
 | [Run from the terminal](/docs/guides/run-from-the-terminal/) | The engine running under `brahma run`, and the commands that watch and steer it. |
 | [Back up and restore](/docs/guides/back-up-and-restore/) | A snapshot you took yourself, an off-machine copy, and a restore you tried first as a dry run. |
+| [Connect an MCP client](/docs/guides/connect-an-mcp-client/) | Your own client reading your companies and proposing work, with no way to approve. |
+| [Export a replay](/docs/guides/export-a-replay/) | One redacted HTML file that shows how items or a week went. |
+| [Decide from notifications](/docs/guides/decide-from-notifications/) | Approve and Deny on the notifications of plain decisions. |
 
 ## Related
 

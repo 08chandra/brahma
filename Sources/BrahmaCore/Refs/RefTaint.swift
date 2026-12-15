@@ -160,7 +160,9 @@ extension Store {
     ///   (tip: `main`'s head), a `.brahma/…` file at `main`'s recorded head, and a main-checkout artifact's source (tip: the
     ///   recorded head). No `mainCommit`, or any git error: tainted;
     /// - `@worktree` content: the lease holder's session is tainted now, or a tainted session held the item (5-lite's sticky
-    ///   `taintedOrigin`), or (a file) the branch history it holds is tainted; a pinned worktree diff: its snapshot's.
+    ///   `taintedOrigin`), or (a file) the branch history it holds is tainted; a pinned worktree diff: its snapshot's;
+    /// - a run: its item's taint, or that of the commit it checked (`runTaint`); a release, a sprint or a preview: its author's
+    ///   session's when it wrote it (`authorTaint`).
     public func refTaint(_ ref: WorkRef, companyId: String) throws -> (tainted: Bool, reason: String?) {
         if let source = ref.params["taint"] { return (true, Self.sessionReason(source)) }
         switch ref.kind {
@@ -179,6 +181,20 @@ extension Store {
         case .item:
             guard let item = try writer.read({ db in try RefAccess.item(db, companyId, ref.id) }) else { return (false, nil) }
             return item.carriesTaint ? (true, "outside content") : (false, nil)
+        case .ask:
+            // O19 fix round 2: an ask carries the taint it was filed with (a client's always does). One that is gone or can't be
+            // read is tainted (fail closed).
+            let found: Ask?
+            do {
+                found = try writer.read { db in
+                    try Ask.fetchOne(db, sql: "SELECT * FROM ask WHERE companyId = ? AND number = ?", arguments: [companyId, Int(ref.id)])
+                }
+            } catch {
+                return (true, "outside content")
+            }
+            guard let ask = found else { return (true, "outside content") }
+            guard ask.carriesTaint else { return (false, nil) }
+            return (true, ask.filedTaint == nil || ask.taintedByClientAlone ? ask.taintSource : Self.sessionReason(ask.taintSource))
         case .kb:
             guard let page = try writer.read({ db in try Store.kbPage(db: db, companyId: companyId, path: ref.id) }) else { return (false, nil) }
             return page.tainted ? (true, page.taintReason ?? "outside content") : (false, nil)
@@ -225,8 +241,70 @@ extension Store {
                 if ref.rev != nil { return (false, nil) }      // a pinned blob: its taint was fixed at pin time (`params["taint"]`)
             }
             return try contentSource(ref, item: item).map { (true, Self.sessionReason($0)) } ?? (false, nil)
+        case .run:
+            return runTaint(ref, companyId: companyId)
+        case .release, .sprint, .preview:
+            return authorTaint(ref, companyId: companyId)
         default:
             return (false, nil)
+        }
+    }
+
+    /// O19 fix round 3: a check's output comes from its item's branch, so a run takes the item's mark, or the taint the item's
+    /// commits give the diff at the commit it checked. A run or an item that is gone, or can't be read: tainted (fail closed).
+    private func runTaint(_ ref: WorkRef, companyId: String) -> (tainted: Bool, reason: String?) {
+        do {
+            let found = try writer.read { db -> (VerificationRun, WorkItem)? in
+                guard case .run(let run, _)? = try RefAccess.subject(ref, companyId: companyId, db: db)?.record,
+                      let item = try WorkItem.fetchOne(db, sql: "SELECT * FROM workItem WHERE companyId = ? AND id = ?",
+                                                       arguments: [companyId, run.itemId]) else { return nil }
+                return (run, item)
+            }
+            guard let (run, item) = found, !item.carriesTaint else { return (true, "outside content") }
+            var checked = WorkRef(kind: .diff, id: item.key)
+            checked.rev = run.commit
+            return try commitSource(checked, item: item).map { (true, Self.sessionReason($0)) } ?? (false, nil)
+        } catch {
+            return (true, "outside content")
+        }
+    }
+
+    /// O19 fix round 3: a release's version and notes are its proposer's, a sprint's team and goal its planner's (its summary
+    /// its closer's, as `MemoryIngest.retroTaint` judges it), a preview's name and paths its last setter's: each takes the taint
+    /// of that agent's session when it wrote them (`taintAt`). The owner's and the engine's are clean, and so is a sprint whose
+    /// planner was not recorded. A row that is gone or can't be read: tainted (fail closed).
+    private func authorTaint(_ ref: WorkRef, companyId: String) -> (tainted: Bool, reason: String?) {
+        let gone = (true, Optional("outside content"))
+        do {
+            return try writer.read { db in
+                func session(_ author: String, _ at: Date) throws -> String? {
+                    guard author != "owner", author != "system", !author.isEmpty else { return nil }
+                    return try Store.taintAt(db: db, agentId: author, at: at).map { Self.sessionReason($0) }
+                }
+                let reason: String?
+                switch ref.kind {
+                case .release:
+                    guard let row = try Row.fetchOne(db, sql: "SELECT proposedById, createdAt FROM release WHERE companyId = ? AND number = ?",
+                                                     arguments: [companyId, Int(ref.id)]) else { return gone }
+                    reason = try session(row["proposedById"], row["createdAt"])
+                case .sprint:
+                    guard let sprint = try Sprint.fetchOne(db, sql: "SELECT * FROM sprint WHERE companyId = ? AND number = ?",
+                                                           arguments: [companyId, Int(ref.id)]) else { return gone }
+                    let planned = try sprint.leadId.flatMap { try session($0, sprint.createdAt) }
+                    let closed = sprint.closedAt ?? sprint.createdAt
+                    reason = try planned ?? ((sprint.summary ?? "").isEmpty ? nil
+                                             : MemoryIngest.retroTaint(sprint, closedAt: closed) { try session($0, closed) })
+                case .preview:
+                    guard let surface = try PreviewSurface.fetchOne(db, sql: "SELECT * FROM previewSurface WHERE companyId = ? AND name = ?",
+                                                                    arguments: [companyId, ref.id]) else { return gone }
+                    reason = try session(surface.setById, surface.updatedAt)
+                default:
+                    return gone
+                }
+                return (reason != nil, reason)
+            }
+        } catch {
+            return gone
         }
     }
 
@@ -234,13 +312,23 @@ extension Store {
     /// - `progress/<KEY>.md`: the item's holder's session now, or 5-lite's sticky mark (a tainted session held it);
     /// - `handoffs/<KEY>/…`: the hand-off row's own mark (its writer's session when it was written), or the item's as above;
     ///   a file no hand-off row names can't be attributed: tainted;
-    /// - `resources/company/…`: clean (the engine mirrors only untainted, unflagged owner resources there);
+    /// - `resources/company/<name>`: clean only when `<name>` (no leading dot) is exactly the mirror name (`F-<n>.<ext>`,
+    ///   `mirrorPath`) of a live resource of this company that is mirrored now (`Store.mirrors`: untainted, unflagged,
+    ///   company scope); the engine writes only those there. Any other name is tainted: in a Full-trust (unsandboxed) company
+    ///   an agent can plant one, such as `.F-1.md.tmp-<UUID>`, which the sweep leaves while its ctime is recent
+    ///   (`isPendingWrite`), and any chmod or write renews that, so it can stay for good. The file at the name must also hash
+    ///   (one descriptor, no link followed, its only link) to the row's `mirrorSha256`, or it was overwritten or relinked since
+    ///   the sweep. A lookup or read that fails: tainted;
     /// - `artifacts/<number>-<slug>/…`: the taint of this company's artifact row whose `storedPath` is that folder
     ///   (`artifactTaint`: the row's flag and its source's provenance; the folder is engine-written, write-denied to every
     ///   turn); a folder no row names (a leftover, a staging copy, another company's), a file beside the folders, or a lookup
     ///   that fails: tainted;
     /// - an agent's lab or notes (private: only it and the owner read them): its own place, not judged here;
     /// - anything else (an unknown item): it can't be determined, so tainted (fail closed).
+    /// Bytes past a mirrored resource's stored size (twice it) that a company mirror file may hold and still be hashed
+    /// (`onDiskBrahmaTaint`); a larger one reads tainted.
+    static let mirrorHashSlack: Int64 = 1 << 20
+
     private func onDiskBrahmaTaint(_ ref: WorkRef, companyId: String) throws -> (tainted: Bool, reason: String?) {
         let unknown = (true, Optional(Self.unplacedBrahmaReason))
         if RefAccess.privatePlace(ref) != nil { return (false, nil) }
@@ -252,6 +340,33 @@ extension Store {
         }
         switch parts[1] {
         case "resources" where parts[2] == "company":
+            guard parts.count == 4, !parts[3].isEmpty, !parts[3].hasPrefix(".") else { return unknown }
+            let path = "\(Store.resourceMirrorDir)/\(parts[3])"
+            let row: Resource?
+            do {
+                row = try writer.read { db in
+                    try Resource.fetchOne(db, sql: """
+                        SELECT * FROM resource WHERE companyId = ? AND mirrorPath = ? AND purgedAt IS NULL AND removedAt IS NULL
+                        """, arguments: [companyId, path])
+                }
+            } catch {
+                return unknown
+            }
+            // SQLite compared `mirrorPath` byte for byte; the name is the resource's own (`F-<n>.<ext>`), compared as bytes too.
+            guard let row, Store.mirrors(row), let ext = row.ext, Array(parts[3].utf8) == Array("\(row.ref).\(ext)".utf8),
+                  let mirrored = row.mirrorSha256 else { return unknown }
+            // Independent review ruling: the name must still hold the bytes the engine mirrored there, read through one
+            // descriptor that follows no link and is the name's only link (`MirrorFile.hash`): in a Full-trust company an agent
+            // can overwrite, hard-link or symlink it before the next sweep.
+            do {
+                guard let workspace = try company(id: companyId).map({ URL(fileURLWithPath: $0.workspacePath, isDirectory: true) })
+                else { return unknown }
+                let dir = try EngineFiles.openWalked(workspace: workspace, Store.resourceMirrorDir)
+                guard let read = try MirrorFile.hash(dir: dir, name: parts[3], shown: ref.id, limit: row.bytes * 2 + Self.mirrorHashSlack),
+                      read.fingerprint != nil, read.sha256 == mirrored else { return unknown }
+            } catch {
+                return unknown
+            }
             return (false, nil)
         case "artifacts":
             guard parts.count >= 4, parts.dropFirst(2).allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),

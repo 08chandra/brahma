@@ -4,6 +4,13 @@ import BrahmaCore
 /// A panel of Company › Settings that can be scrolled to (Plan X1 Task 18: MODELS links to SECRETS; `settings:<section>`).
 public enum SettingsSection: String, Equatable, Sendable, CaseIterable {
     case secrets, billing, models
+    /// Plan O Task O7: the Notifications panel (its "Decide from notifications" toggle).
+    case notifications
+}
+
+/// Plan O Task O12: a panel of Settings › What needs your approval that can be scrolled to (`approvals:<section>`).
+public enum ApprovalsSection: String, Equatable, Sendable, CaseIterable {
+    case setting, always, matrix, standing, limits
 }
 
 public enum SelectTarget: Equatable, Sendable {
@@ -13,6 +20,15 @@ public enum SelectTarget: Equatable, Sendable {
     case backups
     /// Inbox › Grants, Inbox › Digest, Company › Settings.
     case grants, digest, companySettings
+    /// Plan O Task O12: Settings › What needs your approval (`approvals`), or scrolled to a section (`approvals:<section>`).
+    case approvals
+    /// Plan O Task O16: Mission Control, where the setup card is (`setup`).
+    case setup
+    /// Plan O Task O18: Mission Control with the Results strip (`results`).
+    case results
+    /// Plan O Task O18: Backlog with done items shown (the Shipped tile; `backlog-done`).
+    case backlogDone
+    case approvalsSection(ApprovalsSection)
     /// `settings:<section>` (Plan X1 Task 18): Company › Settings scrolled to that panel (`SettingsSection`).
     case settingsSection(SettingsSection)
     /// Work › Releases.
@@ -70,6 +86,10 @@ public enum SelectTarget: Equatable, Sendable {
         case "grants": self = .grants
         case "digest": self = .digest
         case "settings": self = .companySettings
+        case "approvals": self = .approvals
+        case "setup": self = .setup
+        case "results": self = .results
+        case "backlog-done": self = .backlogDone
         case "releases": self = .releases
         case "merge": self = .mergeQueue
         case "merge-settings": self = .sheet(.mergeSettings)
@@ -95,6 +115,9 @@ public enum SelectTarget: Equatable, Sendable {
             case "settings":
                 guard let section = SettingsSection(rawValue: value.lowercased()) else { return nil }
                 self = .settingsSection(section)
+            case "approvals":
+                guard let section = ApprovalsSection(rawValue: value.lowercased()) else { return nil }
+                self = .approvalsSection(section)
             case "item": self = .item(key: value.uppercased())
             case "release": self = .release(ref: value.uppercased())
             case "ask": self = .ask(id: value)
@@ -118,6 +141,10 @@ public enum SelectTarget: Equatable, Sendable {
             case "changes": self = .changes(key: value.uppercased())
             case "vacancy": self = .sheet(.vacancy(managerHandle: value.lowercased()))
             case "fill-vacancy": self = .sheet(.fillVacancy(handle: EntityID(value.lowercased())))
+            // Plan O Task O10: `replay-export:<KEY>` opens Export replay… for that item, `replay-export:week` for this week
+            // (a key always has a number, so `week` is none).
+            case "replay-export" where value.lowercased() == "week": self = .sheet(.replayExportWeek)
+            case "replay-export": self = .sheet(.replayExport(itemKey: value.uppercased()))
             default: return nil
             }
         }
@@ -155,6 +182,9 @@ public struct LaunchOptions: Equatable, Sendable {
     /// `--map-bench=<seconds>`: run the map benchmark for that long. It implies `--map-demo` (the bench runs on the demo
     /// company's map window), so `--map-demo` need not be given with it.
     public var mapBench: Double?
+    /// `--ui-snapshot-height=<points>`: the snapshot window's content height, clamped to 600...1600 (Plan O: the Results chart is
+    /// drawn open only in a tall window).
+    public var snapshotHeight = 800.0
     /// `--ui-text-dump <file>` (Plan G13): once the snapshot is taken (or the smoke hold ends), every string of the app's
     /// visible windows' accessibility trees (labels, values, titles, help and tooltips), the notices a recording poster was
     /// handed, and the pasteboard after Select All + Copy, one per line.
@@ -176,6 +206,13 @@ public struct LaunchOptions: Equatable, Sendable {
             if args[i].hasPrefix("--map-demo-agents=") {
                 if let n = PathBytes.dropping(args[i], prefix: "--map-demo-agents=").flatMap({ Int($0) }) {
                     o.mapDemoAgents = min(OrgGenerator.range.upperBound, max(OrgGenerator.range.lowerBound, n))
+                }
+                i += 1
+                continue
+            }
+            if args[i].hasPrefix("--ui-snapshot-height=") {
+                if let v = PathBytes.dropping(args[i], prefix: "--ui-snapshot-height=").flatMap({ Double($0) }), v.isFinite {
+                    o.snapshotHeight = min(max(v, 600), 1600)
                 }
                 i += 1
                 continue

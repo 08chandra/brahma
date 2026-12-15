@@ -205,6 +205,11 @@ extension Store {
             body(&state)
             state.updatedAt = now
             try state.save(db)
+            // Plan O Task O15: the setup checklist's "First preview" reads whether a surface ever ran (`running`, or a CLI
+            // surface's `ran`); set once, never cleared by a later stop.
+            if state.status == .running || state.status == .ran {
+                try db.execute(sql: "UPDATE previewSurface SET everRan = 1 WHERE id = ? AND everRan = 0", arguments: [surfaceId])
+            }
             return state
         }
     }

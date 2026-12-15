@@ -20,7 +20,7 @@ struct Hire: ParsableCommand {
         let managerId = try manager.map { try resolveAgent(store, company: c, handle: $0).id }
         do {
             let a = try store.hire(companyId: c.id, name: handle, role: role, model: model, managerId: managerId, team: team)
-            print(safe("hired @\(a.name) (\(a.role), \(a.model)) into \(c.name)"))
+            print(shownLine("hired @\(a.name) (\(a.role), \(a.model)) into \(c.name)"))
         } catch StoreError.duplicateName {
             throw fail("@\(handle.lowercased()) already exists in \(c.name)")
         } catch StoreError.invalidName {
@@ -45,7 +45,7 @@ struct Kill: ParsableCommand {
         } catch is LifecycleError {
             throw fail("@\(a.name) is already killed")
         }
-        print("@\(a.name) killed")
+        print(shownLine("@\(a.name) killed"))
     }
 }
 
@@ -62,7 +62,7 @@ struct Pause: ParsableCommand {
         let a = try resolveAgent(store, company: try resolveCompany(store, company), handle: handle)
         guard a.state != .killed else { throw fail("@\(a.name) is killed") }
         let r = try store.setPaused(agentId: a.id, true)
-        print(r.state == .running ? "@\(r.name) will pause after its current turn" : "@\(r.name) paused (\(r.state.rawValue))")
+        print(shownLine(r.state == .running ? "@\(r.name) will pause after its current turn" : "@\(r.name) paused (\(fixed: r.state.rawValue))"))
     }
 }
 
@@ -78,6 +78,6 @@ struct Wake: ParsableCommand {
         let a = try resolveAgent(store, company: try resolveCompany(store, company), handle: handle)
         guard a.state != .killed else { throw fail("@\(a.name) is killed") }
         let r = try store.setPaused(agentId: a.id, false)
-        print("@\(r.name) is \(r.state.rawValue)")
+        print(shownLine("@\(r.name) is \(fixed: r.state.rawValue)"))
     }
 }

@@ -20,10 +20,10 @@ public enum EncodedForms {
     /// matches ML's own forms (raw, percent, JSON) of each entry too.
     public static func expand(_ values: [(name: String, value: String)]) -> [(name: String, value: String)] {
         var out: [(name: String, value: String)] = []
-        var seen = Set<String>()
+        var seen = Set<[UInt8]>()   // bytes: two spellings of one character are two forms
         func add(_ name: String, _ form: String, always: Bool = false) {
             guard always || form.count >= Redactor.minLength else { return }
-            if seen.insert("\(name)\u{0}\(form)").inserted { out.append((name, form)) }
+            if seen.insert(Array("\(name)\u{0}\(form)".utf8)).inserted { out.append((name, form)) }
         }
         for (name, value) in values { add(name, value, always: true) }
         // FW-7b (1, 5): a protected short value's encodings are expanded too, and protected (`protectDerivedForms`).
@@ -45,6 +45,20 @@ public enum EncodedForms {
                 encoded(PathBytes.replacing(interior.replacingOccurrences(of: "+", with: "-"), "/", with: "_"))
             }
             if short { Redactor.protectDerivedForms(of: value, derived) }
+        }
+        return out
+    }
+
+    /// `expanded` and what its entries decode to or look like in a decoded text: a value holding an escape of its own
+    /// (`p%40ss`) decodes past its spelling, and a form-encoded one keeps `+` for a space (as `TextGate`'s own forms).
+    static func decodedTargets(_ expanded: [(name: String, value: String)]) -> [(name: String, value: String)] {
+        var out: [(name: String, value: String)] = []
+        var seen = Set<[UInt8]>()
+        for (name, value) in expanded {
+            let decoded = [value] + (Redactor.gates(value) ? GlobalSearch.TextGate.decodedForms(value) : [])
+            let forms = decoded + decoded.filter { $0.contains(" ") }.map { $0.replacingOccurrences(of: " ", with: "+") }
+            Redactor.protectDerivedForms(of: value, forms)
+            for form in forms where !form.isEmpty && seen.insert(Array("\(name)\u{0}\(form)".utf8)).inserted { out.append((name, form)) }
         }
         return out
     }
@@ -269,8 +283,19 @@ public enum ArchiveMemberScan {
         var findings = try ContentScan.scan(data: data, isText: isText, knownValues: expanded, chunk: chunk)
         if !isText {
             findings += try ContentScan.scan(data: data, isText: true, knownValues: [], chunk: chunk).filter { !$0.isKnownValue }
+        } else if !findings.contains(where: \.isKnownValue) {
+            findings += decodedFindings(data, expanded: expanded)
         }
         return findings
+    }
+
+    /// Plan O gate fix round: the stored values a text holds only in another form (`EncodedValueFinder`), so a file holding one
+    /// is refused like a file holding the value itself. Values only, at the line each starts on. One byte scan and one needle
+    /// pass when the text holds no escape; else each decoded form (a bounded number, none longer than the text) is searched.
+    static func decodedFindings(_ data: Data, expanded: [(name: String, value: String)]) -> [ScanFinding] {
+        guard !expanded.isEmpty else { return [] }
+        return SecretScan.adding(SecretScan.valueFindings(String(decoding: data, as: UTF8.self),
+                                                          finder: EncodedValueFinder(EncodedForms.decodedTargets(expanded))), to: [])
     }
 }
 
@@ -520,6 +545,8 @@ public enum SecretGate {
     /// What stands for the ref's name in a cached refusal.
     static let refToken = "\u{1}ref\u{1}"
 
+    static func mayPassLater(_ message: String) -> Bool { !transientRefusals.isDisjoint(with: [message]) }
+
     /// Refusals that may not hold on another try, so never cached.
     static let transientRefusals: Set<String> = [
         "archives can't be scanned on this machine", SandboxedPDFReader.unavailable.message, SandboxedPDFReader.couldNotRun.message,
@@ -540,7 +567,12 @@ public enum SecretGate {
                         chunk: Int, shown: String, vouched: Bool = false) throws -> ScanVerdict {
         let expanded = EncodedForms.expand(knownValues)
         let raw = try ArchiveMemberScan.scanBytes(data, expanded: expanded, chunk: chunk)
-        if let known = raw.first(where: \.isKnownValue) { return .knownValue(known) }
+        if var known = raw.first(where: \.isKnownValue) {
+            // `check`'s contract: no line for a binary (a PDF's escaped string, found in its raw bytes since the gate
+            // rounds read every encoded form, has no line an owner could open).
+            if hasNoLines(data, ext: ext) { known.line = 0 }
+            return .knownValue(known)
+        }
         // Ruling 29: compressed data the engine can't open is never passed as clean (round 5, ruling 38: unless the owner
         // vouched for these exact bytes; their own bytes were scanned just above).
         if let format = ArchiveMemberScan.unscannableFormat(data), !vouched {
@@ -564,6 +596,13 @@ public enum SecretGate {
         return .clean
     }
 
+    /// Bytes a refusal names no line for: a PDF (by extension or header), or bytes that aren't UTF-8 text or hold a NUL.
+    static func hasNoLines(_ data: Data, ext: String) -> Bool {
+        if ext.lowercased() == "pdf" || data.starts(with: Array("%PDF-".utf8)) { return true }
+        if data.contains(0) { return true }
+        return String(data: data, encoding: .utf8) == nil
+    }
+
     /// The refusal of a secret pattern found inside decoded content (an archive member, a PDF part, a PNG text chunk).
     static func decodedRefusal(_ shown: String, label: String) -> WorkError {
         WorkError.invalid("\(shown) looks like it contains a secret (\(label)) inside compressed or embedded content, which can't be "
@@ -578,16 +617,16 @@ public enum SecretGate {
     /// every stored value redacted (a ref named after a secret never echoes it), at most 200 characters. Fix round 2 (m-2):
     /// characters a flattening or a display drops or turns into a space (line and paragraph separators, zero-width and
     /// direction marks, controls, white space) can split a value in a name and put it back together later; when the name
-    /// without them still holds a secret after the redaction, the whole name is withheld (`withheldName`).
+    /// without them still holds a secret after the redaction, the whole name is withheld (`withheldName`). Plan O gate fix
+    /// round: so is a name that still holds a stored value in an encoded form (`TextGate.stillHoldsValue`; the gate is built
+    /// only for a name that could: one with an escape or a character outside ASCII).
     static func shown(_ canonical: String, knownValues: [(name: String, value: String)]) -> String {
-        shown(canonical, expanded: EncodedForms.expand(knownValues))
-    }
-
-    /// `shown` with the stored values already expanded (`EncodedForms.expand`; Plan C Task C4a gates many names per query).
-    static func shown(_ canonical: String, expanded: [(name: String, value: String)]) -> String {
+        let expanded = EncodedForms.expand(knownValues)
         let redacted = ContentScan.redact(text: Store.flat(canonical, max: Int.max), findings: [], knownValues: expanded)
         let skeleton = String(String.UnicodeScalarView(redacted.unicodeScalars.filter { !isInvisible($0) }))
         if ContentScan.redact(text: skeleton, findings: [], knownValues: expanded) != skeleton { return withheldName }
+        if EncodedText.mayDecode(redacted) || redacted.utf8.contains(where: { $0 >= 0x80 }),
+           GlobalSearch.TextGate(knownValues: knownValues).stillHoldsValue(redacted) { return withheldName }
         return Store.flat(redacted, max: 200)
     }
 
@@ -595,7 +634,8 @@ public enum SecretGate {
     /// Unicode default-ignorable code point too (U+034F, the variation selectors U+FE00–FE0F and U+E0100–E01EF, the Hangul
     /// fillers U+115F/1160/3164, the Mongolian selectors U+180B–180D, …): a renderer draws none of them.
     static func isInvisible(_ s: Unicode.Scalar) -> Bool {
-        CharacterSet.whitespacesAndNewlines.contains(s) || CharacterSet.controlCharacters.contains(s)
+        if s.value < 0x80 { return s.value <= 0x20 || s.value == 0x7F }   // ASCII: the space and the controls
+        return CharacterSet.whitespacesAndNewlines.contains(s) || CharacterSet.controlCharacters.contains(s)
             || s.properties.generalCategory == .format || s.properties.isDefaultIgnorableCodePoint
             || s.value == 0x2028 || s.value == 0x2029
     }

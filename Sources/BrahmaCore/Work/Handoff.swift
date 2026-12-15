@@ -100,6 +100,10 @@ extension Store {
                 return "- " + ReviewDigest.flat(entry, max: 2000)
             }.joined(separator: "\n")
         }
+        // Plan O: a title the owner's client wrote is left out until the owner confirms it.
+        let title = ReviewDigest.flat(ClientText.fileTitle(item, clientName: try item.viaClientId.flatMap { try OwnerClient.fetchOne(db, key: $0)?.name },
+                                                            edited: Self.clientWords(db, item) == .changed),
+                                      max: 300)
         let check = item.checkSpec.map { "Check (rev \(item.checkRevision)): `\(ReviewDigest.flat($0.command, max: 400))`" } ?? "Check: none"
         let from = "From: @\(authorHandle)" + (recipientHandle.map { " to @\($0)" } ?? "") + (auto ? " (written by the engine)" : "")
         // I2: a hand-off from a session that read outside content says so first; the next holder's turn is tainted by it.
@@ -109,7 +113,7 @@ extension Store {
         # Hand-off
         \(warning)
         \(from)
-        Item: \(item.key) · \(ReviewDigest.flat(item.title, max: 200))
+        Item: \(item.key) · \(title)
 
         ## Goal
         \(ReviewDigest.quote(goal, maxChars: Self.maxHandoffField))

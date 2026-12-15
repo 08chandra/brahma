@@ -18,16 +18,17 @@ struct PreviewGroup: ParsableCommand {
             let surfaces = try store.previewSurfaces(companyId: c.id)
             guard !surfaces.isEmpty else { print("(no previews)"); return }
             let states = try store.previewStates(companyId: c.id)
+            let gate = CLITextGate.of(store)
             for s in surfaces {
                 let state = states[s.id]
-                var parts = [s.name, s.kind, (state?.status ?? .idle).rawValue]
+                var parts = [gate(s.name), s.kind, (state?.status ?? .idle).rawValue]
                 if let message = state?.message, !message.isEmpty {
-                    parts.append(message)
+                    parts.append(gate(message))
                 } else if let url = state?.resolvedURL ?? s.url {
-                    parts.append(url)
+                    parts.append(gate(url))
                 }
                 if let commit = state?.commit, !commit.isEmpty { parts.append("@" + String(commit.prefix(7))) }
-                print(safe(parts.joined(separator: "  ")))
+                print(gate.line(parts.joined(separator: "  ")))
             }
         }
     }
@@ -56,8 +57,8 @@ struct PreviewGroup: ParsableCommand {
                                      build: build, smoke: smoke, demo: demo, openapiPath: openapi, appPath: appPath, bundleId: bundleId,
                                      device: device)
             let surface: PreviewSurface
-            do { surface = try store.upsertPreviewSurface(companyId: c.id, by: .owner, draft) } catch let e as WorkError { throw fail(e.message) }
-            print(safe("Preview \(surface.name) (\(surface.kind)) set; the engine builds it from main."))
+            do { surface = try store.upsertPreviewSurface(companyId: c.id, by: .owner, draft) } catch let e as WorkError { throw fail(text: e.message) }
+            print(shownLine("Preview \(surface.name) (\(surface.kind)) set; the engine builds it from main."))
         }
     }
 
@@ -70,8 +71,8 @@ struct PreviewGroup: ParsableCommand {
             try requireOwnerShell()
             let (store, _) = try openStore()
             let c = try resolveCompany(store, company)
-            do { _ = try store.removePreviewSurface(companyId: c.id, name: name, by: .owner) } catch let e as WorkError { throw fail(e.message) }
-            print(safe("Preview \(name) removed."))
+            do { _ = try store.removePreviewSurface(companyId: c.id, name: name, by: .owner) } catch let e as WorkError { throw fail(text: e.message) }
+            print(shownLine("Preview \(name) removed."))
         }
     }
 
@@ -87,8 +88,8 @@ struct PreviewGroup: ParsableCommand {
             guard let surface = try store.previewSurfaces(companyId: c.id).first(where: { $0.name == name }) else {
                 throw fail("no preview named \(name)")
             }
-            do { try store.requestPreviewRestart(surfaceId: surface.id, by: .owner) } catch let e as WorkError { throw fail(e.message) }
-            print(safe("Preview \(surface.name) will restart."))
+            do { try store.requestPreviewRestart(surfaceId: surface.id, by: .owner) } catch let e as WorkError { throw fail(text: e.message) }
+            print(shownLine("Preview \(surface.name) will restart."))
         }
     }
 }

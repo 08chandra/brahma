@@ -341,12 +341,8 @@ public enum Spawn {
 
         /// Blocking: SIGTERM, up to `grace` of awake time for it to exit, SIGKILL; then it is swept and reaped.
         public func stop(grace: TimeInterval) {
-            if !process.hasExited() {
-                process.signalGroup(SIGTERM)
-                let deadline = AwakeTime.uptime() + grace
-                while !process.hasExited(), AwakeTime.uptime() < deadline { usleep(20_000) }
-                if !process.hasExited() { process.signalGroup(SIGKILL) }
-            }
+            let process = self.process
+            GroupStop.stop(grace: grace, hasExited: { process.hasExited() }, signal: { _ = process.signalGroup($0) })
             process.finish()
         }
 
@@ -439,5 +435,18 @@ public enum Spawn {
             }
             return lock.withLock { (kept, cut) }
         }
+    }
+}
+
+/// The stop every group child gets (Plan P Task 3, the logic of `Spawn.Child.stop` with its clock and pause injected): SIGTERM
+/// to the group, up to `grace` of awake time for it to exit, then SIGKILL. Nothing is sent to a child that has exited.
+public enum GroupStop {
+    public static func stop(grace: TimeInterval, hasExited: () -> Bool, signal: (Int32) -> Void,
+                            uptime: () -> TimeInterval = { AwakeTime.uptime() }, pause: () -> Void = { usleep(20_000) }) {
+        guard !hasExited() else { return }
+        signal(SIGTERM)
+        let deadline = uptime() + grace
+        while !hasExited(), uptime() < deadline { pause() }
+        if !hasExited() { signal(SIGKILL) }
     }
 }

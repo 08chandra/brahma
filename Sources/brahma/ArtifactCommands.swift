@@ -11,14 +11,15 @@ struct ArtifactsGroup: ParsableCommand {
         subcommands: [List.self, Publish.self, Remove.self], defaultSubcommand: List.self)
 
     /// `AR-<n>  <kind>  <title>  @<by>  <yyyy-MM-dd HH:mm>`.
-    static func line(_ a: Artifact, names: [String: String]) -> String {
+    /// `names` come gated.
+    static func line(_ a: Artifact, names: [String: String], gate: CLITextGate) -> String {
         let by = a.publishedById == "owner" ? "owner" : names[a.publishedById] ?? a.publishedById
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.timeZone = cliTimeZone
         f.dateFormat = "yyyy-MM-dd HH:mm"
-        let title = a.title.split(whereSeparator: \.isNewline).joined(separator: " ")
-        return safe([a.ref, a.kind.rawValue, title, "@\(by)", f.string(from: a.createdAt)].joined(separator: "  "))
+        let title = gate(a.title).split(whereSeparator: \.isNewline).joined(separator: " ")
+        return gate.line([a.ref, a.kind.rawValue, title, "@\(by)", f.string(from: a.createdAt)].joined(separator: "  "))
     }
 
     struct List: ParsableCommand {
@@ -29,8 +30,9 @@ struct ArtifactsGroup: ParsableCommand {
         func run() throws {
             let (store, _) = try openStore()
             let c = try resolveCompany(store, company)
-            let names = Dictionary(try store.agents(companyId: c.id).map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
-            for a in try store.artifacts(companyId: c.id, limit: max(1, min(limit, 500))) { print(ArtifactsGroup.line(a, names: names)) }
+            let gate = CLITextGate.of(store)
+            let names = Dictionary(try store.agents(companyId: c.id).map { ($0.id, gate($0.name)) }, uniquingKeysWith: { a, _ in a })
+            for a in try store.artifacts(companyId: c.id, limit: max(1, min(limit, 500))) { print(ArtifactsGroup.line(a, names: names, gate: gate)) }
         }
     }
 
@@ -50,8 +52,11 @@ struct ArtifactsGroup: ParsableCommand {
             let artifact: Artifact
             do {
                 artifact = try store.publishArtifact(companyId: c.id, by: .owner, sourcePath: path, title: title, itemKey: item, baseDirectory: cwd)
-            } catch let e as WorkError { throw fail(e.message) }
-            print(safe(artifact.publishedLine))
+            } catch let e as WorkError { throw fail(text: e.message) }
+            let gate = CLITextGate.of(store)
+            var shown = artifact
+            shown.title = gate(artifact.title)
+            print(gate.line(shown.publishedLine))
         }
     }
 
@@ -62,11 +67,11 @@ struct ArtifactsGroup: ParsableCommand {
 
         func run() throws {
             try requireOwnerShell()
-            guard let number = Artifact.parseRef(artifact) else { throw fail(ArtifactMessages.refShape) }
+            guard let number = Artifact.parseRef(artifact) else { throw fail(CLIMessage(fixed: ArtifactMessages.refShape)) }
             let (store, _) = try openStore()
             let c = try resolveCompany(store, company)
             guard let a = try store.artifact(companyId: c.id, number: number) else { throw fail("no artifact AR-\(number)") }
-            do { try store.deleteArtifact(id: a.id, by: .owner) } catch let e as WorkError { throw fail(e.message) }
+            do { try store.deleteArtifact(id: a.id, by: .owner) } catch let e as WorkError { throw fail(text: e.message) }
             print("Deleted \(a.ref).")
         }
     }

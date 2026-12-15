@@ -14,7 +14,7 @@ enum RefActions {
             guard !literal.isEmpty else { return }
             // Plan G9 (D8): through the one pasteboard path, gated again with the company's current gate. G6–G9 fix round 1:
             // copied exactly or not at all (never a cut or display-altered literal).
-            Pasteboard.copy(model.companyGate.exact(literal, max: 4000))
+            await Pasteboard.copy(model.companyGate.exact(literal, max: 4000), model: model)
         }
     }
 

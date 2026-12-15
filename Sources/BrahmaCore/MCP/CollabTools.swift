@@ -92,6 +92,39 @@ extension CompanyTools {
         ]
     }
 
+    /// Plan O Task O13 (spec §6.6 step 3): the concierge-only answer of a What next run. Listed only for a run whose request
+    /// is `.next` (`conciergeNextSpecs`), where `show` is not listed; it only delivers cited options: the engine files the ask.
+    static func proposeNextSpec() -> ToolSpec {
+        let s = Self.self
+        let option: JSONValue = .object([
+            "type": .string("object"),
+            "properties": .object(["title": s.prop("string", "At most 80 characters"),
+                                   "why": s.prop("string", "At most 300 characters; end every sentence with this option's refs, like [1]"),
+                                   "refs": s.refsProp("1-6 refs this option relies on")]),
+            "required": .array([.string("title"), .string("why"), .string("refs")]),
+        ])
+        return ToolSpec(name: "propose_next",
+                        description: "Send the owner 2-3 options for the next task, one recommended. The owner chooses; nothing is created until then.",
+                        inputSchema: s.schema(["options": .object(["type": .string("array"), "items": option,
+                                                                   "description": .string("2 or 3 options")]),
+                                               "recommended": s.prop("integer", "The number of the option you recommend (1-3)")],
+                                              required: ["options", "recommended"]))
+    }
+
+    /// A What next run's whole surface: `find_refs`, `search`, `open_ref`, `propose_next` (no `show`).
+    static func conciergeNextSpecs() -> [ToolSpec] {
+        conciergeSpecs().filter { $0.name != "show" } + [proposeNextSpec()]
+    }
+
+    /// Whether the concierge's run answers a What next request (nil: the request can't be read).
+    func conciergeRunIsNext(_ request: String) -> Bool? {
+        guard !request.isEmpty else { return false }
+        do { return try store.showRequest(companyId: companyId, id: request)?.kind == .next } catch {
+            diagnostics("brahma mcp: could not read the concierge's request: \(error)")
+            return nil
+        }
+    }
+
     /// The concierge's calls (`brahma mcp --agent concierge`): only while its run of `request` is live; read as `.concierge`
     /// (the owner's access minus secret values); `show` answers that request only. Refusals are the generic texts.
     func callAsConcierge(_ name: String, _ args: [String: JSONValue], request: String) throws -> ToolOutput {
@@ -100,7 +133,9 @@ extension CompanyTools {
             diagnostics("brahma mcp: could not check the concierge's run: \(error)")
             live = false
         }
-        guard live else { throw ToolError(engineText: Self.turnEndedMessage) }
+        // Plan O Task O13: a What next run answers only with propose_next; any other run never sees it (fail closed: a request
+        // that can't be read is refused like an ended run).
+        guard live, let isNext = conciergeRunIsNext(request) else { throw ToolError(engineText: Self.turnEndedMessage) }
         do {
             return try collabGeneric {
                 switch name {
@@ -129,8 +164,10 @@ extension CompanyTools {
                                                    now: Store.now(), archives: env.archives)
                     if opened.tainted { try markRunTainted(request, "ref:\(opened.canonical)") }
                     return opened.prompt
-                case "show":
+                case "show" where !isNext:
                     return try showTool(args, caller: .concierge, request: request)
+                case "propose_next" where isNext:
+                    return try proposeNextTool(args, request: request)
                 default:
                     throw ToolError(message: "unknown tool: \(engine: name)")
                 }
@@ -171,6 +208,29 @@ extension CompanyTools {
         }
         return engineLines(try store.answerShow(companyId: companyId, caller: caller, request: request, refs: refs, notes: notes,
                                                 note: note, knownValues: known, now: Store.now()))
+    }
+
+    /// `propose_next {options: [{title, why, refs}], recommended}` for the concierge's What next run of `request`.
+    func proposeNextTool(_ args: [String: JSONValue], request: String) throws -> ToolOutput {
+        guard let list = args["options"]?.arrayValue else { throw ToolError(message: "options must be a list of {title, why, refs}") }
+        let options: [NextTasks.Option] = try list.map { v in
+            guard let o = v.objectValue, let title = o["title"]?.stringValue, let why = o["why"]?.stringValue,
+                  let refs = o["refs"]?.arrayValue else { throw ToolError(message: "each option is {title, why, refs}") }
+            return NextTasks.Option(title: title, why: why, refs: try refs.map {
+                guard let s = $0.stringValue else { throw ToolError(message: "refs are strings") }
+                return s
+            })
+        }
+        guard let n = args["recommended"]?.numberValue, n == n.rounded(), abs(n) < 100 else {
+            throw ToolError(message: "recommended is the number of one of your options")
+        }
+        let known: [(name: String, value: String)]
+        do { known = try store.allKnownSecretValues(companyId: companyId, vault: vault ?? UnavailableVault()) } catch {
+            diagnostics("brahma mcp: could not read the stored secrets to check the options: \(error)")
+            throw ToolError(message: "the options could not be checked for secrets right now, so nothing was sent; try again")
+        }
+        return PromptBuilder.literal(try store.answerProposeNext(companyId: companyId, requestId: request, options: options,
+                                                                 recommended: Int(n), knownValues: known, now: Store.now()))
     }
 
     /// `find_refs {query}`: the Show bar's resolver for the concierge, printed as `search` prints.

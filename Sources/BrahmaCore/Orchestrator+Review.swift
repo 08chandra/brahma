@@ -35,7 +35,7 @@ extension Orchestrator {
                 throw GitError.failed(command: "merge-base", status: 1, stderr: "the branch shares no history with main")
             }
             names = try git.nameStatus(base: base, head: commit)
-            diff = try git.diff(base: base, head: commit)
+            diff = try store.gated(git.diff(base: base, head: commit))
         } catch {
             diff = ("(the diff could not be produced: \(String(describing: error).prefix(200)))", false)
         }
@@ -47,7 +47,8 @@ extension Orchestrator {
                                          worktree: git.worktreePath(key: item.key).path, timeZone: store.ownerTimeZone(),
                                          untrusted: item.carriesTaint || submitted?.taintedOrigin == true,
                                          // C3b: the diff holds commits a tainted session made (fail closed: unreadable is tainted).
-                                         taintedCommits: store.reviewDiffTaint(companyId: company.id, itemKey: item.key, commit: commit))
+                                         taintedCommits: store.reviewDiffTaint(companyId: company.id, itemKey: item.key, commit: commit),
+                                         clientName: try store.clientName(item.viaClientId), clientEdited: store.clientTextEdited(item))
         var context = ReviewTurnContext(item: item, worktree: git.worktreePath(key: item.key), digest: digest,
                                         deep: item.tier == .l || !item.reviewFlags.isEmpty)
         context.untrusted = item.carriesTaint || submitted?.taintedOrigin == true
@@ -87,12 +88,13 @@ extension Orchestrator {
         for sample in samples {
             guard let item = try store.workItem(id: sample.itemId), item.companyId == company.id else { continue }
             guard let base = sample.baseCommit, let merged = sample.mergedCommit,
-                  let names = try? git.nameStatus(base: base, head: merged), let diff = try? git.diff(base: base, head: merged) else {
+                  let names = try? git.nameStatus(base: base, head: merged), let diff = try? store.gated(git.diff(base: base, head: merged)) else {
                 deferred.append(sample.itemId)
                 continue
             }
             let author = try sample.authorId.flatMap { try store.agent(id: $0) }?.name
-            entries.append(AuditDigest.Entry(item: item, author: author, mergedCommit: sample.mergedCommit, nameStatus: names, diff: diff))
+            entries.append(AuditDigest.Entry(item: item, author: author, mergedCommit: sample.mergedCommit, nameStatus: names, diff: diff,
+                                             clientName: try store.clientName(item.viaClientId), clientEdited: store.clientTextEdited(item)))
         }
         try store.deferAudits(itemIds: deferred, agentId: agent.id)
         guard !entries.isEmpty else { return nil }

@@ -1,13 +1,11 @@
 #!/bin/bash
-# Seeds BRAHMA_HOME with two demo companies. Refuses to touch the default data home.
+# Seeds BRAHMA_HOME with two demo companies. Refuses the default data home, the default workspaces folder (~/Brahma) and any
+# source checkout (scripts/seed-guard.sh).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-DEFAULT_HOME="$HOME/Library/Application Support/Brahma"
-if [ -z "${BRAHMA_HOME:-}" ] || [ -z "${BRAHMA_WORKSPACES:-}" ] || [ "$BRAHMA_HOME" = "$DEFAULT_HOME" ]; then
-  echo "set BRAHMA_HOME and BRAHMA_WORKSPACES to temp dirs" >&2
-  exit 1
-fi
+. scripts/seed-guard.sh
+seed_guard seed-demo.sh
 
 B=.build/Brahma.app/Contents/Helpers/brahma
 # Owner commands need an owner key; `owner init` insists on a terminal, so run it under a pseudo-terminal.

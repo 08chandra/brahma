@@ -46,9 +46,9 @@ extension Store {
                 }
             }
             input.blockerGroups = groups.map { StallBlockerGroup(target: $0.key, count: $0.value) }
-            let asks = try Ask.filter(Column("companyId") == companyId && Column("status") == AskStatus.pendingOwner.rawValue).fetchAll(db)
-            input.ownerAskCount = asks.count
-            input.oldestOwnerAsk = asks.map { max(0, active - $0.statusSinceActive) }.max() ?? 0
+            let waiting = try Store.ownerAskWait(db, companyId: companyId)
+            input.ownerAskCount = waiting.count
+            input.oldestOwnerAsk = waiting.oldest ?? 0
             for row in try DeadlockRecord.filter(Column("companyId") == companyId && Column("resolvedAt") == nil)
                 .order(Column("id")).fetchAll(db) {
                 input.deadlocks.append(try row.memberIds.map { try Agent.fetchOne(db, key: $0)?.name ?? "?" })
@@ -106,6 +106,18 @@ extension Store {
         // (T17 fix round 1): `brahma status` prints the first reason, so every state that had one before keeps it first.
         report.reasons.append(contentsOf: try gatewayWaitReasons(companyId: companyId, now: now))
         return report
+    }
+
+    /// The asks waiting for the owner, and how long the oldest has: company-active seconds since it reached the owner
+    /// (`statusSinceActive`), so a paused company, an engine hold or a closed app never ages it, and time spent with the
+    /// company's own approvers first is not the owner's. The one definition: the WHY bar (`stallReport`) and the Results'
+    /// Approvals (`OutcomeSummary`) both read it.
+    static func ownerAskWait(_ db: Database, companyId: String) throws -> (count: Int, oldest: TimeInterval?) {
+        let row = try Row.fetchOne(db, sql: """
+            SELECT COUNT(*) AS n, MIN(statusSinceActive) AS since FROM ask WHERE companyId = ? AND status = 'pendingOwner'
+            """, arguments: [companyId])
+        guard let since: Double = row?["since"] else { return (row?["n"] ?? 0, nil) }
+        return (row?["n"] ?? 0, max(0, try Store.activeNow(db: db, companyId: companyId) - since))
     }
 
     /// Whether a fallback company runs on its key now: its subscription closed (the five-hour gate, or the provider policy off)

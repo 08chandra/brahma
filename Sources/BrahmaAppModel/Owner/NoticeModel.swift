@@ -27,9 +27,12 @@ extension AppModel {
                                     prefs: try store.ownerPrefs(), now: now, tz: store.ownerTimeZone())
             }.value
             var failed: [PostedNotice] = []
+            // Controller ruling (final review half B): every banner is gated with every company's stored values, read strictly
+            // once for this pass; nil (a secret can't be read) posts engine words only, never actionable.
+            let strict = plan.post.isEmpty ? nil : await noticeGate()
             for notice in plan.post {
-                // Plan G9: re-gated at the poster, with the company's gate fresh at this moment.
-                let gated = await gatedNotice(notice)
+                // Plan G9: re-gated at the poster, with the values fresh at this moment.
+                let gated = await planActions(gatedNotice(notice, strict: strict), strict: strict)  // Plan O O7: Approve/Deny or Open only
                 if !(await poster.post(gated)) { failed.append(notice) }
             }
             let marks = plan.marks(failed: failed)
@@ -43,17 +46,22 @@ extension AppModel {
         }
     }
 
-    /// Plan G9: the notice as posted: its company's display gate refreshed first (Ruling G-R (a)), its name gated with it;
-    /// a summary across companies is withheld when any company's values are unread or held.
-    func gatedNotice(_ notice: PostedNotice) async -> GatedNotice {
+    /// Plan G9: the notice as posted, gated with `strict` (controller ruling, final review half B: every company's stored
+    /// values, read strictly by `noticeGate`), its company's name gated with it. Nil `strict` (a stored secret of any company
+    /// can't be read): `GatedNotice.held`, engine words only. A summary across companies with no company known is withheld.
+    func gatedNotice(_ notice: PostedNotice, strict: DisplayGate?) -> GatedNotice {
+        guard let strict else { return GatedNotice.held(notice) }
         if let companyId = notice.companyId {
-            let gate = await freshDisplayGate(for: companyId)
             let name = snapshot.companies.first { $0.id.raw == companyId }?.company.name
-            return GatedNotice.make(notice, gate: gate, companyName: name)
+            return GatedNotice.make(notice, gate: strict, companyName: name)
         }
-        var gates: [DisplayGate] = []
-        for c in snapshot.companies { gates.append(await freshDisplayGate(for: c.id.raw)) }
-        let held = gates.isEmpty || gates.contains { !$0.isRead || $0.holds(notice.title) || $0.holds(notice.body) }
-        return GatedNotice.make(notice, gate: held ? .unread : gates[0], companyName: nil)
+        return GatedNotice.make(notice, gate: snapshot.companies.isEmpty ? .unread : strict, companyName: nil)
+    }
+
+    /// Controller ruling (final review half B): the gate every desktop notice is posted and acted on with: every company's
+    /// stored values, each secret read (`DisplayGateReader.allCompaniesStrict`, the CLI's rule), without a Keychain prompt.
+    /// Nil when any stored secret can't be read.
+    func noticeGate() async -> DisplayGate? {
+        await DisplayGateReader.allCompaniesStrictNow(store: store, vault: secretVault)
     }
 }

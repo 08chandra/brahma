@@ -96,7 +96,7 @@ public enum ExtensionLibrary {
         var prepared = try prepare(staged: staged, store: store, paths: paths, companyId: companyId, options: options)
         if let claude {
             // I1: Claude's own checks run only on a package the validator passed.
-            let checks = await ExtensionValidator.claudeChecks(staged: staged.dir, check: claude)
+            let checks = await ExtensionValidator.claudeChecks(staged: staged.dir, check: claude, shown: store.redactedTailOrWithheld)
             prepared.result.issues += checks.issues
             prepared.result.issues.sort()
             prepared.alwaysOn = checks.alwaysOnTokens

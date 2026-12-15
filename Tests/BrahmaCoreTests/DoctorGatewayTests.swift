@@ -48,12 +48,12 @@ import GRDB
         // its shutdown.
         try store.setGatewayStatus(nil)
         let world = try World(store: store, gatewayProblem: "bind refused")
-        try await world.orchestrator.start()
+        try await world.orchestrator.startForTest()
         #expect(try store.gatewayStatus() == .notRunning("the model gateway did not start: bind refused"))
         await world.orchestrator.shutdown(bound: .seconds(5))
         #expect(try store.gatewayStatus() == nil)
         let plain = try World(store: store)
-        try await plain.orchestrator.start()
+        try await plain.orchestrator.startForTest()
         #expect(try store.gatewayStatus() == .notRunning("the model gateway is not running"))
         await plain.orchestrator.shutdown(bound: .seconds(5))
     }

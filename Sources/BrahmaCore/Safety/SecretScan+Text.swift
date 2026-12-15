@@ -54,17 +54,39 @@ extension SecretScan {
                     for r in Redactor.wholeTokenRanges(of: form, in: ns) { add("stored secret \(name)", r.location, known: true) }
                     continue
                 }
-                var search = whole
-                while search.length > 0 {
-                    let r = ns.range(of: form, options: .literal, range: search)
-                    guard r.location != NSNotFound else { break }
-                    add("stored secret \(name)", r.location, known: true)
-                    let next = r.location + max(r.length, 1)
-                    search = NSRange(location: next, length: ns.length - next)
-                }
+                for r in ContentScan.literalRanges(of: form, in: ns) { add("stored secret \(name)", r.location, known: true) }
             }
         }
         return found.sorted { $0.finding.line != $1.finding.line ? $0.finding.line < $1.finding.line : $0.order < $1.order }
             .map(\.finding)
+    }
+
+    /// `textFindings`, and (Plan O gate fix round 2) each stored value the text holds in any form it can be read in
+    /// (`EncodedValueFinder`), at the line its span starts on: what a text an agent or the owner hands over to be kept (a
+    /// handbook edit, a fact, a dropped file) is refused or asked about for, never silently changed.
+    static func readableFindings(_ text: String, knownValues: [(name: String, value: String)], finder: EncodedValueFinder) -> [ScanFinding] {
+        adding(valueFindings(text, finder: finder), to: textFindings(text, knownValues: knownValues))
+    }
+
+    /// The stored values `finder` finds in `text`, by line.
+    static func valueFindings(_ text: String, finder: EncodedValueFinder) -> [ScanFinding] {
+        let spans = finder.found(in: text)
+        guard !spans.isEmpty else { return [] }
+        var found: [ScanFinding] = [], line = 1, at = 0
+        let newline = UInt8(ascii: "\n"), bytes = Array(text.utf8)
+        for span in spans {   // in order
+            line += bytes[at..<span.range.lowerBound].reduce(0) { $1 == newline ? $0 + 1 : $0 }
+            at = span.range.lowerBound
+            found.append(ScanFinding(label: "stored secret \(span.name)", line: line, isKnownValue: true))
+        }
+        return found
+    }
+
+    /// `more` merged into `findings`: each (label, line) once, in line order.
+    static func adding(_ more: [ScanFinding], to findings: [ScanFinding]) -> [ScanFinding] {
+        guard !more.isEmpty else { return findings }
+        var seen = Set<String>()
+        return (findings + more).filter { seen.insert("\($0.label)\n\($0.line)").inserted }.enumerated()
+            .sorted { $0.element.line != $1.element.line ? $0.element.line < $1.element.line : $0.offset < $1.offset }.map(\.element)
     }
 }

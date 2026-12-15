@@ -218,9 +218,9 @@ public struct TranscriptCapture: Sendable {
             } else if let value = try? decoder.decode(JSONValue.self, from: line) {
                 let cleaned = redactor.applyJSON(value)
                 if cleaned == value { out.append(line) } else if let encoded = try? encoder.encode(cleaned) { out.append(encoded) }
-                else { out.append(Data(redactor.apply(String(decoding: line, as: UTF8.self)).utf8)) }
+                else { out.append(Data(redactor.applyForReader(String(decoding: line, as: UTF8.self)).utf8)) }
             } else {
-                out.append(Data(redactor.apply(String(decoding: line, as: UTF8.self)).utf8))
+                out.append(Data(redactor.applyForReader(String(decoding: line, as: UTF8.self)).utf8))
             }
             if lineEnd < slice.endIndex { out.append(0x0A) }
             lineStart = lineEnd < slice.endIndex ? slice.index(after: lineEnd) : lineEnd

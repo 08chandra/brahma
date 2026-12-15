@@ -30,6 +30,7 @@ public struct BackendAdapter: PreviewAdapter {
     public static let openapiMaxBytes = 2_097_152
     static let openapiRefusal = "openapi_path must be a regular file of at most 2 MB inside the repo"
     static let openapiWithheld = "openapi_path was not copied: secrets could not be loaded to scrub it"
+    static let openapiHoldsSecret = "openapi_path was not copied: it holds a stored secret that can't be taken out of it as valid JSON; remove it from the file"
     static let offOrigin = "the smoke path does not stay on the preview's origin"
     static let ownPortOnly = "smoke requests run only against the preview's own port"
     static let foreignPort = "a backend preview must serve on its own port ($PORT)"
@@ -165,18 +166,19 @@ public struct BackendAdapter: PreviewAdapter {
         } else if error == nil, response.status == nil {
             error = "no response"
         }
-        let body = String(response.bodyPrefix.prefix(SmokeRequest.bodyKept))
+        // Plan O gate fix round 2: gated before it is cut. The helper has cut it already when it is at its limit.
+        let body = redacted(response.bodyPrefix, redactor, cutAtEnd: SmokeRequest.mayBeCut(response.bodyPrefix))
         return SmokeResult(url: redacted(url.absoluteString, redactor) ?? "", method: request.method, status: response.status,
-                           millis: response.millis, bodyPrefix: redacted(body, redactor) ?? "", ok: ok,
+                           millis: response.millis, bodyPrefix: String((body ?? "").prefix(SmokeRequest.bodyKept)), ok: ok,
                            error: error.map { redacted($0, redactor) ?? "withheld (secrets not loaded)" })
     }
 
     /// `text` redacted, or nil when there is no redactor that has loaded (the text is withheld).
-    static func redacted(_ text: String, _ redactor: Redactor?) -> String? {
+    static func redacted(_ text: String, _ redactor: Redactor?, cutAtEnd: Bool = false) -> String? {
         guard let redactor else { return nil }
         if !redactor.hasLoaded, let load = redactor.takeLoader() { load() }
         guard redactor.hasLoaded else { return nil }
-        return redactor.apply(text)
+        return redactor.applyForReader(text, cutAtEnd: cutAtEnd)
     }
 
     // MARK: OpenAPI
@@ -211,7 +213,7 @@ public struct BackendAdapter: PreviewAdapter {
         }
         let args = StageCopyArgs(source: place.resolvedPath, mode: .openapi, ext: "", entry: "openapi.json", remainingQuota: 0)
         let engine = PrincipalSet(companyId: "", members: [.engine], ownerProfile: .sandboxed)
-        let data: Data
+        var data: Data
         do throws(HelperError) {
             let reply: HelperReply<StageCopyResult> = try await helper.run(.stageCopy, args: args, principals: engine,
                                                                            places: HelperTargets(targets: [place]), network: .none)
@@ -222,6 +224,14 @@ public struct BackendAdapter: PreviewAdapter {
             data = try reply.read(file, limit: openapiMaxBytes)
         } catch {
             return refuse()
+        }
+        // Plan O gate fix round 2: a JSON document is redacted string by string, so it is still JSON after; the scrub below then
+        // finds nothing in it (and is all there is for a file that is not JSON).
+        switch redactedJSON(data, redactor: c.redactor) {
+        case .notJSON: break
+        case .json(let clean): data = clean
+        case .refused: return openapiHoldsSecret
+        case .notLoaded: return openapiWithheld
         }
         do {
             _ = try EngineFiles.directory(workspace: c.layout.workspace, logs)
@@ -239,6 +249,30 @@ public struct BackendAdapter: PreviewAdapter {
             return refuse()
         }
         return nil
+    }
+
+    enum RedactedJSON: Equatable { case notJSON, json(Data), refused, notLoaded }
+
+    /// `data`'s JSON with each string and key redacted (`Redactor.applyJSON`); the same bytes when they hold no value. `refused`
+    /// when a value can still be read in the result (a number, or a member the parser dropped): nothing is guessed at.
+    static func redactedJSON(_ data: Data, redactor: Redactor?) -> RedactedJSON {
+        let json: JSONValue
+        do { json = try JSONDecoder().decode(JSONValue.self, from: data) } catch { return .notJSON }
+        guard let redactor else { return .notLoaded }
+        if !redactor.hasLoaded, let load = redactor.takeLoader() { load() }
+        guard redactor.hasLoaded else { return .notLoaded }
+        guard !redactor.holdsNoValue else { return .json(data) }
+        func clean(_ d: Data) -> Bool {
+            let text = String(decoding: d, as: UTF8.self)
+            return redactor.applyForReader(text).hasSameScalars(as: text)
+        }
+        if clean(data) { return .json(data) }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        do {
+            let out = try encoder.encode(redactor.applyJSON(json))
+            return clean(out) ? .json(out) : .refused
+        } catch { return .refused }
     }
 
     /// Removes the engine's OpenAPI copy of the surface, if any (the entry itself, by descriptor, never through a link).

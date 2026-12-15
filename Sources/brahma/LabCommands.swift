@@ -44,8 +44,8 @@ struct LabClearTaint: ParsableCommand {
             let cleared: Bool
             do { cleared = try LabProvenance.clearCompanyMark(store: store, paths: paths, companyId: c.id, owner: owner) }
             catch let e as LabProvenance.ClearRefused { throw fail("refused: \(e.message)") }
-            catch let e as WorkError { throw fail(e.message) }
-            print(safe(cleared ? "cleared \(c.name)'s lab marks" : "\(c.name) carries no lab mark"))
+            catch let e as WorkError { throw fail(text: e.message) }
+            print(shownLine(cleared ? "cleared \(c.name)'s lab marks" : "\(c.name) carries no lab mark"))
             if try store.machineLabTaint()?.source != nil {
                 print("the machine-wide mark still applies to every lab: brahma lab clear-taint --machine-wide")
             }
@@ -53,10 +53,10 @@ struct LabClearTaint: ParsableCommand {
         }
         let a = try resolveAgent(store, company: c, handle: agent)
         let cleared: Bool
-        do { cleared = try store.clearLabTaint(companyId: c.id, agentId: a.id, owner: owner) } catch let e as WorkError { throw fail(e.message) }
-        print(safe(cleared ? "cleared @\(a.name)'s lab mark" : "@\(a.name)'s lab carries no mark"))
+        do { cleared = try store.clearLabTaint(companyId: c.id, agentId: a.id, owner: owner) } catch let e as WorkError { throw fail(text: e.message) }
+        print(shownLine(cleared ? "cleared @\(a.name)'s lab mark" : "@\(a.name)'s lab carries no mark"))
         if try store.companyLabTaint(companyId: c.id) != nil {
-            print(safe("\(c.name)'s company mark still applies to every lab: brahma lab clear-taint \(c.slug)"))
+            print(shownLine("\(c.name)'s company mark still applies to every lab: brahma lab clear-taint \(c.slug)"))
         }
         if try store.machineLabTaint()?.source != nil {
             print("the machine-wide mark still applies to every lab: brahma lab clear-taint --machine-wide")

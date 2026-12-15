@@ -13,6 +13,13 @@ struct MissionControlView: View {
             let maxTop = max(240, geo.size.height - 140)
             let maxPreview = max(200, geo.size.width - 300)
             VStack(spacing: 0) {
+                // Plan O Task O16: the setup card above the split while it is shown.
+                SetupCardView(model: model).padding([.horizontal, .top], BrahmaTheme.spaceXS)
+                    .fixedSize(horizontal: false, vertical: true).layoutPriority(2)
+                // Plan O Task O18 (E1): the Results strip and its collapsible timeline; nothing below changes.
+                // The view's bottom edge in the window is the window's height: its own leaves out the top bar and any banner.
+                ResultsStrip(model: model, windowHeight: geo.frame(in: .global).maxY).padding([.horizontal, .top], BrahmaTheme.spaceXS)
+                    .layoutPriority(2)
                 HStack(spacing: 0) {
                     // Plan C C7a: the Show bar and the OPENED strip sit above the tab strip.
                     PreviewPane(model: model) { ShowBar(model: model) }
@@ -22,10 +29,12 @@ struct MissionControlView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .padding(BrahmaTheme.spaceXS)
-                .frame(height: min(topHeight, maxTop))
+                // At the height it was dragged to, or less: what is above it never pushes the activity feed out of the window.
+                .frame(minHeight: 200, maxHeight: min(topHeight, maxTop))
+                .layoutPriority(1)
                 SplitDivider(width: $topHeight, range: 240...maxTop, axis: .horizontal)
                 ActivityFeedView(model: model, compact: true)
-                    .frame(maxHeight: .infinity)
+                    .frame(minHeight: 96, maxHeight: .infinity)
             }
         }
         .background(BrahmaTheme.bg0)

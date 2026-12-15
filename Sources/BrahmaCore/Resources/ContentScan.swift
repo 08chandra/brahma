@@ -34,6 +34,28 @@ public enum ContentScan {
         }
     }
 
+    // MARK: A dropped file
+
+    /// Plan O gate fix round 2: the scan of a file the owner adds (`ResourceIntake` inspects it, `ContentVault` repeats it on
+    /// the bytes it copies, and the two must agree): `scan`, and every stored value the file holds in another form, so a file
+    /// holding one is never mirrored for agents as it is. A text (at most `ArtifactPolicy.maxFileBytes`) is read whole, for
+    /// every form it decodes to (`EncodedValueFinder`); a binary of any size is streamed, for the encoded copies of each value
+    /// (`EncodedForms`: base64, hex, percent).
+    static func scanDropped(fd: Int32, bytes: Int64, isText: Bool, knownValues: [(name: String, value: String)]) throws -> [ScanFinding] {
+        guard isText else { return try scan(fd: fd, isText: false, knownValues: GlobalSearch.TextGate.expandedForms(knownValues)) }
+        return try scanDropped(text: Data(try read(fd, at: 0, count: Int(bytes))), knownValues: knownValues)
+    }
+
+    static func scanDropped(data: Data, isText: Bool, knownValues: [(name: String, value: String)]) throws -> [ScanFinding] {
+        guard isText else { return try scan(data: data, isText: false, knownValues: GlobalSearch.TextGate.expandedForms(knownValues)) }
+        return try scanDropped(text: data, knownValues: knownValues)
+    }
+
+    private static func scanDropped(text data: Data, knownValues: [(name: String, value: String)]) throws -> [ScanFinding] {
+        SecretScan.adding(SecretScan.valueFindings(String(decoding: data, as: UTF8.self), finder: EncodedValueFinder(knownValues: knownValues)),
+                          to: try scan(data: data, isText: true, knownValues: knownValues))
+    }
+
     /// The window loop: `source(offset, count)` gives up to `count` bytes at `offset`, fewer only at the end.
     private static func scan(isText: Bool, knownValues: [(name: String, value: String)], chunk: Int,
                              source: (off_t, Int) throws -> [UInt8]) throws -> [ScanFinding] {
@@ -43,6 +65,8 @@ public enum ContentScan {
             (kv.name, try Redactor.forms(of: kv.value).map { Array($0.utf8) }.filter { !$0.isEmpty }, kv.value.count < Redactor.minLength)
         }
         if !isText && needles.isEmpty { return [] }
+        // A binary is searched for every needle in one pass; the exact search runs only on a window that holds one.
+        let any = isText ? nil : NeedleSet(bytes: needles.flatMap(\.forms))
         let longest = needles.flatMap(\.forms).map(\.count).max() ?? 0
         // The overlap covers a whole token and the scalar on either side of it (at most 4 bytes each).
         let overlap = max(minOverlap, longest + 8)
@@ -69,7 +93,7 @@ public enum ContentScan {
                 for f in SecretScan.textFindings(text, knownValues: known) {
                     add(ScanFinding(label: f.label, line: linesBefore + f.line, isKnownValue: f.isKnownValue))
                 }
-            } else {
+            } else if any.map({ $0.matches(bytes: window) }) != false {
                 for (name, forms, whole) in needles where forms.contains(where: { whole ? Redactor.holdsWholeToken($0, in: window[...]) : contains(window, $0) }) {
                     add(ScanFinding(label: "stored secret \(name)", line: 0, isKnownValue: true))
                 }
@@ -105,23 +129,7 @@ public enum ContentScan {
         for p in SecretScan.textCompiled {
             for m in p.regex.matches(in: text, range: whole) where m.range.length > 0 { spans.append((m.range, p.label)) }
         }
-        for (name, value) in knownValues where Redactor.gates(value) {
-            for form in Redactor.scanForms(of: value) where !form.isEmpty {
-                // Final wave B4 item 7: a protected short value matches as a whole token only.
-                if value.count < Redactor.minLength {
-                    for r in Redactor.wholeTokenRanges(of: form, in: ns) { spans.append((r, "stored secret \(name)")) }
-                    continue
-                }
-                var search = whole
-                while search.length > 0 {
-                    let r = ns.range(of: form, options: .literal, range: search)
-                    guard r.location != NSNotFound else { break }
-                    spans.append((r, "stored secret \(name)"))
-                    let next = r.location + max(r.length, 1)
-                    search = NSRange(location: next, length: ns.length - next)
-                }
-            }
-        }
+        spans += valueSpans(in: ns, knownValues: knownValues)
         guard !spans.isEmpty else { return text }
         spans.sort { $0.range.location != $1.range.location ? $0.range.location < $1.range.location : $0.range.length > $1.range.length }
         var merged: [(range: NSRange, label: String)] = []
@@ -133,9 +141,47 @@ public enum ContentScan {
                 merged.append(s)
             }
         }
-        let out = NSMutableString(string: text)
-        for s in merged.reversed() { out.replaceCharacters(in: s.range, with: "[redacted \(s.label)]") }
+        // Built in one pass: replacing in place moves the rest of the text once per span.
+        let out = NSMutableString(capacity: ns.length)
+        var at = 0
+        for s in merged {
+            out.append(ns.substring(with: NSRange(location: at, length: s.range.location - at)))
+            out.append("[redacted \(s.label)]")
+            at = NSMaxRange(s.range)
+        }
+        out.append(ns.substring(from: at))
         return out as String
+    }
+
+    /// Every span of `ns` that is a Redactor form of a known value (`redact`'s value spans; no pattern).
+    static func valueSpans(in ns: NSString, knownValues: [(name: String, value: String)]) -> [(range: NSRange, label: String)] {
+        var spans: [(range: NSRange, label: String)] = []
+        for (name, value) in knownValues where Redactor.gates(value) {
+            for form in Redactor.scanForms(of: value) where !form.isEmpty {
+                // Final wave B4 item 7: a protected short value matches as a whole token only.
+                if value.count < Redactor.minLength {
+                    for r in Redactor.wholeTokenRanges(of: form, in: ns) { spans.append((r, "stored secret \(name)")) }
+                    continue
+                }
+                for r in literalRanges(of: form, in: ns) { spans.append((r, "stored secret \(name)")) }
+            }
+        }
+        return spans
+    }
+
+    /// Every range of `needle` in `ns`, code unit by code unit, left to right, none overlapping the one before.
+    static func literalRanges(of needle: String, in ns: NSString) -> [NSRange] {
+        guard !needle.isEmpty else { return [] }
+        var out: [NSRange] = []
+        var search = NSRange(location: 0, length: ns.length)
+        while search.length > 0 {
+            let r = ns.range(of: needle, options: .literal, range: search)
+            guard r.location != NSNotFound else { break }
+            out.append(r)
+            let next = r.location + max(r.length, 1)
+            search = NSRange(location: next, length: ns.length - next)
+        }
+        return out
     }
 
     // MARK: Bytes

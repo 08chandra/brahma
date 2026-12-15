@@ -93,6 +93,7 @@ enum Scratch {
             sweep(in: base, prefix: prefix)
             try? fm.createDirectory(at: rootURL, withIntermediateDirectories: true)
             fm.createFile(atPath: marker.path, contents: nil)
+            fm.createFile(atPath: rootURL.appending(path: ownerMarker).path, contents: Data(checkout.utf8))
         }
         try? fm.createDirectory(at: subroot, withIntermediateDirectories: true)
         _ = exitHook
@@ -116,11 +117,25 @@ enum Scratch {
         }
     }()
 
-    /// The roots under `base` whose process is dead.
-    static func deadRoots(in base: URL, prefix: String) -> [URL] {
+    /// The file in each root naming the checkout whose tests made it (Plan P Task 1): two worktrees share `$TMPDIR` and the
+    /// home, and each sweeps only its own dead roots.
+    static let ownerMarker = ".owner"
+
+    /// This checkout's folder (the one holding `Tests/`), as the `.owner` marker records it.
+    static let checkout: String = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().path
+
+    /// The roots under `base` the startup sweep removes: their process is dead, and their `.owner` marker names `checkout`
+    /// (a root of another checkout is left to that checkout's sweep). A root with no marker predates the marker: it goes once
+    /// it is a day old.
+    static func deadRoots(in base: URL, prefix: String, checkout: String = Scratch.checkout, now: Date = Date()) -> [URL] {
         ((try? FileManager.default.contentsOfDirectory(atPath: base.path)) ?? []).compactMap { name in
             guard name.hasPrefix(prefix), let other = pidNumber(name.dropFirst(prefix.count)), other != pid, isDead(other) else { return nil }
-            return base.appending(path: name, directoryHint: .isDirectory)
+            let url = base.appending(path: name, directoryHint: .isDirectory)
+            if let owner = try? String(contentsOf: url.appending(path: ownerMarker), encoding: .utf8) { return owner == checkout ? url : nil }
+            guard let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
+                  modified < now.addingTimeInterval(-86_400) else { return nil }
+            return url
         }
     }
 
@@ -143,13 +158,14 @@ enum Scratch {
         names.sort()                                                            // deterministic progress through the old dirs (I7)
         var examined = 0, removed = 0, roots = 0
         let dayAgo = Date().addingTimeInterval(-86_400)
+        for url in deadRoots(in: base, prefix: prefix) {
+            removeOnce(url)
+            roots += 1
+        }
         for name in names where name.hasPrefix(prefix) {
             let suffix = name.dropFirst(prefix.count)
-            if let other = pidNumber(suffix) {
-                if other != pid, isDead(other) {
-                    removeOnce(base.appending(path: name, directoryHint: .isDirectory))
-                    roots += 1
-                }
+            if pidNumber(suffix) != nil {
+                continue                                                        // a pid root: `deadRoots` above decided
             } else if examined < oldFormatExamined, removed < oldFormatRemoved, isOldFormat(suffix) {
                 examined += 1
                 let url = base.appending(path: name)
@@ -295,6 +311,15 @@ final class ScratchScope: @unchecked Sendable {
     private let lock = NSLock()
     private var dirs: [URL] = []
     private var allowedNames: Set<String> = []
+    private var endings: [@Sendable () async -> Void] = []
+
+    /// `body` runs when the test case ends (passed, failed or thrown), before its directories are removed: for something the
+    /// test left running that still works in them (a started engine). The last one registered runs first.
+    func atEnd(_ body: @escaping @Sendable () async -> Void) { lock.withLock { endings.append(body) } }
+
+    func runEndings() async {
+        while let body = lock.withLock({ endings.popLast() }) { await body() }
+    }
 
     func register(_ url: URL) {
         lock.withLock { dirs.append(url) }
@@ -330,7 +355,11 @@ struct ScratchTrait: TestTrait, SuiteTrait, TestScoping {
     func provideScope(for test: Test, testCase: Test.Case?, performing function: @Sendable () async throws -> Void) async throws {
         let scope = ScratchScope()
         defer { scope.finish() }
-        try await ScratchScope.$current.withValue(scope) { try await function() }
+        do { try await ScratchScope.$current.withValue(scope) { try await function() } } catch {
+            await scope.runEndings()
+            throw error
+        }
+        await scope.runEndings()
     }
 }
 
@@ -471,5 +500,101 @@ enum FakeTools {
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stray.path)  // exec-bit fixture: the walk's own probe
         #expect(Scratch.strayExecutables(in: dir, allowedNames: ["fixture"]).map { URL(fileURLWithPath: $0).lastPathComponent } == ["stray"])
         try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: stray.path)
+    }
+}
+
+// MARK: - Plan P Task 1: test tiers, event waits, the git template
+
+/// Which tiers this test process runs (Plan P): the unit tier always; `.processTier` tests (real processes, ports, Seatbelt,
+/// timing) unless `BRAHMA_TEST_TIER` is `unit` (controller ruling: a plain `swift test` runs every security test; the fast
+/// unit-only run is opt-in, `scripts/test.sh unit`); `.liveTier` tests only with `BRAHMA_LIVE=1`, as before.
+enum TestTier {
+    static var process: Bool { runsProcess(ProcessInfo.processInfo.environment["BRAHMA_TEST_TIER"]) }
+    /// Unset or empty, `process` or `all`: the process tier runs. `unit`: it does not.
+    static func runsProcess(_ value: String?) -> Bool { value != "unit" }
+    static var live: Bool { ProcessInfo.processInfo.environment["BRAHMA_LIVE"] == "1" }
+}
+
+extension Trait where Self == ConditionTrait {
+    /// Runs unless the run is unit-only (`scripts/test.sh unit`, `BRAHMA_TEST_TIER=unit`).
+    static var processTier: Self { .enabled(if: TestTier.process, "process tier: skipped by BRAHMA_TEST_TIER=unit (scripts/test.sh unit)") }
+    /// Runs only in the live tier (`BRAHMA_LIVE=1`, owner-run).
+    static var liveTier: Self { .enabled(if: TestTier.live, "live tier: BRAHMA_LIVE=1, owner-run") }
+}
+
+/// A one-shot event a test awaits instead of polling with sleeps. Safe to fire before anyone waits, and to fire twice.
+final class Signal: @unchecked Sendable {
+    private let lock = NSLock()
+    private var fired = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    var isFired: Bool { lock.withLock { fired } }
+
+    func fire() {
+        let resumed: [CheckedContinuation<Void, Never>] = lock.withLock {
+            guard !fired else { return [] }
+            fired = true
+            defer { waiters = [] }
+            return waiters
+        }
+        for c in resumed { c.resume() }
+    }
+
+    func wait() async {
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            let now: Bool = lock.withLock {
+                if fired { return true }
+                waiters.append(c)
+                return false
+            }
+            if now { c.resume() }
+        }
+    }
+}
+
+/// Awaits `signal`; the test's `.timeLimit` is the only bound.
+func waitFor(_ signal: Signal) async { await signal.wait() }
+
+/// A git repository with one commit on `main`, made once per test process under the shared tool dir and cloned per test
+/// with `cp -c -R` (an APFS clone: no per-test `git init` + commit).
+enum TemplateRepo {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var made: URL?
+
+    static var template: URL {
+        get throws {
+            try lock.withLock {
+                if let made { return made }
+                let dir = FakeTools.toolsDir.appending(path: "git-template-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                try Data("template\n".utf8).write(to: dir.appending(path: "README.md"))
+                for args in [["init", "-q", "-b", "main"], ["add", "README.md"],
+                             ["-c", "user.name=Brahma Test", "-c", "user.email=test@brahma.invalid", "-c", "commit.gpgsign=false",
+                              "commit", "-q", "-m", "template"]] {
+                    try run("/usr/bin/git", args, in: dir)
+                }
+                made = dir
+                return dir
+            }
+        }
+    }
+
+    /// `dir` becomes a clone of the template (it must not exist yet).
+    static func clone(into dir: URL) throws {
+        try run("/bin/cp", ["-c", "-R", try template.path, dir.path], in: nil)
+    }
+
+    private static func run(_ tool: String, _ args: [String], in dir: URL?) throws {
+        struct Failed: Error, CustomStringConvertible { var description: String }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: tool)
+        p.arguments = args
+        if let dir { p.currentDirectoryURL = dir }
+        var env = ProcessInfo.processInfo.environment
+        env["GIT_CEILING_DIRECTORIES"] = Scratch.gitCeilings
+        p.environment = env
+        try p.run()
+        p.waitUntilExit()
+        guard p.terminationStatus == 0 else { throw Failed(description: "\(tool) \(args.joined(separator: " ")) exited \(p.terminationStatus)") }
     }
 }

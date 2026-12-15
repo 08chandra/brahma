@@ -25,6 +25,14 @@ import BrahmaCore
         #expect(b.smokeRelease == "/tmp/x/release-a")
     }
 
+    @Test func snapshotHeightIsBounded() {
+        #expect(LaunchOptions.parse(["/x", "--ui-snapshot", "/tmp/a.png"]).snapshotHeight == 800)
+        #expect(LaunchOptions.parse(["/x", "--ui-snapshot-height=1000"]).snapshotHeight == 1000)
+        #expect(LaunchOptions.parse(["/x", "--ui-snapshot-height=9e9"]).snapshotHeight == 1600)
+        #expect(LaunchOptions.parse(["/x", "--ui-snapshot-height=1"]).snapshotHeight == 600)
+        #expect(LaunchOptions.parse(["/x", "--ui-snapshot-height=nan"]).snapshotHeight == 800)
+    }
+
     @Test func ignoresUnknownAndPsnArgs() {
         #expect(LaunchOptions.parse(["/x", "-psn_0_123", "-NSDocumentRevisionsDebugMode", "YES"]) == LaunchOptions())
     }

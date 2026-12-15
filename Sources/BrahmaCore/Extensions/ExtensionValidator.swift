@@ -677,6 +677,11 @@ public enum ExtensionValidator {
     /// `HOME` and `CLAUDE_CONFIG_DIR` inside the scratch. A failing `validate` is an error; a CLI that cannot run, refuses the
     /// options or cannot report is recorded as unavailable (a warning).
     public static func claudeChecks(staged root: URL, check: ClaudeCheck) async -> ClaudeCheckResult {
+        await claudeChecks(staged: root, check: check, shown: \.tail)
+    }
+
+    /// `shown`: a run's output as an issue may quote it. A proposal is stored, so its output is gated whole before the cut.
+    static func claudeChecks(staged root: URL, check: ClaudeCheck, shown: (CheckOutcome) -> String) async -> ClaudeCheckResult {
         var out = ClaudeCheckResult()
         let fm = FileManager.default
         let copy = check.scratch.appending(path: "plugin", directoryHint: .isDirectory)
@@ -723,13 +728,13 @@ public enum ExtensionValidator {
         switch validateOut.exitCode {
         case 0?: break
         case nil:
-            out.issues.append(LintIssue(.claudeDetails, path: ".", message: "claude plugin validate unavailable: \(Store.flat(validateOut.tail, max: 200))", severity: .warning))
+            out.issues.append(LintIssue(.claudeDetails, path: ".", message: "claude plugin validate unavailable: \(Store.flat(shown(validateOut), max: 200))", severity: .warning))
         case let code?:
             if isUsageError(validateOut.tail) {
-                out.issues.append(LintIssue(.claudeDetails, path: ".", message: "claude plugin validate unavailable (this CLI refuses the options): \(Store.flat(validateOut.tail, max: 200))",
+                out.issues.append(LintIssue(.claudeDetails, path: ".", message: "claude plugin validate unavailable (this CLI refuses the options): \(Store.flat(shown(validateOut), max: 200))",
                                             severity: .warning))
             } else {
-                out.issues.append(LintIssue(.claudeValidate, path: ".", message: "claude plugin validate --strict failed (\(code)): \(Store.flat(validateOut.tail, max: 400))"))
+                out.issues.append(LintIssue(.claudeValidate, path: ".", message: "claude plugin validate --strict failed (\(code)): \(Store.flat(shown(validateOut), max: 400))"))
             }
         }
         let detailsOut = await check.runner.run(command: claudeCommand(check.claudePath, ["--plugin-dir", copy.path, "plugin", "details", id]),
@@ -738,7 +743,7 @@ public enum ExtensionValidator {
         if detailsOut.exitCode == 0, let tokens = alwaysOnTokens(in: detailsOut.tail) {
             out.alwaysOnTokens = tokens
         } else {
-            out.issues.append(LintIssue(.claudeDetails, path: ".", message: "always-on tokens unavailable (claude plugin details: \(Store.flat(detailsOut.tail, max: 200)))",
+            out.issues.append(LintIssue(.claudeDetails, path: ".", message: "always-on tokens unavailable (claude plugin details: \(Store.flat(shown(detailsOut), max: 200)))",
                                         severity: .warning))
         }
         return out

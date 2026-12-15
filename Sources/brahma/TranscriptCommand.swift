@@ -41,11 +41,12 @@ struct TranscriptCommand: ParsableCommand {
                 throw fail("'\(target)' matches \(matches.count) turns; give more of the id")
             }
         }
-        let names = Dictionary(uniqueKeysWithValues: try store.agents(companyId: c.id).map { ($0.id, $0.name) })
+        let gate = CLITextGate.of(store)
+        let names = Dictionary(uniqueKeysWithValues: try store.agents(companyId: c.id).map { ($0.id, gate($0.name)) })
         for row in rows {
             let data: Data
             do { data = try capture.read(row) } catch { throw fail("cannot read the transcript of turn \(row.turnId.prefix(8)): \(error)") }
-            print(safe("== turn \(row.turnId) @\(names[row.agentId] ?? row.agentId.prefix(8).description) session \(row.sessionId) =="))
+            print(gate.line("== turn \(row.turnId) @\(names[row.agentId] ?? row.agentId.prefix(8).description) session \(row.sessionId) =="))
             // The app pane's purge notice, word for word (refs only, `[purged F-n]`: never a purged name or path). With --raw
             // it goes to stderr, so stdout stays the stored JSON lines.
             do {
@@ -53,13 +54,15 @@ struct TranscriptCommand: ParsableCommand {
                     if raw { FileHandle.standardError.write(Data("brahma: \(safe(notice))\n".utf8)) } else { print(safe(notice)) }
                 }
             } catch {
-                FileHandle.standardError.write(Data("brahma: could not check whether a purge lists this transcript: \(safe("\(error)"))\n".utf8))
+                FileHandle.standardError.write(Data("brahma: could not check whether a purge lists this transcript: \(shownLine("\(error)"))\n".utf8))
             }
             var lines = String(decoding: data, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
             if let tail { lines = Array(lines.suffix(tail)) }
             for line in lines {
-                if raw { print(safe(line)); continue }
-                if let text = Self.render(line) { print(safe(text)) }
+                // Gated as stored, string by string, before the readable form cuts a long text.
+                if raw { print(safe(gate.json(line))); continue }
+                guard let text = Self.render(gate.isHeld ? line : gate.json(line)) else { continue }
+                print(gate.line(gate(text)))
             }
         }
     }

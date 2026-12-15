@@ -54,6 +54,8 @@ struct DetailView: View {
                     BudgetView(model: model)
                 case .companySettings:
                     CompanySettingsView(model: model)
+                case .approvals:
+                    ApprovalsView(model: model)
                 case .channel, .dm:
                     if let chat = model.chat {
                         VSplitView {

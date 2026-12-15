@@ -364,6 +364,11 @@ public enum HandbookExporter {
         }
     }
 
+    /// Part of the mirror's fingerprint: changed when what `Store.redact` takes out changes, so a mirror written before is
+    /// written again ("2": values in an encoded form, Plan O gate fix round; "3": their spans only, and in more forms, round 2;
+    /// "4": forms broken by white space, round 3).
+    static let redactionRules = "4"
+
     /// The mirror's files (relative to `.brahma/kb`), its directories (parents first) and its fingerprint.
     static func mirrorContent(store: Store, companyId: String) throws -> (files: [String: Data], dirs: [String], fingerprint: String) {
         let ctx = KBAccess.companyWide(companyId: companyId)
@@ -376,7 +381,7 @@ public enum HandbookExporter {
             }.sorted()
             return (all, rows.joined(separator: "\u{1E}"))
         }
-        let fingerprint = StableHash.fnv1a64(fingerprintInput + "\u{1D}" + store.redactor.version)
+        let fingerprint = StableHash.fnv1a64(fingerprintInput + "\u{1D}" + store.redactor.version + "\u{1D}" + Self.redactionRules)
         let shown = pages.filter { !$0.tainted && KBAccess.canReadPage($0, ctx: ctx) }
         let layout = Layout(shown.map { ($0.id, $0.path) })
         var files: [String: Data] = [:]

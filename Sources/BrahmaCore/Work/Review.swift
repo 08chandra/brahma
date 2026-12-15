@@ -56,18 +56,23 @@ public enum ReviewDigest {
 
     /// `untrusted`: the item is marked (`taintedOrigin`) or its submission summary was written by a tainted session.
     /// `taintedCommits` (C3b): the source of the diff's taint (`refTaint(<KEY>:diff)`), when it is tainted.
+    /// `clientName` (Plan O): the name of the owner's client that filed the item (`Store.clientName`); without it the client's text
+    /// is blocked or attributed all the same, as `@client`.
     public static func render(item: WorkItem, run: VerificationRun?, nameStatus: (entries: [GitChange], truncated: Bool),
                               diff: (text: String, truncated: Bool), dependencies: [WorkItem], worktree: String = "<worktree>",
-                              timeZone: TimeZone = .current, untrusted: Bool = false, taintedCommits: String? = nil) -> String {
+                              timeZone: TimeZone = .current, untrusted: Bool = false, taintedCommits: String? = nil,
+                              clientName: String? = nil, clientEdited: Bool = true) -> String {
         prompt(item: item, run: run, nameStatus: nameStatus, diff: diff, dependencies: dependencies, worktree: worktree,
-               timeZone: timeZone, untrusted: untrusted, taintedCommits: taintedCommits).text
+               timeZone: timeZone, untrusted: untrusted, taintedCommits: taintedCommits, clientName: clientName,
+               clientEdited: clientEdited).text
     }
 
     /// The review turn's prompt. Plan S Task S13: every agent-written part is a field or a quote; a marked item opens the
     /// engine's frame (`untrustedNotice`) over all of it.
     public static func prompt(item: WorkItem, run: VerificationRun?, nameStatus: (entries: [GitChange], truncated: Bool),
                               diff: (text: String, truncated: Bool), dependencies: [WorkItem], worktree: String = "<worktree>",
-                              timeZone: TimeZone = .current, untrusted: Bool = false, taintedCommits: String? = nil) -> RenderedPrompt {
+                              timeZone: TimeZone = .current, untrusted: Bool = false, taintedCommits: String? = nil,
+                              clientName: String? = nil, clientEdited: Bool = true) -> RenderedPrompt {
         let taint = TaintState.marked(untrusted, "relayed: \(item.key) (written by a session that read outside content)")
         let author = item.authorId
         func agent(_ text: String) -> Untrusted { .agent(text, author, taint) }
@@ -75,8 +80,13 @@ public enum ReviewDigest {
         b.fields("Review \(PromptTokens.key(item.key)) (\(Untrusted.engine(item.type.rawValue), max: 40, whenTainted: .frame), tier "
                  + "\(PromptTokens.tier(item.tier)), round \(item.reviewRound))")
         if untrusted { b.frame(untrustedNoticeText) }
-        b.field("Title: ", agent(item.title), max: 200, whenTainted: .frame)
-        b.quote("Description:", agent(item.description), maxChars: maxDescription, maxLines: anyLines, whenTainted: .frame)
+        if let client = ClientText(item, name: clientName, edited: clientEdited) {
+            b.clientField("Title", agent(item.title), client, max: 200)
+            b.clientQuote("Description", item.description, from: .author(author), taint: taint, client, maxChars: maxDescription)
+        } else {
+            b.field("Title: ", agent(item.title), max: 200, whenTainted: .frame)
+            b.quote("Description:", agent(item.description), maxChars: maxDescription, maxLines: anyLines, whenTainted: .frame)
+        }
         b.quote("Acceptance criteria:", agent(item.acceptanceCriteria), maxChars: maxCriteria, maxLines: anyLines, whenTainted: .frame)
         if !dependencies.isEmpty {
             b.line("Depends on:")
@@ -352,9 +362,14 @@ public enum AuditDigest {
         public var mergedCommit: String?
         public var nameStatus: (entries: [GitChange], truncated: Bool)
         public var diff: (text: String, truncated: Bool)
+        /// The name of the owner's client that filed the item (`Store.clientName`), else nil.
+        public var clientName: String?
+        /// Whether its title was changed since (`Store.clientTextEdited`); a caller that doesn't say is read as yes.
+        public var clientEdited: Bool
 
         public init(item: WorkItem, author: String?, mergedCommit: String?, nameStatus: (entries: [GitChange], truncated: Bool),
-                    diff: (text: String, truncated: Bool)) {
+                    diff: (text: String, truncated: Bool), clientName: String? = nil, clientEdited: Bool = true) {
+            self.clientName = clientName; self.clientEdited = clientEdited
             self.item = item; self.author = author; self.mergedCommit = mergedCommit; self.nameStatus = nameStatus; self.diff = diff
         }
     }
@@ -372,8 +387,14 @@ public enum AuditDigest {
             b.section("")
             // S14 fix round 1: the title carries the item's taint, so the engine's frame opens before it and covers it.
             if item.carriesTaint { b.frame(ReviewDigest.untrustedNoticeText) }
-            b.fields("Item \(PromptTokens.key(item.key)) (\(Untrusted.engine(item.type.rawValue), max: 40, whenTainted: .frame), tier "
-                     + "\(PromptTokens.tier(item.tier))): \(Untrusted.agent(item.title, item.authorId, taint), max: 200, whenTainted: .frame)")
+            let head: FieldLine = "Item \(PromptTokens.key(item.key)) (\(Untrusted.engine(item.type.rawValue), max: 40, whenTainted: .frame), tier "
+                + "\(PromptTokens.tier(item.tier)))"
+            if let client = ClientText(item, name: e.clientName, edited: e.clientEdited) {
+                b.fields(head)
+                b.clientField("Title", agent(item.title), client, max: 200)
+            } else {
+                b.fields(head + ": \(agent(item.title), max: 200, whenTainted: .frame)")
+            }
             let author: FieldLine = e.author.map { "@\(Untrusted.engine($0), max: 64, whenTainted: .frame)" } ?? "unknown"
             let merged: Trusted = e.mergedCommit.map { PromptTokens.commit($0) } ?? "?"
             b.fields("Merged at \(merged); author " + author)

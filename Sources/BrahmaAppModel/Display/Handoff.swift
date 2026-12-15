@@ -31,8 +31,39 @@ public struct HandoffCheck: Equatable, Sendable {
     }
 }
 
+/// Controller ruling (final review half B): what the pasteboard may receive (`AppModel.pasteboardCheck`).
+public enum PasteboardCheck: Equatable, Sendable {
+    /// Copy exactly this text.
+    case copy(String)
+    /// Nothing is copied; the reason in engine words.
+    case refused(Shown)
+}
+
 extension AppModel {
-    /// Plan G9: the file at `url` through `Store.gatedBytes` with the selected company's values (refreshed first), under the
+    /// Controller ruling (final review half B): everything that leaves Brahma is gated with every company's stored values,
+    /// each secret read (`DisplayGateReader.allCompaniesStrictNow`); nil when any can't be read (the hand-off is refused).
+    func leavingGate() async -> DisplayGate? {
+        await DisplayGateReader.allCompaniesStrictNow(store: store, vault: secretVault)
+    }
+
+    public nonisolated static let handoffHeld: Shown =
+        .engine("This wasn't handed off: a stored secret can't be read, so it can't be checked. Load secrets, then try again.")
+    public nonisolated static let copyHeld: Shown =
+        .engine("Nothing was copied: a stored secret can't be read, so the text can't be checked. Load secrets, then try again.")
+    public nonisolated static let copyHolds: Shown = .engine("Nothing was copied: it holds the value of a stored secret.")
+
+    /// Controller ruling (final review half B): the pasteboard's check. `shown` is what the view drew (its company's gate,
+    /// `exact`); it is checked again, exactly, against every company's values read now. A withheld text, a value of any
+    /// company, or a secret that can't be read copies nothing.
+    public func pasteboardCheck(_ shown: Shown) async -> PasteboardCheck {
+        guard !shown.isWithheld else { return .refused(Self.copyHolds) }
+        guard let gate = await leavingGate() else { return .refused(Self.copyHeld) }
+        let exact = gate.exact(shown.text, max: 4000)
+        guard !exact.isWithheld, exact.text == shown.text else { return .refused(Self.copyHolds) }
+        return .copy(exact.text)
+    }
+
+    /// Plan G9: the file at `url` through `Store.gatedBytes` with every company's values (read strictly now), under the
     /// ref's own `canonical` (the name a vouch is recorded under): clean, `.holds` when it holds a stored value, or `.refused`
     /// with the gate's own reason (an archive or PDF that can't be scanned, a file that can't be read or isn't handed over).
     /// G6–G9 fix round 1: the file is vetted, read and scanned from one descriptor (`OpenInHandoff.readVetted`) and the copy
@@ -40,7 +71,8 @@ extension AppModel {
     /// values), never from the message's wording.
     public func handoffCheck(url: URL, canonical: String, kinds: Set<ArtifactKind>? = OpenInHandoff.allowedKinds) async -> HandoffCheck {
         guard let companyId = selectedCompanyId else { return HandoffCheck(verdict: .refused(.engine("No company is selected"))) }
-        let gate = await freshDisplayGate(for: companyId)
+        // Controller ruling (final review half B): every company's values; one that can't be read refuses the hand-off.
+        guard let gate = await leavingGate() else { return HandoffCheck(verdict: .refused(Self.handoffHeld)) }
         let store = self.store, paths = self.paths, archives = refArchives(store, paths, companyId)
         let folder = OpenInHandoff.folder(paths: paths)
         enum Outcome: Sendable { case clean, holds([String]), refusedBy(OpenInHandoff.Refusal), refused(String) }
@@ -118,12 +150,11 @@ extension AppModel {
 
 extension AppModel {
     /// G6–G9 fix round 1: a link about to be handed to the browser (a release's deploy URL) is checked again at the click,
-    /// against the values read now (`freshDisplayGate`): as written and percent-decoded. A value stored after the row was
-    /// drawn, or values that can't be read, keep the link closed.
+    /// against the values read now (controller ruling, final review half B: every company's, `leavingGate`): as written and
+    /// percent-decoded. A value stored after the row was drawn, or a secret that can't be read, keep the link closed.
     /// Re-review minor: a refusal says why (`Shown`, engine words); nil when the link may go.
     public func linkHandoffRefusal(_ url: URL, companyId: String?) async -> Shown? {
-        let gate = await freshDisplayGate(for: companyId)
-        guard gate.values != nil else {
+        guard let gate = await leavingGate(), gate.values != nil else {
             return .engine("This link wasn't opened: the stored secrets couldn't be read to check it. Try again.")
         }
         let text = url.absoluteString

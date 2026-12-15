@@ -74,6 +74,8 @@ private struct Shell: View {
                 case .vacancy(let managerHandle): VacancySheet(model: model, managerHandle: managerHandle)
                 case .fillVacancy(let handle): FillVacancySheet(model: model, handle: handle)
                 case .mergeSettings: MergeSettingsSheet(model: model)
+                case .replayExport(let key): ReplayExportSheet(model: model) { await model.makeExportModel(itemKey: key) }  // Plan O Task O10
+                case .replayExportWeek: ReplayExportSheet(model: model) { await model.makeWeekExportModel() }
                 }
             }
             .background(BrahmaTheme.bg1)

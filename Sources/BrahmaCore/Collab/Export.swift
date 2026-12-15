@@ -147,6 +147,10 @@ extension Store {
         // Fix round 1 (controller): never where other tools read config they execute, inside a workspace or not. Checked on the
         // kernel's path for the descriptor the walk opened (no link on the way), so a link can't hide one.
         try Self.refuseToolConfigFolder(folder.path)
+        // Plan O fix round (defence in depth): never inside Brahma's own source checkout.
+        if Self.insideBrahmaSource(folder.path) {
+            throw WorkError.forbidden("Brahma doesn't save exports inside its own source checkout; choose another folder")
+        }
         var roots = [paths.home, paths.workspaces, paths.vaultDir].map(\.path) + (dataHome.map { [$0.path] } ?? [])
         roots += try companies().map(\.workspacePath)
         for root in roots {
@@ -157,6 +161,23 @@ extension Store {
         return folder
     }
 
+    /// Whether `path` is, or lies inside, a checkout of Brahma's own sources (`SourceTree`): a git checkout whose
+    /// `Package.swift` declares the `BrahmaCore` target. The folder and every folder above it below the owner's home are looked at.
+    /// Gate fix (minor): a `Package.swift` that is a link is read at the file it resolves to (a link to a checkout's manifest
+    /// no longer hides it), and one that can't be read there (not a regular file of this user's, over 256 KB) counts as
+    /// Brahma's (fail closed).
+    static func insideBrahmaSource(_ path: String, home: String = SourceTree.userHome) -> Bool {
+        for dir in [path] + SourceTree.ancestors(of: path + "/x", home: home).dropFirst() {
+            guard SourceTree.isCheckout(dir), SourceTree.holdsPackage(dir) else { continue }
+            let manifest = URL(fileURLWithPath: SourceTree.resolve(dir + "/Package.swift"))
+            guard let data = EngineFiles.readNoFollow(manifest, under: manifest.deletingLastPathComponent(), limit: 256 * 1024) else {
+                return true
+            }
+            if String(decoding: data, as: UTF8.self).contains("\"BrahmaCore\"") { return true }
+        }
+        return false
+    }
+
     /// Writes `data` as `name` in `folder`, only through its descriptor: a temporary file created exclusively (`openat`,
     /// `O_EXCL | O_NOFOLLOW`), written and synced, marked downloaded on its descriptor, then — only while the folder is still
     /// the one at its path (else the temporary file is removed and nothing is saved) — renamed over `name` (`renameat`: a
@@ -164,13 +185,17 @@ extension Store {
     ///
     /// Fix round 1 (review M1): `record` runs in a write transaction with the final path, and the rename is that
     /// transaction's last step: a record that fails leaves no file, and a commit that fails after the rename removes it.
-    func writeExport(_ data: Data, folder: ExportFolder, name: String, record: (Database, String) throws -> Void) throws -> URL {
+    ///
+    /// Plan O Task O9: `exclusive` never replaces — anything already at `name` refuses, and the temporary file is linked to
+    /// the name (`linkat`, which fails on an existing name) in place of the rename.
+    func writeExport(_ data: Data, folder: ExportFolder, name: String, exclusive: Bool = false,
+                     record: (Database, String) throws -> Void) throws -> URL {
         try Self.refuseToolConfigName(name)          // the final name, after sanitizing (which may add an extension)
         try refHooks.afterExportFolderOpened?()
         let dfd = folder.fd
         var st = stat()
-        if fstatat(dfd, name, &st, AT_SYMLINK_NOFOLLOW) == 0, st.st_mode & S_IFMT == S_IFDIR {
-            throw WorkError.invalid("a folder named \(Store.flat(name, max: 120)) is already there; choose another name")
+        if fstatat(dfd, name, &st, AT_SYMLINK_NOFOLLOW) == 0, exclusive || st.st_mode & S_IFMT == S_IFDIR {
+            throw WorkError.invalid("\(exclusive ? "" : "a folder named ")\(Store.flat(name, max: 120)) is already there; choose another name")
         }
         let temp = ".export-\(UUID().uuidString.lowercased()).part"
         let fd = openat(dfd, temp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o644)
@@ -201,7 +226,10 @@ extension Store {
             try writer.write { db in
                 try record(db, final.path)
                 guard folder.isInPlace else { throw WorkError.invalid(ExportFolder.movedRefusal) }
-                guard renameat(dfd, temp, dfd, name) == 0 else {
+                guard (exclusive ? linkat(dfd, temp, dfd, name, 0) : renameat(dfd, temp, dfd, name)) == 0 else {
+                    if exclusive, errno == EEXIST {
+                        throw WorkError.invalid("\(Store.flat(name, max: 120)) is already there; choose another name")
+                    }
                     throw WorkError.invalid("the file couldn't be saved as \(Store.flat(name, max: 120)) (\(String(cString: strerror(errno))))")
                 }
                 renamed = true
@@ -210,7 +238,7 @@ extension Store {
             if renamed { unlinkat(dfd, name, 0) }
             throw error
         }
-        ok = true
+        ok = !exclusive                              // a linked temporary name is removed by the defer
         return final
     }
 

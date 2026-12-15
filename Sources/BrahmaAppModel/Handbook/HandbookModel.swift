@@ -410,10 +410,12 @@ public final class HandbookModel {
     /// Plan G9 (owner decision 6): before the handbook leaves Brahma, every page's path, title and text (as the owner reads
     /// them) through the gate, refreshed first: `.holds` when any holds a stored value or the values can't be read (the view
     /// asks, Cancel the default).
+    /// Controller ruling (final review half B): checked against every company's values read now (`allCompaniesStrictNow`); a
+    /// stored secret that can't be read refuses the export.
     public func exportCheck() async -> HandoffVerdict {
-        await refreshGate()
-        let gate = gateNow()
-        guard gate.isRead else { return .holds(names: []) }
+        guard let gate = await DisplayGateReader.allCompaniesStrictNow(store: store, vault: secretVault) else {
+            return .refused(Self.exportHeld)
+        }
         let (store, companyId) = (self.store, self.companyId)
         let texts: [String]
         do {
@@ -428,6 +430,9 @@ public final class HandbookModel {
         }
         return texts.contains { gate.holds($0) } ? .holds(names: []) : .clean
     }
+
+    public nonisolated static let exportHeld: Shown =
+        .engine("The handbook wasn't exported: a stored secret can't be read, so it can't be checked. Load secrets, then try again.")
 
     public func export(to folder: URL) async -> Result<Int, FormError> {
         let fm = FileManager.default

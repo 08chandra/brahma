@@ -410,6 +410,12 @@ extension Store {
         }
     }
 
+    /// A diff git gave up to a limit, as a reader may see it. The merge scan reads the added lines only: a branch that removes a
+    /// hard-coded secret still shows it on a removed line, and the limit can go through a value.
+    func gated(_ diff: (text: String, truncated: Bool)) throws -> (text: String, truncated: Bool) {
+        (try redact(diff.text, cutAtEnd: diff.truncated), diff.truncated)
+    }
+
     /// `<ws>/.brahma/conflicts/<KEY>-<yyyyMMdd-HHmmss>.md`: for each conflicting file, what `main` changed since the merge base and
     /// what the item changed, each at most `maxBriefDiffLines` lines and every line quoted with `    | `.
     private func writeConflictBrief(git: GitWorkspace, company: Company, item: WorkItem, files: [String], mergeBase: String,
@@ -424,7 +430,7 @@ extension Store {
             for (label, head) in [("main since the merge base", mainCommit), ("item/\(item.key) since the merge base", itemCommit)] {
                 out.append(""); out.append("### \(label)")
                 do {
-                    let diff = try git.fileDiff(base: mergeBase, head: head, path: file, maxLines: Self.maxBriefDiffLines)
+                    let diff = try gated(git.fileDiff(base: mergeBase, head: head, path: file, maxLines: Self.maxBriefDiffLines))
                     out.append(quoted(diff.text))
                     if diff.truncated { out.append("[diff truncated]") }
                 } catch {

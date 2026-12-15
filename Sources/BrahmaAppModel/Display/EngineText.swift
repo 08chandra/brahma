@@ -62,7 +62,8 @@ public enum EngineToken: Sendable, Hashable {
         case .itemStatus(let s): s.rawValue
         // `AskKind.title` falls back to the raw value for a kind the engine does not know: only the engine's own kinds draw
         // their title here.
-        case .askKind(let k): (AskKind.reserved + AskKind.gates + [.other, .info, .engineAlert, .boost]).contains(k) ? k.title : "ask"
+        // Plan O Task O13: `next` ("Next task") is reserved, so it is in the list.
+        case .askKind(let k): (AskKind.reserved + AskKind.gates + [.other, .info, .engineAlert, .boost, .next]).contains(k) ? k.title : "ask"
         case .activityKind(let k): k.rawValue
         case .ref(let prefix, let number): prefix == .mem ? "mem:\(number)" : "\(prefix.rawValue)-\(number)"
         case .artifactKind(let kind): kind.rawValue.uppercased()

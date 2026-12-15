@@ -94,7 +94,7 @@ public struct ContentVault: Sendable {
             data.append(contentsOf: piece)
         }
         guard Int64(data.count) == item.identity.size else { throw changed }
-        let findings = try ContentScan.scan(data: data, isText: item.isText, knownValues: knownValues)
+        let findings = try ContentScan.scanDropped(data: data, isText: item.isText, knownValues: knownValues)
         // 5. Still the same file, and the same findings.
         var after = stat()
         guard fstat(fd, &after) == 0, FileIdentity(after) == item.identity, findings == item.findings else { throw changed }

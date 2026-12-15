@@ -6,7 +6,11 @@ import Testing
 /// served before `MCPServer` was made generic.
 @Suite(.scratch) struct OwnerToolsLintTests {
     static let forbidden = ["OwnerPrincipal", "ownerDecide", "ownerAnswer", "acknowledge(", "approveAccess", "revokeGrant",
-                            "setAutonomy", "vouch", "purge", "provideSecret", "knownSecretValues("]
+                            "setAutonomy", "vouch", "purge", "provideSecret", "knownSecretValues(",
+                            // Plan O Task O13 fix round: What next's owner paths.
+                            "ownerChoose", "requestNextTasks",
+                            // Plan O Task O15: the setup card's dismissal.
+                            "dismissSetup", "restoreSetup"]
     static let files = ["Sources/BrahmaCore/MCP/OwnerTools.swift", "Sources/BrahmaCore/Outcomes/ClientProposals.swift"]
 
     @Test func ownerToolsNameNoOwnerOnlyApi() throws {

@@ -35,7 +35,7 @@ struct LiveGatewayTests {
             world = try World(store: store, vault: vault, modelProbe: gateway.probeGate(runner: runner, claudePath: LiveGatewayTests.claudePath),
                               gateway: gateway, runner: runner)
             world.orchestrator.logSink = { log.append($0) }
-            try await world.orchestrator.start()
+            try await world.orchestrator.startForTest()
         }
 
         /// A Workspace api-key company on the owner's Anthropic key with `monthly`/`daily` caps.

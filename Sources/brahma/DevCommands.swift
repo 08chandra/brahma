@@ -13,7 +13,7 @@ private func requireDev() throws -> OwnerPrincipal {
 }
 
 private func refusing<T>(_ body: () throws -> T) throws -> T {
-    do { return try body() } catch let e as WorkError { throw fail(e.message) }
+    do { return try body() } catch let e as WorkError { throw fail(text: e.message) }
 }
 
 struct DevGroup: AsyncParsableCommand {
@@ -71,9 +71,10 @@ struct DevGroup: AsyncParsableCommand {
                 summary = try await DevReleaseScenario.run(store: store, paths: paths, companyId: c.id,
                                                            vault: try cliSecretVault(interactive: false), itemKey: item,
                                                            expectText: expectText, owner: owner)
-            } catch let e as WorkError { throw fail(e.message) }
+            } catch let e as WorkError { throw fail(text: e.message) }
             print(safe("smoke \(summary.smoke.status.rawValue) at \(summary.smoke.commit.prefix(7))"))
-            print(safe("\(summary.deployed.ref) \(summary.deployed.status.rawValue) \(summary.deployed.productionURL ?? "-")"))
+            let gate = CLITextGate.of(store)
+            print(gate.line("\(summary.deployed.ref) \(summary.deployed.status.rawValue) \(gate(summary.deployed.productionURL) ?? "-")"))
             print(safe("\(summary.proposed.ref) \(summary.proposed.status.rawValue) (\(summary.deployAsk.ref) waits on the owner)"))
             for ask in summary.humanTasks { print(safe("\(ask.ref) human task: \(cliShownTitle(store, ask))")) }
         }
@@ -97,9 +98,10 @@ struct DevGroup: AsyncParsableCommand {
                 summary = try await DevMergeScenario.run(store: store, paths: paths, companyId: c.id, vault: try cliSecretVault(interactive: false),
                                                          itemKey: item, file: file,
                                                          executable: Bundle.main.executablePath ?? CommandLine.arguments[0])
-            } catch let e as WorkError { throw fail(e.message) }
+            } catch let e as WorkError { throw fail(text: e.message) }
             print(safe("\(summary.merged.ref) \(summary.mergedItem.key) merged at \((summary.merged.mergedCommit ?? "").prefix(7)); main \((summary.mainCommit ?? "-").prefix(7))"))
-            print(safe("\(summary.bounced.ref) \(summary.bouncedItem.key) bounced: \(summary.bounced.detail ?? "conflict")"))
+            let gate = CLITextGate.of(store)
+            print(gate.line("\(summary.bounced.ref) \(summary.bouncedItem.key) bounced: \(gate(summary.bounced.detail) ?? "conflict")"))
         }
     }
 
@@ -164,9 +166,9 @@ struct DevGroup: AsyncParsableCommand {
             do {
                 print(safe(try tools.call(name: "claim_lease", arguments: ["key": .string(key)]).text))
             } catch let e as ToolError {
-                throw fail(e.message)
+                throw fail(text: e.message)
             } catch let e as WorkError {
-                throw fail(e.message)
+                throw fail(text: e.message)
             }
         }
     }
@@ -195,9 +197,9 @@ struct DevGroup: AsyncParsableCommand {
             do {
                 print(safe(try tools.call(name: name, arguments: arguments).text))
             } catch let e as ToolError {
-                throw fail(e.message)
+                throw fail(text: e.message)
             } catch let e as WorkError {
-                throw fail(e.message)
+                throw fail(text: e.message)
             }
         }
     }
@@ -281,9 +283,9 @@ struct DevGroup: AsyncParsableCommand {
                                                   secretVault: secretVault, knownValues: known, paths: paths, owner: owner)
                 for r in rows { print("F-\(r.number)") }
             } catch let e as ResourceError {
-                throw fail(e.message)
+                throw fail(text: e.message)
             } catch let e as WorkError {
-                throw fail(e.message)
+                throw fail(text: e.message)
             }
         }
     }
@@ -330,7 +332,7 @@ struct DevGroup: AsyncParsableCommand {
             let c = try resolveCompany(store, company)
             let digest = try buildDigest(store: store, company: c)
             try store.saveDigest(companyId: c.id, digest: digest)
-            print(safe(digest.markdown), terminator: "")
+            print(shownDigest(digest.markdown, CLITextGate.of(store)), terminator: "")
         }
     }
 
@@ -391,7 +393,7 @@ struct DevGroup: AsyncParsableCommand {
 
 private func describe(_ ask: Ask, store: Store) -> String {
     var line = "\(ask.ref) \(ask.status.rawValue)"
-    if let id = ask.internalApproverId, ask.status == .pendingInternal, let a = try? store.agent(id: id) { line += " (approver @\(a.name))" }
+    if let id = ask.internalApproverId, ask.status == .pendingInternal, let a = try? store.agent(id: id) { line += " (approver @\(CLITextGate.of(store)(a.name)))" }
     if ask.fyi { line += " (FYI)" }
     return line
 }
