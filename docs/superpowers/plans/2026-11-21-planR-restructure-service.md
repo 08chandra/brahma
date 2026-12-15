@@ -20,6 +20,8 @@
 | 10 | Housekeeping: the spec path now points at this repo; the toolchain is Swift 6.4.2; `brahma-pdf` joins the non-portable exemptions; the commit trailer is `Co-Authored-By` only; `DirectoryListing` is dropped from Foundation (it is already in BrahmaSafety); the `Exports.swift` re-export is kept; P's `"vP-change-topics"` registers after `registerPlanS`. | drift 1–4, 9, 10, 32 |
 | 11 | **Scan caveat.** At least 5 of the 133 edges are false positives: a nested type of the same name in the referencing file (`Milestone`, `RoutedTarget`, `Candidate` ×2, `MCPServer`). Task 0b's scan skips shadowed names, and the compiler is the final judge. | checked against the tree for this revision |
 
+**Rev 3.2, 2026-12-15, Task 0b on 7ba8e199 (Plan O integration tip).** The inventory's "Task 0b delta" section has the numbers. No tick step was added or moved, and the graph-B edge set is the same 26. Changes here: the mirror-scan slot (`mirrorTask`, 16 slots, Task 9), its state in `HandbookStep` (Task 10), one new Group 4 cut (`Orchestrator.gateArchives`, Task 1b), and Task 1's and the test wiring's counts (37 files / 239 literals, 2,401 lint hits, `pathRemoveAllowed` 44, display lint 8, 526 test files with `@testable import BrahmaCore`).
+
 **Rev 3.1, 2026-12-13, re-review edits.** Five changes:
 1. `withEngineSuspended` takes no `build:`; the service skips the stamp check for the `.suspender` role.
 2. `LabProvenance.engineLock`'s three callers are wrapped, not `engineLock` itself.
@@ -36,7 +38,7 @@ Nit: `CLIOutputFreezeTests` moves in Task 17.
 | 1 | Task 1b now covers the two edges it missed (`CollabToolBudget`, `ModelProbeGate`), plus `SourceTreeError` and the `DevReleaseScenario.tokenSecret` use in `DevHost.swift`, which the re-scan found. `ShellPrefix.MCPServer` is recorded as a false positive. **The re-scan on f1c9b943 finds 26 upward edges under graph B before Task 1b and 0 after it**, so graph B is acyclic at type level. | Task 1b |
 | 2 | `TurnEnd` goes to Domain (`Turns/`), not Model, because it carries `TurnResult` and `InfraInput`. `PlanTier` moves down to Model, because `UltraCaps.of(PlanTier)` needs it. | Task 1b |
 | 3 | `OwnerShellGuard` stays in Domain: it uses `Store.flat`, `TurnContainment` and `MCPConfig`. Only `isTurnEnvironment` and the three variable names move down, as Foundation's `TurnEnvironment`. | Tasks 1b, 2, File Structure |
-| 4 | Each move task now does its own test wiring: new `@testable import`s in the 469 test files, plus the test-target dependencies. | "Test wiring" section; Tasks 2, 5, 6, 12, 14, 17 |
+| 4 | Each move task now does its own test wiring: new `@testable import`s in the 469 (526 at Task 0b) test files, plus the test-target dependencies. | "Test wiring" section; Tasks 2, 5, 6, 12, 14, 17 |
 | 5 | `BrahmaServiceTests` is created in Task 14 and `BrahmaCLITests` in Task 17. The 20 test files that use `Bundle.module` get a support accessor. | Tasks 12, 14, 17 |
 | 6 | **Controller ruling: gates are descriptive in R.** Behaviour is kept by the order pin and the existing guards. Nothing newly gates `ensureHandbookSkeleton`. `.secrets` means `store.secretsHeld`. | Task 9 |
 | 7 | The order pin now covers sub-steps (`blocking`, `info`, `infraCooldown`, `ready`, `mergingHolders`, `canary.watch`, `canary.held`). `TickContext` carries them, and the canary vs. modelProbe order around `heldAgentIds` is pinned. | Task 9 |
@@ -113,7 +115,7 @@ R additions:
   - Static guard tests are re-pointed through `MovedPaths` (Task 1) and never grow.
   - `GuardAllowlistTests` pins each allowlist's count, using Task 0b's numbers (Task 0's are in Task 1).
 - **S's safety lint keeps covering moved code.**
-  - Task 1 makes `SafetyLint.scanned` computed: every core source target. It also re-keys every scope, exemption and `pathRemoveAllowed` path, plus `safety-lint-baseline.json`, through `MovedPaths` with identical counts (19 rules, 2,408 hits).
+  - Task 1 makes `SafetyLint.scanned` computed: every core source target. It also re-keys every scope, exemption and `pathRemoveAllowed` path, plus `safety-lint-baseline.json`, through `MovedPaths` with identical counts (19 rules, 2,401 hits at Task 0b; 2,408 at Task 0).
   - R's new code adds **no** baseline entry. Processes go through S's `Spawn` with `ToolPaths`, data-home files through `Place`/`EngineFiles`, and sockets through `LocalSocket` (Task 14).
   - **R edits code inside `Sources/BrahmaSafety` only in `Net/LocalSocket.swift` (Task 14), plus `Sandbox/SeatbeltProfile.swift` if ruling R-R1 is granted (Task 18).** Both are security-reviewed on Opus at high effort, as S's kernel tasks are.
 - **No migration.** R adds no DB migration.
@@ -277,7 +279,7 @@ Sizes are in implementer-days on Opus under subagent-driven execution: S ≤ 0.5
 |---|---|---|---|
 | 0 | Inventory and spikes | done | 5f55b207 |
 | **0b** | Rebase inventory on `main` after Plan O lanes A and B | S | **No code move before it** |
-| 1 | Guard rails before any move | L | 34 files / 236 literals + 136 lint paths |
+| 1 | Guard rails before any move | L | 37 files / 239 literals + 136 lint paths (Task 0b) |
 | **1b** | Pull value types down (in place) | L | Graph B list; under A, also 13b's list |
 | 2 | BrahmaFoundation and BrahmaModel | M | |
 | 3 | Verify the BrahmaSafety boundary | S | |
@@ -305,7 +307,7 @@ Total: about 22–27 implementer-days plus review rounds, or roughly 5–6 calen
 
 ## Test wiring for every move task (Tasks 1b, 2, 5, 6, 12, and new targets in 14–17)
 
-Today **469** test files use `@testable import BrahmaCore`: BrahmaCoreTests, BrahmaAppModelTests and BrahmaMapKitTests. `@testable import` of the umbrella does **not** expose the `internal` declarations of the modules it re-exports. `package` declarations are visible to every target in the package, including tests, but `internal` ones are not. So **each task that creates a target does all of the following in the same task (and in the same commit as the move):**
+Today **526** test files (Task 0b; 469 at Task 0) use `@testable import BrahmaCore`: BrahmaCoreTests, BrahmaAppModelTests and BrahmaMapKitTests. `@testable import` of the umbrella does **not** expose the `internal` declarations of the modules it re-exports. `package` declarations are visible to every target in the package, including tests, but `internal` ones are not. So **each task that creates a target does all of the following in the same task (and in the same commit as the move):**
 
 1. **`Package.swift`.** Add the new target to the `dependencies` of every test target whose files reference it. Until Task 12 that means `BrahmaCoreTests`, and also `BrahmaAppModelTests`/`BrahmaMapKitTests` if `grep` shows they use it. SwiftPM debug builds already enable testability, so no flag is needed.
 2. **Imports.** Run `scripts/add-testable-import.sh <Target>` (written in Task 2, kept for P). It is an idempotent text edit with no other change to the file. For each test file containing `@testable import BrahmaCore`, it inserts `@testable import <Target>` on the next line, keeping the block sorted. It adds the import to **every** such file rather than guessing usage: an unused `@testable import` costs nothing and does not warn.
@@ -363,7 +365,7 @@ The results are in `.superpowers/sdd/planR/inventory.md`: tables (a)–(f), the 
 - Modify: the **34** path-pinning test files from inv (f), so that they read `Sources/BrahmaCore|brahma` paths through `MovedPaths.current(_:)`:
   - 29 in BrahmaCoreTests: `ClaudeBuildHoldTests`, `DiffCommentTests`, `EmergencyStopTests`, `EngineGateTests`, `EngineGitGuardTests`, `EngineRequestTests`, `ExtensionImporterTests`, `FileVouchTests`, `GatewayEgressLintTests`, `GatewayFailOpenLintTests`, `HelperClientTests`, `MainGuardTests`, `Measure/{MainAcceptanceRecordTests,MeasureLintTests,MeasureStepTests}`, `MigrationFreezeTests`, `ModelProbeStepTests`, `NoKeychainTests`, `Outcomes/{MigrationVOTests,NoNetworkInOutcomesTests,OwnerClientRoleTests,OwnerToolsLintTests}`, `PR/X8MigrationLiteralsTests`, `RestoreTests`, `RuntimeIdLintTests`, `SafetyLintTests`, `SecretTests`, `ShortSecretTests`, `ToolOutputTests`;
   - 5 in BrahmaAppModelTests: `DisplayLintTests`, `FinalFixWave2GTests`, `FinalFixWaveGTests`, `FinalWaveB6Tests`, `OwnerPrincipalTests`.
-  - Use Task 0b's list if it differs. That is **236 literals** (Task 0), plus `SafetyLintTests`' **136** scope, exemption and `pathRemoveAllowed` paths.
+  - Use Task 0b's list if it differs. That is **239 literals in 37 files** (Task 0b: + `Outcomes/{OutcomeSummaryTests,OutcomeStampTests,NextTasksTests}`; 236 in 34 at Task 0), plus the `Sources`-relative `"BrahmaCore/…"` pins in `GatewayEgressLintTests`, `RuntimeIdLintTests` and `OwnerPrincipalTests`, plus `SafetyLintTests`' **136** scope, exemption and `pathRemoveAllowed` paths.
 - Modify: `SafetyLintTests` (`SafetyLint.scanned` becomes computed) and `Fixtures/safety-lint-baseline.json` (keys)
 
 **Interfaces:**
@@ -384,16 +386,16 @@ The results are in `.superpowers/sdd/planR/inventory.md`: tables (a)–(f), the 
 | `AwakeTimeTests` roots | **2** (whole trees) |
 | `ExtensionImporterTests` reads | **2** |
 | `SafetyLint.scanned` / `pathCodeAlso` | **3** / **2** (before Step 4b widens them) |
-| `pathRemoveAllowed` | Task 0b's count |
-| `display-lint-baseline.json` total | Task 0b's count |
-| Safety-lint baseline | **19 rules / 2,408 hits** (BrahmaCore 2,146, BrahmaSafety 189, brahma 70, BrahmaAppModel 3) |
+| `pathRemoveAllowed` | **44** (Task 0b) |
+| `display-lint-baseline.json` total | **8** (`escape`, 4 files; Task 0b) |
+| Safety-lint baseline | **19 rules / 2,401 hits** (Task 0b: BrahmaCore 2,140, BrahmaSafety 189, brahma 69, BrahmaAppModel 3; Task 0 had 2,408) |
 
 - [ ] **Step 2: Write `PublicSurfaceTests.surfaceUnchanged`.** It runs `swift package dump-symbol-graph` on the umbrella. If that is too slow, it parses the `public` declarations in every core target's sources instead. It compares the result to `public-surface.txt`.
 - [ ] **Step 3: Write `ModuleGraphTests.graphIsLayered`.** It parses the target dependencies from `swift package dump-package` JSON. Every edge must be in `allowedEdges`. Targets that do not exist yet are ignored, so the test passes today.
 - [ ] **Step 4:** Route each path-pinning literal through `MovedPaths.current`. Run the full suite. Expected: green, with all counts unchanged.
 - [ ] **Step 4b: Write `SafetyLintRootsTests`.**
   - `coversEveryCoreTarget`: every non-test target except BrahmaApp, BrahmaAppModel, BrahmaMapKit, BrahmaKeychain and `brahma-pdf` has its `Sources/<Target>` in `SafetyLint.scanned`. BrahmaAppModel and BrahmaKeychain stay in `pathCodeAlso`.
-  - `baselineKeysRenamedNotDropped`: the per-rule totals equal Task 0b's (19 rules / 2,408 hits at Task 0).
+  - `baselineKeysRenamedNotDropped`: the per-rule totals equal Task 0b's (19 rules / 2,401 hits; 2,408 at Task 0).
   - `scopesFollowMoves`: every scope or exemption path in `SafetyLint` resolves to an existing file or directory after `MovedPaths`.
 
   Make `SafetyLint.scanned` computed from the `dump-package` targets. Run it. Expected: PASS.
@@ -468,9 +470,10 @@ False positive (no cut): `Candidate` is shadowed in `GitWorkspace.swift:2483`.
 | `SandboxEnvironment`, `SandboxRefusal`, `ClaudeTmp` | `Orchestrator+Sandbox.swift` | Access, Gateway, Modes, Runtime, Safety, Sandbox, `Store+Grants`, `ExtensionTry` | move to `Sandbox/` (one file per type) |
 | `CanaryShape` | `Orchestrator+Ultra.swift` | `Runtime/AgentRuntime.swift`, `Safety/SandboxCanary.swift` | move to `Modes/CanaryShape.swift` |
 | `extension Orchestrator { ownerSandboxRunner, ownerSandboxBaseline }` | `Extensions/ExtensionLibrary.swift:660` | `DevReleaseScenario`, CLI | bodies move to a Domain namespace `SandboxBaselines`; the `extension Orchestrator` forwarders move to Engine |
+| `Orchestrator.gateArchives(store:paths:companyId:)` (Task 0b; `public nonisolated static`, `Orchestrator.swift:1179`) | `Orchestrator.swift` | `Store/Store+ResourcePurge.swift:936`, the gate pass | body moves to `SandboxBaselines.gateArchives` (Domain, beside `ownerSandboxRunner`); `Orchestrator.gateArchives` stays as a public forwarder; `Store+ResourcePurge` calls `SandboxBaselines.gateArchives` |
 | `extension Orchestrator { checkRoute, checkBaseline }` | `Sandbox/SandboxedCheckRunner.swift:88, :237` | `ProviderProbe`, `DevReleaseScenario`, `SandboxedCheckRunner` | bodies move to `Verify/CheckBaseline.swift` (`CheckBaseline.make(store:paths:)`, `CheckBaseline.route(…)`); forwarders move to Engine; Domain callers call `CheckBaseline` |
 | `extension Orchestrator { turnProfile … }` and `ExtensionTry.run(…, orchestrator: Orchestrator, …)` | `Extensions/ExtensionTry.swift:90, :161` | CLI and app | move the Orchestrator-taking half to `Sources/BrahmaCore/Orchestrator+ExtensionTry.swift` (Engine). The Domain half keeps its value API |
-| `Orchestrator.withheldCheckTail` (a `static let` string, `+Checks:8`) | `Orchestrator+Checks.swift` | `MergeQueue:1216`, `Store+Release:310` | move to `Verify/CheckOutcomeText.swift`; `Orchestrator` keeps a forwarding `static let` |
+| `Orchestrator.withheldCheckTail` (a `static let` string, `+Checks:8`) | `Orchestrator+Checks.swift` | `MergeQueue:1216`, `Store+Release:310`, `Store+Secrets:564` (Task 0b) | move to `Verify/CheckOutcomeText.swift`; `Orchestrator` keeps a forwarding `static let` |
 | `Orchestrator.performCheck` | `+Checks:75` | `SandboxedCheckRunner`, `DevMergeScenario` | `SandboxedCheckRunner` takes a `@Sendable` closure (injection) |
 | `DevMergeScenario`, `DevReleaseScenario` (they construct `Orchestrator(`) | `Merge/`, `Release/` | dev CLI | move both files to `Sources/BrahmaCore/Dev/` (mapped to Engine) |
 | `DevReleaseScenario.tokenSecret` | `Release/DevReleaseScenario.swift` | `Release/DevHost.swift:19` (Domain; `DeploySmoke` uses `DevHosts`, so `DevHost.swift` must stay in Domain) | move the constant to `DevHosts.tokenSecret`; `DevReleaseScenario.tokenSecret` forwards |
@@ -513,7 +516,7 @@ The first simulation pass found three more edges: `CompanyTools` from a `CollabT
 
 - [ ] **Step 0:** Write `scripts/add-testable-import.sh <Target>` (see "Test wiring").
 - [ ] **Step 1:** `git mv` the files. Fix imports, and change `internal` → `package` only where a source target needs it. Fill in `MovedPaths.table`.
-- [ ] **Step 1b: Test wiring.** Add `BrahmaFoundation` and `BrahmaModel` to the `BrahmaCoreTests`, `BrahmaAppModelTests` and `BrahmaMapKitTests` dependencies. Run `scripts/add-testable-import.sh BrahmaFoundation` and `… BrahmaModel` over the 469 files. Build.
+- [ ] **Step 1b: Test wiring.** Add `BrahmaFoundation` and `BrahmaModel` to the `BrahmaCoreTests`, `BrahmaAppModelTests` and `BrahmaMapKitTests` dependencies. Run `scripts/add-testable-import.sh BrahmaFoundation` and `… BrahmaModel` over the 526 files (Task 0b). Build.
 - [ ] **Step 2:** Run `ModuleGraphTests`, `PublicSurfaceTests`, `GuardAllowlistTests`, `SafetyLintRootsTests` and `CLIOutputFreezeTests`, then the full suite. Expected: green, with the same test count, the surface unchanged and the lint totals unchanged.
 - [ ] **Step 3: Commit:** `refactor(core): extract BrahmaFoundation and BrahmaModel targets`.
 
@@ -617,7 +620,7 @@ S4 already made `AlertScope` required, so this task covers the Store half only (
 
 **Files:**
 - Create: `Sources/BrahmaEngine/Tick/{TickParticipant,TickContext,TaskRegistry}.swift`, `TickOrderTests.swift`, `TickGatesTests.swift`, `TaskRegistryTests.swift`
-- Modify: `Orchestrator.swift`. The **15 task slots** become `TaskRegistry`, and `schedule(now:)` gains an `observer: TickObserver?` test hook (`package`) that records step ids.
+- Modify: `Orchestrator.swift`. The **16 task slots** (Task 0b) become `TaskRegistry`, and `schedule(now:)` gains an `observer: TickObserver?` test hook (`package`) that records step ids.
 
 **Interfaces** (spec §6.2, updated to inv (a)/(b)):
 - `package protocol TickParticipant: AnyObject { var id: TickStepID { get }; var gates: TickGates { get }; func recover(_ ctx: RecoveryContext, on engine: isolated Orchestrator) async throws; func tick(_ ctx: inout TickContext, on engine: isolated Orchestrator) throws; func shutdown(on engine: isolated Orchestrator) }`. `ctx` is `inout` because early steps produce context that later ones read, such as `taintHeld` and `idleRituals`.
@@ -637,8 +640,8 @@ S4 already made `AlertScope` required, so this task covers the Store half only (
   - `insert(_:owner:key:)`, `remove(owner:key:)`, `count(owner:)`, `var isIdle: Bool`, `func all() -> [Task<Void, Never>]`, `var awakeWork: Int`;
   - `func cancelAndAwaitForShutdown() async`.
   - **Slot sets (pinned):**
-    - `isIdle` covers the 15 slots: 9 dictionaries (`tasks`, `healthTasks`, `gitTasks`, `checkTasks`, `mergeTasks`, `timerTasks`, `conciergeTasks`, `smokeTasks`, `releaseTasks`) and 6 singles (`secretsTask`, `gateTask`, `taintRetryTask`, `pushTask`, `stopObserverTask`, `previewTask`).
-    - **The shutdown set is all 15 plus `requestPump`.**
+    - `isIdle` covers the **16** slots (Task 0b): 9 dictionaries (`tasks`, `healthTasks`, `gitTasks`, `checkTasks`, `mergeTasks`, `timerTasks`, `conciergeTasks`, `smokeTasks`, `releaseTasks`) and 7 singles (`secretsTask`, `gateTask`, `mirrorTask`, `taintRetryTask`, `pushTask`, `stopObserverTask`, `previewTask`).
+    - **The shutdown set is all 16 plus `requestPump`.** Today `mirrorTask` is already cancelled and awaited (`"resource mirror scan"`); only `gateTask` and `taintRetryTask` are not (the ruled fix below).
     - `requestPump` and `walShipper` stay **outside** `isIdle`.
   - **CONTROLLER RULING (rev 3): fix, don't pin.** Today `shutdown(bound:)` (`:693`) leaves `gateTask` and `taintRetryTask` running. R's `shutdown` cancels **and awaits** both before `shutdown` returns, and so before the host closes the Store. Both run `blocking.run` work that cancellation cannot interrupt, so the await is bounded by the existing shutdown bound, and today's past-bound kill still applies after it. This is the one intended behaviour change in Tasks 9–11, and it is its own commit: `fix(engine): shutdown awaits the gate and taint-retry passes`.
 - `package struct TickContext`: `now`, `stopped`, `held`, `secretsPending`, `secretsHeld`, `pressure`, `config` (plan tier, owner reserve, `turnCeiling`), `preset` (`PacingPreset`), `ownerZone`, `companies`, `taintHeld`, `taintUnknown`, `idleRituals`, `calibration`, `reservedLE`, `reaped`, **`blocking` (`[String: Int]`, blocking plus pending-review counts), `info` (`RateLimitInfo?`, from `latestRateLimit`), `ready` (`[Agent]`), `mergingHolders` (`Set<String>`)**, `usage` (`UsageDecisions`), `canaryHeldIds`, `tasks`. `infraCooldown` stays on the actor (it is shared), and its expiry is the `infraCooldown` context step.
@@ -649,6 +652,7 @@ S4 already made `AlertScope` required, so this task covers the Store half only (
   2. **No detached task captures a participant.** Participants are non-Sendable classes. Each `Task.detached` started from a participant (the gate pass `:1106`, the taint retry `:2512`, the secrets reload `:1081`, and any other the extraction finds) captures only Sendable inputs plus `engine` (the actor, which is Sendable). It finishes with an actor hop back: `await engine.stepDidFinish(.gate, result)`, a `package` method that, on the actor, looks the participant up in `participants` and calls its synchronous `finish(_:on:)`.
      - **`finish` is declared on the protocol (rev 3.1):** `func finish(_ result: StepResult, on engine: isolated Orchestrator)`. It has a default empty implementation in an extension, for participants that start no task.
      - **`package enum StepResult: Sendable`** has the cases `case done`, `case failures([String])` (gate pass), `case lifted([String])` (taint retry: turn ids) and `case reloaded(failure: String?)` (secrets). It contains only Sendable payloads, so `stepDidFinish(_ id: TickStepID, _ result: StepResult) async` crosses isolation safely. This replaces today's `await gateDone()` / `taintRetryDone(_:)` / `secretsReloadDone()`, with identical bodies.
+     - **The mirror scan (Task 0b) is a pull loop, not a finish.** `scanMirrorArchives`' detached task loops `while let next = await nextMirrorScan()`; `nextMirrorScan` pops `mirrorQueue` and clears `mirrorTask` on the actor when the queue is empty or the task is cancelled. It stays a `package` actor method (`await engine.nextMirrorScan()`) that delegates to `HandbookStep`, with the same body; no `StepResult` case. The loop captures `store`, `paths`, `blocking` and `engine` only.
   3. `TickParticipant` and its conformers are **not** `Sendable` and are never captured outside the actor. The Swift 6 language-mode build (the default for `swift-tools-version: 6.0`) must compile with no new `@unchecked Sendable` and no `nonisolated(unsafe)`.
 
 - [ ] **Step 1: Write `TickOrderTests.orderIsPinned`.** It runs one tick on a fixture with every subsystem active, and asserts that the recorded sequence equals the 37-entry literal above, sub-steps included. Use Task 0b's list if it changed. Also write `orderIsPinnedUnderStop`: under an owner stop, `measure` and `optimize` are still recorded, and the guarded bodies record their skip.
@@ -668,9 +672,9 @@ S4 already made `AlertScope` required, so this task covers the Store half only (
 | `modelProbe`, `concierge` | params |
 
   Mark it `.disabled("Task 10")`. Task 10 removes the disable.
-- [ ] **Step 1c: Write `TaskRegistryTests.slotSetsPinned`.** It asserts exactly the `isIdle` set, the shutdown set (all 15 plus `requestPump`) and the outside-idle set.
+- [ ] **Step 1c: Write `TaskRegistryTests.slotSetsPinned`.** It asserts exactly the `isIdle` set, the shutdown set (all 16 plus `requestPump`) and the outside-idle set.
 - [ ] **Step 1d: Write `ShutdownTests.gateAndTaintRetryAwaitedBeforeStoreClose`.** Start a gate pass and a taint retry whose blocking bodies wait on a test gate. Call `shutdown(bound:)`, then release the test gate. Assert that `shutdown` returned only after both bodies finished, and that a Store-close probe recorded after `shutdown` sees no running pass. Also write `ShutdownTests.pastBoundStillKills`: a body that never finishes is still cut off by today's past-bound path. Run both. Expected: the first FAILS today.
-- [ ] **Step 2:** Replace the 15 slots with `TaskRegistry`. `resumeIdleWaitersIfIdle` hangs off the registry, and `runForever`'s tail uses `registry.all()`.
+- [ ] **Step 2:** Replace the 16 slots with `TaskRegistry`. `resumeIdleWaitersIfIdle` hangs off the registry, and `runForever`'s tail uses `registry.all()`.
 - [ ] **Step 2b:** Apply the ruled shutdown fix in its own commit. Expected: `ShutdownTests` passes.
 - [ ] **Step 3:** Run `OrchestratorTests`, `TickOrderTests`, `TaskRegistryTests`, `ShutdownTests` and the full suite. Expected: green.
 - [ ] **Step 4: Commit** (the scaffolding, then the fix: two commits).
@@ -693,7 +697,7 @@ S4 already made `AlertScope` required, so this task covers the Store half only (
 | 9 | `SweepStep` | `sweeps` | `lastLiveness` (includes `sweepShowRequests`, `idleRituals` → ctx, timeboxes, standups) | `:799–822` |
 | 10 | `MemoryIngestStep` **split** | `memoryIngest` | — | `:826–828` |
 | 11 | `GateStep` **NEW** | `gate` | `lastShareSweep` (`gateTask` is in the registry; the detached pass follows concurrency rule 2) | `Orchestrator.swift:1097` |
-| 12 | `HandbookStep` **split** | `handbook` | `handbookSkeletons`, `lastHandbookRefresh` | `:834–854` |
+| 12 | `HandbookStep` **split** | `handbook` | `handbookSkeletons`, `lastHandbookRefresh`, `mirrorQueue`, `mirrorScanWillSweep` (Task 0b; `mirrorTask` is in the registry; `scanMirrorArchives`/`nextMirrorScan` move with it) | `:843–868`, `:1152–1184` |
 | 13 | `AuditStep` | `audits` | — | `:857` |
 | 14 | `BlockerExpiryStep` | `blockerExpiry` | — | inline `:862` |
 | 15 | `TimerStep` | `timers` | `ensuredTimerCompanies`, `timerJobs` | `+Timers:10` |
@@ -785,14 +789,14 @@ S4 already made `AlertScope` required, so this task covers the Store half only (
 - Modify: `Package.swift`. Add the test targets `BrahmaGitTests`, `BrahmaDomainTests`, `BrahmaAgentToolsTests`, `BrahmaEngineTests` and `BrahmaGuardTests`. Give the existing `BrahmaTestSupport` library target (Task 1) resources `.copy("Fixtures")`.
   - **Not here:** `BrahmaServiceTests` is created in Task 14 and `BrahmaCLITests` in Task 17.
   - `BrahmaCoreTests` stays as the home of the tests that drive the CLI or the umbrella: `CLIOutputFreezeTests`, the `brahma …` command tests and `NoKeychainTests`. Task 17 moves the CLI ones to `BrahmaCLITests`.
-- Move: the **404** `Tests/BrahmaCoreTests/**/*.swift` files (Task 0b's count) into the per-module targets, by the module of the code under test.
+- Move: the **455** `Tests/BrahmaCoreTests/**/*.swift` files (Task 0b; 404 at Task 0) into the per-module targets, by the module of the code under test.
 - **Fixtures.** `Tests/BrahmaCoreTests/Fixtures/` moves to `Tests/BrahmaTestSupport/Fixtures/`. New `Tests/BrahmaTestSupport/TestFixtures.swift`: `public enum TestFixtures { public static var bundle: Bundle { Bundle.module }; public static func url(_ relative: String) -> URL }`. In each of the **20** test files that use `Bundle.module`, `split-tests.sh` replaces `Bundle.module` with `TestFixtures.bundle` (a mechanical, reviewed edit; after the move, `Bundle.module` would name the wrong bundle or fail to compile). The 20 files are: `FakeUpstream`, `TurnRunnerTests`, `StreamParserTests`, `GeneratedCanaryProbesTests`, `SchemaGoldenTests`, `AppleAdapterTests`, `SettingsCompilerTests`, `ClaudeParityGoldenTests`, `StreamParserUsageTests`, `OpenAICompatibleAdapterTests`, `ArtifactTests`, `ModelProbeTests`, `HostingTests`, `FileKindsTests`, `ClaudeRuntimeTests`, `ModeProfileTests`, `ModelProbeStepTests`, `TurnRunnerWallClockTests`, `StageCopyHelperTests` and `BuiltProducts`. Use Task 0b's list. `FixtureAccessTests.everyFixtureResolves` checks that every name these files ask for resolves through `TestFixtures`. The mapping is generated by the Task 0b tooling and reviewed. Shared helpers go to `Tests/BrahmaTestSupport/`. The `TestScratch.swift` copies in BrahmaSafetyTests (16 files, its own `TestSupport.swift`), AppModelTests and MapKitTests are replaced by the support target. BrahmaSafetyTests may depend on the support target only if that target imports nothing above BrahmaSafety. Otherwise BrahmaSafetyTests keeps its own copy.
 
 **Interfaces:**
 - Produces the test targets. Each test file imports `BrahmaTestSupport`, plus `@testable import` of every module it touches. The script adds the imports, then they are pruned only where trivial.
 
 - [ ] **Step 1:** Write `scripts/split-tests.sh` (kept for P). It reads the mapping, runs `git mv`, and prepends the import block. Run it.
-- [ ] **Step 2:** Build. Fix only imports and the `package`/`internal` access that the compiler reports. The 469 files already carry `@testable import` of every target from the move tasks' test wiring, so the script only adds `import BrahmaTestSupport` and the new targets' dependencies.
+- [ ] **Step 2:** Build. Fix only imports and the `package`/`internal` access that the compiler reports. The 526 (Task 0b) files already carry `@testable import` of every target from the move tasks' test wiring, so the script only adds `import BrahmaTestSupport` and the new targets' dependencies.
 - [ ] **Step 3:** Run the full suite. Expected: the same test count as before the split (record both numbers) and green. All guard counts are unchanged.
 - [ ] **Step 4: Commit.**
 

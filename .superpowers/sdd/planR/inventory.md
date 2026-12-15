@@ -867,3 +867,95 @@ gate-proof fix, X6a, S (and its follow-ups), and G. Each item: what changed → 
 6. **Kernel edits:** `ToolPaths.launchctl`/new-session already delivered; `SeatbeltProfile.render` (Task 18) is a new
    kernel edit to authorise.
 7. **Lock sites 10, not 6**, two of them probes.
+
+---
+
+## Task 0b delta, `main` 7ba8e199 (Plan O integration tip; `planR` f24f9bfe = R's docs rebased onto it)
+
+Re-run with the committed ledger tooling, on 7ba8e199 and, for a like-for-like baseline, on f1c9b943 (a `git archive`
+export in the scratchpad):
+- `.superpowers/sdd/planR/scripts/depscan.py` — inv (d)'s method plus the rev 3 corrections (names a file shadows with a
+  nested declaration and `.`-qualified members are skipped; code inside string interpolation is kept; an
+  `extension Orchestrator` block counts as a reference). Graph A and B mappings as data; `--simulate <file>` moves named
+  top-level declarations first. On f1c9b943 it reproduces rev 3's **26** edges exactly (same pairs, same type names).
+  Python 3 (`python3 -I`), not Swift or shell: ledger tooling only, nothing builds or runs it.
+- `.superpowers/sdd/planR/scripts/counts.sh` — the hand counts below. Its member count uses one fixed rule (4-space
+  stored `let`/`var` inside `actor Orchestrator`, not computed): **119 on f1c9b943** where Task 0's hand count said 120,
+  and its `Store(path:` count reads 261 in Tests where Task 0 said 259 (comments included). Deltas below are
+  method-consistent (both trees by the script).
+
+Plan O merged lanes A and B plus its app, gate, red-team and mirror fixes: 368 files, +23,127/−1,706 since f1c9b943.
+
+### (a) Tick: **no new or moved step**
+The `schedule(now:)` top-level statement list is identical (script diff empty, line numbers aside). Step ids stay **30**,
+the pinned sequence stays 37 entries. One new **sub-step inside `handbook`**: the refresh (`:856–868`) now passes
+`archives: scanning ? .held : .later` to `HandbookRefresh.run` and calls `scanMirrorArchives(companyId:)` when the mirror
+scan is running or the sweep left archives waiting. It sits inside the refresh's existing `HandbookRefresh.isHeld` guard,
+so `TickGatesTests`' `handbook` row is unchanged. Recovery order (`start()`): unchanged (29 items). `+Review` (gated diffs,
+client name) and `+Sandbox` (`SandboxEnvironment.current(claudeTmpRoot:)`) changed bodies only.
+
+### (b) Stored members and slots
+- **+3 members** (119 → 122 by the script): `mirrorTask`, `mirrorQueue` (`[String]`), `mirrorScanWillSweep` (a tests-only
+  `@Sendable` hook).
+- **Task slots 15 → 16**: `mirrorTask` (`Task<Void, Never>?`, `didSet { resumeIdleWaitersIfIdle() }`) — 9 dictionaries +
+  **7** singles (`secretsTask`, `gateTask`, `mirrorTask`, `taintRetryTask`, `pushTask`, `stopObserverTask`,
+  `previewTask`). It is in `isIdle` **and** in `shutdown`'s cancel-and-await list (`"resource mirror scan"`, after
+  `"engine requests"`), unlike `gateTask`/`taintRetryTask`.
+- **New detached task**: `scanMirrorArchives` (`Orchestrator.swift:1152`) starts `Task.detached { [self] in … }` that
+  loops `while let next = await nextMirrorScan()`: a **pull** back onto the actor per company (`nextMirrorScan` pops
+  `mirrorQueue`, and clears `mirrorTask` itself when the queue is empty or the task is cancelled), not a single finish
+  callback. Owner: `HandbookStep` (row 12). Concurrency rule 2 applies: the loop captures `store`, `paths`, `blocking`
+  and the engine only; `nextMirrorScan` becomes a `package` actor method that delegates to the participant (no
+  `StepResult` case needed).
+- `nonisolated let`s: still **24**.
+
+### (c) Store
+- `Store/` **72 → 73** files: + `Store/ErrorText.swift` (`public enum ErrorText`, the CLI's printable error text; GRDB
+  error types only). Graph B: Domain with the rest of `Store/`. Graph A / 13b: Store core (no feature types).
+- `extension Store` files outside `Store/`: **57 → 62** (54 → 59 plus the 3 `Orchestrator*` files): + `Outcomes/ClientText`,
+  `Outcomes/NextTasks`, `Outcomes/NotificationActionPolicy`, `Outcomes/ReplayExport`, `Outcomes/SetupChecklist` (all
+  Domain under graph B).
+- `Store(path:` sites: Sources **8** (same 8 files), Tests 261 → **279**. Every one passes `migrations:`.
+
+### (d) Upward edges under graph B: **26, unchanged set; 1 new cut row**
+`depscan.py --graph B` on 7ba8e199: **26** — the same 26 type names in the same 5 pairs as rev 3 (Foundation→Domain 1,
+Model→Domain 7, Git→Domain 6, Domain→AgentTools 4, Domain→Engine 8). Multi-target names: 0. New *users* of those types:
+- `JSONValue` ← `Preview/BackendAdapter.swift` (covered by the `JSONValue` move).
+- `Orchestrator` ← `Store/Store+Secrets.swift:564` (`Orchestrator.withheldCheckTail`): covered by the existing
+  `withheldCheckTail` row; add it as a third caller.
+- `Orchestrator` ← `Store/Store+ResourcePurge.swift:936` (`Orchestrator.gateArchives(store:paths:companyId:)`, a
+  `public nonisolated static` at `Orchestrator.swift:1179`): **new cut row** for Task 1b Group 4. Its body uses
+  `Orchestrator.ownerSandboxRunner` (already moving to the Domain namespace `SandboxBaselines`), `Vault`, `ContentVault`,
+  `SandboxedUnzipReader`, `SandboxedPDFReader` (all Domain). Cut: the body moves to `SandboxBaselines.gateArchives` (Domain);
+  `Orchestrator.gateArchives` stays as a public forwarder (public surface unchanged); `Store+ResourcePurge` calls
+  `SandboxBaselines.gateArchives`.
+Total graph-B cut rows: rev 3's list + 1 (≤ 10: no stop).
+
+### (e) Lock sites: **unchanged (10)**
+Same 10 sites; only line numbers moved (`ProviderProbe.swift` 101 → 111, `Store+Taint.swift` 728 → 744). Readers unchanged.
+
+### (f) Guards, lints, tests
+- Path literals `Sources/BrahmaCore|Sources/brahma` in tests: **236 in 34 files → 239 in 37 files**. New files (1 each,
+  all `Sources/BrahmaCore/Outcomes/…` reads): `Outcomes/OutcomeSummaryTests`, `Outcomes/OutcomeStampTests`,
+  `Outcomes/NextTasksTests`. `SafetyLintTests` still 159 matches (136 scope/exemption/allowlist paths). Also counted now
+  (Task 0 did not): `Sources`-relative `"BrahmaCore/…"` path pins in `GatewayEgressLintTests` (allowed set, read path),
+  `RuntimeIdLintTests.runtimeDir`, `OwnerPrincipalTests` (expected mint sites, read path); Task 1 routes those too.
+- Allowlists: unchanged — `gitCommandFiles` 8, `MainGuardTests` writers 4 + `MCP/`, `EmergencyStopTests` MCP dir 1,
+  `NoKeychainTests` roots 2, `SecretTests` reads 2, `AwakeTimeTests` roots 2, `ExtensionImporterTests` reads 2,
+  `SafetyLint.scanned` 3 / `pathCodeAlso` 2, **`pathRemoveAllowed` 44**.
+- Safety-lint baseline: **19 rules, 2,401 hits** (was 2,408): `failOpen` 1,053 → 1,047, `promptEscape` 432 → 430,
+  `descriptor` 351 → 352, the rest unchanged. By root: BrahmaCore 2,140 · BrahmaSafety 189 · brahma 69 · BrahmaAppModel 3.
+- Display-lint baseline (`Tests/BrahmaAppModelTests/Fixtures/display-lint-baseline.json`): 15 rules, **8 hits**
+  (`escape` 8 in 4 files), the same on both trees.
+- Test files: BrahmaCoreTests 404 → **455**, BrahmaAppModelTests 133 → **144**, BrahmaSafetyTests 16 → **17**,
+  BrahmaMapKitTests 7. Files with `@testable import BrahmaCore`: 469 → **526**. New fixture
+  `Tests/BrahmaCoreTests/Fixtures/unit-tier-baseline.tsv` (Plan P tiers: keyed by test path; Task 12 must re-key it when
+  test files move) and `scripts/test.sh` (unit/process tiers, `--changed`).
+- `Package.swift`: unchanged.
+
+### Consequences for the plan (applied in this commit)
+- Task 1: 37 files / 239 literals; `pathRemoveAllowed` 44; display-lint 8; safety lint 19 / 2,401.
+- Task 1b Group 4: + `Orchestrator.gateArchives` row; `withheldCheckTail` gains `Store+Secrets:564`.
+- Task 9: **16** slots (7 singles); the shutdown set is all 16 plus `requestPump`; the mirror scan's pull loop.
+- Task 10 row 12 (`HandbookStep`): + `mirrorQueue`, `mirrorScanWillSweep`; `mirrorTask` in the registry.
+- Test wiring: 526 files with `@testable import BrahmaCore`.
