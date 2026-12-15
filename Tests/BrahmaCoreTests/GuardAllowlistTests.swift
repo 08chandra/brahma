@@ -13,8 +13,8 @@ import BrahmaTestSupport
     @Test func countsArePinned() throws {
         #expect(EngineGitGuardTests.gitCommandFiles.count == 8, "\(EngineGitGuardTests.gitCommandFiles.sorted())")
         #expect(MainGuardTests.mainWriters.count == 4, "\(MainGuardTests.mainWriters.sorted())")
-        #expect(MainGuardTests.toolPrefix.hasSuffix("/MCP/"), "the main guard's tool prefix is the MCP directory")
-        #expect(EmergencyStopTests.toolDirs.count == 1)
+        #expect(MainGuardTests.toolPrefixes.first?.hasSuffix("/MCP/") == true, "the main guard's tool prefix is the MCP directory")
+        #expect(EmergencyStopTests.declaredToolDirs.count == 1)
         #expect(NoKeychainTests.declaredRoots.count == 2)
         #expect(SecretTests.cliSources.count == 2)
         #expect(AwakeTimeTests.roots == ["Sources", "Tests"], "whole trees")
@@ -48,12 +48,7 @@ import BrahmaTestSupport
 
     /// `Sources/<Target>` of the path before any Plan R move: `MovedPaths.table` read backwards.
     static func originRoot(_ path: String) -> String {
-        var now = path
-        for _ in 0...MovedPaths.table.count {
-            guard let (old, new) = MovedPaths.table.first(where: { now == $0.value || now.hasPrefix($0.value + "/") }) else { break }
-            now = old + now.dropFirst(new.count)
-        }
-        let parts = now.split(separator: "/")
-        return parts.count >= 2 ? "\(parts[0])/\(parts[1])" : now
+        let parts = MovedPaths.original(path).split(separator: "/")
+        return parts.count >= 2 ? "\(parts[0])/\(parts[1])" : path
     }
 }

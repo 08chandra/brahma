@@ -2,6 +2,7 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+import BrahmaTestSupport
 
 /// Plan O Task O13 (spec §6.6, owner decision 8): What next. The concierge answers only with `propose_next`; the engine files
 /// one owner-only `next` ask; the owner's pick makes one concierge-authored Backlog item.
@@ -36,9 +37,8 @@ import GRDB
 
     @Test func conciergeNeverFilesOrCreates() throws {
         // No MCP tool source reaches the engine's filing or the owner's choice.
-        let mcp = planORepoRoot().appending(path: "Sources/BrahmaCore/MCP")
-        for name in try FileManager.default.contentsOfDirectory(atPath: mcp.path) where name.hasSuffix(".swift") {
-            let text = planOCommentBlanked(try String(contentsOf: mcp.appending(path: name), encoding: .utf8))
+        for (name, raw) in try MovedPaths.expanded("Sources/BrahmaCore/MCP").flatMap({ try EngineGitGuardTests.sources(under: $0) }) {
+            let text = planOCommentBlanked(raw)
             for forbidden in ["fileNextTasksAsk", "ownerChoose", "requestNextTasks"] {
                 #expect(!text.contains(forbidden), "\(name) names \(forbidden)")
             }

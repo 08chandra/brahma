@@ -2,6 +2,7 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+import BrahmaTestSupport
 
 @Suite(.scratch) struct RestoreTests {
     /// A data home with one company and a message, a snapshot of it, and then a later company the snapshot does not have.
@@ -1737,7 +1738,7 @@ import GRDB
     @Test func noAgentToolReachesTheRestoreVouch() throws {
         #expect(!CompanyToolNames.all.contains { $0.contains("vouch") })
         var reaches: [String] = []
-        for (path, text) in try EngineGitGuardTests.sources(under: "Sources/BrahmaCore/MCP") {
+        for (path, text) in try MovedPaths.expanded("Sources/BrahmaCore/MCP").flatMap({ try EngineGitGuardTests.sources(under: $0) }) {
             let code = EngineGitGuardTests.code(text)
             if code.range(of: #"\bvouch(RestoredCommits|Item)\b|UPDATE\s+restoreEpoch"#, options: .regularExpression) != nil {
                 reaches.append(path)

@@ -57,6 +57,9 @@ if [ "$changed" = 1 ]; then
         Sources/BrahmaAppModel/*) targets+=" BrahmaAppModelTests BrahmaMapKitTests" ;;
         Sources/BrahmaMapKit/*) targets+=" BrahmaMapKitTests" ;;
         Tests/Fixtures/*) whole="shared test fixtures changed" ;;
+        # Plan R: `MovedPaths` is no test target of its own; every guard that reads it (MovedPathsTests, GuardAllowlistTests,
+        # SafetyLintRootsTests, ModuleGraphTests, PublicSurfaceTests and the routed source scans) is in its dependants.
+        Tests/BrahmaTestSupport/*) targets+=" BrahmaCoreTests BrahmaAppModelTests" ;;
         Tests/*/*) t="${path#Tests/}"; targets+=" ${t%%/*}" ;;
         docs/*|*.md) ;;                                                     # prose: no test reads it
         *) whole="$path changed" ;;

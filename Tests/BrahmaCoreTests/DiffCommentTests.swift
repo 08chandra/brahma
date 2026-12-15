@@ -2,6 +2,7 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+import BrahmaTestSupport
 
 /// Plan C Task C5b: inline owner review — diff comments become item feedback that wakes the holder, the quoted hunk goes only
 /// to the live reader set (an owner DM to the holder), hunk quotes are sanitized and redacted, a revert request never touches
@@ -289,13 +290,10 @@ import GRDB
 
     @Test func commentsAreOwnerOnly() throws {
         // No tool path reaches the owner's review writes.
-        let mcp = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appending(path: "Sources/BrahmaCore/MCP")
-        let files = try FileManager.default.contentsOfDirectory(at: mcp, includingPropertiesForKeys: nil).filter { $0.pathExtension == "swift" }
+        let files = try MovedPaths.expanded("Sources/BrahmaCore/MCP").flatMap { try EngineGitGuardTests.sources(under: $0) }
         #expect(!files.isEmpty)
-        for file in files {
-            let text = try String(contentsOf: file, encoding: .utf8)
-            #expect(!text.contains("addDiffComment") && !text.contains("requestHunkRevert") && !text.contains("resolveDiffComment"), "\(file.lastPathComponent)")
+        for (path, text) in files {
+            #expect(!text.contains("addDiffComment") && !text.contains("requestHunkRevert") && !text.contains("resolveDiffComment"), "\(path)")
         }
         #expect(!CompanyToolNames.all.contains { $0.contains("diff_comment") || $0.contains("revert") })
     }

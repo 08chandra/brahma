@@ -32,6 +32,12 @@ import BrahmaTestSupport
 
     static func sources(under dir: String) throws -> [(path: String, text: String)] {
         let base = packageRoot.appending(path: dir)
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: base.path, isDirectory: &isDirectory) else { throw MissingSourcePath(path: dir) }
+        // A scope may name one file (a file `MovedPaths.expanded` moved out of a scanned directory).
+        if !isDirectory.boolValue {
+            return base.pathExtension == "swift" ? [(dir.hasSuffix("/") ? String(dir.dropLast()) : dir, try String(contentsOf: base, encoding: .utf8))] : []
+        }
         let walker = FileManager.default.enumerator(at: base, includingPropertiesForKeys: nil)
         var out: [(String, String)] = []
         while let url = walker?.nextObject() as? URL {
@@ -63,7 +69,7 @@ import BrahmaTestSupport
     /// Every git call in the engine's own files is inside a blocking closure or a blocking-only helper.
     @Test func engineGitCallsAreInsideBlockingBodies() throws {
         let engine = try MovedPaths.targetRoots(of: "Sources/BrahmaCore").flatMap { try Self.sources(under: $0) }
-            .filter { $0.path.hasPrefix(MovedPaths.current("Sources/BrahmaCore/Orchestrator")) }
+            .filter { MovedPaths.original($0.path).hasPrefix("Sources/BrahmaCore/Orchestrator") }
         #expect(engine.count >= 8)
         var offenders: [String] = []
         var checked = 0
@@ -185,4 +191,10 @@ import BrahmaTestSupport
         await #expect(throws: OrchestratorError.self) { try await w.orchestrator.waitUntilIdle(timeout: .seconds(300)) }
         try await w.orchestrator.waitUntilIdle(timeout: .seconds(300))
     }
+}
+
+/// A source scan named a path that does not exist: it would pass without checking anything (Plan R SVC-1 fix-ups).
+struct MissingSourcePath: Error, CustomStringConvertible {
+    let path: String
+    var description: String { "\(path) does not exist: the scan would check nothing (route the path through MovedPaths)" }
 }

@@ -2,6 +2,7 @@ import Testing
 import Foundation
 import GRDB
 @testable import BrahmaCore
+import BrahmaTestSupport
 
 /// A PDF reader whose helper found a structural anomaly but read everything it could (`UnverifiedPDF`): the parts it read.
 /// C2b-carry (c): it flattens too (`copyParts` nil: it can't), into a stand-in copy (`copyMark` and the original's hash)
@@ -564,7 +565,7 @@ struct UnverifiedPDFReader: ArchiveReader {
     @Test func noAgentToolReachesTheFileVouch() throws {
         #expect(!CompanyToolNames.all.contains { $0.contains("vouch") })
         var reaches: [String] = []
-        for (path, text) in try EngineGitGuardTests.sources(under: "Sources/BrahmaCore/MCP") {
+        for (path, text) in try MovedPaths.expanded("Sources/BrahmaCore/MCP").flatMap({ try EngineGitGuardTests.sources(under: $0) }) {
             let code = EngineGitGuardTests.code(text)
             if code.range(of: #"\bvouchFile\b|fileVouch"#, options: .regularExpression) != nil { reaches.append(path) }
         }

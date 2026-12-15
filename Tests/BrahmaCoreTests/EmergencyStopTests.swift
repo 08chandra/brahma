@@ -68,7 +68,9 @@ private final class GroupEvents: @unchecked Sendable {
 
 @Suite(.scratch, .serialized) struct EmergencyStopTests {
     /// The agent tools' directory, whose code may call neither the stop nor the resume (`GuardAllowlistTests` pins the count).
-    static let toolDirs = [MovedPaths.current("Sources/BrahmaCore/MCP")]
+    static let declaredToolDirs = ["Sources/BrahmaCore/MCP"]   // moved-paths: read through MovedPaths.expanded (`toolDirs`)
+    /// `declaredToolDirs` and every file a move took out of them.
+    static var toolDirs: [String] { MovedPaths.expanded(declaredToolDirs) }
 
     // MARK: Engine
 
@@ -371,12 +373,8 @@ private final class GroupEvents: @unchecked Sendable {
         let a = try store.hire(companyId: c.id, name: "ceo", role: "ceo", model: "sonnet")
         let names = CompanyTools(store: store, companyId: c.id, agentId: a.id).specs().map(\.name)
         #expect(!names.contains { $0.contains("stop") || $0.contains("resume") || $0.contains("emergency") }, "\(names)")
-        let mcp = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appending(path: Self.toolDirs[0])
-        for case let file as URL in try #require(FileManager.default.enumerator(at: mcp, includingPropertiesForKeys: nil))
-        where file.pathExtension == "swift" {
-            let text = try String(contentsOf: file, encoding: .utf8)
-            #expect(!text.contains("emergencyStop(") && !text.contains("resumeAfterStop("), "\(file.lastPathComponent)")
+        for (path, text) in try Self.toolDirs.flatMap({ try EngineGitGuardTests.sources(under: $0) }) {
+            #expect(!text.contains("emergencyStop(") && !text.contains("resumeAfterStop("), "\(path)")
         }
         #expect(throws: EmergencyStopError.invalidActor("agent")) { try store.emergencyStop(note: nil, by: "agent", now: Date()) }
 

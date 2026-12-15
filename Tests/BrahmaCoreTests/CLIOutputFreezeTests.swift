@@ -7,11 +7,14 @@ import Foundation
 /// - `help.txt`: the rendered `--help` of the root and of every command and subcommand (the tree as
 ///   `--experimental-dump-help` lists it, hidden ones included), at a pinned width;
 /// - `state.txt`: on a fixture data home in the test's scratch (owner key in the file store, company Acme with no agents,
-///   no claude): `company create`, `status`, `doctor`, `stop`, `status`, `resume`, `inbox list`, `items list`, each with its
-///   exit status, stdout and stderr.
-/// Scrubbed before comparing (and only these): the scratch directory (`<ROOT>`), the build products directory
-/// (`<PRODUCTS>`), UUIDs (`<UUID>`), the wall-clock time a stop is shown with (`since <TIME>`), and the path and version of
-/// the machine's git (`git <GIT>`). Never the default data home: every run sets `BRAHMA_HOME` and `BRAHMA_WORKSPACES`.
+///   no claude, and fake `git`/`unzip`/`tar` as the only tools on `PATH`, so no machine tool's path or version shows):
+///   `company create`, `status`, `doctor`, `stop`, `status`, `resume`, `inbox list`, `items list`, each with its exit status,
+///   stdout and stderr.
+/// Scrubbed before comparing (and only these): the scratch directory (`<ROOT>`), the fake tools' directory (`<TOOLS>`), the
+/// build products directory (`<PRODUCTS>`), each in both its `/private` and its short spelling; UUIDs (`<UUID>`); the
+/// wall-clock time a stop is shown with (`since <TIME>`); and the doctor's `helper` line (`<HELPER LINE>`), whose status
+/// depends on where the checkout lives by design (`HelperBinary`: a helper under a protected path is refused). Never the
+/// default data home: every run sets `BRAHMA_HOME` and `BRAHMA_WORKSPACES`.
 /// Regenerate (only with a ruling that the output may change): `BRAHMA_REGEN_GOLDEN=1 swift test --filter CLIOutputFreezeTests`.
 @Suite(.scratch, .processTier, .serialized) struct CLIOutputFreezeTests {
     static let goldenDir = PackageManifest.packageRoot.appending(path: "Tests/BrahmaCoreTests/Fixtures/cli-golden")
@@ -44,17 +47,25 @@ import Foundation
         "$ brahma \(args.joined(separator: " "))\n[status \(r.status)]\n[stdout]\n\(r.stdout)[stderr]\n\(r.stderr)[end]\n\n"
     }
 
-    static func scrub(_ text: String, roots: [String]) -> String {
+    /// `path` as given, resolved, and with or without `/private` (`/tmp` and `/var` are links into it, and Foundation drops the
+    /// prefix when it resolves one).
+    static func spellings(_ path: String) -> [String] {
+        let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        return [path, resolved].flatMap { [$0, $0.hasPrefix("/private/") ? String($0.dropFirst(8)) : "/private" + $0] }
+    }
+
+    static func scrub(_ text: String, roots: [String], tools: [String] = []) -> String {
         var s = text
-        let products = brahmaExecutableURL().deletingLastPathComponent()
-        for p in [products.path, products.resolvingSymlinksInPath().path] { s = s.replacingOccurrences(of: p, with: "<PRODUCTS>") }
-        // `/tmp` and `/var` are links into `/private`, and Foundation drops the prefix when it resolves one: both spellings.
-        let spellings = Set(roots.flatMap { [$0, $0.hasPrefix("/private/") ? String($0.dropFirst(8)) : "/private" + $0] })
-        for r in spellings.sorted(by: { $0.count > $1.count }) { s = s.replacingOccurrences(of: r, with: "<ROOT>") }
+        var tokens: [(String, String)] = []
+        for p in spellings(brahmaExecutableURL().deletingLastPathComponent().path) { tokens.append((p, "<PRODUCTS>")) }
+        for t in tools { for p in spellings(t) { tokens.append((p, "<TOOLS>")) } }
+        for r in roots { for p in spellings(r) { tokens.append((p, "<ROOT>")) } }
+        // Longest first, so a path inside another is replaced as part of it.
+        for (path, token) in tokens.sorted(by: { $0.0.count > $1.0.count }) { s = s.replacingOccurrences(of: path, with: token) }
         for (pattern, template) in [
             (#"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"#, "<UUID>"),
             (#"since \d{1,2}:\d{2}(?: ?[AP]M)?"#, "since <TIME>"),
-            (#"git /\S+ \S+"#, "git <GIT>"),
+            (#"(?m)^[A-Z]{4}  helper  .*$"#, "<HELPER LINE>"),
         ] {
             s = s.replacingOccurrences(of: pattern, with: template, options: .regularExpression)
         }
@@ -107,28 +118,41 @@ import Foundation
             let args = path + ["--help"]
             text += Self.transcript(args, try Self.run(args, env: env))
         }
-        try Self.check("help.txt", Self.scrub(text, roots: [root.path, root.resolvingSymlinksInPath().path]))
+        try Self.check("help.txt", Self.scrub(text, roots: [root.path]))
     }
 
     @Test func stateCommandsAreUnchanged() throws {
         let owner = try OwnerTestHome()
         var env = cliEnvironment(home: owner.url)
         env["COLUMNS"] = Self.width
-        // No claude: the doctor's probes report it missing and start nothing.
+        // No claude: the doctor's probes report it missing and start nothing. The only tools on PATH are fakes, so the doctor's
+        // tools line names no machine path or version.
         env["BRAHMA_CLAUDE"] = owner.url.appending(path: "no-claude").path
+        // `git` answers its version with a fixed one and hands every other call to the system git (`company create` makes a
+        // real repository).
+        let git = "if [ \"$1\" = --version ]; then echo 'git version 2.50.0'; else exec /usr/bin/git \"$@\"; fi"
+        let tools = try FakeTools.bin(["git": git, "unzip": "exit 0", "tar": "exit 0"])
+        env["PATH"] = tools.path
         #expect(env["BRAHMA_HOME"]?.hasPrefix(owner.url.path) == true && env["BRAHMA_WORKSPACES"]?.hasPrefix(owner.url.path) == true)
         var text = ""
         for args in [["company", "create", "Acme", "--goal", "g", "--agents", "0"], ["status"], ["doctor"], ["stop", "--note", "drill"],
                      ["status"], ["resume"], ["inbox", "list", "acme"], ["items", "list", "acme"]] {
             text += Self.transcript(args, try Self.run(args, env: env))
         }
-        try Self.check("state.txt", Self.scrub(text, roots: [owner.url.path, owner.url.resolvingSymlinksInPath().path]))
+        try Self.check("state.txt", Self.scrub(text, roots: [owner.url.path], tools: [tools.path]))
     }
 
     @Test func scrubsOnlyWhatItNames() {
+        let products = brahmaExecutableURL().deletingLastPathComponent().path
         let s = Self.scrub("""
-            /tmp/r/home /private/tmp/r/ws 3E32780A-F75B-496F-B8E2-04407531FFE2 since 16:32 · git /usr/bin/git 2.54.0 · 12:00 stays
-            """, roots: ["/tmp/r"])
-        #expect(s == "<ROOT>/home <ROOT>/ws <UUID> since <TIME> · git <GIT> · 12:00 stays")
+            /tmp/r/home /private/tmp/r/ws /tmp/t/git 3E32780A-F75B-496F-B8E2-04407531FFE2 since 16:32 · git /usr/bin/git 2.54.0 · 12:00 stays
+            FAIL  helper  brahma-helper \(products)/brahma-helper overlaps a protected path
+            PASS  tools  ok
+            """, roots: ["/tmp/r"], tools: ["/private/tmp/t"])
+        #expect(s == """
+            <ROOT>/home <ROOT>/ws <TOOLS>/git <UUID> since <TIME> · git /usr/bin/git 2.54.0 · 12:00 stays
+            <HELPER LINE>
+            PASS  tools  ok
+            """)
     }
 }

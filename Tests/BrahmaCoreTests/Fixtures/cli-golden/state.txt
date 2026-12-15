@@ -23,8 +23,8 @@ $ brahma doctor
 FAIL  version  can't run 'claude --version'; is Claude Code installed?
 FAIL  claude-path  claude was not found: BRAHMA_CLAUDE (<ROOT>/no-claude) is not an executable file
 PASS  pacing  conservative: 2 concurrent turns · five-hour 60% · reserve 50% · weekly burst 15% · daily share 12.1% · idle audits and standups skipped
-WARN  tools  git <GIT> · claude not found · unzip /usr/bin/unzip · tar /usr/bin/tar (no claude found in a safe PATH directory (absolute, owned by root or you, not world-writable, not group-writable unless the group is admin inside the Homebrew prefix only (/opt/homebrew, /usr/local), outside every company workspace and data home); is Claude Code installed?)
-PASS  helper  brahma-helper <PRODUCTS>/brahma-helper (protocol 1)
+WARN  tools  git <TOOLS>/git 2.50.0 · claude not found · unzip /usr/bin/unzip · tar /usr/bin/tar (no claude found in a safe PATH directory (absolute, owned by root or you, not world-writable, not group-writable unless the group is admin inside the Homebrew prefix only (/opt/homebrew, /usr/local), outside every company workspace and data home); is Claude Code installed?)
+<HELPER LINE>
 WARN  claude-build  tested: none, installed: unknown; updates allowed
 INFO  ultra  acme: probe gate U-1 failing for claude ?; plan tier not confirmed; not calibrated yet (0/10 windows); no weekly usage reading; allowance unknown until calibrated; needs the Max usage mode
 PASS  wal-shipping  off (optional; see: brahma backup wal enable)

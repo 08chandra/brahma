@@ -78,6 +78,18 @@ public enum MovedPaths {
         return out
     }
 
+    /// Where `path` (a current path) was before any Plan R move: `table` read backwards, rows chained. A path no move made comes
+    /// back unchanged. For a guard that names a file-name prefix rather than a directory
+    /// (`original(path).hasPrefix("Sources/BrahmaCore/Orchestrator")`), so a file renamed away from the prefix is still checked.
+    public static func original(_ path: String) -> String { original(path, in: table) }
+
+    /// `original` against `table`.
+    public static func original(_ path: String, in table: [String: String]) -> String {
+        var inverse: [String: String] = [:]
+        for (old, new) in table { inverse[new] = old }
+        return resolve(path, in: inverse)
+    }
+
     /// `targetRoots` against `table`.
     public static func targetRoots(of root: String, in table: [String: String]) -> [String] {
         var out: [String] = []

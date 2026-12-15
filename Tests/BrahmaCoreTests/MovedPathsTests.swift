@@ -29,6 +29,13 @@ import BrahmaTestSupport
         #expect(MovedPaths.expand("Sources/brahma", in: Self.table) == ["Sources/brahma"])
     }
 
+    @Test func originalReadsTheTableBackwards() {
+        #expect(MovedPaths.original("Sources/BrahmaFoundation/Paths.swift", in: Self.table) == "Sources/BrahmaCore/Paths.swift")
+        #expect(MovedPaths.original("Sources/BrahmaModel/Agent.swift", in: Self.table) == "Sources/BrahmaCore/Model/Agent.swift")
+        #expect(MovedPaths.original("Sources/BrahmaModel/New.swift", in: Self.table) == "Sources/BrahmaCore/Model/Old.swift", "rows chain")
+        #expect(MovedPaths.original("Sources/BrahmaCore/Store/Store.swift", in: Self.table) == "Sources/BrahmaCore/Store/Store.swift")
+    }
+
     @Test func targetRootsAreDirectories() {
         #expect(MovedPaths.targetRoots(of: "Sources/BrahmaCore", in: Self.table)
                 == ["Sources/BrahmaCore", "Sources/BrahmaModel", "Sources/BrahmaFoundation"])
@@ -65,30 +72,56 @@ import BrahmaTestSupport
             "scans all of `Sources/`; the planted control copies `BrahmaCore` and its allowed sites are `Gateway/Upstream.swift` and the kernel",
     ]
 
-    /// `file:line: literal` for each string literal in `files` that names a path at or under a `table` key, or a whole target
-    /// root (`Sources/X`) that has a key under it, on a line that does not go through `MovedPaths.`. A literal is read as a
-    /// repo path (`Sources/…`) or, when its first component is a `Sources` directory and it holds a `/`, as a `Sources`-relative
-    /// one (`BrahmaCore/Access/Grants.swift`). Comment lines are skipped. Best effort: an interpolated path is not seen.
+    /// Routing a literal needs, by what the table did to it.
+    enum Need: Equatable { case none, current, expanded }
+
+    /// What routing `repo` (a repo path) needs. At or under a `table` key: any `MovedPaths.` lookup (`current`). A scope a row
+    /// splits (some key below or beside it under the same name prefix, whose new home is not under the scope's own): `expanded`,
+    /// `targetRoots` or `original`, since `current` alone would scan the old home and miss the moved file.
+    static func need(_ repo: String, table: [String: String]) -> Need {
+        if table.keys.contains(where: { repo == $0 || repo.hasPrefix($0 + "/") }) { return .current }
+        let now = MovedPaths.resolve(repo, in: table)
+        let splits = table.contains { key, _ in
+            key != repo && key.hasPrefix(repo) && !MovedPaths.resolve(key, in: table).hasPrefix(now)
+        }
+        return splits ? .expanded : .none
+    }
+
+    /// `file:line: literal` for each string literal in `files` whose path `need`s routing its line does not do: no `MovedPaths.`
+    /// for `.current`, no `MovedPaths.expanded(`/`targetRoots(`/`original(` for `.expanded`. A line that names a path on purpose
+    /// and is routed elsewhere says so with `moved-paths:` and why. A literal is read as a repo path (`Sources/…`) or, when its
+    /// first component is a `Sources` directory and it holds a `/`, as a `Sources`-relative one (`BrahmaCore/Access/Grants.swift`).
+    /// Comment lines are skipped. Best effort: an interpolated path is not seen.
     static func unrouted(files: [(path: String, text: String)], table: [String: String], sourceDirs: Set<String>) -> [String] {
-        let literal = try! NSRegularExpression(pattern: #""((?:[^"\\\n]|\\.)*)""#)
         var out: [String] = []
         for (path, text) in files where exempt[path] == nil {
             for (n, line) in text.components(separatedBy: "\n").enumerated() {
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                if trimmed.hasPrefix("//") || line.contains("MovedPaths.") { continue }
-                let ns = line as NSString
-                for m in literal.matches(in: line, range: NSRange(location: 0, length: ns.length)) {
-                    var lit = ns.substring(with: m.range(at: 1))
-                    if lit.hasSuffix("/") { lit.removeLast() }
-                    let first = lit.split(separator: "/").first.map(String.init) ?? ""
-                    let repo: String
-                    if lit.hasPrefix("Sources/") { repo = lit } else if lit.contains("/") && sourceDirs.contains(first) { repo = "Sources/" + lit } else { continue }
-                    let underMove = table.keys.contains { repo == $0 || repo.hasPrefix($0 + "/") }
-                    let isRoot = repo.split(separator: "/").count == 2
-                    let rootWithMoves = isRoot && table.keys.contains { $0.hasPrefix(repo + "/") }
-                    if underMove || rootWithMoves { out.append("\(path):\(n + 1): \(lit)") }
+                if line.trimmingCharacters(in: .whitespaces).hasPrefix("//") || line.contains("moved-paths:") { continue }
+                for lit in Self.pathLiterals(in: line, sourceDirs: sourceDirs) {
+                    let routed: Bool = switch need(lit.repo, table: table) {
+                    case .none: true
+                    case .current: line.contains("MovedPaths.")
+                    case .expanded: line.range(of: #"MovedPaths\.(expanded|targetRoots|original)\("#, options: .regularExpression) != nil
+                    }
+                    if !routed { out.append("\(path):\(n + 1): \(lit.literal)") }
                 }
             }
+        }
+        return out
+    }
+
+    static let literal = try! NSRegularExpression(pattern: #""((?:[^"\\\n]|\\.)*)""#)
+
+    /// The string literals of `line` that read as a path in the package's `Sources`, with that repo path.
+    static func pathLiterals(in line: String, sourceDirs: Set<String>) -> [(literal: String, repo: String)] {
+        let ns = line as NSString
+        var out: [(String, String)] = []
+        for m in literal.matches(in: line, range: NSRange(location: 0, length: ns.length)) {
+            var lit = ns.substring(with: m.range(at: 1))
+            if lit.contains("\\(") { continue }
+            if lit.hasSuffix("/") { lit.removeLast() }
+            let first = lit.split(separator: "/").first.map(String.init) ?? ""
+            if lit.hasPrefix("Sources/") { out.append((lit, lit)) } else if lit.contains("/") && sourceDirs.contains(first) { out.append((lit, "Sources/" + lit)) }
         }
         return out
     }
@@ -111,11 +144,70 @@ import BrahmaTestSupport
 
     @Test func noUnroutedLiteralUnderAMove() throws {
         let found = Self.unrouted(files: try Self.testSources(), table: MovedPaths.table, sourceDirs: try Self.sourceDirs())
-        #expect(found.isEmpty, "route these through MovedPaths.current/expanded/targetRoots (or update them) in the moving commit:\n\(found.joined(separator: "\n"))")
+        #expect(found.isEmpty, "route these through MovedPaths (current for a moved path; expanded/targetRoots/original for a scope a move split), or mark a line routed elsewhere `moved-paths:`, in the moving commit:\n\(found.joined(separator: "\n"))")
         for (path, reason) in Self.exempt {
             #expect(FileManager.default.fileExists(atPath: Self.root.appending(path: path).path), "\(path): stale exemption")
             #expect(!reason.isEmpty)
         }
+    }
+
+    // MARK: Every Sources path a test names exists
+
+    /// Test files whose `Sources/…` literals are synthetic on purpose (planted modules, tables, manifests), each with its reason.
+    /// A single planted line elsewhere says `synthetic-path:` and why.
+    static let syntheticPaths: [String: String] = [
+        "Tests/BrahmaCoreTests/MovedPathsTests.swift": "synthetic tables",
+        "Tests/BrahmaCoreTests/SafetyLintTests.swift":
+            "the matching tests plant files and scopes; its real scopes and exemptions are checked by SafetyLintRootsTests.scopesFollowMoves",
+        "Tests/BrahmaCoreTests/SafetyLintRootsTests.swift": "a synthetic manifest, and spec §6.7's not-yet-created `BrahmaSafety/Principal/` scope",
+    ]
+
+    /// `file:line: literal` for each literal naming a path in one of the package's own `Sources` targets that exists neither at
+    /// `MovedPaths.current` nor as the start of a source file's path (a file-name prefix used as a scope).
+    static func missing(files: [(path: String, text: String)], sourceDirs: Set<String>, sourceFiles: [String], exists: (String) -> Bool) -> [String] {
+        var out: [String] = []
+        for (path, text) in files where syntheticPaths[path] == nil {
+            for (n, line) in text.components(separatedBy: "\n").enumerated() {
+                if line.trimmingCharacters(in: .whitespaces).hasPrefix("//") || line.contains("synthetic-path:") { continue }
+                for lit in pathLiterals(in: line, sourceDirs: sourceDirs) where lit.literal.hasPrefix("Sources/") {
+                    let parts = lit.repo.split(separator: "/")
+                    guard parts.count >= 2, sourceDirs.contains(String(parts[1])) else { continue }
+                    let now = MovedPaths.current(lit.repo)
+                    if !exists(now) && !sourceFiles.contains(where: { $0.hasPrefix(now) }) { out.append("\(path):\(n + 1): \(lit.literal)") }
+                }
+            }
+        }
+        return out
+    }
+
+    @Test func everySourcesLiteralExists() throws {
+        var sourceFiles: [String] = []
+        let walker = try #require(FileManager.default.enumerator(at: Self.root.appending(path: "Sources"), includingPropertiesForKeys: nil))
+        while let url = walker.nextObject() as? URL {
+            sourceFiles.append(String(url.standardizedFileURL.path.dropFirst(Self.root.standardizedFileURL.path.count + 1)))
+        }
+        let found = Self.missing(files: try Self.testSources(), sourceDirs: try Self.sourceDirs(), sourceFiles: sourceFiles) {
+            FileManager.default.fileExists(atPath: Self.root.appending(path: $0).path)
+        }
+        #expect(found.isEmpty, "these name no file or directory in Sources (a scan of them checks nothing): route them through MovedPaths, fix them, or mark a planted one `synthetic-path:`:\n\(found.joined(separator: "\n"))")
+        for (path, reason) in Self.syntheticPaths {
+            #expect(FileManager.default.fileExists(atPath: Self.root.appending(path: path).path) && !reason.isEmpty, "\(path): stale exemption")
+        }
+    }
+
+    @Test func missingSourcesLiteralsAreFound() {
+        let file = """
+            let a = "Sources/BrahmaCore/Store/Store.swift"
+            let b = "Sources/BrahmaCore/Gone.swift"
+            let c = "Sources/BrahmaCore/Store/Store+"
+            let d = "Sources/App/Planted.swift"
+            let e = "Sources/BrahmaCore/X.swift"   // synthetic-path: planted
+            """
+        let found = Self.missing(files: [("Tests/X/Y.swift", file)], sourceDirs: ["BrahmaCore"],
+                                 sourceFiles: ["Sources/BrahmaCore/Store/Store.swift", "Sources/BrahmaCore/Store/Store+Merge.swift"]) {
+            $0 == "Sources/BrahmaCore/Store/Store.swift"
+        }
+        #expect(found == ["Tests/X/Y.swift:2: Sources/BrahmaCore/Gone.swift"])
     }
 
     @Test func unroutedLiteralsAreFound() {
@@ -126,12 +218,24 @@ import BrahmaTestSupport
             let c = "Sources/BrahmaCore/Store/Store.swift"
             for d in ["Sources/BrahmaCore", "Sources/brahma"] {}
             let e = "BrahmaCore/Model/Agent.swift", f = "BrahmaCore"
+            let g = MovedPaths.current("Sources/BrahmaCore")
+            let h = MovedPaths.expanded("Sources/BrahmaCore/")
+            let i = ["Sources/BrahmaCore"]   // moved-paths: routed through targetRoots where it is read
+            let j = MovedPaths.original(path).hasPrefix("Sources/BrahmaCore/Pa")
+            let k = path.hasPrefix(MovedPaths.current("Sources/BrahmaCore/Pa"))
             """
         #expect(Self.unrouted(files: [("Tests/X/Y.swift", file)], table: Self.table, sourceDirs: ["BrahmaCore", "brahma"]) == [
             "Tests/X/Y.swift:1: Sources/BrahmaCore/Paths.swift",
             "Tests/X/Y.swift:5: Sources/BrahmaCore",
             "Tests/X/Y.swift:6: BrahmaCore/Model/Agent.swift",
+            "Tests/X/Y.swift:7: Sources/BrahmaCore",
+            "Tests/X/Y.swift:11: Sources/BrahmaCore/Pa",
         ])
+        #expect(Self.need("Sources/BrahmaCore/Model", table: Self.table) == .current)
+        #expect(Self.need("Sources/BrahmaCore", table: Self.table) == .expanded)
+        #expect(Self.need("Sources/BrahmaCore/Store", table: Self.table) == .none)
+        // A row that stays under its scope does not split it.
+        #expect(Self.need("Sources/BrahmaCore/PR", table: ["Sources/BrahmaCore/PR/A.swift": "Sources/BrahmaCore/PR/B.swift"]) == .none)
         #expect(Self.unrouted(files: [("Tests/X/Y.swift", file)], table: [:], sourceDirs: ["BrahmaCore"]).isEmpty, "no move, nothing to route")
     }
 }

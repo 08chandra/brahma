@@ -203,6 +203,12 @@ enum DisplayLint {
 
     static func sources(under dir: String, root: URL) throws -> [(path: String, text: String)] {
         let base = root.appending(path: dir)
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: base.path, isDirectory: &isDirectory) else { throw MissingSourcePath(path: dir) }
+        // A scope may name one file (a file `MovedPaths.expanded` moved out of a scanned directory).
+        if !isDirectory.boolValue {
+            return base.pathExtension == "swift" ? [(dir.hasSuffix("/") ? String(dir.dropLast()) : dir, try String(contentsOf: base, encoding: .utf8))] : []
+        }
         let walker = FileManager.default.enumerator(at: base, includingPropertiesForKeys: nil)
         var out: [(String, String)] = []
         let rootPath = root.standardizedFileURL.path
@@ -479,4 +485,10 @@ enum DisplayLint {
         let total = try DisplayLint.scan()[.escape]?.values.reduce(0, +) ?? 0
         #expect(total <= DisplayLint.escapeCap)
     }
+}
+
+/// A source scan named a path that does not exist: it would pass without checking anything (Plan R SVC-1 fix-ups).
+struct MissingSourcePath: Error, CustomStringConvertible {
+    let path: String
+    var description: String { "\(path) does not exist: the scan would check nothing (route the path through MovedPaths)" }
 }

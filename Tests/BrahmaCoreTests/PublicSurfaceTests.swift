@@ -40,15 +40,18 @@ import Foundation
         + #"nonmutating|convenience|required|indirect|lazy|weak|unowned|dynamic|optional|prefix|postfix|infix|consuming|borrowing)"#
         + #"(?:\([^)]*\))?\s+)*"#
     static let declaration = try! NSRegularExpression(pattern: #"^\s*(?:@[\w.]+(?:\([^)\n]*\))?\s+)*("# + modifier + #")"#
-        + #"(struct|class|enum|actor|protocol|extension|typealias|func|init|var|let|subscript)\b[\s?!]*([^\s(<:{,]*)"#)
+        + #"(struct|class|enum|actor|protocol|extension|typealias|associatedtype|func|init|var|let|subscript|case)\b[\s?!]*([^\s(<:{,]*)"#)
 
-    /// `<kind> <Enclosing.Name>` for each public or open declaration in one file's code (comments and strings blanked).
+    /// `<kind> <Enclosing.Name>` for each public or open declaration in one file's code (comments and strings blanked): every
+    /// name of a `public let a = 1, b = 2`, the cases of a public enum (`case Enum.a`), and the requirements of a public
+    /// protocol (public by its access).
     static func publicNames(inCode code: String) -> [String] {
         var out: [String] = []
         var depth = 0
-        // `publicExtension`: a `public extension`, whose direct members are public unless they say otherwise.
-        var contexts: [(name: String, depth: Int, publicExtension: Bool)] = []
-        var pending: (name: String, publicExtension: Bool)?
+        // `implicitPublic`: a `public extension` or a public protocol, whose direct members are public unless they say
+        // otherwise. `publicEnum`: a public enum, whose direct `case`s are public.
+        var contexts: [(name: String, depth: Int, implicitPublic: Bool, publicEnum: Bool)] = []
+        var pending: (name: String, implicitPublic: Bool, publicEnum: Bool)?
         // Read segment by segment (code between `{`, `}`, `;` and line ends), so a declaration after a brace on the same line
         // (`struct Inner { public func f() {} }`) is read too.
         func read(_ segment: String) {
@@ -57,16 +60,25 @@ import Foundation
             let mods = ns.substring(with: m.range(at: 1)), kind = ns.substring(with: m.range(at: 2))
             var name = ns.substring(with: m.range(at: 3))
             if kind == "init" || kind == "subscript" { name = kind }
+            let rest = ns.substring(from: m.range.location + m.range.length)
+            let direct = contexts.last.map { $0.depth == depth } ?? false
+            if kind == "case" {
+                if let eq = name.firstIndex(of: "=") { name = String(name[..<eq]) }   // `case b="x"`
+                // Only an enum's own cases (a `case` in a `switch` sits deeper than the enum's body).
+                guard direct, contexts.last?.publicEnum == true, !name.isEmpty, !name.hasPrefix(".") else { return }
+                for n in [name] + otherNames(rest) { out.append("case " + (contexts.map(\.name) + [n]).joined(separator: ".")) }
+                return
+            }
             let explicitPublic = mods.range(of: #"\b(public|open)\b(?!\()"#, options: .regularExpression) != nil
             let explicitOther = mods.range(of: #"\b(private|fileprivate|internal|package)\b(?!\()"#, options: .regularExpression) != nil
-            let inPublicExtension = contexts.last.map { $0.publicExtension && $0.depth == depth } ?? false
-            let isPublic = explicitPublic || (inPublicExtension && !explicitOther)
+            let inImplicit = direct && contexts.last?.implicitPublic == true
+            let isPublic = explicitPublic || (inImplicit && !explicitOther)
             if ["struct", "class", "enum", "actor", "protocol", "extension"].contains(kind) {
-                pending = (name, kind == "extension" && explicitPublic)
+                pending = (name, (kind == "extension" && explicitPublic) || (kind == "protocol" && isPublic), kind == "enum" && isPublic)
             }
-            if isPublic, kind != "extension", !name.isEmpty {
-                out.append("\(kind) " + (contexts.map(\.name) + [name]).joined(separator: "."))
-            }
+            guard isPublic, kind != "extension", !name.isEmpty else { return }
+            let names = (kind == "var" || kind == "let") ? [name] + otherNames(rest) : [name]
+            for n in names { out.append("\(kind) " + (contexts.map(\.name) + [n]).joined(separator: ".")) }
         }
         var segment = ""
         for ch in code {
@@ -75,7 +87,7 @@ import Foundation
             segment = ""
             if ch == "{" {
                 depth += 1
-                if let p = pending { contexts.append((p.name, depth, p.publicExtension)); pending = nil }
+                if let p = pending { contexts.append((p.name, depth, p.implicitPublic, p.publicEnum)); pending = nil }
             } else if ch == "}" {
                 if contexts.last?.depth == depth { contexts.removeLast() }
                 depth -= 1
@@ -84,6 +96,28 @@ import Foundation
             // a protocol requirement or a typealias has none and is cleared by the next declaration.
         }
         read(segment)
+        return out
+    }
+
+    /// The names after the first in one declaration's remainder: each top-level `, name` (outside `()`, `[]`, `<>`), as in
+    /// `let a = 1, b = 2` or `case a(Int, Int), b`.
+    static func otherNames(_ rest: String) -> [String] {
+        var out: [String] = [], level = 0, piece: String? = nil
+        func take() {
+            if let p = piece, let m = p.range(of: #"^\s*`?[A-Za-z_][A-Za-z0-9_]*"#, options: .regularExpression) {
+                out.append(p[m].trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "`", with: ""))
+            }
+        }
+        for ch in rest {
+            switch ch {
+            case "(", "[", "<": level += 1
+            case ")", "]", ">": level = max(0, level - 1)
+            case "," where level == 0: take(); piece = ""; continue
+            default: break
+            }
+            piece?.append(ch)
+        }
+        take()
         return out
     }
 
@@ -157,10 +191,28 @@ import Foundation
             }
             public typealias Alias = A
             class Plain { func p() {} }
+            public let first = 1, second: [Int: (Int, Int)] = [:], third = f(1, 2)
+            public enum E: String {
+                case a, b = "x"
+                case c(Int, String), d
+                public var t: Int { switch self { case .a: 1
+                    case .b: 2
+                    default: 3 } }
+            }
+            enum Hidden { case h }
+            public protocol P {
+                associatedtype Item
+                func req()
+                var value: Int { get }
+                static var shared: Self { get }
+            }
+            protocol Q { func notPublic() }
             """
         #expect(Self.publicNames(inCode: code) == [
             "struct A", "init A.init", "var A.count", "func A.==", "func A.Inner.f", "class A.Box", "func A.Box.g",
             "func A.h", "func A.implicit", "var A.stillPublic", "struct A.Nested", "typealias Alias",
+            "let first", "let second", "let third", "enum E", "case E.a", "case E.b", "case E.c", "case E.d", "var E.t",
+            "protocol P", "associatedtype P.Item", "func P.req", "var P.value", "var P.shared",
         ])
     }
 }

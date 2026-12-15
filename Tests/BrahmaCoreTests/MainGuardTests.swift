@@ -633,8 +633,8 @@ import BrahmaTestSupport
         "Sources/BrahmaCore/Store/Store+Merge.swift", "Sources/BrahmaCore/Orchestrator+Restore.swift",
     ]))
 
-    /// The agent tools' directory, whose files may reach no main-record writer.
-    static let toolPrefix = MovedPaths.current("Sources/BrahmaCore/MCP/")
+    /// The agent tools' directory (and every file a move took out of it), whose files may reach no main-record writer.
+    static let toolPrefixes = MovedPaths.expanded("Sources/BrahmaCore/MCP/")
 
     @Test func noToolPathWritesMain() throws {
         let allowed = Self.mainWriters
@@ -643,7 +643,7 @@ import BrahmaTestSupport
         for (path, text) in try EngineGitGuardTests.sources(under: "Sources") {
             let code = EngineGitGuardTests.code(text)
             if code.range(of: #"SET\s+mainCommit\s*="#, options: .regularExpression) != nil, !allowed.contains(path) { writers.append(path) }
-            if path.hasPrefix(Self.toolPrefix),
+            if Self.toolPrefixes.contains(where: { path.hasPrefix($0) }),
                code.range(of: #"\b(adoptMain|acceptMainCommit|finalizeMainCommit|recordMainCommit|setPendingMainCommit)\b|mainCommit\s*="#,
                           options: .regularExpression) != nil {
                 toolReaches.append(path)

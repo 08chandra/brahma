@@ -734,6 +734,12 @@ enum SafetyLint {
     /// The Swift sources under `dir` (repo-relative path, text), sorted by path. Same shape as `EngineGitGuardTests.sources`.
     static func sources(under dir: String, root: URL) throws -> [(path: String, text: String)] {
         let base = root.appending(path: dir)
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: base.path, isDirectory: &isDirectory) else { throw MissingSourcePath(path: dir) }
+        // A scope may name one file (a file `MovedPaths.expanded` moved out of a scanned directory).
+        if !isDirectory.boolValue {
+            return base.pathExtension == "swift" ? [(dir.hasSuffix("/") ? String(dir.dropLast()) : dir, try String(contentsOf: base, encoding: .utf8))] : []
+        }
         let walker = FileManager.default.enumerator(at: base, includingPropertiesForKeys: nil)
         var out: [(String, String)] = []
         while let url = walker?.nextObject() as? URL {

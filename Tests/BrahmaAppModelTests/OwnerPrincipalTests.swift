@@ -3,6 +3,7 @@ import Foundation
 import GRDB
 @testable import BrahmaCore
 @testable import BrahmaAppModel
+import BrahmaTestSupport
 
 /// C6 fix round 2, controller Ruling C6-2(b): every owner-only BrahmaCore API takes an `OwnerPrincipal` that only an owner surface
 /// can establish; a turn's process (BRAHMA_AGENT_ID set, or inside a running turn's process tree) gets none, and a call without one
@@ -30,8 +31,9 @@ import GRDB
     /// handlers mints or passes one.
     @Test func noToolHandlerReferencesTheOwnerPrincipal() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let mcp = root.appending(path: "Sources/BrahmaCore/MCP")
-        let files = try FileManager.default.contentsOfDirectory(atPath: mcp.path).filter { $0.hasSuffix(".swift") }
+        // Plan R: the tools directory and every file a move took out of it.
+        let sources = try MovedPaths.expanded("Sources/BrahmaCore/MCP").flatMap { try DisplayLint.sources(under: $0, root: root) }
+        let files = sources.map { ($0.path as NSString).lastPathComponent }
         #expect(files.contains("CompanyTools.swift") && files.contains("CollabTools.swift"))
         // Round 3: an implicit `.mint(` and every one of the 12 tokenised APIs, however the call is spelled.
         let apis = ["renderRef(", "ownerShare(", "ownerThreadReply(", "openShowRequests(", "recordOwnerRead(", ".message(companyId", "agentUsageShareToday(",
@@ -56,8 +58,8 @@ import GRDB
                     "setOwnerReserve(", "setManager(", ".hire(",
                     // Final wave B4 (item 28 remainder): the lower-value owner mutators behind the same guard.
                     "kbRollback(", "kbSetStatus(", "ownerDeleteMemory(", "inheritMemory(", "setActingCEO("]
-        for f in files {
-            let text = try String(contentsOf: mcp.appending(path: f), encoding: .utf8)
+        for (path, text) in sources {
+            let f = (path as NSString).lastPathComponent
             #expect(!text.contains("OwnerPrincipal"), "\(f) references OwnerPrincipal")
             #expect(!text.contains(".mint("), "\(f) mints a principal")
             for api in apis { #expect(!text.contains(api), "\(f) calls \(api)") }

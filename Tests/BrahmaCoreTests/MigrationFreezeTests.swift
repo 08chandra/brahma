@@ -169,7 +169,8 @@ import BrahmaTestSupport
 
     @Test func lintCatchesLowercaseLiveCall() {
         let module: [(path: String, text: String)] = [
-            ("Sources/BrahmaCore/X.swift", """
+            ("Sources/BrahmaCore/X.swift",   // synthetic-path: a planted module, never read from disk
+             """
                 func helper(_ x: Int) -> Int { x }
                 public let table = "t"
                 package func pkgHelper() {}
@@ -187,7 +188,7 @@ import BrahmaTestSupport
                     func notAllowedType() {}
                 }
                 """),
-            ("Sources/BrahmaCore/Store/Migrations+X.swift", "func migrationLocal() {}"),
+            ("Sources/BrahmaCore/Store/Migrations+X.swift", "func migrationLocal() {}"),   // synthetic-path: planted, as above
         ]
         let live = Self.liveLowercaseSymbols(module)
         #expect(live == ["helper", "table", "pkgHelper", "closureHelper", "liveInsert", "liveStatic", "liveFinal", "liveClass", "shouted"])
