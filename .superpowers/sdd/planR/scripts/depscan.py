@@ -1,7 +1,7 @@
 #!/usr/bin/env python3 -I
 """Plan R ledger tooling (Task 0b): the inventory's (d) type-dependency scan, re-runnable.
 
-  python3 -I .superpowers/sdd/planR/scripts/depscan.py [--graph B|A] [--root <repo>] [--list] [--simulate <file>]
+  python3 -I .superpowers/sdd/planR/scripts/depscan.py [--graph B|A|L] [--root <repo>] [--list] [--simulate <file>]
 
 Method (inv (d), with the rev 3 corrections):
   * every .swift file under Sources/BrahmaCore is stripped of comments and string literals (the code inside a string
@@ -25,6 +25,8 @@ from collections import defaultdict
 ORDER = {
     "B": ["Foundation", "Model", "Git", "Domain", "AgentTools", "Engine"],
     "A": ["Foundation", "Model", "Store", "Git", "Domain", "AgentTools", "Engine"],
+    # Plan R rev 4 (SVC, the light split): only Foundation and Model leave BrahmaCore; everything else stays in "Core".
+    "L": ["Foundation", "Model", "Core"],
 }
 
 # Graph A's 18-file Store core (inv (c)); graph A's Git takes Merge/ and these 4 Store files.
@@ -40,6 +42,9 @@ GIT_STORE_A = {"Store+MainGuard.swift", "Store+Merge.swift", "Store+MergeQueue.s
 
 def target_of(rel, graph):
     """rel: path under Sources/BrahmaCore. Returns the target name, or None for files outside every layer (Exports)."""
+    if graph == "L":
+        t = target_of(rel, "B")
+        return t if t in (None, "Foundation", "Model") else "Core"
     parts = rel.split("/")
     top = parts[0]
     name = parts[-1]

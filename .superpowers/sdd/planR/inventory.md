@@ -959,3 +959,21 @@ Same 10 sites; only line numbers moved (`ProviderProbe.swift` 101 → 111, `Stor
 - Task 9: **16** slots (7 singles); the shutdown set is all 16 plus `requestPump`; the mirror scan's pull loop.
 - Task 10 row 12 (`HandbookStep`): + `mirrorQueue`, `mirrorScanWillSweep`; `mirrorTask` in the registry.
 - Test wiring: 526 files with `@testable import BrahmaCore`.
+
+## Rev 4 (SVC-0) light-graph scan, `planR` 3003ecf8 (on `main` 93e59665)
+
+Owner decision C3 (consolidated plan §5.1): service only + light split. `depscan.py` gains `--graph L` (Foundation, Model,
+Core; everything not in `Util/`, `Platform/`, `Model/` or the three root files maps to Core).
+- `depscan.py --graph L`: **8 upward type edges** — Foundation→Core 1 (`OwnerShellGuard` ← `Paths.swift`), Model→Core 7
+  (`AutonomyPreset`, `LandingMode`, `MergeSettings`, `MergeStrategy`, `PackCatalog`, `TurnTokenFormat`, `UltraCaps`).
+  Multi-target names: 0. Graph B on the same tree: the same 26 as Task 0b.
+- Simulated moves (`AutonomyPreset`, `LandingMode`, `MergeSettings`, `MergeStrategy`, `TurnTokenFormat`, `UltraCaps`,
+  `PlanTier`, `JSONValue` → Model; `StoppedByOwner` → Foundation): **2 remain**, the partial move (`OwnerShellGuard` →
+  `TurnEnvironment`) and the inversion (`PackCatalog`, `roleWeight` moves up). `StoppedByOwner`'s move changes nothing
+  under L; rev 4 leaves it in place.
+- Test literals that a light move touches: about 10 file literals under `Util/`, `Platform/`, `Model/`, `Paths.swift`,
+  `TerminalText.swift`, `OrchestratorLock.swift`, `MCP/JSONValue.swift`; 12 whole-root scopes (`"Sources/BrahmaCore"` and
+  the `Sources`-relative `"BrahmaCore"`); later moves `Sources/brahma/RunCommand.swift` (SecretTests, safety-lint baseline)
+  and `Sources/BrahmaAppModel/Engine/ToolLocator.swift` (SafetyLintTests, baseline).
+- Lock sites re-read: unchanged set of 10; `Store+Taint.swift` callers at `:721`/`:733`, `engineLock` at `:743`;
+  `ProviderProbe.swift:111`. `Orchestrator.swift` 2,896 lines; `shutdown(bound:)` at `:701`, `held` at `:767`.
