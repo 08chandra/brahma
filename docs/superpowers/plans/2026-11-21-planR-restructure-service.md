@@ -20,14 +20,19 @@
 | 6 | **Edges for the client.** Rev 3's `BrahmaDomain → BrahmaEngineClient` and rev 3.1's `BrahmaEngine → BrahmaEngineClient` become one edge, **`BrahmaCore → BrahmaEngineClient`** (the 10 lock sites and the `Dev/` scenarios all live in BrahmaCore). `BrahmaApp → BrahmaService, BrahmaEngineClient` is added (AppDelegate calls the moved `EngineSetup.resolveTools`). | Target graph, Tasks 15, 16 |
 | 7 | **Test targets:** keep `BrahmaTestSupport` (**`MovedPaths` only**, permanently), add `BrahmaServiceTests` (Task 14) and `BrahmaCLITests` (Task 17). No `BrahmaGuardTests`, `BrahmaGitTests`, `BrahmaDomainTests`, `BrahmaAgentToolsTests` or `BrahmaEngineTests`. `ServiceGuardTests` lives in `BrahmaCoreTests`. Each new test target carries its own `TestScratch.swift` twin (the repo's per-module scratch registry needs `#fileID`'s module), and `TempHygieneTests.scratchSupportTwinsAreIdentical` grows to name it. | Test wiring |
 | 8 | **Guard routing trimmed.** Task 1 no longer routes all 239 path literals. It routes the whole-target scopes (`Sources/BrahmaCore`) through `MovedPaths.expanded`, and adds `MovedPathsTests.noUnroutedLiteralUnderAMove`, which forces every literal naming a moved path to go through `MovedPaths` in the commit that moves it (about 10 file literals plus 12 scopes today, measured). | Task 1 (SVC-1) |
-| 9 | **New ruling R-R2 (proposed): `HoldForUpgrade` / `ReleaseHold`** for REL-5, with a 10-minute awake-time lease renewed by the app. Owner may override (OWN-2). | Task 16 (SVC-6) |
+| 9 | **New ruling R-R2 (accepted): `HoldForUpgrade` / `ReleaseHold`** for REL-5, with a 10-minute awake-time lease renewed by the app. Owner may override (OWN-2). | Task 16 (SVC-6) |
 | 10 | **Rides added to Task 16:** DB1-carry (bind the lock-file pid to the `brahma` executable with `proc_pidpath`; commit a pre-DB-1 fixture for the upgrade test) and P1-minor "lock fd `O_CLOEXEC`". | Task 16 (SVC-6) |
 | 11 | **Owner items closed:** spikes 2 and 3 are recorded (`86778620`, `b776a41d`); R-R1 is accepted (ledger :87); O-3 is decided (service lines only in `brahma engine status`); the graph choice is made (light, C3). | Owner items |
 | 12 | `BrahmaCLITests` holds only the new `engine` command tests and the moved `CLIOutputFreezeTests`; existing CLI tests stay in `BrahmaCoreTests` (no churn). | Task 17 (SVC-7) |
 | 13 | Toolchain lines follow the house rules: `swift build --build-tests`; `scripts/test.sh` tiers; one full suite at a time (`fullsuite.lock`); test homes never default to `~/Brahma`. | Global Constraints |
 | 14 | Ledger tooling: `depscan.py` gains `--graph L` (Foundation, Model, Core). | `.superpowers/sdd/planR/scripts/depscan.py` |
 
-**Deviation from the consolidated SVC-2 row, for the controller:** that row lists `StoppedByOwner` among the moves. It was in rev 3's Group 1 only because `Git/` (a separate target under graph B) threw it. Under the light graph no Foundation or Model file references it (`depscan --graph L` with and without the move: same result), and the client does not need it. Rev 4 therefore leaves it in `Safety/EmergencyStop.swift`. If the controller wants it moved anyway, it is a one-row addition to Task 1b.
+**Controller rulings on rev 4 (2026-12-15):**
+1. **R-R2 accepted as written** (600 s awake-time lease clamped to 60–600 s; the app renews every 120 s; the hold survives the holder's exit; the service keeps a set of hold reasons; answered across a build-stamp mismatch). The owner may still override the lease length (OWN-2).
+2. **`StoppedByOwner` stays in BrahmaCore** (`Safety/EmergencyStop.swift`). The consolidated SVC-2 row's listing is superseded: under the light graph no Foundation or Model file references it.
+3. **Edge `BrahmaApp → BrahmaService, BrahmaEngineClient` accepted** (AppDelegate calls the moved `EngineSetup.resolveTools`).
+4. **`PublicSurfaceTests.umbrellaTargets` = BrahmaCore + the targets `Exports.swift` re-exports: accepted**, done in SVC-1.
+5. **The `OrchestratorLock` → `EngineLock` surface-golden diff is accepted** in SVC-2's commit.
 
 **Execution order (rev 4):** 1 (SVC-1) → 1b + 2 + 3 (SVC-2) → 9 (SVC-3) → 14 (SVC-4) → 15 (SVC-5) → 16 (SVC-6) → 17 (SVC-7) → 18 (SVC-8) → 19 (SVC-9) → 20 (SVC-10).
 
@@ -75,7 +80,7 @@
 | **Ruling R-R1**: socket deny in `SeatbeltProfile.render` | **Accepted** by the controller (ledger :87). Applied in Task 18 (SVC-8). |
 | **Decision O-3** | **Decided**: service lines only in `brahma engine status`; `doctor`/`status` output frozen. |
 | **Graph choice** | **Light graph** (C3). |
-| **Ruling R-R2** (proposed in rev 4): `HoldForUpgrade` lease | Controller rules at the rev 4 review; owner may override (OWN-2). See Task 16. |
+| **Ruling R-R2**: `HoldForUpgrade` lease | **Accepted** by the controller (rev 4 review). Owner may override the lease length (OWN-2). See Task 16. |
 | **OWN-1**: SVC-9 live check | Quit the app, the engine keeps running; answer the Keychain dialog from the service with Allow. End of Phase 1. |
 
 ## Global Constraints
@@ -537,11 +542,11 @@ Tick participants 1–28, `TurnLauncher`, the test-target split and the optional
   - `RestartForUpgrade` adds "upgrade pending", waits until `drainableWork() == 0` or 600 s awake, shuts down with `now`, calls `CrashLoopGuard.markClean`, and exits 75. **Exit 75 counts as clean**; launchd restarts it because `KeepAlive {SuccessfulExit false}` restarts on any non-zero exit.
 - **Schema: no new error type.** The service maps `StoreError.newerSchema(unknown:)` and `StoreError.migrationPending(count:)` to `failed("database is newer than this engine (build X)")` and `failed("database needs migration …")`.
 
-#### Proposed ruling R-R2: `HoldForUpgrade` / `ReleaseHold` (for REL-5)
+#### Ruling R-R2 (accepted by the controller, rev 4 review): `HoldForUpgrade` / `ReleaseHold` (for REL-5)
 
 **Question.** REL-5 (Sparkle 2, install on the owner's click) must stop the engine starting new work while the update waits, without exiting it, and must not leave it held forever if the app dies. `Suspend` closes the Store and releases the lock; `RestartForUpgrade` exits. Neither fits (release inventory (e)). May SVC-6 add one owner-proved pair?
 
-**Proposed ruling (recommended): yes, as a leased hold.**
+**Ruling: yes, as a leased hold.**
 1. **Requests.** `HoldForUpgrade(leaseSeconds:)` and `ReleaseHold`, both under the same owner-proof HMAC as every other mutation, both answered with `HoldStatus(held:leaseRemainingSeconds:runningByCompany:)`. No other request changes.
 2. **Effect.** The hold adds the reason "update waiting" to the service's hold set (above): admission, dispatch, and new checks, merges, previews, smokes and releases start nothing; running turns finish. The Store stays open, the lock stays held, `ServiceState` stays `running`, and `EngineStatusReport.holds` shows the hold with its remaining lease.
 3. **Lease: 600 s of awake time, renewed by the app.** A repeated `HoldForUpgrade` renews (idempotent). The lease is clamped to 60–600 s; the app asks for 600 and renews every 120 s while the update waits. Awake time, by the injected `AwakeClock`, so a sleeping Mac does not expire it.
@@ -679,7 +684,7 @@ if !runDirs.isEmpty {
 |---|---|
 | SVC-0 | this revision |
 | SVC-1 | Task 1 (wip reviewed in Step 0) |
-| SVC-2 | Tasks 1b, 2, 3 (8 cuts + `JSONValue`/`PlanTier`, `TurnEnvironment`, `EngineLock`; `StoppedByOwner` not moved, flagged) |
+| SVC-2 | Tasks 1b, 2, 3 (8 cuts + `JSONValue`/`PlanTier`, `TurnEnvironment`, `EngineLock`; `StoppedByOwner` stays, ruling 2) |
 | SVC-3 | Task 9 (registry, `setServiceHold`, `drainableWork`, shutdown fix) |
 | SVC-4 … SVC-10 | Tasks 14 … 20 |
 | DB1-carry, `O_CLOEXEC` | Task 16 |
@@ -688,4 +693,4 @@ if !runDirs.isEmpty {
 - **Spec coverage:** §6.1 targets → light graph (C3 supersedes the rest); §6.2 participants → cut (C3), only the registry and the shutdown fix; §6.3 Store → cut; §6.4.1–6.4.8 → 14–16; §6.4.9 → `ServiceLifecycleTests` and the Task 19 reconnect test; §6.4.10 → 16, 17, 18; §6.4.11 → spike 3, 19; §6.4.12 → 15; §6.4.13 → 17 (O-3); §6.4.14 → 19; §7 parity → 1, 9, 15–17, 20; §9 migration → 1, 17, 19, 20.
 - **Consistent names:** `EngineLock`, `TurnEnvironment`, `TaskRegistry`, `setServiceHold`, `drainableWork`, `EngineClient`, `SyncEngineClient`, `LocalSocket`, `EngineService`, `EngineSuspension`, `UpgradeHold`, `HoldStatus`, `ServiceInstaller`, `EngineConnection`, `EngineStatusReport`.
 - **Settled:** light graph (C3); R-R1 accepted; gates question moot (no participants); `shutdown` awaits `gateTask` and `taintRetryTask`; `EngineSuspension` in EngineClient under `BrahmaCore → BrahmaEngineClient`; O-3; spikes 2 and 3.
-- **Open for the controller at the rev 4 review:** R-R2 (lease ruling, OWN-2 may override); `StoppedByOwner` left in place (deviation from the SVC-2 row); `BrahmaApp → BrahmaService, BrahmaEngineClient` edge (needed for the moved `EngineSetup.resolveTools`).
+- **Ruled at the rev 4 review:** R-R2 accepted; `StoppedByOwner` stays; `BrahmaApp → BrahmaService, BrahmaEngineClient` accepted; `umbrellaTargets` restricted (SVC-1); the `EngineLock` surface diff accepted (SVC-2). Only OWN-2 (lease length) remains an owner option.
