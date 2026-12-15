@@ -16,7 +16,7 @@ import Glibc
 /// marker. Watching runs on its own thread from spawn until the sweep.
 final class TurnContainment: @unchecked Sendable {
     /// The variable every process of the turn inherits (unless it clears it): `BRAHMA_TURN_MARK=<random>`.
-    static let markerVariable = "BRAHMA_TURN_MARK"
+    static let markerVariable = TurnEnvironment.markerVariable
     static let pollInterval: TimeInterval = 0.05
 
     let leader: pid_t

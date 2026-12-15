@@ -94,7 +94,7 @@ public enum ClaudeCommand {
 }
 
 public enum MCPConfig {
-    public static let tokenVariable = "BRAHMA_TURN_TOKEN"
+    public static let tokenVariable = TurnEnvironment.tokenVariable
 
     /// Writes `<runDir>/<agentId>.mcp.json` (mode 0600, atomic) and returns its path. The per-turn token travels
     /// in the server's `env` entry, so it is neither in argv nor in the agent's own process environment.

@@ -103,10 +103,10 @@ public struct BrahmaPaths: Sendable, Equatable {
     }
 
     /// The paths an owner command opens with (the CLI's `openStore`): `ownerCanonical()` unless `environment` carries any
-    /// variable of a turn (`OwnerShellGuard.isTurnEnvironment`), where they stay as configured and nothing is made.
+    /// variable of a turn (`TurnEnvironment.isTurn`), where they stay as configured and nothing is made.
     public static func forOwnerCommand(environment: [String: String]) -> BrahmaPaths {
         let configured = from(environment: environment)
-        return OwnerShellGuard.isTurnEnvironment(environment) ? configured : configured.ownerCanonical()
+        return TurnEnvironment.isTurn(environment) ? configured : configured.ownerCanonical()
     }
 
     public static func fromEnvironment() -> BrahmaPaths {

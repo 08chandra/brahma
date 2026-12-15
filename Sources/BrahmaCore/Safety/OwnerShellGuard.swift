@@ -105,11 +105,11 @@ public enum ProcessAncestry {
 /// Owner commands never run from inside an agent turn.
 public enum OwnerShellGuard {
     /// The variables the engine sets on every turn (and that only a turn carries).
-    static let turnVariables = ["BRAHMA_AGENT_ID", TurnContainment.markerVariable, MCPConfig.tokenVariable]
+    static let turnVariables = TurnEnvironment.variables
 
     /// Whether `environment` carries any variable of a turn (`turnVariables`).
     public static func isTurnEnvironment(_ environment: [String: String]) -> Bool {
-        turnVariables.contains { environment[$0] != nil }
+        TurnEnvironment.isTurn(environment)
     }
 
     /// Why an owner command must not run, or nil. Refused when the environment carries a turn's variables, or when one of
