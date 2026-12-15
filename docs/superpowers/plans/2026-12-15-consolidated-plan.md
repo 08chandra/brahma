@@ -154,7 +154,7 @@ Every unit has a fresh ID `PREFIX-n`. Old names appear only in the mapping table
 |---|---|
 | §2.9 dogfood week | DOG-1 |
 | §2.10 Ops | OPS |
-| §2.11 Plan M (marketing) | **not ruled** — parked pending the owner (section 10, Q1) |
+| §2.11 Plan M (marketing) | **after dogfood #2** (owner, section 10 Q1) |
 | §2.12 "Plan G" (profile/pack generator) | GEN |
 | §2.13 ML-2 (memory v2) | PARKED |
 | §2.14 3b (performance and people) | PARKED |
@@ -217,7 +217,7 @@ Every unit has a fresh ID `PREFIX-n`. Old names appear only in the mapping table
 | Memory v2 (ML-2) | PARKED | Round 4. |
 | Extra map skins (Hive/Village) | PARKED | Round 4. |
 | G-F3 re-splice, F-X4 quarantined reader | PARKED | Only on owner request / research. |
-| Plan M marketing | **not ruled** | Not in either keep or park list (section 10, Q1). Parked until the owner says. |
+| Plan M marketing | **after dogfood #2** | Owner ruling 2026-12-15 (section 10, Q1). |
 
 ---
 
@@ -279,7 +279,7 @@ Phase 11 OPS, CONN, BROWSER, GEN, DATA
 - **At most 2 code lanes while any lane edits `Sources/BrahmaSafety` or moves code** (owner, ledger :216). Applies in Phase 1 (one lane: moves + LocalSocket + SeatbeltProfile), Phase 2 (VM-5's `Purpose.vmHost`/`ToolPaths`; PROF-1's `PermissionProfile` is in `Sources/BrahmaSafety/Sandbox/PermissionProfile.swift`), and any later unit that edits the kernel (VMX-2 `ToolPaths` docker, BROWSER, REACH phone listener if it lands in the kernel). Outside those windows: up to 4 lanes.
 - **Kernel edits merge one at a time**, each with its own Opus security review at high effort.
 - **POL starts in lane B when REL merges**, while VM continues in lane A. This keeps the owner's order (P after the service and after release engineering) and the 2-lane cap. If the owner wants P strictly after VM too, add ~1–2 weeks (section 8).
-- **CONT beside CHAN (optional).** The owner's listing puts CONT after PR mode live. CONT touches packs, kits and the helper; CHAN touches policy, executor, accounts. Running CONT as lane B during CHAN saves ~1–2 weeks; it needs the owner's OK (section 10, Q3). Default: sequential, as listed.
+- **CONT beside CHAN (optional).** The owner's listing puts CONT after PR mode live. CONT touches packs, kits and the helper; CHAN touches policy, executor, accounts. Running CONT as lane B during CHAN saves ~1–2 weeks; the owner approved it (section 10, Q3): CONT runs as lane B during CHAN.
 
 ---
 
@@ -454,7 +454,7 @@ Runs alone (highest-risk subsystem). **CHAN-0 writes the full plan** from the X4
 |---|---|---|---|---|---|
 | PR-0 | Re-read `plans/2026-11-27-planX8-pr-mode-import.md` and `.superpowers/sdd/planX8/redteam.md` against CHAN as merged. | X8 plan | S | CHAN-16 | — |
 | PR-1 | `NoChannelGate` replaced by CHAN's policy + executor; every push/PR/comment is a channel action; PR text gated by CHAN-5. | X8 plan; X4 outline | M | PR-0 | — |
-| PR-2 | Residual R1 (push token reachable by a same-uid agent) re-assessed: closed for Workspace/Full by PROF-1 (if Q4 is answered as recommended); tests prove it. | X8 redteam R1–R4 | S–M | PR-1 | — |
+| PR-2 | Residual R1 (push token reachable by a same-uid agent) re-assessed: closed for Workspace/Full by PROF-1 (Q4 ruled: host harness Sandboxed); tests prove it. | X8 redteam R1–R4 | S–M | PR-1 | — |
 | PR-3 | Live tests on the owner's test repo with branch protection; red team; merge. | `docs/runtimes/pr-mode.md` | M | PR-2 | OWN-20 |
 
 Confirmed decisions (round 8): squash-only; merge title `<KEY>: <title> (PR n)`; any `.github/` change asks; a restart gets a fresh `-<n>` branch.
@@ -640,7 +640,7 @@ Every owner-only step, in the order needed. "OWN-n" is referenced from the unit 
 
 | # | Step | Needed by | When |
 |---|---|---|---|
-| OWN-0 | Answer section 10's open questions (Q1–Q5). | VM-0, CHAN/CONT lane choice | before Phase 2 |
+| OWN-0 | ~~Answer section 10's open questions (Q1–Q5).~~ Done 2026-12-15. | — | done |
 | OWN-1 | SVC-9 live check: quit the app, the engine keeps running; answer the Keychain dialog from the service with **Allow** (not Always Allow). | SVC-9 | end of Phase 1 |
 | OWN-2 | Confirm or override the controller's lease ruling for `HoldForUpgrade` (default: 10 min lease). | SVC-6 | Phase 1 (optional) |
 | OWN-3 | **X8a-0 boot probes** (VM inventory §6): download the Containerization kernel (`kata-static-3.17.0-arm64.tar.xz`, record sha256) and build `vminitd`, or run Apple's `container` CLI once; boot the scratch spike; run it under `sandbox-exec` (decides stop rule ii); `claude -p` in the guest through a vsock relay (stop rule i); virtiofs on a 10k-file repo; ext4 home volume. Write `docs/research/x8a-0-probes.md`. | VM-5, VM-6 | **can start now**, during Phase 1 |
@@ -711,15 +711,15 @@ All three are unreviewed. Each gets an independent Opus review as the first task
 
 ---
 
-## 10. Open points the owner has not ruled on
+## 10. Owner rulings on the open points (2026-12-15)
 
-| # | Question | Recommendation |
+| # | Point | Owner ruling |
 |---|---|---|
-| Q1 | **Plan M (marketing)** is in neither the keep nor the park list. | Park until after dogfood #2; it consumes CHAN2 and the media pack (spec §13.3). |
-| Q2 | **DATA-1 (DB-2)** has no place in the owner's order. | Phase 11 as listed; move it before DOG-1 only if dogfood data shows DB growth or busy waits. |
-| Q3 | **CONT beside CHAN** (two lanes) instead of after PR mode live. | Yes: different areas, saves 1–2 weeks. |
-| Q4 | **Split layout under C13.** Subscription turns keep the `claude` harness on the host (decision 1, spec §8.8.3). For "Workspace/Full require a VM" to close the same-uid residuals (X8 R1, X1 token via `ps -E`, Full-trust mirror windows), the host-side harness must run under the **Sandboxed** Seatbelt profile, with the profile's wider rights applying only inside the VM. | Rule it that way in VM-0/PROF-1. |
-| Q5 | **Existing companies on Workspace/Full on a Mac with no VM** after upgrading. | Turns wait with a clear notice and an ask to switch to Sandboxed; nothing changes silently. |
+| Q1 | Plan M (marketing) | **After dogfood #2** (it uses CHAN2 and the media pack). |
+| Q2 | DATA-1 (DB-2) | **Late (Phase 11)**; pulled before DOG-1 only if dogfood data shows DB growth or busy waits. |
+| Q3 | CONT beside CHAN | **Yes, two lanes in parallel.** |
+| Q4 | Split layout under C13 | **The host-side `claude` harness always runs under the Sandboxed profile; Workspace/Full rights apply only inside the VM.** Ruled in VM-0/PROF-1. |
+| Q5 | Existing Workspace/Full companies on a Mac with no VM | **Turns wait with a clear notice and an ask to switch to Sandboxed; nothing changes silently.** |
 
 ## 11. Contradictions found in the owner's answers
 
