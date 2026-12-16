@@ -24,6 +24,15 @@ public struct BrahmaPaths: Sendable, Equatable {
     /// `<home>/run/.sentinel`: the file whose readability tells the agent shell prefix the sandbox is not active (Task 1b).
     public var sentinel: URL { runDir.appending(path: ".sentinel") }
 
+    /// Plan R Task 15: the engine service's files. `<home>/logs`: its rotated log (0700; left out of data-home snapshots).
+    package var logsDir: URL { home.appending(path: "logs", directoryHint: .isDirectory) }
+    /// `<home>/run/engine.sock`: the service's socket (`LocalSocket`, 0600 in the 0700 run directory).
+    package var serviceSocket: URL { runDir.appending(path: "engine.sock") }
+    /// `<home>/run/service.lock`: the service's single-instance lock; it records the holder's pid and start time.
+    package var serviceLock: URL { runDir.appending(path: "service.lock") }
+    /// `<home>/run/service-starts`: the service's start record (`CrashLoopGuard`).
+    package var serviceStarts: URL { runDir.appending(path: "service-starts") }
+
     /// `<home>/extensions`: the extension store (`store/<id>/<hash12>`), its import staging area and its state.
     public struct ExtensionDirs: Sendable, Equatable {
         public let root: URL
