@@ -356,6 +356,35 @@ struct ServiceSuspendTests {
         #expect(try await h.stop() == 0)
     }
 
+    /// Ruling 12 acknowledges a `Suspend` at once in `failed` (and `crashLoop`, `waitingForLock`): nothing is recorded, and
+    /// nothing needs to be. The body holds `EngineLock` throughout, so a `Recheck` during it starts the engine only as far as
+    /// `waitingForLock`; the engine runs once the body's lock is released.
+    @Test func recheckDuringBodyInFailedWaitsForTheLock() async throws {
+        let h = try ServiceHarness()
+        let doctors = Counter()
+        h.start(h.deps(doctor: { _ in doctors.next() == 1 ? failingReport : passingReport }))
+        try await h.waitFor { if case .failed = $0 { true } else { false } }
+        let key = h.ownerKey, paths = h.paths
+        let app = h.client()
+        let service = try #require(h.service)
+        let during: (Bool, Bool) = try await EngineSuspension.withEngineSuspended(paths: paths, reason: "test", ownerKey: { key }) { _ in
+            _ = try await app.send(Recheck(), ownerKey: key)
+            let state = await service.awaitState(where: { state in
+                switch state {
+                case .waitingForLock, .running: true
+                default: false
+                }
+            })
+            let waiting: Bool = if case .waitingForLock = state { true } else { false }
+            return (waiting, EngineLock.isHeldInProcess(paths: paths))
+        }
+        #expect(during.0, "the restarted engine waits for the body's lock")
+        #expect(during.1, "the body still held the lock")
+        try await h.waitFor { $0 == .running }
+        await app.close()
+        #expect(try await h.stop() == 0)
+    }
+
     /// After the last `Resume`, the lock held elsewhere: `waitingForLock`, then `running` once it is free.
     @Test func resumeThatCannotReacquireWaitsForLock() async throws {
         let h = try ServiceHarness()
