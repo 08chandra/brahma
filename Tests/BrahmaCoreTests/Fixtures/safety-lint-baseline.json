@@ -524,7 +524,7 @@
     "Sources/BrahmaCore/Outcomes/ReplayScrub.swift" : 1,
     "Sources/BrahmaCore/Preview/Supervision.swift" : 4,
     "Sources/BrahmaCore/Release/DevHost.swift" : 5,
-    "Sources/BrahmaCore/Safety/CanaryGateway.swift" : 4,
+    "Sources/BrahmaCore/Safety/CanaryGateway.swift" : 5,
     "Sources/BrahmaCore/Show/GlobalSearch.swift" : 1,
     "Sources/BrahmaSafety/Helper/LoopbackHTTP.swift" : 3,
     "Sources/BrahmaSafety/Helper/Ops/SelftestOp.swift" : 3,

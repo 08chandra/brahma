@@ -118,12 +118,24 @@ enum SafetyLint {
                 let part = #"[\w$]+(?:\([^()\n]*\)|\[[^\[\]\n]*\])?\??"#
                 return #"((?:"# + part + #"\.)*"# + part + #")?\.(hasPrefix|hasSuffix|contains|starts\(\s*with\s*:|dropFirst|dropLast)"#
             // Plan R Task 14 (SVC-4 security review): sockets go through the kernel's `LocalSocket` (a Unix-domain socket)
-            // or one of the reviewed AF_INET sites (`unixSocketAllowed`): a bare or module-qualified call of socket, bind,
-            // connect, accept/accept4, listen or getpeereid (not a method call, a `func` declaration or an enum `case` of
-            // that name), and any `AF_UNIX`, `sockaddr_un` or `LOCAL_PEER…`.
+            // or one of the reviewed AF_INET sites (`unixSocketAllowed`). Matched (the SVC-4 lint review widened it to every
+            // evasion it compiled):
+            // - a bare call of socket, socketpair, bind, connect, accept/accept4, listen or getpeereid, with or without
+            //   backticks and white space before the `(` (not a method call, a `func` declaration or an enum `case`);
+            // - the module-qualified name (`Darwin.connect`, `Glibc.bind`, `Musl.socket`, `Foundation.listen`), called or not
+            //   (a function reference);
+            // - the bare name as a value: after `=`, `(`, `,` or `:` and before `)`, `,`, `;` or the line's end (a
+            //   reference typed `@convention(c)`, or passed on), except a memberwise `self.x = x`;
+            // - Network.framework (`NWConnection`, `NWListener`, `NWEndpoint`, `.unix(path:)`), `CFSocket…`, `AF_`/`PF_`
+            //   `UNIX`/`LOCAL`, `sockaddr_un`, `LOCAL_PEER…`, and `dlsym(` (a symbol looked up by name), except a lookup of a
+            //   literal `posix_spawn_…` name (`Spawn`'s `addclosefrom_np`).
             case .unixSocket:
-                return #"(?:(?<![\w.])(?<!func )(?<!case )|\b(?:Darwin|Glibc|Foundation)\.)(?:socket|bind|connect|accept|accept4|listen|getpeereid)\("#
-                    + #"|\bAF_UNIX\b|\bsockaddr_un\b|\bLOCAL_PEER\w*"#
+                let names = #"(?:socketpair|socket|bind|connect|accept4|accept|listen|getpeereid)"#
+                return #"(?<![\w.])(?<!func )(?<!case )`?"# + names + #"`?\s*\("#
+                    + #"|\b(?:Darwin|Glibc|Musl|Foundation)\s*\.\s*`?"# + names + #"`?(?!\w)"#
+                    + #"|(?<=[=(,:]\s{0,8})(?<!self\.\w{1,16} = )`?"# + names + #"`?(?=[ \t]*(?:[),;\n]|$))"#
+                    + #"|\bNW(?:Connection|Listener|Endpoint)\b|\.unix\(\s*path\s*:|\bCFSocket\w*|\b(?:AF|PF)_(?:UNIX|LOCAL)\b"#
+                    + #"|\bsockaddr_un\b|\bLOCAL_PEER\w*|\bdlsym\((?![^()\n]*"posix_spawn_\w*")"#
             case .idSubject:
                 return #"\bresolve\(\s*\.(?:preview\(\s*surfaceId\s*:|mainSmoke\(\s*companyId\s*:|release\(\s*releaseId\s*:|verificationRun\(|mergeRun\()"#
             }
@@ -337,7 +349,7 @@ enum SafetyLint {
             "Sources/BrahmaSafety/Helper/Ops/SelftestOp.swift": "the helper selftest's AF_INET connect probes (the sandbox must refuse them)",
             "Sources/BrahmaCore/Net/LoopbackListener.swift": "the engine's loopback AF_INET listener (the model gateway and friends)",
             "Sources/BrahmaCore/Release/DevHost.swift": "the dev release scenario's loopback AF_INET host",
-            "Sources/BrahmaCore/Safety/CanaryGateway.swift": "the canary's AF_INET connect probes of the gateway port (loopback)",
+            "Sources/BrahmaCore/Safety/CanaryGateway.swift": "the canary's AF_INET connect probes of the gateway port (loopback); one more hit is the prose \"a socket (errno\" of its error text (the SVC-4 lint review widened the pattern to white space before the paren)",
             "Sources/BrahmaCore/Preview/Supervision.swift": "the preview port allocator's AF_INET/AF_INET6 bind probe (127.0.0.1 / ::1)",
             "Sources/BrahmaCore/Show/GlobalSearch.swift": "a local closure named `accept` (a search filter), not the C call",
             "Sources/BrahmaCore/Outcomes/ReplayScrub.swift": "a local closure named `accept` (a scrub predicate), not the C call",
@@ -1074,6 +1086,50 @@ enum SafetyLint {
         let declaration = try #require(source.split(separator: "\n").first { $0.contains("func listen(") && $0.contains("afterBind:") })
         #expect(!declaration.contains("package ") && !declaration.contains("public "), "\(declaration)")
         #expect(source.components(separatedBy: "afterBind:").count == 3, "declared once and forwarded once (`afterBind: nil`)")
+    }
+
+    /// SVC-4 lint review: the `unixSocket` pattern catches every evasion the reviewer compiled, and none of its near misses.
+    @Test func unixSocketCatchesEvasions() {
+        func hits(_ code: String) -> Int { SafetyLint.regexHits(in: code, pattern: SafetyLint.Rule.unixSocket.pattern).count }
+        #expect(hits("let fd = socket(AF_UNIX, SOCK_STREAM, 0)") == 2)
+        #expect(hits("_ = connect (fd, address, length)") == 1, "white space before the paren")
+        #expect(hits("_ = `connect`(fd, address, length)") == 1, "backticks")
+        #expect(hits("_ = `bind` (fd, address, length)") == 1, "backticks and white space")
+        #expect(hits("let f = Darwin.connect\nf(fd, a, l)") == 1, "a module-qualified function reference")
+        #expect(hits("let g = Glibc . listen") == 1, "spaced qualification")
+        #expect(hits("let h = Musl.socketpair") == 1)
+        #expect(hits("let c: @convention(c) (Int32, UnsafePointer<sockaddr>?, socklen_t) -> Int32 = connect\nc(fd, a, l)") == 1,
+                "a typed @convention(c) reference")
+        #expect(hits("run(accept)\nrun(x, listen, y)") == 2, "a bare reference passed on")
+        #expect(hits("var storage = sockaddr_storage(); storage.ss_family = sa_family_t(PF_LOCAL)") == 1, "sockaddr_storage + PF_LOCAL")
+        #expect(hits("let c = NWConnection(to: .unix(path: p), using: .tcp)") == 2, "Network.framework's .unix(path:)")
+        #expect(hits("let l = try NWListener(using: params); let e = NWEndpoint.unix(path: p)") == 3)
+        #expect(hits("let s = CFSocketCreate(nil, PF_INET, 0, 0, 0, nil, nil)") == 1)
+        #expect(hits("let f = dlsym(handle, \"connect\")") == 1)
+        #expect(hits("let p = socketpair(AF_LOCAL, SOCK_STREAM, 0, &fds)") == 2)
+        #expect(hits("var t = audit_token_t(); _ = getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, &t, &n)") == 1)
+        // Near misses: methods, declarations, cases, labels and names that only contain a socket word.
+        #expect(hits("try client.connect(); self.connect(); conn.accept(x)") == 0)
+        #expect(hits("func connect(_ paths: BrahmaPaths) throws -> W\ncase socket(String)") == 0)
+        #expect(hits("let socket = paths.serviceSocket\nLocalSocket.listen(runDir: socket.deletingLastPathComponent().path, name: n)") == 0)
+        #expect(hits("let listener = try LocalSocket.listen(runDir: d, name: n); f(socketName: x); let acceptDone = s") == 0)
+        #expect(hits("let unixTime = 0; .unixEpoch; NWFoo()") == 0)
+        #expect(hits("self.helper = helper; self.listen = listen; self.processes = processes") == 0, "a memberwise init")
+        #expect(hits("let symbol = dlsym(handle, \"posix_spawn_file_actions_addclosefrom_np\")") == 0)
+    }
+
+    /// SVC-4 security review: `umask(` (process-wide: it tightens every other thread's files while it is set) appears only in
+    /// the kernel's `LocalSocket`, and there only off Darwin.
+    @Test func umaskOnlyInLocalSocket() throws {
+        let root = EngineGitGuardTests.packageRoot
+        var users: [String] = []
+        for dir in SafetyLint.scanned + SafetyLint.Rule.appAndHelpers {
+            for (path, text) in try SafetyLint.sources(under: dir, root: root)
+            where SafetyLint.regexHits(in: text, pattern: #"\bumask\s*\("#).count > 0 {
+                users.append(path)
+            }
+        }
+        #expect(users == ["Sources/BrahmaSafety/Net/LocalSocket.swift"], "\(users)")
     }
 
     @Test func zeroScopesAreZero() throws {
