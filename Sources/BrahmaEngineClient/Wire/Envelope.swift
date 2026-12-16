@@ -7,7 +7,8 @@ import BrahmaModel
 /// test failure messages read).
 ///
 /// Decoding is strict (SVC-4 security review): an envelope with a key it does not know, or whose `v` is not this wire's,
-/// does not decode (`Framing.decode` then refuses the frame and the connection is closed). A request's body is decoded
+/// does not decode (except the handshake of another version, which decodes with no body so it can be answered with
+/// `protocolMismatch`) (`Framing.decode` then refuses the frame and the connection is closed). A request's body is decoded
 /// strictly by the service too (`decodeStrict`: a key its type does not know is refused). Responses and events are read
 /// laxly (`decode`) on purpose: during an upgrade an app and a service of different builds read each other's `Welcome` and
 /// `EngineStatusReport`, and a field one build added must not make the other's status unreadable; a client acts on no
@@ -40,17 +41,25 @@ public struct Envelope: Codable, Equatable, Sendable, CustomStringConvertible, C
     }
 
     public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        v = try c.decode(Int.self, forKey: .v)
+        id = try c.decode(UInt64.self, forKey: .id)
+        kind = try c.decode(Kind.self, forKey: .kind)
+        type = try c.decode(String.self, forKey: .type)
+        // The handshake of another wire version (a `Hello`, or its `Welcome`, which carries `Hello`'s type) decodes far
+        // enough for its reader to answer or report `protocolMismatch` (`RequestCodec.welcome`, the service's `Hello`):
+        // its other keys and its body are that version's business. Any other envelope must be exactly this version's.
+        guard v == WireProtocol.version else {
+            guard type == Hello.type else { throw Refused(reason: "an envelope of wire version \(v)") }
+            body = .null
+            proof = nil
+            return
+        }
         let known = Set(CodingKeys.allCases.map(\.stringValue))
         let any = try decoder.container(keyedBy: AnyKey.self)
         if let unknown = any.allKeys.map(\.stringValue).first(where: { !known.contains($0) }) {
             throw Refused(reason: "an envelope with the unknown key \(String(unknown.prefix(64)))")
         }
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        v = try c.decode(Int.self, forKey: .v)
-        guard v == WireProtocol.version else { throw Refused(reason: "an envelope of wire version \(v)") }
-        id = try c.decode(UInt64.self, forKey: .id)
-        kind = try c.decode(Kind.self, forKey: .kind)
-        type = try c.decode(String.self, forKey: .type)
         body = try c.decode(JSONValue.self, forKey: .body)
         proof = try c.decodeIfPresent(String.self, forKey: .proof)
     }

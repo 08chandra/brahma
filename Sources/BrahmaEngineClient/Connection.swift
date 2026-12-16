@@ -144,6 +144,10 @@ enum RequestCodec {
 
     /// The `Welcome` that answers a `Hello`, checked for the protocol.
     static func welcome(_ envelope: Envelope) throws -> Welcome {
+        // A Welcome of another wire version: its body is that version's; the version is all there is to report.
+        guard envelope.v == WireProtocol.version else {
+            throw EngineClientError.protocolMismatch(engine: envelope.v, client: WireProtocol.version)
+        }
         let welcome = try response(envelope, to: Hello.self)
         guard welcome.protocol == WireProtocol.version else {
             throw EngineClientError.protocolMismatch(engine: welcome.protocol, client: WireProtocol.version)

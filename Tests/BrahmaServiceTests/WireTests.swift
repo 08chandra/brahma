@@ -221,6 +221,22 @@ import BrahmaFoundation
         #expect(throws: Envelope.Refused.self) { try deep.decodeStrict(Hello.self) }
     }
 
+    /// SVC-4 fix-check: a `Welcome` of another wire version (other keys, another body) decodes far enough to report
+    /// `protocolMismatch`; any other envelope of another version is still refused.
+    @Test func otherVersionWelcomeIsProtocolMismatch() throws {
+        func frame(_ json: String) -> Data {
+            let bytes = Data(json.utf8)
+            let n = UInt32(bytes.count)
+            return Data([UInt8(n >> 24 & 0xff), UInt8(n >> 16 & 0xff), UInt8(n >> 8 & 0xff), UInt8(n & 0xff)]) + bytes
+        }
+        var buffer = frame(#"{"v":2,"id":1,"kind":"response","type":"Hello","body":{"protocol":2,"shape":["new"]},"session":"x"}"#)
+        let welcome = try #require(try Framing.decode(from: &buffer))
+        #expect(welcome.v == 2 && welcome.body == .null && welcome.proof == nil)
+        #expect(throws: EngineClientError.protocolMismatch(engine: 2, client: WireProtocol.version)) { try RequestCodec.welcome(welcome) }
+        var other = frame(#"{"v":2,"id":2,"kind":"response","type":"StatusRequest","body":{}}"#)
+        #expect(throws: Framing.Failure.self) { try Framing.decode(from: &other) }
+    }
+
     /// SVC-4 security review: a `Welcome` whose nonce is shorter than `OwnerProof.minNonceBytes` is refused.
     @Test func shortWelcomeNonceRefused() throws {
         func welcome(_ nonce: Data) throws -> Envelope {
