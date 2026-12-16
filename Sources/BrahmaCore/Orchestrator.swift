@@ -122,17 +122,35 @@ public actor Orchestrator {
 
     /// In-memory: turns this orchestrator has in flight, per company. The DB `running` state is the durable record.
     var runningByCompany: [String: Int] = [:]
+    /// Plan R Task 9: every task slot below (`tasks` … `releaseTasks`, `requestPump`) lives here; the properties forward to it
+    /// and, as their `didSet`s did, wake the idle waiters after each change (all but `requestPump`, which is not in-flight work).
+    let registry = TaskRegistry()
     /// Agent id → its turn task.
-    var tasks: [String: Task<Void, Never>] = [:] { didSet { resumeIdleWaitersIfIdle() } }
+    var tasks: [String: Task<Void, Never>] {
+        get { registry[keyed: .tasks] }
+        set { registry[keyed: .tasks] = newValue; resumeIdleWaitersIfIdle() }
+    }
     /// Health work that must never block a tick (doctor re-probe, `claude --version`, HTTPS probe, disk checks).
-    var healthTasks: [String: Task<Void, Never>] = [:] { didSet { resumeIdleWaitersIfIdle() } }
+    var healthTasks: [String: Task<Void, Never>] {
+        get { registry[keyed: .healthTasks] }
+        set { registry[keyed: .healthTasks] = newValue; resumeIdleWaitersIfIdle() }
+    }
     var health = HealthState()
     /// Git work that must never block a tick: removing worktrees, the orphan sweep, creating a dispatched item's worktree.
-    var gitTasks: [String: Task<Void, Never>] = [:] { didSet { resumeIdleWaitersIfIdle() } }
+    var gitTasks: [String: Task<Void, Never>] {
+        get { registry[keyed: .gitTasks] }
+        set { registry[keyed: .gitTasks] = newValue; resumeIdleWaitersIfIdle() }
+    }
     /// Run id → its check task. Checks are child processes: they count in the safety cap next to turns.
-    var checkTasks: [String: Task<Void, Never>] = [:] { didSet { resumeIdleWaitersIfIdle() } }
+    var checkTasks: [String: Task<Void, Never>] {
+        get { registry[keyed: .checkTasks] }
+        set { registry[keyed: .checkTasks] = newValue; resumeIdleWaitersIfIdle() }
+    }
     /// Company id → its merge task (one approved item lands at a time per company). Merges are child processes too.
-    var mergeTasks: [String: Task<Void, Never>] = [:] { didSet { resumeIdleWaitersIfIdle() } }
+    var mergeTasks: [String: Task<Void, Never>] {
+        get { registry[keyed: .mergeTasks] }
+        set { registry[keyed: .mergeTasks] = newValue; resumeIdleWaitersIfIdle() }
+    }
     /// The merge queue (Plan 4a Task 1b): lands the company's queued requests, one batch per company at a time. A stop observer.
     public nonisolated let mergeQueue: MergeQueue
     /// Companies whose last merge attempt did not land (HEAD not on main, git failed): not tried again before this time.
@@ -175,25 +193,43 @@ public actor Orchestrator {
     /// Plan X6a Task 5: `measure`'s recorders (idle-while-actionable seconds, reserve breaches), run last in the tick.
     var measureRecorder = MeasureRecorder()
     /// Timer jobs in flight, by timer id (a job never overlaps itself).
-    var timerTasks: [String: Task<Void, Never>] = [:] { didSet { resumeIdleWaitersIfIdle() } }
+    var timerTasks: [String: Task<Void, Never>] {
+        get { registry[keyed: .timerTasks] }
+        set { registry[keyed: .timerTasks] = newValue; resumeIdleWaitersIfIdle() }
+    }
     /// Plan C Task C4c: the owner lane's concierge runs in flight (by request id), and the lane that admits them.
-    var conciergeTasks: [String: Task<Void, Never>] = [:] { didSet { resumeIdleWaitersIfIdle() } }
+    var conciergeTasks: [String: Task<Void, Never>] {
+        get { registry[keyed: .conciergeTasks] }
+        set { registry[keyed: .conciergeTasks] = newValue; resumeIdleWaitersIfIdle() }
+    }
     nonisolated let ownerLane = OwnerLane()
     /// The background reload of the store's redactor (vault reads never run on the actor: `reloadSecretsIfDue`).
-    var secretsTask: Task<Void, Never>? { didSet { resumeIdleWaitersIfIdle() } }
+    var secretsTask: Task<Void, Never>? {
+        get { registry[single: .secretsTask] }
+        set { registry[single: .secretsTask] = newValue; resumeIdleWaitersIfIdle() }
+    }
     /// C3b Ruling 48: the pass answering turns' gate requests (`Store.serveGateRequests`), off the actor; never overlaps itself.
-    var gateTask: Task<Void, Never>? { didSet { resumeIdleWaitersIfIdle() } }
+    var gateTask: Task<Void, Never>? {
+        get { registry[single: .gateTask] }
+        set { registry[single: .gateTask] = newValue; resumeIdleWaitersIfIdle() }
+    }
     /// The scan of archives waiting to be mirrored (`scanMirrorArchives`), off the actor: it sweeps each company of `mirrorQueue`
     /// in turn until the queue is empty. While it runs the tick's refresh sweeps no resource mirror itself (one sweep of a
     /// mirror at a time); a company it skips is queued instead.
-    var mirrorTask: Task<Void, Never>? { didSet { resumeIdleWaitersIfIdle() } }
+    var mirrorTask: Task<Void, Never>? {
+        get { registry[single: .mirrorTask] }
+        set { registry[single: .mirrorTask] = newValue; resumeIdleWaitersIfIdle() }
+    }
     /// The companies `mirrorTask` still sweeps, in order, each once.
     var mirrorQueue: [String] = []
     /// Tests only: awaited by `mirrorTask`, in its own task, just before it sweeps a company.
     var mirrorScanWillSweep: (@Sendable (String) async -> Void)?
     /// Plan S Task S10a: the pump answering turns' engine requests (`Store.serveEngineRequests`) every
     /// `engineRequestInterval`, from the engine's start to its shutdown (not counted as in-flight work).
-    var requestPump: Task<Void, Never>?
+    var requestPump: Task<Void, Never>? {
+        get { registry[single: .requestPump] }
+        set { registry[single: .requestPump] = newValue }
+    }
     static let engineRequestInterval: Duration = .milliseconds(50)
     /// When the tick last swept what failed shares left (`gateTick`).
     var lastShareSweep: Date?
@@ -208,12 +244,18 @@ public actor Orchestrator {
     /// M-1: whether the "holds unreadable" alert is raised (once per outage; resolved when the holds read again).
     var taintHoldsUnreadableAlerted = false
     /// The retry pass of the held turns' taint records (`taintHoldTick`), off the actor; never overlaps itself.
-    var taintRetryTask: Task<Void, Never>? { didSet { resumeIdleWaitersIfIdle() } }
+    var taintRetryTask: Task<Void, Never>? {
+        get { registry[single: .taintRetryTask] }
+        set { registry[single: .taintRetryTask] = newValue; resumeIdleWaitersIfIdle() }
+    }
     /// The companies whose system timers have been ensured; a change re-runs `SystemTimers.ensure`.
     var ensuredTimerCompanies: Set<String>?
     /// Phone alerts (Task 7b): one dispatcher for the engine's life, and its pass in flight (a pass never overlaps itself).
     nonisolated let pushDispatcher: PushDispatcher
-    var pushTask: Task<Void, Never>? { didSet { resumeIdleWaitersIfIdle() } }
+    var pushTask: Task<Void, Never>? {
+        get { registry[single: .pushTask] }
+        set { registry[single: .pushTask] = newValue; resumeIdleWaitersIfIdle() }
+    }
     /// The owner's emergency stop (Task 7c): what else a stop reaches (previews, deploys, merge queues, browsers, connectors).
     /// The release executor (Plan L Task 7) and the preview runner (L-5lite-A) are always among them.
     nonisolated let stopObservers: [any EmergencyStopObserver]
@@ -225,23 +267,35 @@ public actor Orchestrator {
     /// log). Set by a test before `start` only (Plan X1 Task 16: the key-leak scan reads the engine log).
     nonisolated(unsafe) var logSink: (@Sendable (String) -> Void)?
     var stopObserved: Date?
-    var stopObserverTask: Task<Void, Never>? { didSet { resumeIdleWaitersIfIdle() } }
+    var stopObserverTask: Task<Void, Never>? {
+        get { registry[single: .stopObserverTask] }
+        set { registry[single: .stopObserverTask] = newValue; resumeIdleWaitersIfIdle() }
+    }
     /// Plan L previews: the runner (one for the engine's life) and its reconcile pass in flight (`previewTick`).
     let previewRunner: PreviewRunner
-    var previewTask: Task<Void, Never>? { didSet { resumeIdleWaitersIfIdle() } }
+    var previewTask: Task<Void, Never>? {
+        get { registry[single: .previewTask] }
+        set { registry[single: .previewTask] = newValue; resumeIdleWaitersIfIdle() }
+    }
     /// Whether the last preview pass was a sprint-review demo (Plan 4a Task 7): demos and reconciles alternate.
     var lastPreviewTickWasDemo = false
     /// Plan L main smokes (`smokeTick`): what they run through, one slot per company shared with a release's smoke (PR-36),
     /// and the run in flight per company.
     nonisolated let smokeChecks: SmokeChecks
     public nonisolated let smokeSlots: SmokeSlots
-    var smokeTasks: [String: Task<Void, Never>] = [:] { didSet { resumeIdleWaitersIfIdle() } }
+    var smokeTasks: [String: Task<Void, Never>] {
+        get { registry[keyed: .smokeTasks] }
+        set { registry[keyed: .smokeTasks] = newValue; resumeIdleWaitersIfIdle() }
+    }
     /// Company id → when its merge smoke, re-queued after the engine's own failure (an export), may start again.
     var smokeBackoff: [String: Date] = [:]
     /// Plan L releases (`releaseTick`): the one executor that carries out approved deploys (a stop observer too), and the
     /// release in progress per company. A release's own smoke on main runs inside its task, so it is tracked with it.
     public nonisolated let releaseExecutor: ReleaseExecutor
-    var releaseTasks: [String: Task<Void, Never>] = [:] { didSet { resumeIdleWaitersIfIdle() } }
+    var releaseTasks: [String: Task<Void, Never>] {
+        get { registry[keyed: .releaseTasks] }
+        set { registry[keyed: .releaseTasks] = newValue; resumeIdleWaitersIfIdle() }
+    }
 
     /// The engine's tools (B9), resolved once at init (`ToolPaths.installForEngine`); `start` logs them.
     public nonisolated let tools: Result<ToolPaths, ToolPathsError>
@@ -598,7 +652,7 @@ public actor Orchestrator {
 
     /// Child processes that are not turns: engine-run checks, merges, main smokes and releases in progress (a deploy's build,
     /// tools and provider CLI steps). They count against the same caps as turns.
-    var otherChildren: Int { checkTasks.count + mergeTasks.count + smokeTasks.count + releaseTasks.count }
+    var otherChildren: Int { registry.otherChildren }
 
     /// Previews' child processes (running servers and starts in flight): against the safety cap only, never the plan tier's
     /// hard cap (`Scheduler.freeSlots(safetyOnly:)`, Task 3 fix I1).
@@ -613,6 +667,21 @@ public actor Orchestrator {
     /// The litestream supervisor, while WAL shipping is on. Not part of `isIdle`: it runs for the engine's whole life.
     var walShipper: WALShipper?
 
+    /// Plan R Task 9: why the service holds the engine (a suspend, an upgrade waiting), or nil. While set the tick's `held` is
+    /// true: no turn is admitted or dispatched, and no check, merge, preview, smoke or release starts; work already running
+    /// finishes. The service owns the reasons and passes their combined text (Task 16).
+    private(set) var serviceHold: String?
+
+    /// Sets or clears the service's hold (`serviceHold`); it applies from the next tick.
+    package func setServiceHold(_ reason: String?) {
+        guard reason != serviceHold else { return }
+        serviceHold = reason
+        log(reason.map { "held by the service: \($0)" } ?? "the service's hold is cleared")
+    }
+
+    /// What an upgrade drains before the service restarts the engine (Task 16): turns, checks, merges and releases in flight.
+    package func drainableWork() -> Int { registry.drainable }
+
     /// This engine's limit on concurrently running blocking (git) bodies.
     let blocking: Blocking
     /// Marks this engine's tasks for `EngineGitGuard`.
@@ -625,13 +694,9 @@ public actor Orchestrator {
     private var idleWaiters: [Int: CheckedContinuation<Void, any Error>] = [:]
     private var nextIdleWaiter = 0
 
-    /// Everything the engine owns that is in flight: turns, health, git, check and merge tasks. (Whatever a tick would start
-    /// next is started synchronously inside that tick, so nothing is "queued" outside these sets.)
-    private var isIdle: Bool {
-        tasks.isEmpty && healthTasks.isEmpty && gitTasks.isEmpty && checkTasks.isEmpty && mergeTasks.isEmpty && timerTasks.isEmpty
-            && secretsTask == nil && pushTask == nil && stopObserverTask == nil && previewTask == nil && smokeTasks.isEmpty
-            && releaseTasks.isEmpty && gateTask == nil && mirrorTask == nil && conciergeTasks.isEmpty && taintRetryTask == nil
-    }
+    /// Everything the engine owns that is in flight: the registry's 16 idle slots (`TaskRegistry.idleSlots`). (Whatever a tick
+    /// would start next is started synchronously inside that tick, so nothing is "queued" outside these sets.)
+    private var isIdle: Bool { registry.isIdle }
 
     private func resumeIdleWaitersIfIdle() {
         guard isIdle, !idleWaiters.isEmpty else { return }
@@ -704,26 +769,7 @@ public actor Orchestrator {
         var steps: [EngineShutdown.Step] = []
         if let shipper { steps.append(EngineShutdown.Step(name: "litestream") { await EngineShutdown.onThread { shipper.stop() } }) }
         steps.append(EngineShutdown.Step(name: "sleep guard") { [sleepGuard] in await sleepGuard.shutdown() })
-        func add(_ name: String, _ task: Task<Void, Never>?) {
-            guard let task else { return }
-            task.cancel()
-            steps.append(EngineShutdown.Step(name: name) { await task.value })
-        }
-        for (agentId, t) in tasks { add("turn of agent \(agentId)", t) }
-        for (key, t) in healthTasks { add("health \(key)", t) }
-        for (key, t) in gitTasks { add("git \(key)", t) }
-        for (runId, t) in checkTasks { add("check \(runId)", t) }
-        for (companyId, t) in mergeTasks { add("merge \(companyId)", t) }
-        for (timerId, t) in timerTasks { add("timer \(timerId)", t) }
-        for (companyId, t) in smokeTasks { add("smoke \(companyId)", t) }
-        for (companyId, t) in releaseTasks { add("release \(companyId)", t) }
-        for (requestId, t) in conciergeTasks { add("concierge \(requestId)", t) }
-        add("secrets reload", secretsTask)
-        add("push", pushTask)
-        add("stop observers", stopObserverTask)
-        add("preview pass", previewTask)
-        add("engine requests", requestPump)
-        add("resource mirror scan", mirrorTask)
+        steps += registry.cancelForShutdown()   // every task of `TaskRegistry.shutdownSlots`, cancelled, one step each
         steps.append(EngineShutdown.Step(name: "previews") { [previewRunner] in await previewRunner.stopAll() })
         steps.append(EngineShutdown.Step(name: "turn children") { [runner] in await runner.waitForChildren() })
         if let gateway = engineGateway { steps.append(EngineShutdown.Step(name: "model gateway") { await gateway.stop() }) }
@@ -764,7 +810,8 @@ public actor Orchestrator {
         try healthTick(now: now)
         // Fail closed on secrets: until every secret's value is loaded into the redactor (`Store.secretsHeld`), nothing that
         // would let an agent write text starts: no turn, check, merge or dispatch. The reload logged which secret failed.
-        let held = try stopped != nil || store.engineHold() != nil || store.secretsHeld || secretsPending
+        // Plan R Task 9: and while the service holds the engine (`setServiceHold`: a suspend or an upgrade waiting); nil without one.
+        let held = try stopped != nil || store.engineHold() != nil || store.secretsHeld || secretsPending || serviceHold != nil
         let pressure = memory.current
         logPressure(pressure, now: now)
         // The owner's plan tier and weekly share apply from the next tick after they are changed.
