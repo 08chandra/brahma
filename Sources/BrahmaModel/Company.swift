@@ -113,7 +113,7 @@ public struct Company: Codable, Equatable, Sendable, FetchableRecord, Persistabl
         usageMode: UsageMode,
         priorityWeight: Int,
         createdAt: Date,
-        packId: String = "",
+        packId: String = "software",
         packVersion: Int = 1,
         ownerReserve: Double? = nil,
         autonomy: AutonomyPreset = .important,

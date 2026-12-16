@@ -53,7 +53,8 @@ if [ "$changed" = 1 ]; then
         Sources/brahma/*|Sources/brahma-helper/*|Sources/brahma-pdf/*|Sources/BrahmaKeychain/*) targets+=" BrahmaCoreTests" ;;
         Sources/BrahmaApp/*) targets+=" BrahmaAppModelTests" ;;
         Sources/BrahmaSafety/*|Sources/CSandboxCheck/*) targets+=" BrahmaSafetyTests BrahmaCoreTests" ;;
-        Sources/BrahmaCore/*) targets+=" BrahmaCoreTests BrahmaAppModelTests" ;;
+        # Plan R: the layers split out of BrahmaCore reach the same tests through it (BrahmaCore re-exports them).
+        Sources/BrahmaCore/*|Sources/BrahmaFoundation/*|Sources/BrahmaModel/*) targets+=" BrahmaCoreTests BrahmaAppModelTests" ;;
         Sources/BrahmaAppModel/*) targets+=" BrahmaAppModelTests BrahmaMapKitTests" ;;
         Sources/BrahmaMapKit/*) targets+=" BrahmaMapKitTests" ;;
         Tests/Fixtures/*) whole="shared test fixtures changed" ;;

@@ -1,7 +1,7 @@
 import Foundation
+import BrahmaSafety
 #if canImport(Darwin)
 import Darwin
-import BrahmaSafety
 #endif
 
 /// macOS's download mark (`com.apple.quarantine`): a dropped file that carries it came from outside (`DropTrust`). Off

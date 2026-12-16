@@ -12,8 +12,8 @@ import Foundation
 ///   stdout and stderr.
 /// Scrubbed before comparing (and only these): the scratch directory (`<ROOT>`), the fake tools' directory (`<TOOLS>`), the
 /// build products directory (`<PRODUCTS>`), each in both its `/private` and its short spelling; UUIDs (`<UUID>`); the
-/// wall-clock time a stop is shown with (`since <TIME>`); and the doctor's `helper` line (`<HELPER LINE>`), whose status
-/// depends on where the checkout lives by design (`HelperBinary`: a helper under a protected path is refused). Never the
+/// wall-clock time a stop is shown with (`since <TIME>`); and the path in the doctor's `helper` line (`<HELPER PATH>`), which
+/// is wherever the build put the helper. The line's status word and protocol number stay pinned. Never the
 /// default data home: every run sets `BRAHMA_HOME` and `BRAHMA_WORKSPACES`.
 /// Regenerate (only with a ruling that the output may change): `BRAHMA_REGEN_GOLDEN=1 swift test --filter CLIOutputFreezeTests`.
 @Suite(.scratch, .processTier, .serialized) struct CLIOutputFreezeTests {
@@ -65,11 +65,15 @@ import Foundation
         for (pattern, template) in [
             (#"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"#, "<UUID>"),
             (#"since \d{1,2}:\d{2}(?: ?[AP]M)?"#, "since <TIME>"),
-            (#"(?m)^[A-Z]{4}  helper  .*$"#, "<HELPER LINE>"),
         ] {
             s = s.replacingOccurrences(of: pattern, with: template, options: .regularExpression)
         }
-        return s
+        // The doctor's `helper` line: each path on it (already a `<PRODUCTS>` path, or any other) becomes `<HELPER PATH>`;
+        // the status word, the protocol number and the rest of the text stay.
+        return s.split(separator: "\n", omittingEmptySubsequences: false).map { line in
+            guard line.range(of: #"^[A-Z]{4}  helper  "#, options: .regularExpression) != nil else { return String(line) }
+            return line.replacingOccurrences(of: #"(?<![^\s])(?:<[A-Z]+>|/)[^\s;()]*"#, with: "<HELPER PATH>", options: .regularExpression)
+        }.joined(separator: "\n")
     }
 
     static func check(_ name: String, _ now: String) throws {
@@ -147,12 +151,14 @@ import Foundation
         let s = Self.scrub("""
             /tmp/r/home /private/tmp/r/ws /tmp/t/git 3E32780A-F75B-496F-B8E2-04407531FFE2 since 16:32 · git /usr/bin/git 2.54.0 · 12:00 stays
             FAIL  helper  brahma-helper \(products)/brahma-helper overlaps a protected path
-            PASS  tools  ok
+            PASS  helper  brahma-helper /opt/elsewhere/brahma-helper (protocol 7)
+            PASS  tools  ok /usr/bin/true
             """, roots: ["/tmp/r"], tools: ["/private/tmp/t"])
         #expect(s == """
             <ROOT>/home <ROOT>/ws <TOOLS>/git <UUID> since <TIME> · git /usr/bin/git 2.54.0 · 12:00 stays
-            <HELPER LINE>
-            PASS  tools  ok
+            FAIL  helper  brahma-helper <HELPER PATH> overlaps a protected path
+            PASS  helper  brahma-helper <HELPER PATH> (protocol 7)
+            PASS  tools  ok /usr/bin/true
             """)
     }
 }
