@@ -90,7 +90,7 @@ public enum RequestPolicy {
         let key: Key?
         if envelope.type == Subscribe.type {
             let request: Subscribe
-            do { request = try envelope.decode(Subscribe.self) } catch { return nil }
+            do { request = try envelope.decodeStrict(Subscribe.self) } catch { return nil }
             key = request.streams.contains(.log) ? .subscribeLog : .subscribeState
         } else {
             key = keys(forType: envelope.type).first

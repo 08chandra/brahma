@@ -6,6 +6,8 @@ import BrahmaSafety
 /// dedicated reader thread feeds every frame, in order, to the actor, which matches responses to their requests by id and
 /// hands events to `events(_:ownerKey:)` subscribers. While anyone is subscribed, a lost connection is re-made with the
 /// reconnect backoff (0.1 s doubling to 5 s, reset on success) and the subscription sent again. Call `close()` when done.
+/// Writes go out on the connection's own queue (`WireConnection.enqueue`), never on the actor; the owner key is never kept:
+/// each call is handed it, and a subscription asks its `ownerKey` provider each time it subscribes.
 public actor EngineClient {
     public nonisolated let paths: BrahmaPaths
     public nonisolated let role: ClientRole
@@ -18,7 +20,7 @@ public actor EngineClient {
     private var nextId: UInt64 = 1
     private var pending: [UInt64: CheckedContinuation<Envelope, any Error>] = [:]
     private var subscribers: [UUID: AsyncStream<ServiceEvent>.Continuation] = [:]
-    private var subscription: (streams: Set<EventStream>, ownerKey: Data?)?
+    private var subscription: (streams: Set<EventStream>, ownerKey: (@Sendable () -> Data?)?)?
     private var backoff = ReconnectBackoff()
     private var reconnecting: Task<Void, Never>?
     private var connecting: Task<Welcome, any Error>?
@@ -77,12 +79,13 @@ public actor EngineClient {
     /// Asks for a tick soon; nothing answers a nudge.
     public func nudge() async throws {
         let (c, envelope) = try await prepare(Nudge(), ownerKey: nil)
-        try c.write(envelope)
+        c.enqueue(envelope)
     }
 
-    /// The service's events on `streams` (a log stream needs `ownerKey`). Subscriptions add up: every stream gets every
-    /// subscribed event. Kept across reconnects; ends when the client is closed.
-    public func events(_ streams: Set<EventStream>, ownerKey: Data? = nil) -> AsyncStream<ServiceEvent> {
+    /// The service's events on `streams` (a log stream needs the owner key, which `ownerKey` is asked for each time the
+    /// subscription is sent, so the key is never held here). Subscriptions add up: every stream gets every subscribed event.
+    /// Kept across reconnects; ends when the client is closed.
+    public func events(_ streams: Set<EventStream>, ownerKey: (@Sendable () -> Data?)? = nil) -> AsyncStream<ServiceEvent> {
         let (stream, continuation) = AsyncStream.makeStream(of: ServiceEvent.self, bufferingPolicy: .bufferingNewest(256))
         guard !isClosed else {
             continuation.finish()
@@ -131,9 +134,14 @@ public actor EngineClient {
         defer { timer.cancel() }
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Envelope, any Error>) in
             pending[id] = continuation
-            do { try c.write(envelope) } catch { pending.removeValue(forKey: id)?.resume(throwing: error) }
+            c.enqueue(envelope) { [weak self] error in
+                guard let error else { return }
+                Task { await self?.writeFailed(id, error) }
+            }
         }
     }
+
+    private func writeFailed(_ id: UInt64, _ error: any Error) { pending.removeValue(forKey: id)?.resume(throwing: error) }
 
     private func expire(_ id: UInt64) { pending.removeValue(forKey: id)?.resume(throwing: EngineClientError.timedOut) }
 
@@ -197,7 +205,7 @@ public actor EngineClient {
     private func subscribeOrRetry() async {
         guard let s = subscription, !isClosed else { return }
         do {
-            _ = try await send(Subscribe(streams: s.streams), ownerKey: s.streams.contains(.log) ? s.ownerKey : nil)
+            _ = try await send(Subscribe(streams: s.streams), ownerKey: s.streams.contains(.log) ? s.ownerKey?() : nil)
         } catch is WireError {
             // Refused (a log stream without the owner's proof, say): asking again changes nothing; the streams end.
             for continuation in subscribers.values { continuation.finish() }

@@ -15,18 +15,25 @@ final class FakeService: @unchecked Sendable {
     let nonce = Data((0..<32).map { UInt8(255 - $0) })
     let stamp = BuildStamp(version: "0.2.0", build: "dev")
     private let listener: Int32
+    private let lockFd: Int32
     private let lock = NSLock()
     private var log: [Envelope] = []
     private let done = DispatchSemaphore(value: 0)
     var received: [Envelope] { lock.withLock { log } }
 
-    init(lockPid: Int32 = getpid(), answer: @escaping @Sendable (FakeService, Envelope) -> [Envelope] = { _, _ in [] }) throws {
+    /// `lockPid` and `startTime` (default: that process's real start) are what `service.lock` records; `holdLock: false`
+    /// leaves the file unlocked, as a dead service leaves it.
+    init(lockPid: Int32 = getpid(), startTime: Double? = nil, holdLock: Bool = true,
+         answer: @escaping @Sendable (FakeService, Envelope) -> [Envelope] = { _, _ in [] }) throws {
         let home = try Scratch.homeDir()
         paths = BrahmaPaths(home: home, workspaces: home.appending(path: "workspaces", directoryHint: .isDirectory))
         let run = EngineSocket.runDirectory(paths)
         try FileManager.default.createDirectory(at: run, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])   // exec-bit fixture: a directory mode
-        try ServiceLockRecord(pid: lockPid, startTime: 0).encoded().write(to: run.appending(path: EngineSocket.lockName))
+        let lockFile = run.appending(path: EngineSocket.lockName)
+        try ServiceLockRecord(pid: lockPid, startTime: startTime ?? ProcessTable.entry(lockPid)?.start ?? 0).encoded().write(to: lockFile)
+        lockFd = holdLock ? open(lockFile.path, O_RDONLY | O_CLOEXEC) : -1
+        if holdLock { #expect(flock(lockFd, LOCK_EX | LOCK_NB) == 0) }
         listener = try LocalSocket.listen(runDir: run.path, name: EngineSocket.socketName)
         let thread = Thread { [self] in serve(answer) }
         thread.start()
@@ -36,6 +43,7 @@ final class FakeService: @unchecked Sendable {
     func finish() {
         _ = done.wait(timeout: .now() + 30)
         close(listener)
+        if lockFd >= 0 { close(lockFd) }
     }
 
     func reply(to request: Envelope, _ message: some Encodable, type: String) -> Envelope {
@@ -131,11 +139,35 @@ struct EngineClientLoopbackTests {
     @Test func noRequestToAProcessTheLockDoesNotName() async throws {
         let service = try FakeService(lockPid: 1, answer: Self.standard)
         let client = EngineClient(paths: service.paths, role: .cli, build: nil)
-        let refused = EngineClientError.untrustedPeer(LocalSocketError.peerNotExpected(pid: getpid(), expected: 1).description)
+        // launchd's start time is readable or not to this user: the record is live (pid 1 expected) or not (none expected).
+        let expected: Int32? = ProcessTable.entry(1) == nil ? nil : 1
+        let refused = EngineClientError.untrustedPeer(LocalSocketError.peerNotExpected(pid: getpid(), expected: expected).description)
         await #expect(throws: refused) { try await client.send(Recheck(), ownerKey: Self.key) }
         await client.close()
         service.finish()
         #expect(service.received.isEmpty)
+    }
+
+    /// SVC-4 security review: a record is trusted only while its lock is held and the process at its pid started when it
+    /// says. A stale record naming a live process (this one, another start time), or an unlocked one, sends nothing.
+    @Test func staleLockRecordNoConnection() async throws {
+        for service in [try FakeService(lockPid: getpid(), startTime: 12_345, answer: Self.standard),
+                        try FakeService(holdLock: false, answer: Self.standard)] {
+            #expect(ServiceLockRecord.read(service.paths) != nil)
+            #expect(ServiceLockRecord.live(service.paths) == nil)
+            let client = EngineClient(paths: service.paths, role: .cli, build: nil)
+            let refused = EngineClientError.untrustedPeer(LocalSocketError.peerNotExpected(pid: getpid(), expected: nil).description)
+            await #expect(throws: refused) { try await client.send(Recheck(), ownerKey: Self.key) }
+            await client.close()
+            service.finish()
+            #expect(service.received.isEmpty)
+        }
+        let live = try FakeService(answer: Self.standard)
+        #expect(ServiceLockRecord.live(live.paths) == ServiceLockRecord.read(live.paths))
+        let client = EngineClient(paths: live.paths, role: .cli, build: nil)
+        #expect(try await client.status() == Self.report)
+        await client.close()
+        live.finish()
     }
 
     @Test func noLockRecordNoConnection() async throws {

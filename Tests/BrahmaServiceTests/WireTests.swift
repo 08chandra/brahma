@@ -2,6 +2,7 @@ import Testing
 import Foundation
 @testable import BrahmaEngineClient
 import BrahmaModel
+import BrahmaFoundation
 
 /// The engine socket's wire (Plan R Task 14): every message survives a frame, frames are bounded and partial frames wait,
 /// the owner proof is HMAC-SHA256 bound to the nonce, the type, the id and the body, and every request has its ruling-12
@@ -185,6 +186,57 @@ import BrahmaModel
         let envelope = Envelope(id: 4, kind: .request, type: Recheck.type, body: .object([:]), proof: "c2VjcmV0LXByb29m")
         #expect(!"\(envelope)".contains("c2VjcmV0"))
         #expect(!String(reflecting: envelope).contains("c2VjcmV0"))
+        var dumped = ""
+        dump(envelope, to: &dumped)
+        #expect(!dumped.contains("c2VjcmV0") && dumped.contains("withheld"), "the mirror withholds it too: \(dumped)")
+        #expect(Mirror(reflecting: envelope).children.allSatisfy { !"\($0.value)".contains("c2VjcmV0") })
+    }
+
+    /// SVC-4 security review: an envelope decodes only with known keys and this wire's version; a request body decodes
+    /// strictly only where the service reads it (`decodeStrict`); responses stay lax (see `Envelope`).
+    @Test func strictDecoding() throws {
+        func frame(_ json: String) -> Data {
+            let bytes = Data(json.utf8)
+            let n = UInt32(bytes.count)
+            return Data([UInt8(n >> 24 & 0xff), UInt8(n >> 16 & 0xff), UInt8(n >> 8 & 0xff), UInt8(n & 0xff)]) + bytes
+        }
+        var good = frame(#"{"v":1,"id":2,"kind":"request","type":"Nudge","body":{}}"#)
+        #expect(try Framing.decode(from: &good)?.type == Nudge.type)
+        for bad in [#"{"v":1,"id":2,"kind":"request","type":"Nudge","body":{},"extra":1}"#,
+                    #"{"v":2,"id":2,"kind":"request","type":"Nudge","body":{}}"#] {
+            var buffer = frame(bad)
+            #expect(throws: Framing.Failure.self) { try Framing.decode(from: &buffer) }
+        }
+        let extra = Envelope(id: 3, kind: .request, type: Subscribe.type, body: .object(["streams": .array([.string("state")]), "all": .bool(true)]))
+        #expect(throws: Envelope.Refused.self) { try extra.decodeStrict(Subscribe.self) }
+        #expect(RequestPolicy.row(for: extra) == nil, "the service refuses a Subscribe with a key it does not know")
+        #expect(try extra.decode(Subscribe.self).streams == [.state], "lax reading ignores it")
+        let nested = Envelope(id: 4, kind: .request, type: Hello.type,
+                              body: .object(["protocol": .number(1), "role": .string("app"), "pid": .number(9),
+                                             "build": .object(["version": .string("0.2.0"), "build": .string("dev"), "x": .null])]))
+        #expect(try nested.decodeStrict(Hello.self).pid == 9, "a null the encoder leaves out is not an unknown key")
+        let deep = Envelope(id: 5, kind: .request, type: Hello.type,
+                            body: .object(["protocol": .number(1), "role": .string("app"), "pid": .number(9),
+                                           "build": .object(["version": .string("0.2.0"), "build": .string("dev"), "x": .number(1)])]))
+        #expect(throws: Envelope.Refused.self) { try deep.decodeStrict(Hello.self) }
+    }
+
+    /// SVC-4 security review: a `Welcome` whose nonce is shorter than `OwnerProof.minNonceBytes` is refused.
+    @Test func shortWelcomeNonceRefused() throws {
+        func welcome(_ nonce: Data) throws -> Envelope {
+            Envelope(id: 1, kind: .response, type: Hello.type,
+                     body: try Envelope.bodyOf(Welcome(build: Self.stamp, schemaVersion: "v1", engineId: "e", state: .running, nonce: nonce)))
+        }
+        #expect(throws: EngineClientError.self) { try RequestCodec.welcome(try welcome(Data(repeating: 7, count: OwnerProof.minNonceBytes - 1))) }
+        #expect(try RequestCodec.welcome(try welcome(Self.nonce)).nonce == Self.nonce)
+    }
+
+    /// The service's names, from `BrahmaPaths` (the one source of truth).
+    @Test func socketNamesAreBrahmaPaths() {
+        let paths = BrahmaPaths(home: URL(fileURLWithPath: "/h"), workspaces: URL(fileURLWithPath: "/w"))
+        #expect(paths.serviceSocket.lastPathComponent == EngineSocket.socketName)
+        #expect(paths.serviceLock.lastPathComponent == EngineSocket.lockName)
+        #expect(EngineSocket.runDirectory(paths) == paths.runDir)
     }
 
     static let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()

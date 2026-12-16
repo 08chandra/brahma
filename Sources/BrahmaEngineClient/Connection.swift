@@ -29,7 +29,37 @@ public struct ServiceLockRecord: Codable, Equatable, Sendable {
 
     public func encoded() throws -> Data { try JSONEncoder().encode(self) }
 
-    /// The record, read without following a link; nil when it is missing or does not read.
+    /// The record of the service running now: read (`read`), and trusted only while its lock is held (a non-blocking shared
+    /// `flock` of the file fails) and the process at the recorded pid started exactly when the record says (`ProcessTable`'s
+    /// start time, from the kernel's process info). A stale record (no holder, or a pid reused by another process) is nil:
+    /// no proof is sent to whoever answers then (SVC-4 security review).
+    package static func live(_ paths: BrahmaPaths) -> ServiceLockRecord? {
+        guard let record = read(paths), lockIsHeld(paths),
+              let process = ProcessTable.entry(record.pid), process.start == record.startTime else { return nil }
+        return record
+    }
+
+    /// Whether some process holds `service.lock` (a shared non-blocking `flock` fails with `EWOULDBLOCK`). The file is
+    /// opened without following a link; a missing or refused file is not held.
+    static func lockIsHeld(_ paths: BrahmaPaths) -> Bool {
+        let opened: (fd: Int32, st: stat)?
+        do {
+            let run = try EngineFiles.openAnchored(paths.runDir)
+            opened = try EngineFiles.openFile(in: run, relative: paths.serviceLock.lastPathComponent, flags: O_RDONLY)
+        } catch {
+            return false
+        }
+        guard let opened else { return false }
+        defer { _ = closeDescriptor(opened.fd) }
+        if flock(opened.fd, LOCK_SH | LOCK_NB) == 0 {
+            flock(opened.fd, LOCK_UN)
+            return false
+        }
+        return errno == EWOULDBLOCK
+    }
+
+    /// The record, read without following a link; nil when it is missing or does not read. Not proof of a live service:
+    /// `live` is.
     public static func read(_ paths: BrahmaPaths) -> ServiceLockRecord? {
         let url = EngineSocket.runDirectory(paths).appending(path: EngineSocket.lockName)
         guard let data = EngineFiles.readNoFollow(url, under: paths.home, limit: 4096) else { return nil }
@@ -118,6 +148,10 @@ enum RequestCodec {
         guard welcome.protocol == WireProtocol.version else {
             throw EngineClientError.protocolMismatch(engine: welcome.protocol, client: WireProtocol.version)
         }
+        // A proof over a short nonce could be replayed on another connection that drew the same one.
+        guard welcome.nonce.count >= OwnerProof.minNonceBytes else {
+            throw EngineClientError.unexpected("a Welcome whose nonce is \(welcome.nonce.count) bytes")
+        }
         return welcome
     }
 }
@@ -130,6 +164,7 @@ final class WireConnection: @unchecked Sendable {
     private var isShutDown = false
     private var isClosed = false
     private var buffer = Data()
+    private let writes = DispatchQueue(label: "brahma-engine-client-writes")
 
     private init(fd: Int32) { self.fd = fd }
 
@@ -139,7 +174,7 @@ final class WireConnection: @unchecked Sendable {
     /// Connects (`LocalSocket.connect`: the run directory and the entry checked, the answering process this user's and the
     /// one `service.lock` records, checked at connect and never re-read). A proof is only ever sent on such a connection.
     static func connect(_ paths: BrahmaPaths) throws -> WireConnection {
-        let expected = ServiceLockRecord.read(paths)?.pid
+        let expected = ServiceLockRecord.live(paths)?.pid
         let fd: Int32
         do throws(LocalSocketError) {
             fd = try LocalSocket.connect(runDir: EngineSocket.runDirectory(paths).path, name: EngineSocket.socketName,
@@ -152,6 +187,8 @@ final class WireConnection: @unchecked Sendable {
         return WireConnection(fd: fd)
     }
 
+    /// Writes one whole frame. Any failure (a timeout, a reset, a short write) shuts the connection down: a frame is never
+    /// continued after part of it went out (SVC-4 security review).
     func write(_ envelope: Envelope) throws {
         let frame = try Framing.encode(envelope)
         try lock.withLock {
@@ -167,7 +204,22 @@ final class WireConnection: @unchecked Sendable {
                 }
                 if n > 0 { sent += n; continue }
                 if n < 0, errno == EINTR { continue }
+                isShutDown = true
+                _ = shutdownSocket(fd)
                 throw EngineClientError.closed
+            }
+        }
+    }
+
+    /// `write` on this connection's own serial queue (never on the caller's thread: an actor never blocks on a socket), then
+    /// `done` with the error, if any. Frames go out in the order they were queued.
+    func enqueue(_ envelope: Envelope, done: @escaping @Sendable ((any Error)?) -> Void = { _ in }) {
+        writes.async { [self] in
+            do {
+                try write(envelope)
+                done(nil)
+            } catch {
+                done(error)
             }
         }
     }
@@ -227,6 +279,14 @@ final class WireConnection: @unchecked Sendable {
             #endif
         }
     }
+}
+
+private func closeDescriptor(_ fd: Int32) -> Int32 {
+    #if canImport(Darwin)
+    Darwin.close(fd)
+    #else
+    Glibc.close(fd)
+    #endif
 }
 
 private func shutdownSocket(_ fd: Int32) -> Int32 {
