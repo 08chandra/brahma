@@ -60,6 +60,20 @@ package enum LocalSocketError: Error, Equatable, Sendable, CustomStringConvertib
     }
 }
 
+/// The process at the other end of a connected local socket, as `LocalSocket.peer(of:)` read it once: its user id, and its
+/// process id with the pid version from its audit token (a recycled pid has another version; 0 off Darwin).
+package struct LocalSocketPeer: Equatable, Sendable {
+    package let uid: UInt32
+    package let pid: Int32
+    package let pidVersion: Int32
+
+    package init(uid: UInt32, pid: Int32, pidVersion: Int32) {
+        self.uid = uid
+        self.pid = pid
+        self.pidVersion = pidVersion
+    }
+}
+
 /// Plan R Task 14 (kernel): the engine's Unix-domain socket in its private run directory (`<home>/run/engine.sock`).
 ///
 /// - The run directory is opened once (`EngineFiles.openAnchored`: `O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`) and must be this
@@ -200,22 +214,27 @@ package enum LocalSocket {
         return fd
     }
 
-    /// Who is at the other end of the connected socket `fd`: the user id (`getpeereid`; `SO_PEERCRED` off Darwin) and a
-    /// process id. Only the uid is fixed at connect. On macOS `LOCAL_PEERPID` (and `LOCAL_PEERTOKEN`) follow the last
-    /// process that did I/O on the peer's socket: a forked child that writes changes it, and a dead pid stays. So the pid
-    /// means "who is there now": `connect` checks it once, before any I/O; nothing may trust a later re-read. A server that
-    /// must key something by its client (a suspend) reads `LOCAL_PEERTOKEN` (an audit token with the pid version) at
-    /// `Hello` and watches that pid's exit (Task 15).
-    package static func peer(of fd: Int32) throws(LocalSocketError) -> (uid: UInt32, pid: Int32) {
+    /// Who is at the other end of the connected socket `fd`: the user id (`getpeereid`; `SO_PEERCRED` off Darwin), and the
+    /// process id with its version from the peer's audit token (`LOCAL_PEERTOKEN`; off Darwin `SO_PEERCRED`'s pid, version
+    /// 0). Only the uid is fixed at connect. On macOS the token (and `LOCAL_PEERPID`) follow the last process that did I/O
+    /// on the peer's socket: a forked child that writes changes them, a dead pid stays, and the token is EINVAL once the
+    /// peer exited. So the pid means "who is there now": `connect` checks it once, before any I/O; the service reads it once,
+    /// at `Hello`, and keys what it keeps for that client (a suspend, the turn-leader check) by that reading (Task 15).
+    /// Nothing may trust a later re-read.
+    package static func peer(of fd: Int32) throws(LocalSocketError) -> LocalSocketPeer {
         #if canImport(Darwin)
         var uid = uid_t(), gid = gid_t()
         guard getpeereid(fd, &uid, &gid) == 0 else { throw .system(operation: "getpeereid", errno: errno) }
-        var pid = pid_t()
-        var length = socklen_t(MemoryLayout<pid_t>.size)
-        guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &length) == 0 else {
-            throw .system(operation: "LOCAL_PEERPID", errno: errno)
+        var token = audit_token_t()
+        var length = socklen_t(MemoryLayout<audit_token_t>.size)
+        guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &length) == 0 else {
+            throw .system(operation: "LOCAL_PEERTOKEN", errno: errno)
         }
-        return (UInt32(uid), pid)
+        guard length == socklen_t(MemoryLayout<audit_token_t>.size) else {
+            throw .system(operation: "the peer's audit token (short)", errno: EINVAL)
+        }
+        // The audit token's fields (`audit_token_to_pid`, `audit_token_to_pidversion` in libbsm): [5] the pid, [7] its version.
+        return LocalSocketPeer(uid: UInt32(uid), pid: Int32(bitPattern: token.val.5), pidVersion: Int32(bitPattern: token.val.7))
         #else
         // `struct ucred` (pid, uid, gid) is declared only under _GNU_SOURCE; read it as three 32-bit fields.
         var credentials: (Int32, UInt32, UInt32) = (0, 0, 0)
@@ -223,7 +242,7 @@ package enum LocalSocket {
         guard getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &credentials, &length) == 0 else {
             throw .system(operation: "SO_PEERCRED", errno: errno)
         }
-        return (credentials.1, credentials.0)
+        return LocalSocketPeer(uid: credentials.1, pid: credentials.0, pidVersion: 0)
         #endif
     }
 

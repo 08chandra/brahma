@@ -140,6 +140,7 @@ import Darwin
         let peer = try LocalSocket.peer(of: server)
         #expect(peer.uid == UInt32(getuid()))
         #expect(peer.pid == getpid())
+        #expect(peer.pidVersion != 0, "the audit token carries the pid version")
     }
 
     @Test func connectWithNothingListening() throws {
