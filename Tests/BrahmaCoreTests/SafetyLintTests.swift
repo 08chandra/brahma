@@ -128,13 +128,17 @@ enum SafetyLint {
             // - the module-qualified name (`Darwin.connect`, `Glibc . bind`, `Musl.socket`, `Foundation.listen`);
             // - Network.framework (`NWConnection`, `NWListener`, `NWEndpoint`, `.unix(path:)`), `CFSocket…`, `AF_`/`PF_`
             //   `UNIX`/`LOCAL`, `sockaddr_un`, `LOCAL_PEER…`, and the other symbol lookups (`NSAddressOfSymbol`,
-            //   `CFBundleGetFunctionPointerForName`).
+            //   `CFBundleGetFunctionPointerForName`);
+            // - the SVC-5 security re-check (d): `@_silgen_name`, `@_extern` and `@_cdecl` (each binds a Swift name to any C
+            //   symbol, a socket call included), banned outright in every root this rule scans. A C target added later must be
+            //   scanned too.
             case .unixSocket:
                 let names = #"(?:socketpair|socket|bind|connect|accept4|accept|listen|getpeereid|dlsym)"#
                 return #"(?<![\w.])(?<!func )(?<!case )(?<!let )(?<!var )`?"# + names + #"`?(?![\w:`])"#
                     + #"|\b(?:Darwin|Glibc|Musl|Foundation)\s*\.\s*`?"# + names + #"`?(?!\w)"#
                     + #"|\bNW(?:Connection|Listener|Endpoint)\b|\.unix\(\s*path\s*:|\bCFSocket\w*|\b(?:AF|PF)_(?:UNIX|LOCAL)\b"#
                     + #"|\bsockaddr_un\b|\bLOCAL_PEER\w*|\bNSAddressOfSymbol\b|\bCFBundleGetFunctionPointerForName\b"#
+                    + #"|@_silgen_name\b|@_extern\b|@_cdecl\b"#
             case .idSubject:
                 return #"\bresolve\(\s*\.(?:preview\(\s*surfaceId\s*:|mainSmoke\(\s*companyId\s*:|release\(\s*releaseId\s*:|verificationRun\(|mergeRun\()"#
             }
@@ -354,9 +358,11 @@ enum SafetyLint {
             "Sources/BrahmaCore/Outcomes/ReplayScrub.swift": "a local closure named `accept` (a scrub predicate), not the C call",
         ]
 
-        /// `unixSocket`'s per-site exemptions (SVC-4 lint fix-check): file → a pattern of the exact text, read on the hit's own
-        /// line of the file as written (comments and strings kept) → why it is no socket. Each pattern exempts at most as
-        /// many hits on its line as it matches there, and must still exempt one (`unixSocketExemptionsAreLive`).
+        /// `unixSocket`'s per-site exemptions (SVC-4 lint fix-check): file → a pattern of the exact text → why it is no socket.
+        /// Matched on the file's code with comments blanked (strings kept: a lookup names its symbol in one), and a hit is
+        /// exempt only when it lies inside one of the pattern's matches; each match exempts one hit (the SVC-5 security
+        /// re-check (e): a comment holding the exempt text exempts nothing). Each must still exempt one
+        /// (`unixSocketExemptionsAreLive`).
         static var unixSocketExempt: [String: [String: String]] { MovedPaths.rekeyed(declaredUnixSocketExempt) }
 
         static let declaredUnixSocketExempt: [String: [String: String]] = [
@@ -838,29 +844,35 @@ enum SafetyLint {
     }
 
     /// `unixSocket`'s hits in a file's `text` (read on `unixSocketCode`), less the file's `unixSocketExempt` sites (nil
-    /// `path`: none).
+    /// `path`: none). Positions are compared in unicode scalars, which blanking keeps.
     static func unixSocketHits(in text: String, path: String?) -> [(line: Int, text: String)] {
-        let hits = regexHits(in: unixSocketCode(text), pattern: Rule.unixSocket.pattern)
-        guard let path, let exempt = Rule.unixSocketExempt[path] else { return hits }
-        let lines = text.components(separatedBy: "\n")
-        var left: [Int: [String: Int]] = [:]
+        let hits = scalarHits(in: unixSocketCode(text), pattern: Rule.unixSocket.pattern)
+        guard let path, let exempt = Rule.unixSocketExempt[path] else { return hits.map { ($0.line, $0.text) } }
+        let commentless = unixSocketCode(text, blankStrings: false)
+        var sites = exempt.keys.sorted().flatMap { scalarHits(in: commentless, pattern: $0).map(\.range) }
         return hits.filter { hit in
-            let raw = hit.line <= lines.count ? lines[hit.line - 1] : ""
-            for pattern in exempt.keys.sorted() {
-                let n = left[hit.line]?[pattern] ?? regexHits(in: raw, pattern: pattern).count
-                left[hit.line, default: [:]][pattern] = n
-                if n > 0 {
-                    left[hit.line]?[pattern] = n - 1
-                    return false
-                }
-            }
-            return true
+            guard let i = sites.firstIndex(where: { $0.contains(hit.range.lowerBound) }) else { return true }
+            sites.remove(at: i)
+            return false
+        }.map { ($0.line, $0.text) }
+    }
+
+    /// `pattern`'s matches in `code`, each with its range in unicode scalars, its line and its line's text.
+    static func scalarHits(in code: String, pattern: String) -> [(range: Range<Int>, line: Int, text: String)] {
+        let regex = try! NSRegularExpression(pattern: pattern)
+        let ns = code as NSString
+        return regex.matches(in: code, range: NSRange(location: 0, length: ns.length)).compactMap { m in
+            guard let r = Range(m.range, in: code) else { return nil }
+            let start = code.unicodeScalars.distance(from: code.unicodeScalars.startIndex, to: r.lowerBound)
+            let end = start + code.unicodeScalars.distance(from: r.lowerBound, to: r.upperBound)
+            return (start..<end, line(of: m.range.location, in: ns), lineText(at: m.range.location, in: ns))
         }
     }
 
     /// `text` with every comment and the inside of every string literal blanked (newlines kept), but each interpolation's
     /// code kept (`"\(connect(fd, a, l))"` is a call): the prose of a message never reads as a socket call.
-    static func unixSocketCode(_ text: String) -> String {
+    /// `blankStrings: false`: comments only (what the exemptions are matched on).
+    static func unixSocketCode(_ text: String, blankStrings: Bool = true) -> String {
         let c = Array(text.unicodeScalars)
         var out = c
         func blank(_ j: Int) { if out[j] != "\n" { out[j] = " " } }
@@ -883,7 +895,7 @@ enum SafetyLint {
                 }
                 continue
             }
-            guard c[i] == "#" || c[i] == "\"" else { i += 1; continue }
+            guard blankStrings, c[i] == "#" || c[i] == "\"" else { i += 1; continue }
             var hashes = 0, j = i
             while j < c.count, c[j] == "#" { hashes += 1; j += 1 }
             guard j < c.count, c[j] == "\"" else { i = j; continue }
@@ -1247,6 +1259,20 @@ enum SafetyLint {
         #expect(hits(closefrom + "; let g = dlsym(handle, name)", in: "Sources/BrahmaSafety/Process/Spawn.swift") == 1,
                 "one exempt lookup exempts one hit")
         #expect(hits(closefrom, in: "Sources/BrahmaSafety/Process/Other.swift") == 1, "another file is not exempt")
+        // The SVC-5 security re-check (e): the exempt text in a comment exempts nothing, and a match exempts only a hit inside it.
+        #expect(hits("let f = dlsym(handle, name) // " + closefrom, in: "Sources/BrahmaSafety/Process/Spawn.swift") == 1,
+                "an evil lookup whose comment holds the real one")
+        #expect(hits("let f = dlsym(handle, name) /* " + closefrom + " */", in: "Sources/BrahmaSafety/Process/Spawn.swift") == 1)
+        #expect(hits("let g = dlsym(h, n); " + closefrom, in: "Sources/BrahmaSafety/Process/Spawn.swift") == 1,
+                "the match exempts its own dlsym, not the one before it")
+        #expect(hits("/* 🙂🙂 */ let g = dlsym(h, n); " + closefrom, in: "Sources/BrahmaSafety/Process/Spawn.swift") == 1,
+                "positions survive blanked text outside the Basic Multilingual Plane")
+        #expect(hits("let s = \"🙂🙂\"; " + closefrom, in: "Sources/BrahmaSafety/Process/Spawn.swift") == 0)
+        // (d): the attributes that bind a Swift name to a C symbol, in any form.
+        #expect(hits("@_silgen_name(\"connect\") func c(_ fd: Int32) -> Int32") == 1)
+        #expect(hits("@_extern(c, \"bind\") func b() -> Int32\n@_cdecl(\"x\") func x() {}") == 2)
+        #expect(hits("@_silgen_name (\"socket\") func s() -> Int32") == 1, "white space before the paren")
+        #expect(hits("// @_silgen_name(\"connect\")\nlet t = \"@_cdecl\"") == 0, "prose")
     }
 
     /// Every `unixSocketExempt` site still exempts a hit of its file (else the exemption is dropped).
