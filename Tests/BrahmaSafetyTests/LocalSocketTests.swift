@@ -40,7 +40,7 @@ import Darwin
         }) else { Issue.record("a symlinked run directory was used"); return }
         #expect(path == link)
         #expect(problem.contains("symbolic link"))
-        guard case .runDirUnusable? = refusal({ () throws(LocalSocketError) in try LocalSocket.connect(runDir: link, name: "engine.sock") }) else {
+        guard case .runDirUnusable? = refusal({ () throws(LocalSocketError) in try LocalSocket.connect(runDir: link, name: "engine.sock", expectedServerPid: getpid()) }) else {
             Issue.record("connect went through a symlinked run directory"); return
         }
     }
@@ -74,7 +74,7 @@ import Darwin
         try #require(chmod.terminationStatus == 0)
         #expect(try mode(dir).permissions == 0o700, "the mode alone reads private")
         #expect(refusal { () throws(LocalSocketError) in try LocalSocket.listen(runDir: dir, name: "engine.sock") } == .runDirHasACL(path: dir))
-        #expect(refusal { () throws(LocalSocketError) in try LocalSocket.connect(runDir: dir, name: "engine.sock") } == .runDirHasACL(path: dir))
+        #expect(refusal { () throws(LocalSocketError) in try LocalSocket.connect(runDir: dir, name: "engine.sock", expectedServerPid: getpid()) } == .runDirHasACL(path: dir))
     }
 
     /// A link planted at the socket's name is never followed, unlinked or connected through.
@@ -84,7 +84,7 @@ import Darwin
         let entry = dir + "/engine.sock"
         try FileManager.default.createSymbolicLink(atPath: entry, withDestinationPath: target)
         for error in [refusal { () throws(LocalSocketError) in try LocalSocket.listen(runDir: dir, name: "engine.sock") },
-                      refusal { () throws(LocalSocketError) in try LocalSocket.connect(runDir: dir, name: "engine.sock") }] {
+                      refusal { () throws(LocalSocketError) in try LocalSocket.connect(runDir: dir, name: "engine.sock", expectedServerPid: getpid()) }] {
             guard case .entryNotOurs(let path, let problem)? = error else { Issue.record("a link at the socket's name: \(String(describing: error))"); continue }
             #expect(path == entry)
             #expect(problem.contains("symbolic link"))
@@ -119,7 +119,7 @@ import Darwin
         close(try LocalSocket.listen(runDir: dir, name: "engine.sock"))
         let fd = try LocalSocket.listen(runDir: dir, name: "engine.sock")
         defer { close(fd) }
-        let client = try LocalSocket.connect(runDir: dir, name: "engine.sock")
+        let client = try LocalSocket.connect(runDir: dir, name: "engine.sock", expectedServerPid: getpid())
         close(client)
     }
 
@@ -127,7 +127,7 @@ import Darwin
         let dir = try runDir()
         let listener = try LocalSocket.listen(runDir: dir, name: "engine.sock")
         defer { close(listener) }
-        let client = try LocalSocket.connect(runDir: dir, name: "engine.sock")
+        let client = try LocalSocket.connect(runDir: dir, name: "engine.sock", expectedServerPid: getpid())
         defer { close(client) }
         let server = try LocalSocket.accept(listener)
         defer { close(server) }
@@ -144,11 +144,50 @@ import Darwin
 
     @Test func connectWithNothingListening() throws {
         let dir = try runDir()
-        #expect(refusal { () throws(LocalSocketError) in try LocalSocket.connect(runDir: dir, name: "engine.sock") }
+        #expect(refusal { () throws(LocalSocketError) in try LocalSocket.connect(runDir: dir, name: "engine.sock", expectedServerPid: getpid()) }
                 == .notListening(path: dir + "/engine.sock"))
         close(try LocalSocket.listen(runDir: dir, name: "engine.sock"))   // bound, then closed: a socket nobody accepts on
-        #expect(refusal { () throws(LocalSocketError) in try LocalSocket.connect(runDir: dir, name: "engine.sock") }
-                == .notListening(path: dir + "/engine.sock"))
+        #expect(refusal { () throws(LocalSocketError) in try LocalSocket.connect(runDir: dir, name: "engine.sock", expectedServerPid: getpid()) }
+                == .notAccepting(path: dir + "/engine.sock"))
+        #expect(FileManager.default.fileExists(atPath: dir + "/engine.sock"), "a refusing socket is left where it is")
+    }
+
+    /// The pid is checked at connect: a peer that is not the expected process (or no expected process) is refused.
+    @Test func unexpectedPeerRefused() throws {
+        let dir = try runDir()
+        let listener = try LocalSocket.listen(runDir: dir, name: "engine.sock")
+        defer { close(listener) }
+        #expect(refusal { () throws(LocalSocketError) in try LocalSocket.connect(runDir: dir, name: "engine.sock", expectedServerPid: 1) }
+                == .peerNotExpected(pid: getpid(), expected: 1))
+        #expect(refusal { () throws(LocalSocketError) in try LocalSocket.connect(runDir: dir, name: "engine.sock", expectedServerPid: nil) }
+                == .peerNotExpected(pid: getpid(), expected: nil))
+    }
+
+    /// A socket of ours with a second name (a hard link) is neither replaced nor connected to; both names stay.
+    @Test func hardLinkedSocketRefused() throws {
+        let dir = try runDir()
+        close(try LocalSocket.listen(runDir: dir, name: "engine.sock"))
+        try FileManager.default.linkItem(atPath: dir + "/engine.sock", toPath: dir + "/other.sock")
+        for error in [refusal { () throws(LocalSocketError) in try LocalSocket.listen(runDir: dir, name: "engine.sock") },
+                      refusal { () throws(LocalSocketError) in try LocalSocket.connect(runDir: dir, name: "engine.sock", expectedServerPid: getpid()) }] {
+            guard case .entryNotOurs(_, let problem)? = error else { Issue.record("a hard-linked socket: \(String(describing: error))"); continue }
+            #expect(problem.contains("hard link"))
+        }
+        #expect(try mode(dir + "/engine.sock").type == .typeSocket && mode(dir + "/other.sock").type == .typeSocket)
+    }
+
+    /// The run directory is swapped by rename between its opening and the bind's re-check: refused (the bind resolved the
+    /// path, not the descriptor).
+    @Test func runDirSwappedAfterBindRefused() throws {
+        let dir = try runDir()
+        let moved = dir + "-moved"
+        let error = refusal { () throws(LocalSocketError) in
+            try LocalSocket.listen(runDir: dir, name: "engine.sock", afterBind: {
+                #expect(rename(dir, moved) == 0)
+                #expect(mkdir(dir, 0o700) == 0)   // exec-bit fixture: a directory mode
+            })
+        }
+        #expect(error == .runDirMoved(path: dir))
     }
 
     @Test func pathOf103BytesWorks() throws {
@@ -158,7 +197,7 @@ import Darwin
         #expect((dir + "/" + name).utf8.count == 103)
         let listener = try LocalSocket.listen(runDir: dir, name: name)
         defer { close(listener) }
-        close(try LocalSocket.connect(runDir: dir, name: name))
+        close(try LocalSocket.connect(runDir: dir, name: name, expectedServerPid: getpid()))
     }
 
     @Test func pathOf104BytesRefusedNamingBrahmaHome() throws {
@@ -167,7 +206,7 @@ import Darwin
         let error = refusal { () throws(LocalSocketError) in try LocalSocket.listen(runDir: dir, name: name) }
         #expect(error == .pathTooLong(bytes: 104))
         #expect(error?.description.contains("BRAHMA_HOME") == true)
-        #expect(refusal { () throws(LocalSocketError) in try LocalSocket.connect(runDir: dir, name: name) } == .pathTooLong(bytes: 104))
+        #expect(refusal { () throws(LocalSocketError) in try LocalSocket.connect(runDir: dir, name: name, expectedServerPid: getpid()) } == .pathTooLong(bytes: 104))
         #expect(!FileManager.default.fileExists(atPath: dir + "/" + name))
     }
 
@@ -189,7 +228,7 @@ import Darwin
         let dir = try runDir()
         let listener = try LocalSocket.listen(runDir: dir, name: "engine.sock")
         defer { close(listener) }
-        let client = try LocalSocket.connect(runDir: dir, name: "engine.sock")
+        let client = try LocalSocket.connect(runDir: dir, name: "engine.sock", expectedServerPid: getpid())
         defer { close(client) }
         let accepted = try LocalSocket.accept(listener)
         defer { close(accepted) }

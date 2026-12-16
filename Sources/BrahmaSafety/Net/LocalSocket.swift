@@ -15,6 +15,8 @@ package enum LocalSocketError: Error, Equatable, Sendable, CustomStringConvertib
     case runDirNotPrivate(path: String, owner: UInt32, mode: UInt32)
     /// The run directory carries an access control list (macOS), which can open it to others whatever its mode says.
     case runDirHasACL(path: String)
+    /// The run directory was moved or replaced between its opening and the bind (the bind resolves the path again).
+    case runDirMoved(path: String)
     /// The socket's name is not one plain directory entry.
     case badName(String)
     /// `<runDir>/<name>` is over `maxPathBytes` UTF-8 bytes (macOS's `sun_path` holds 104 with the NUL).
@@ -22,10 +24,16 @@ package enum LocalSocketError: Error, Equatable, Sendable, CustomStringConvertib
     /// What is at the socket's name is not a socket of this user's (a stale file, a link, another owner, or an entry that
     /// was replaced after the bind).
     case entryNotOurs(path: String, problem: String)
-    /// Nothing listens there (no entry, or a socket nobody accepts on).
+    /// No socket entry there. Like `notAccepting`, this never licenses starting a second engine or removing anything: only
+    /// the service lock says whether an engine runs.
     case notListening(path: String)
+    /// A socket entry is there but the connect was refused: a socket left by an engine that died, or a live one whose backlog
+    /// is full (macOS refuses then too). Never a reason to unlink it or to start another engine (see `notListening`).
+    case notAccepting(path: String)
     /// What answered the connect is another user's process.
     case peerNotOurs(uid: UInt32)
+    /// What answered the connect is not the process the caller expects (`expected` nil: the caller knows of none).
+    case peerNotExpected(pid: Int32, expected: Int32?)
     /// A system call failed.
     case system(operation: String, errno: Int32)
 
@@ -37,12 +45,16 @@ package enum LocalSocketError: Error, Equatable, Sendable, CustomStringConvertib
             "the engine's run directory \(path) is not private to you (owner \(owner), mode \(String(mode, radix: 8)); it must be yours with mode 700)"
         case .runDirHasACL(let path):
             "the engine's run directory \(path) carries an access control list; remove it (chmod -N) so only you can reach it"
+        case .runDirMoved(let path): "the engine's run directory \(path) was moved or replaced while the socket was being made"
         case .badName(let name): "\(name) is not a valid socket name"
         case .pathTooLong(let bytes):
             "the engine socket's path is \(bytes) bytes, over the \(LocalSocket.maxPathBytes) macOS allows; set BRAHMA_HOME to a shorter directory"
         case .entryNotOurs(let path, let problem): "\(path) \(problem)"
         case .notListening(let path): "nothing is listening at \(path)"
+        case .notAccepting(let path): "the socket at \(path) refused the connection (its engine stopped, or it is busy)"
         case .peerNotOurs(let uid): "the engine socket is answered by another user's process (uid \(uid))"
+        case .peerNotExpected(let pid, let expected):
+            "the engine socket is answered by process \(pid), not \(expected.map { "the engine (\($0))" } ?? "a known engine")"
         case .system(let operation, let err): "\(operation) failed: \(String(cString: strerror(err)))"
         }
     }
@@ -59,7 +71,13 @@ package enum LocalSocketError: Error, Equatable, Sendable, CustomStringConvertib
 /// - After the bind the entry is checked again on the directory descriptor (a socket owned by this user, else the socket
 ///   is closed and the call refused), then set to 0600 with `fchmodat(AT_SYMLINK_NOFOLLOW)` on the entry (an `fchmod` of
 ///   the socket descriptor does not set the bound path's mode on macOS).
-/// - Every descriptor is close-on-exec from the moment it exists.
+/// - The bind runs under umask 077, so the socket is never reachable by others even before its chmod; after the bind the
+///   directory must still be in place (`isInPlace`) and the path, opened again, must name the very entry checked on the
+///   descriptor (device and inode), so a run directory swapped by rename is refused.
+/// - Every descriptor is close-on-exec from the moment it exists. macOS sets `SO_NOSIGPIPE` on each; elsewhere there is no
+///   such option, so a caller writes with `send(…, MSG_NOSIGNAL)` (or ignores SIGPIPE).
+/// - `connect` names the process it expects to answer (`expectedServerPid`, from `service.lock`): the pid is checked at
+///   connect, the only moment it means anything (see `peer(of:)`), so no caller can forget it.
 package enum LocalSocket {
     /// The longest socket path, in UTF-8 bytes (`sun_path` is 104 bytes on macOS, the NUL included).
     package static let maxPathBytes = 103
@@ -83,18 +101,31 @@ package enum LocalSocket {
         let fd = try newSocket()
         do throws(LocalSocketError) {
             try withAddress(path) { address, length throws(LocalSocketError) in
-                guard bind(fd, address, length) == 0 else { throw .system(operation: "bind", errno: errno) }
+                let (result, err) = umaskLock.withLock {
+                    let saved = umask(0o077)
+                    defer { umask(saved) }
+                    let result = bind(fd, address, length)
+                    return (result, errno)
+                }
+                guard result == 0 else { throw .system(operation: "bind", errno: err) }
             }
             afterBind?()
-            guard let st = dir.status(of: name), isOurSocket(st) else {
-                throw .entryNotOurs(path: path, problem: "was replaced after the bind")
-            }
-            var chmodded = fchmodat(dir.fd, name, 0o600, AT_SYMLINK_NOFOLLOW) == 0
-            #if !canImport(Darwin)
-            // An older glibc refuses the flag outright; the entry was just checked to be our socket, not a link.
-            if !chmodded, errno == EOPNOTSUPP || errno == ENOTSUP { chmodded = fchmodat(dir.fd, name, 0o600, 0) == 0 }
+            let bound = try boundEntry(dir: dir, runDir: runDir, name: name, path: path)
+            #if canImport(Darwin)
+            _ = bound   // read off Darwin only (the chmod fallback)
             #endif
-            guard chmodded else { throw .system(operation: "chmod of the socket", errno: errno) }
+            if fchmodat(dir.fd, name, 0o600, AT_SYMLINK_NOFOLLOW) != 0 {
+                let err = errno
+                #if canImport(Darwin)
+                throw .system(operation: "chmod of the socket", errno: err)
+                #else
+                // An older glibc cannot change a mode without following links. Never follow one: the socket was made under
+                // umask 077, so a mode with no group or other bits is kept as it is; anything else is refused.
+                guard err == EOPNOTSUPP || err == ENOTSUP, bound.st_mode & 0o077 == 0 else {
+                    throw .system(operation: "chmod of the socket", errno: err)
+                }
+                #endif
+            }
             #if canImport(Darwin)
             guard Darwin.listen(fd, backlog) == 0 else { throw .system(operation: "listen", errno: errno) }
             #else
@@ -108,9 +139,10 @@ package enum LocalSocket {
     }
 
     /// A socket connected to `<runDir>/<name>`, after the same checks of the run directory and of the entry (a socket owned
-    /// by this user), answered by a process of this user (`peerNotOurs` else). The caller owns the returned descriptor and
-    /// checks the peer's pid itself (`peer(of:)`) before it sends anything that must reach the engine alone.
-    package static func connect(runDir: String, name: String) throws(LocalSocketError) -> Int32 {
+    /// by this user with one name), answered by a process of this user (`peerNotOurs` else) whose pid is
+    /// `expectedServerPid` (`peerNotExpected` else; nil refuses every peer). The caller passes the pid `service.lock` records
+    /// and owns the returned descriptor. No entry is `notListening`; an entry that refuses is `notAccepting`.
+    package static func connect(runDir: String, name: String, expectedServerPid: Int32?) throws(LocalSocketError) -> Int32 {
         let (dir, path) = try privateDirectory(runDir, name)
         guard let st = dir.status(of: name) else { throw .notListening(path: path) }
         guard isOurSocket(st) else { throw .entryNotOurs(path: path, problem: notOurs(st)) }
@@ -124,14 +156,18 @@ package enum LocalSocket {
                 #endif
                 guard result == 0 else {
                     let err = errno
-                    if err == ECONNREFUSED || err == ENOENT { throw .notListening(path: path) }
+                    if err == ENOENT { throw .notListening(path: path) }
+                    if err == ECONNREFUSED || err == EAGAIN { throw .notAccepting(path: path) }
                     throw .system(operation: "connect", errno: err)
                 }
             }
-            // The connect resolves the absolute path again: whoever answered must be this user (the pid is the caller's
-            // to check, against `service.lock`).
+            // The connect resolves the absolute path again: whoever answered must be this user, and the process the caller
+            // expects, read now, before this end has done any I/O (`peer(of:)`).
             let answered = try peer(of: fd)
             guard answered.uid == UInt32(getuid()) else { throw .peerNotOurs(uid: answered.uid) }
+            guard let expectedServerPid, answered.pid == expectedServerPid else {
+                throw .peerNotExpected(pid: answered.pid, expected: expectedServerPid)
+            }
         } catch {
             close(fd)
             throw error
@@ -152,9 +188,12 @@ package enum LocalSocket {
         return fd
     }
 
-    /// Who is at the other end of the connected socket `fd`: the user id (`getpeereid`) and the process id (`LOCAL_PEERPID`;
-    /// `SO_PEERCRED` off Darwin), as the kernel recorded them at connect. A client compares them with `getuid()` and the pid
-    /// in `service.lock` before it sends a proof; the service keys a suspend by the pid.
+    /// Who is at the other end of the connected socket `fd`: the user id (`getpeereid`; `SO_PEERCRED` off Darwin) and a
+    /// process id. Only the uid is fixed at connect. On macOS `LOCAL_PEERPID` (and `LOCAL_PEERTOKEN`) follow the last
+    /// process that did I/O on the peer's socket: a forked child that writes changes it, and a dead pid stays. So the pid
+    /// means "who is there now": `connect` checks it once, before any I/O; nothing may trust a later re-read. A server that
+    /// must key something by its client (a suspend) reads `LOCAL_PEERTOKEN` (an audit token with the pid version) at
+    /// `Hello` and watches that pid's exit (Task 15).
     package static func peer(of fd: Int32) throws(LocalSocketError) -> (uid: UInt32, pid: Int32) {
         #if canImport(Darwin)
         var uid = uid_t(), gid = gid_t()
@@ -176,6 +215,22 @@ package enum LocalSocket {
         #endif
     }
 
+    /// The entry the bind made, checked: our socket with one name, in a run directory still in place, and the very entry
+    /// the absolute path names when opened again (the bind resolved that path, not the descriptor).
+    private static func boundEntry(dir: EngineFiles.OpenDirectory, runDir: String, name: String, path: String) throws(LocalSocketError) -> stat {
+        guard let st = dir.status(of: name), isOurSocket(st) else {
+            throw .entryNotOurs(path: path, problem: "was replaced after the bind")
+        }
+        guard dir.isInPlace else { throw .runDirMoved(path: runDir) }
+        let again = try openRunDirectory(runDir)
+        guard let named = again.status(of: name), named.st_dev == st.st_dev, named.st_ino == st.st_ino else {
+            throw .runDirMoved(path: runDir)
+        }
+        return st
+    }
+
+    private static let umaskLock = NSLock()
+
     /// The run directory, opened and judged, and the socket's absolute path.
     private static func privateDirectory(_ runDir: String, _ name: String) throws(LocalSocketError) -> (EngineFiles.OpenDirectory, String) {
         // Absolute and canonical (no NUL, empty, `.` or `..` part and no trailing separator), so the descriptor and the
@@ -187,14 +242,7 @@ package enum LocalSocket {
         let path = runDir + "/" + name
         let bytes = path.utf8.count
         guard bytes <= maxPathBytes else { throw .pathTooLong(bytes: bytes) }
-        let dir: EngineFiles.OpenDirectory
-        do {
-            dir = try EngineFiles.openAnchored(URL(fileURLWithPath: runDir, isDirectory: true))
-        } catch let refusal as UnsafeEngineFile {
-            throw .runDirUnusable(path: runDir, problem: refusal.problem)
-        } catch {
-            throw .runDirUnusable(path: runDir, problem: "cannot be opened (\(error))")
-        }
+        let dir = try openRunDirectory(runDir)
         var st = stat()
         guard fstat(dir.fd, &st) == 0 else { throw .system(operation: "stat of the run directory", errno: errno) }
         guard st.st_mode & S_IFMT == S_IFDIR else { throw .runDirUnusable(path: runDir, problem: "is not a directory") }
@@ -202,20 +250,43 @@ package enum LocalSocket {
             throw .runDirNotPrivate(path: runDir, owner: UInt32(st.st_uid), mode: UInt32(st.st_mode & 0o7777))
         }
         #if canImport(Darwin)
-        // An extended ACL can grant others search, list or add while the mode reads 0700; any ACL at all is refused.
+        // An extended ACL can grant others search, list or add while the mode reads 0700; any ACL at all is refused, and so
+        // is an ACL that cannot be read (only ENOENT says there is none).
         if let acl = acl_get_fd_np(dir.fd, ACL_TYPE_EXTENDED) {
             acl_free(UnsafeMutableRawPointer(acl))
             throw .runDirHasACL(path: runDir)
         }
+        let aclErrno = errno
+        guard aclErrno == ENOENT else { throw .system(operation: "reading the run directory's access control list", errno: aclErrno) }
         #endif
         return (dir, path)
     }
 
-    private static func isOurSocket(_ st: stat) -> Bool { st.st_mode & S_IFMT == S_IFSOCK && st.st_uid == getuid() }
+    /// `runDir` opened anchored (`O_DIRECTORY | O_NOFOLLOW`). The URL it is opened through must spell it byte for byte as
+    /// given (no normalization), so the descriptor and the path the bind or connect resolves are one spelling.
+    private static func openRunDirectory(_ runDir: String) throws(LocalSocketError) -> EngineFiles.OpenDirectory {
+        let url = URL(fileURLWithPath: runDir, isDirectory: true)
+        guard Array(url.path.utf8) == Array(runDir.utf8) else {
+            throw .runDirUnusable(path: runDir, problem: "is not spelled as the system opens it; use its canonical spelling")
+        }
+        do {
+            return try EngineFiles.openAnchored(url)
+        } catch let refusal as UnsafeEngineFile {
+            throw .runDirUnusable(path: runDir, problem: refusal.problem)
+        } catch {
+            throw .runDirUnusable(path: runDir, problem: "cannot be opened (\(error))")
+        }
+    }
+
+    /// A socket of this user's with no other name (a hard link elsewhere could outlive or redirect it).
+    private static func isOurSocket(_ st: stat) -> Bool {
+        st.st_mode & S_IFMT == S_IFSOCK && st.st_uid == getuid() && st.st_nlink == 1
+    }
 
     private static func notOurs(_ st: stat) -> String {
         switch st.st_mode & S_IFMT {
-        case S_IFSOCK: "is a socket of another user"
+        case S_IFSOCK where st.st_uid != getuid(): "is a socket of another user"
+        case S_IFSOCK: "is a socket with another name too (a hard link); remove both to let the engine start"
         case S_IFLNK: "is a symbolic link, not a socket; remove it to let the engine start"
         default: "is not a socket; remove it to let the engine start"
         }
