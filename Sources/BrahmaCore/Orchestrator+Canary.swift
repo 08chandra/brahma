@@ -353,7 +353,8 @@ extension Orchestrator {
     /// keys wait for later ticks. Nothing starts while the owner's stop holds (final review M1): the canary runs `claude`;
     /// waiting agents stay waiting and their canary runs after the resume.
     func scheduleCanary(_ key: SandboxCanaryKey) {
-        guard let gate = sandboxCanary, !engineStoppedNow else { return }
+        // Not once the shutdown began: a canary is a `claude` turn, and nothing new may start (`TaskRegistry.isShuttingDown`).
+        guard let gate = sandboxCanary, !engineStoppedNow, !registry.isShuttingDown else { return }
         guard !healthTasks.keys.contains(where: { PathBytes.hasPrefix($0, Self.canaryTaskPrefix) }) else { return }
         // Ruling 82: the model probe's smoke canary (a key no agent waits on) is a subscription turn: not while subscription
         // turns are off by provider policy (Ruling 7b) or the owner is away. The probe stays queued (`modelProbeCanaryWait`

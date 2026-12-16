@@ -27,6 +27,66 @@ struct ServiceHoldTests {
         #expect(await o.serviceHold == "upgrade pending")
     }
 
+    // Positive controls (SVC-3 review nit): one fixture each with merge, main-smoke, release or preview work ready. Under the
+    // hold its slot takes no task and nothing moves; cleared, the same fixture's next cycle runs it.
+
+    @Test func holdStopsMergeUntilCleared() async throws {
+        let m = try MergeFixture()
+        let o = m.world.orchestrator
+        let i = try await m.approved()
+        await o.setServiceHold("upgrade pending")
+        try await m.cycle()
+        #expect(await o.acceptedForTest(.mergeTasks) == 0, "no merge batch under the hold")
+        #expect(try m.fresh(i).status != .done)
+        await o.setServiceHold(nil)
+        try await m.cycle()
+        #expect(await o.acceptedForTest(.mergeTasks) >= 1)
+        #expect(try m.fresh(i).status == .done, "the control: the same merge lands once the hold is cleared")
+    }
+
+    @Test func holdStopsMainSmokeUntilCleared() async throws {
+        let fx = try MainSmokeTests.Fx()
+        let o = fx.w.orchestrator
+        try fx.setSmoke("true")
+        try fx.merge(["a.txt": "x"])
+        await o.setServiceHold("upgrade pending")
+        try await fx.w.cycle()
+        #expect(await o.acceptedForTest(.smokeTasks) == 0, "no main smoke under the hold")
+        #expect(try fx.runs().map(\.status) == [.queued], "queued, not run")
+        #expect(fx.sandbox.calls.isEmpty)
+        await o.setServiceHold(nil)
+        try await fx.w.cycle()
+        #expect(await o.acceptedForTest(.smokeTasks) >= 1)
+        #expect(try fx.runs().map(\.status) == [.passed], "the control: the same run passes once the hold is cleared")
+    }
+
+    @Test func holdStopsReleaseUntilCleared() async throws {
+        let fx = try ReleaseExecutorTests.Fx()
+        let o = fx.w.orchestrator
+        let approved = try fx.proposeAndApprove()
+        await o.setServiceHold("upgrade pending")
+        try await fx.w.cycle()
+        #expect(await o.acceptedForTest(.releaseTasks) == 0, "no release under the hold")
+        #expect(try fx.reload(approved).status == .approved)
+        await o.setServiceHold(nil)
+        try await fx.w.cycle()
+        #expect(await o.acceptedForTest(.releaseTasks) >= 1)
+        let r = try fx.reload(approved)
+        #expect(r.status == .deployed, "the control: the same release deploys once the hold is cleared (\(r.failedReason ?? ""))")
+    }
+
+    /// A preview pass starts on every tick that is not held, so any fixture has the work.
+    @Test func holdStopsPreviewPassUntilCleared() async throws {
+        let w = try World()
+        let o = w.orchestrator
+        await o.setServiceHold("suspended")
+        for _ in 0..<2 { try await w.cycle() }
+        #expect(await o.acceptedForTest(.previewTask) == 0, "no preview pass under the hold")
+        await o.setServiceHold(nil)
+        try await w.cycle()
+        #expect(await o.acceptedForTest(.previewTask) >= 1, "the control: a pass starts once the hold is cleared")
+    }
+
     @Test func runningWorkFinishesUnderHold() async throws {
         let w = try World(); let c = try w.company("Acme"); let ceo = try w.hire(c, "ceo")
         let release = Gate(), started = Gate()

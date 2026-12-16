@@ -704,8 +704,12 @@ public actor Orchestrator {
         for (_, c) in waiters { c.resume() }
     }
 
-    private func busyDescription() -> String {
-        "turns=\(tasks.keys.sorted()) health=\(healthTasks.keys.sorted()) git=\(gitTasks.keys.sorted()) checks=\(checkTasks.keys.sorted()) merges=\(mergeTasks.keys.sorted()) timers=\(timerTasks.keys.sorted()) previews=\(previewTask == nil ? "idle" : "reconciling") smokes=\(smokeTasks.keys.sorted()) releases=\(releaseTasks.keys.sorted()) secrets=\(secretsTask == nil ? "idle" : "reloading")"
+    /// Every slot `isIdle` covers, by name: a keyed slot's keys, a single slot `running` or `idle` (review nit: none left out).
+    func busyDescription() -> String {
+        TaskRegistry.idleSlots.map { slot in
+            let keys = registry.keys(owner: slot)
+            return "\(slot.rawValue)=" + (slot.isKeyed ? "\(keys)" : keys.isEmpty ? "idle" : "running")
+        }.joined(separator: " ")
     }
 
     private func idleWaiterTimedOut(_ id: Int) {
@@ -775,7 +779,15 @@ public actor Orchestrator {
         steps.append(EngineShutdown.Step(name: "previews") { [previewRunner] in await previewRunner.stopAll() })
         steps.append(EngineShutdown.Step(name: "turn children") { [runner] in await runner.waitForChildren() })
         if let gateway = engineGateway { steps.append(EngineShutdown.Step(name: "model gateway") { await gateway.stop() }) }
-        let left = await EngineShutdown.run(steps, bound: bound)
+        let deadline = AwakeTime.deadline(after: bound)
+        var left = await EngineShutdown.run(steps, bound: bound)
+        // SVC-3 review (3): a task spawned while those ran (a cancelled turn's tail scheduling a canary) was refused, cancelled
+        // and kept; each is awaited within what is left of the bound, and named past it.
+        while case let late = registry.takeLateSpawns(), !late.isEmpty {
+            let remaining = AwakeTime.now.duration(to: deadline)
+            guard remaining > .zero else { left += late.map(\.name); break }
+            left += await EngineShutdown.run(late, bound: remaining)
+        }
         // T15 follow-up (Ruling 81): the presence reading is the running engine's; a stopped engine reads nobody, so `brahma
         // why`/status name no unattended hold once it is gone (the next engine reads the owner again on its first tick).
         clearOwnerPresence()

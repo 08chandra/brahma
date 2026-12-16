@@ -69,8 +69,29 @@ final class TaskRegistry {
     private var slots: [Slot: [String: Task<Void, Never>]] = [:]
     static let singleKey = ""
 
+    /// Set by `cancelForShutdown`, never cleared (an engine is not restarted). From then on no new task joins a slot: a task
+    /// spawned while the shutdown awaits (a cancelled turn's tail scheduling a canary, say) is cancelled at once and kept in
+    /// `lateSpawns`, which the shutdown awaits too (`takeLateSpawns`), so none runs on after the host closes the Store.
+    private(set) var isShuttingDown = false
+    private var lateSpawns: [(slot: Slot, key: String, task: Task<Void, Never>)] = []
+    /// How many tasks each slot has taken (tests: proof that a step started work, however fast it finished).
+    private var accepted: [Slot: Int] = [:]
+
     func insert(_ task: Task<Void, Never>, owner: Slot, key: String = TaskRegistry.singleKey) {
+        guard slots[owner]?[key] != task, admit(task, owner: owner, key: key) else { return }
         slots[owner, default: [:]][key] = task
+    }
+
+    /// Whether a new `task` may join `owner`: always, until the shutdown began; after, it is cancelled and kept for the
+    /// shutdown to await.
+    private func admit(_ task: Task<Void, Never>, owner: Slot, key: String) -> Bool {
+        guard isShuttingDown else {
+            accepted[owner, default: 0] += 1
+            return true
+        }
+        task.cancel()
+        lateSpawns.append((owner, key, task))
+        return false
     }
 
     @discardableResult
@@ -83,22 +104,34 @@ final class TaskRegistry {
     /// A keyed slot as a dictionary (what the Orchestrator's forwarders read and write).
     subscript(keyed owner: Slot) -> [String: Task<Void, Never>] {
         get { slots[owner] ?? [:] }
-        set { slots[owner] = newValue.isEmpty ? nil : newValue }
+        set {
+            let old = slots[owner] ?? [:]
+            var kept = newValue
+            for (key, task) in newValue where old[key] != task && !admit(task, owner: owner, key: key) {
+                kept[key] = old[key]   // refused: what was there stays (nothing, for a new key)
+            }
+            slots[owner] = kept.isEmpty ? nil : kept
+        }
     }
 
     /// A single slot's task, if one is in flight.
     subscript(single owner: Slot) -> Task<Void, Never>? {
         get { slots[owner]?[Self.singleKey] }
         set {
-            if let newValue { slots[owner] = [Self.singleKey: newValue] } else { slots[owner] = nil }
+            guard let newValue else { slots[owner] = nil; return }
+            guard slots[owner]?[Self.singleKey] != newValue, admit(newValue, owner: owner, key: Self.singleKey) else { return }
+            slots[owner] = [Self.singleKey: newValue]
         }
     }
 
     /// No engine-owned work in flight (`Orchestrator.waitUntilIdle`).
     var isIdle: Bool { Self.idleSlots.allSatisfy { count(owner: $0) == 0 } }
 
-    /// Every task the registry holds, in every slot.
-    func all() -> [Task<Void, Never>] { Slot.allCases.flatMap { slots[$0].map { Array($0.values) } ?? [] } }
+    /// The keys of `owner`'s tasks in flight, sorted (a single slot's is `singleKey`).
+    func keys(owner: Slot) -> [String] { (slots[owner] ?? [:]).keys.sorted() }
+
+    /// How many tasks `owner` has taken since the engine started.
+    func acceptedCount(owner: Slot) -> Int { accepted[owner] ?? 0 }
 
     /// Checks, merges, main smokes and releases in flight (`Orchestrator.otherChildren`, and so the awake count).
     var otherChildren: Int { Self.childSlots.reduce(0) { $0 + count(owner: $1) } }
@@ -110,6 +143,7 @@ final class TaskRegistry {
     /// on the actor: the caller runs these steps with its own (litestream, previews, the gateway) under one bound
     /// (`EngineShutdown.run`), so nothing waits here and a task that ignores cancellation is still bounded.
     func cancelForShutdown() -> [EngineShutdown.Step] {
+        isShuttingDown = true
         var steps: [EngineShutdown.Step] = []
         for slot in Self.shutdownSlots {
             for (key, task) in (slots[slot] ?? [:]).sorted(by: { $0.key < $1.key }) {
@@ -118,5 +152,14 @@ final class TaskRegistry {
             }
         }
         return steps
+    }
+
+    /// The tasks refused since the shutdown began (already cancelled), one step each, named `late <step name>`; emptied.
+    func takeLateSpawns() -> [EngineShutdown.Step] {
+        let late = lateSpawns
+        lateSpawns = []
+        return late.map { spawn in
+            EngineShutdown.Step(name: "late " + spawn.slot.stepName(key: spawn.key)) { await spawn.task.value }
+        }
     }
 }

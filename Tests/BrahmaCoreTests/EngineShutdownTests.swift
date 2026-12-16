@@ -366,4 +366,32 @@ struct EngineShutdownTests {
         await o.clearForTest(.gateTask)
         await o.clearForTest(.taintRetryTask)
     }
+
+    /// SVC-3 review (3): a task spawned on the actor while the shutdown awaits (here a canary, as a cancelled turn's launch
+    /// path schedules one: `scheduleCanary`) never joins its slot: it is cancelled at once and still awaited before the
+    /// shutdown returns, so no Store work of it runs after the host closes the Store. This one ignores its cancellation and
+    /// never ends, so the bound passes and the shutdown names it (without the fix: not cancelled, not named, `left == []`).
+    @Test func taskSpawnedDuringShutdownRefusedAndAwaited() async throws {
+        let w = try World()
+        let o = w.orchestrator
+        let hold = DispatchSemaphore(value: 0)
+        defer { hold.signal() }
+        let blocking = await o.blocking
+        let canary = Task { await blocking.run { hold.wait() } }
+        let cancelled = Gate()
+        // The pass sees its cancellation, then spawns on the actor before it ends: the main step set cannot finish first.
+        let pass = Task {
+            await withTaskCancellationHandler { await cancelled.wait() } onCancel: { cancelled.open() }
+            await o.plantForTest(.healthTasks, key: "canary late", canary)
+        }
+        await o.plantForTest(.gateTask, pass)
+        let left = await o.shutdown(bound: .seconds(2))
+        #expect(canary.isCancelled, "refused: cancelled at once")
+        #expect(await o.healthTasks.isEmpty, "never joined its slot")
+        // (Under a starved pool the pass itself may outlast the bound; then the canary may not even exist yet.)
+        if !left.contains("gate pass") { #expect(left == ["late health canary late"], "awaited, and named past the bound") }
+        hold.signal()
+        await canary.value
+        await o.clearForTest(.gateTask)
+    }
 }
