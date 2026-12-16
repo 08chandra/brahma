@@ -17,7 +17,7 @@ import BrahmaTestSupport
         #expect(MainGuardTests.mainWriters.count == 4, "\(MainGuardTests.mainWriters.sorted())")
         #expect(MainGuardTests.toolPrefixes.first?.hasSuffix("/MCP/") == true, "the main guard's tool prefix is the MCP directory")
         #expect(EmergencyStopTests.declaredToolDirs.count == 1)
-        #expect(NoKeychainTests.declaredRoots.count == 3)
+        #expect(NoKeychainTests.declaredRoots.count == 4)
         #expect(SecretTests.cliSources.count == 2)
         #expect(AwakeTimeTests.roots == ["Sources", "Tests"], "whole trees")
         // One importer source, read by two tests (Task 0's "2 reads").
@@ -42,12 +42,13 @@ import BrahmaTestSupport
                 "\(byRoot)")
     }
 
-    /// Plan G's display lint baseline (shrink-only): 8 hits, all `escape`, in 4 files.
+    /// Plan G's display lint baseline (shrink-only): 6 hits, all `escape`, in 3 files (Plan R Task 15 moved `EngineHost`'s two
+    /// `// not drawn` tool paths into BrahmaService with `EngineTools`).
     @Test func displayLintBaselineIsPinned() throws {
         let url = Self.root.appending(path: "Tests/BrahmaAppModelTests/Fixtures/display-lint-baseline.json")
         let byRule = try JSONDecoder().decode([String: [String: Int]].self, from: Data(contentsOf: url))
-        #expect(byRule.values.reduce(0) { $0 + $1.values.reduce(0, +) } == 8, "\(byRule.filter { !$0.value.isEmpty })")
-        #expect(byRule["escape"]?.count == 4)
+        #expect(byRule.values.reduce(0) { $0 + $1.values.reduce(0, +) } == 6, "\(byRule.filter { !$0.value.isEmpty })")
+        #expect(byRule["escape"]?.count == 3)
     }
 
     /// `Sources/<Target>` of the path before any Plan R move: `MovedPaths.table` read backwards.

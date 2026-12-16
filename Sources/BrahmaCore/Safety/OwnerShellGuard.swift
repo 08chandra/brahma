@@ -37,17 +37,18 @@ public enum DataHomeGuard {
         for w in workspacePaths { try check(w, "the company workspace") }
     }
 
-    /// Makes the data home, its run directory, its temp directory and its backups 0700, creating missing ones. A link or a
+    /// Makes the data home, its run directory, its temp directory, its backups and its logs 0700, creating missing ones. A link or a
     /// non-directory where one of them should be is refused, never followed or replaced. Each directory is opened without
     /// following a link (`O_DIRECTORY | O_NOFOLLOW`) and changed through that descriptor (`fstat`, `fchmod`), so nothing can be
     /// swapped in between the check and the change. A bad directory does not stop the others (M3): every problem is reported,
     /// in one error, after all of them were tried.
     public static func lockDown(paths: BrahmaPaths) throws {
         var problems: [String] = []
-        // Only the data home itself is created here; `run`, `tmp` and `backups` are created (0700) by their own writers, so a
+        // Only the data home itself is created here; `run`, `tmp`, `backups` and `logs` (Plan R Task 15: the engine service's
+        // log) are created (0700) by their own writers, so a
         // read-only owner command (`brahma transcript`, `restore --dry-run`) leaves the tree untouched. Existing ones are tightened.
         if let problem = lockDown(paths.home, create: true) { problems.append(problem) }
-        for dir in [paths.runDir, paths.tmpDir, paths.backupsDir] {
+        for dir in [paths.runDir, paths.tmpDir, paths.backupsDir, paths.logsDir] {
             if let problem = lockDown(dir, create: false) { problems.append(problem) }
         }
         guard problems.isEmpty else { throw DataHomeError(reason: problems.joined(separator: "; ")) }

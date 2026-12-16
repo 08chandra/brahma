@@ -1,7 +1,10 @@
 import Foundation
 import GRDB
 
-enum Migrations {
+package enum Migrations {
+    /// The newest migration this build knows (Plan R Task 15: the service's `Welcome.schemaVersion`).
+    package static var newest: String { migrator().migrations.last ?? "" }
+
     static func migrator() -> DatabaseMigrator {
         var m = DatabaseMigrator()
         m.registerMigration("v1") { db in

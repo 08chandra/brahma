@@ -1,0 +1,276 @@
+import Testing
+import Foundation
+import BrahmaModel
+@testable import BrahmaService
+@testable import BrahmaEngineClient
+import BrahmaCore
+
+/// Who may ask the service what (spec §6.4.4, D-R11 items 3–5; ruling 12's table).
+@Suite(.scratch, .processTier, .timeLimit(.minutes(2)))
+struct ServiceAuthTests {
+    @Test func mutationWithoutProofRefused() async throws {
+        let h = try ServiceHarness()
+        h.start()
+        try await h.waitFor { $0 == .running }
+        let client = h.client()
+        await #expect(throws: WireError.ownerProofRequired) { try await client.send(Shutdown(mode: .now)) }
+        await #expect(throws: WireError.ownerProofRequired) { try await client.send(Shutdown(mode: .now), ownerKey: Data("not the key".utf8)) }
+        #expect(try await client.status().state == .running)
+        await client.close()
+        #expect(try await h.stop() == 0)
+    }
+
+    /// Item 4: a peer descending from a running turn's leader is refused even with the owner's proof (here the test process
+    /// itself is named a leader). `status` still answers.
+    @Test func peerUnderTurnLeaderRefused() async throws {
+        let h = try ServiceHarness()
+        var deps = h.deps()
+        deps.turnLeaders = { _, _ in [getpid()] }
+        h.start(deps)
+        try await h.waitFor { $0 == .running }
+        let client = h.client()
+        await #expect(throws: WireError.self) { try await client.send(Recheck(), ownerKey: h.ownerKey) }
+        do {
+            _ = try await client.send(Recheck(), ownerKey: h.ownerKey)
+        } catch let refusal as WireError {
+            #expect("\(refusal)".contains("inside an agent turn"))
+        }
+        #expect(try await client.status().state == .running)
+        await client.close()
+        await h.service.shutdown(exitCode: 0)
+    }
+
+    /// Ruling 21: with the Store closed (`failed`), the leaders come from the turn records alone, and leaders that cannot be
+    /// read refuse every request that needs a proof (fail closed).
+    @Test func peerUnderTurnLeaderRefusedWhileStoreClosed() async throws {
+        let h = try ServiceHarness()
+        let storeSeen = Counter(), unreadable = Counter()
+        var deps = h.deps(doctor: { _ in failingReport })
+        deps.turnLeaders = { _, store in
+            if store != nil { storeSeen.next() }
+            if unreadable.value > 0 { throw UnsafeEngineFile(path: "turns", problem: "cannot be listed") }
+            return [getpid()]
+        }
+        h.start(deps)
+        try await h.waitFor { if case .failed = $0 { true } else { false } }
+        let client = h.client()
+        await #expect(throws: WireError.self) { try await client.send(Recheck(), ownerKey: h.ownerKey) }
+        unreadable.next()
+        do {
+            _ = try await client.send(Recheck(), ownerKey: h.ownerKey)
+            Issue.record("a Recheck passed with unreadable turn leaders")
+        } catch let refusal as WireError {
+            #expect("\(refusal)".contains("can't read which agent turns are running"))
+        }
+        #expect(try await client.status().state.isUnhealthy)
+        #expect(storeSeen.value == 0, "the open Store is never read while the engine is not running")
+        await client.close()
+        await h.service.shutdown(exitCode: 0)
+    }
+
+    @Test func wrongUidRefused() async throws {
+        let h = try ServiceHarness()
+        var deps = h.deps()
+        deps.peer = FakePeer(uid: getuid() + 1)
+        h.start(deps)
+        try await h.waitFor { $0 == .running }
+        let client = h.client()
+        do {
+            _ = try await client.status()
+            Issue.record("a peer of another user was served")
+        } catch let refusal as WireError {
+            #expect(refusal == .refused("the engine serves only its own user"))
+        }
+        await client.close()
+        await h.service.shutdown(exitCode: 0)
+    }
+
+    @Test func statusNeedsNoProof() async throws {
+        let h = try ServiceHarness()
+        h.start()
+        try await h.waitFor { $0 == .running }
+        for role in [ClientRole.app, .cli, .suspender] {
+            let client = h.client(role: role)
+            #expect(try await client.status().state == .running)
+            await client.close()
+        }
+        #expect(try await h.stop() == 0)
+    }
+
+    /// A request id is good once per connection: a repeated (or lower) id is refused, whatever its proof.
+    @Test func replayedIdRefused() async throws {
+        let h = try ServiceHarness()
+        h.start()
+        try await h.waitFor { $0 == .running }
+        let wire = try WireConnection.connect(h.paths)
+        defer { wire.close() }
+        try wire.write(try RequestCodec.envelope(Hello(role: .app, build: h.build, pid: getpid()), id: 1, ownerKey: nil, nonce: Data()))
+        let welcome = try RequestCodec.welcome(try #require(try wire.read(until: AwakeTime.now.advanced(by: .seconds(10)))))
+        let recheck = try RequestCodec.envelope(Recheck(), id: 5, ownerKey: h.ownerKey, nonce: welcome.nonce)
+        try wire.write(recheck)
+        _ = try RequestCodec.response(try #require(try wire.read(until: AwakeTime.now.advanced(by: .seconds(10)))), to: Recheck.self)
+        for replay in [recheck, try RequestCodec.envelope(Recheck(), id: 4, ownerKey: h.ownerKey, nonce: welcome.nonce)] {
+            try wire.write(replay)
+            let answer = try #require(try wire.read(until: AwakeTime.now.advanced(by: .seconds(10))))
+            #expect(throws: WireError.refused("that request id was already used on this connection")) {
+                try RequestCodec.response(answer, to: Recheck.self)
+            }
+        }
+        #expect(try await h.stop() == 0)
+    }
+
+    /// SVC-4 security review (strict decoding): a request whose body has a key its type does not know is refused, even
+    /// with a good proof over that body; nothing runs.
+    @Test func unknownBodyKeyRefused() async throws {
+        let h = try ServiceHarness()
+        let loads = Counter()
+        var deps = h.deps()
+        deps.loadSecrets = { _, _ in loads.next() }
+        h.start(deps)
+        try await h.waitFor { $0 == .running }
+        let wire = try WireConnection.connect(h.paths)
+        defer { wire.close() }
+        try wire.write(try RequestCodec.envelope(Hello(role: .app, build: h.build, pid: getpid()), id: 1, ownerKey: nil, nonce: Data()))
+        let welcome = try RequestCodec.welcome(try #require(try wire.read(until: AwakeTime.now.advanced(by: .seconds(10)))))
+        let body = JSONValue.object(["interactive": .bool(false), "andAlso": .string("more")])
+        let proof = OwnerProof.make(key: h.ownerKey, nonce: welcome.nonce, type: LoadSecrets.type, id: 2,
+                                    body: try Envelope.canonicalBytes(body)).base64EncodedString()
+        try wire.write(Envelope(id: 2, kind: .request, type: LoadSecrets.type, body: body, proof: proof))
+        let answer = try #require(try wire.read(until: AwakeTime.now.advanced(by: .seconds(10))))
+        #expect(throws: WireError.refused("malformed request")) { try RequestCodec.response(answer, to: LoadSecrets.self) }
+        #expect(loads.value == 0)
+        #expect(try await h.stop() == 0)
+    }
+
+    /// SVC-4 fix-check: a `Hello` of another wire version is answered with `protocolMismatch`, then the connection ends.
+    @Test func otherVersionHelloGetsProtocolMismatch() async throws {
+        let h = try ServiceHarness()
+        h.start()
+        try await h.waitFor { $0 == .running }
+        let wire = try WireConnection.connect(h.paths)
+        defer { wire.close() }
+        try wire.write(Envelope(v: WireProtocol.version + 1, id: 1, kind: .request, type: Hello.type, body: .object(["future": .bool(true)])))
+        let answer = try #require(try wire.read(until: AwakeTime.now.advanced(by: .seconds(10))))
+        #expect(answer.type == WireError.type)
+        #expect(try answer.decode(WireError.self) == .protocolMismatch(engine: WireProtocol.version, client: WireProtocol.version + 1))
+        #expect(try wire.read(until: AwakeTime.now.advanced(by: .seconds(10))) == nil, "then the connection ends")
+        #expect(try await h.stop() == 0)
+    }
+
+    @Test func loadSecretsNeedsProof() async throws {
+        let h = try ServiceHarness()
+        let loads = Counter()
+        var deps = h.deps()
+        deps.loadSecrets = { _, _ in loads.next() }
+        h.start(deps)
+        try await h.waitFor { $0 == .running }
+        let client = h.client()
+        await #expect(throws: WireError.ownerProofRequired) { try await client.send(LoadSecrets(interactive: true)) }
+        #expect(loads.value == 0)
+        _ = try await client.send(LoadSecrets(interactive: true), ownerKey: h.ownerKey)
+        #expect(loads.value == 1)
+        // Only the app loads secrets (ruling 12): the CLI's proof does not make it its request.
+        let cli = h.client(role: .cli)
+        await #expect(throws: WireError.self) { try await cli.send(LoadSecrets(interactive: false), ownerKey: h.ownerKey) }
+        #expect(loads.value == 1)
+        await cli.close()
+        await client.close()
+        #expect(try await h.stop() == 0)
+    }
+
+    @Test func logSubscribeNeedsProof() async throws {
+        let h = try ServiceHarness()
+        h.start()
+        try await h.waitFor { $0 == .running }
+        let client = h.client()
+        await #expect(throws: WireError.ownerProofRequired) { try await client.send(Subscribe(streams: [.log])) }
+        _ = try await client.send(Subscribe(streams: [.state]))   // the state stream needs none
+        _ = try await client.send(Subscribe(streams: [.log, .state]), ownerKey: h.ownerKey)
+        await client.close()
+        #expect(try await h.stop() == 0)
+    }
+
+    @Test func nudgeIsRateLimited() throws {
+        let connection = ServiceConnection(wire: WireConnection.accepted(-1))
+        let start = Duration.seconds(100)
+        let first = (0..<RequestPolicy.nudgesPerSecond).map { connection.admitNudge(now: start + .milliseconds($0 * 10)) }
+        #expect(first.allSatisfy { $0 })
+        #expect(!connection.admitNudge(now: start + .milliseconds(500)), "past \(RequestPolicy.nudgesPerSecond) a second: dropped")
+        #expect(connection.admitNudge(now: start + .milliseconds(1001)), "a second later there is room again")
+    }
+
+    /// Every row of `RequestPolicy.table` under every state, build and role: the verdict is the table's column.
+    @Test func policyTableEnforced() {
+        func expected(_ allowance: RequestPolicy.Allowance) -> PeerAuth.Verdict? {
+            switch allowance {
+            case .served, .notCompared: nil
+            case .refused: .refuse(.refused(""))
+            case .ignored: .ignore
+            case .acknowledgedAtOnce: .acknowledgeAtOnce
+            case .stacks, .sameHolderOnly, .deferredUntilResume, .renewalOnly: .serveUnder(allowance)
+            }
+        }
+        func same(_ a: PeerAuth.Verdict, _ b: PeerAuth.Verdict) -> Bool {
+            if case .refuse = a, case .refuse = b { return true }
+            return a == b
+        }
+        let states: [ServiceState] = [.running, .doctoring, .failed("x"), .crashLoop, .waitingForLock(pid: 7), .suspended(reason: "r")]
+        var checked = 0
+        for row in RequestPolicy.table {
+            for state in states {
+                for mismatch in [false, true] {
+                    for role in ClientRole.allCases {
+                        for proof in [false, true] {
+                            for underTurn in [false, true] {
+                                let verdict = PeerAuth.decide(
+                                    row: row, role: role, state: state, buildMismatch: mismatch,
+                                    notUnderTurn: { underTurn ? .failure(.refused("turn")) : .success(()) }, proofOK: { proof })
+                                let want: PeerAuth.Verdict
+                                if !row.roles.contains(role) {
+                                    want = .refuse(.refused(""))
+                                } else if row.proof == .required, underTurn {
+                                    want = .refuse(.refused("turn"))
+                                } else if row.proof == .required, !proof {
+                                    want = .refuse(.ownerProofRequired)
+                                } else if mismatch, let v = expected(row.underBuildMismatch) {
+                                    want = v
+                                } else if state.isUnhealthy, let v = expected(row.whenUnhealthy) {
+                                    want = v
+                                } else if case .suspended = state, let v = expected(row.whileSuspended) {
+                                    want = v
+                                } else {
+                                    want = .serve
+                                }
+                                #expect(same(verdict, want), "\(row.key) \(state) mismatch=\(mismatch) \(role) proof=\(proof) turn=\(underTurn)")
+                                if case .refuse(.ownerProofRequired) = want { #expect(verdict == want) }
+                                checked += 1
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        #expect(checked == RequestPolicy.table.count * states.count * 2 * ClientRole.allCases.count * 4)
+    }
+
+    /// The client sends a proof only to the process `service.lock` names: a socket answered by another refuses at connect.
+    @Test func clientRefusesForeignServer() async throws {
+        let h = try ServiceHarness()
+        h.start()
+        try await h.waitFor { $0 == .running }
+        // The record rewritten in place (the service keeps its lock on the same file) to name another process.
+        let handle = try FileHandle(forWritingTo: h.paths.serviceLock)
+        try handle.truncate(atOffset: 0)
+        try handle.write(contentsOf: try ServiceLockRecord(pid: 1, startTime: 0).encoded())
+        try handle.close()
+        let client = h.client()
+        do {
+            _ = try await client.send(Recheck(), ownerKey: h.ownerKey)
+            Issue.record("a proof went to a process service.lock does not name")
+        } catch let refusal as EngineClientError {
+            if case .untrustedPeer = refusal {} else { Issue.record("refused as \(refusal)") }
+        }
+        await client.close()
+        await h.service.shutdown(exitCode: 0)
+    }
+}

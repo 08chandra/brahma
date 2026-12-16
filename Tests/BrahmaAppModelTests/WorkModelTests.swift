@@ -2,6 +2,7 @@ import Testing
 import Foundation
 import BrahmaCore
 @testable import BrahmaAppModel
+import BrahmaService
 
 private let passing = DoctorReport(cliVersion: "2.1.306", items: [DoctorItem(name: "probe", status: .pass, detail: "ok")],
                                    checkedAt: Date())

@@ -31,12 +31,15 @@ let package = Package(
             name: "BrahmaCore",
             dependencies: [.product(name: "GRDB", package: "GRDB.swift"), "BrahmaSafety", "BrahmaFoundation", "BrahmaModel"]
         ),
+        // Plan R Task 15 (SVC-5): the engine service (host, locks, IPC server, auth, crash loop, log, tool environment). Not
+        // re-exported; `brahma engine serve` (Task 17) and the app link it.
+        .target(name: "BrahmaService", dependencies: ["BrahmaCore", "BrahmaEngineClient"]),
         // Platform owner-key hash store (macOS Keychain); kept out of BrahmaCore so the core stays portable.
         .target(name: "BrahmaKeychain", dependencies: ["BrahmaCore"]),
-        .target(name: "BrahmaAppModel", dependencies: ["BrahmaCore", "BrahmaKeychain"]),
+        .target(name: "BrahmaAppModel", dependencies: ["BrahmaCore", "BrahmaKeychain", "BrahmaService"]),
         // SpriteKit/Metal rendering of the live map: the only place besides BrahmaApp that imports AppKit or SpriteKit.
         .target(name: "BrahmaMapKit", dependencies: ["BrahmaAppModel"]),
-        .executableTarget(name: "BrahmaApp", dependencies: ["BrahmaAppModel", "BrahmaKeychain", "BrahmaMapKit"]),
+        .executableTarget(name: "BrahmaApp", dependencies: ["BrahmaAppModel", "BrahmaKeychain", "BrahmaMapKit", "BrahmaService"]),
         .executableTarget(
             name: "brahma",
             dependencies: [
@@ -55,13 +58,13 @@ let package = Package(
         // (rev 4: permanently; each new test target keeps its own `TestScratch.swift` twin). No dependencies.
         .target(name: "BrahmaTestSupport", path: "Tests/BrahmaTestSupport"),
         .testTarget(name: "BrahmaSafetyTests", dependencies: ["BrahmaSafety"]),
-        .testTarget(name: "BrahmaServiceTests", dependencies: ["BrahmaEngineClient", "BrahmaModel", "BrahmaFoundation", "BrahmaSafety", "BrahmaTestSupport"]),
+        .testTarget(name: "BrahmaServiceTests", dependencies: ["BrahmaService", "BrahmaEngineClient", "BrahmaCore", "BrahmaModel", "BrahmaFoundation", "BrahmaSafety", "BrahmaTestSupport"]),
         .testTarget(
             name: "BrahmaCoreTests",
             dependencies: ["BrahmaCore", "BrahmaModel", "BrahmaFoundation", "BrahmaSafety", "BrahmaKeychain", "BrahmaTestSupport"],
             resources: [.copy("Fixtures")]
         ),
-        .testTarget(name: "BrahmaAppModelTests", dependencies: ["BrahmaAppModel", "BrahmaModel", "BrahmaFoundation", "BrahmaKeychain", "BrahmaTestSupport"]),
+        .testTarget(name: "BrahmaAppModelTests", dependencies: ["BrahmaAppModel", "BrahmaModel", "BrahmaFoundation", "BrahmaKeychain", "BrahmaService", "BrahmaTestSupport"]),
         .testTarget(name: "BrahmaMapKitTests", dependencies: ["BrahmaMapKit", "BrahmaModel", "BrahmaFoundation", "BrahmaKeychain"]),
     ]
 )

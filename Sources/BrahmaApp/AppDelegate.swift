@@ -3,6 +3,7 @@ import Foundation
 import os
 import BrahmaCore
 import BrahmaAppModel
+import BrahmaService
 import BrahmaKeychain
 
 /// What a successful boot produced: the model and the owner-key store resolved for this data home (the Keychain,
@@ -16,19 +17,13 @@ struct Booted {
 
 /// Resolves the helper binaries the embedded engine needs.
 enum EngineSetup {
+    /// Plan R Task 15: the resolution moved to `ToolEnvironment.resolveTools`; the app passes its own executability check.
     @MainActor
     static func resolveTools() -> Result<EngineTools, EngineSetupError> {
-        // B9: the bare name `claude` (resolved through ToolPaths at each start) or the owner's absolute BRAHMA_CLAUDE.
-        let claude: String
-        switch ToolLocator.claude(environment: ProcessInfo.processInfo.environment) {
-        case .success(let found): claude = found
-        case .failure(let problem): return .failure(problem)
-        }
         let bundle = Bundle.main.bundleURL
-        guard let helper = ToolLocator.mcpHelper(appBundle: bundle, executable: Bundle.main.executableURL ?? bundle) else {
-            return .failure(.helperMissing(path: bundle.appending(path: "Contents/Helpers/brahma").path))
-        }
-        return .success(EngineTools(claudePath: claude, mcpExecutable: helper))
+        return ToolEnvironment.resolveTools(environment: ProcessInfo.processInfo.environment, appBundle: bundle,
+                                            executable: Bundle.main.executableURL ?? bundle,
+                                            isExecutable: { FileManager.default.isExecutableFile(atPath: $0) })
     }
 }
 
@@ -193,7 +188,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // A Finder launch has a bare PATH; the login shell's PATH is where `claude` and the agents' tools live.
                 let env = ProcessInfo.processInfo.environment
                 let merged = await Task.detached {
-                    ToolLocator.mergePath(login: ToolLocator.loginShellPath(shell: env["SHELL"] ?? "/bin/zsh"),
+                    ToolEnvironment.mergePath(login: ToolLocator.loginShellPath(shell: env["SHELL"] ?? "/bin/zsh"),
                                           current: env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
                 }.value
                 setenv("PATH", merged, 1)

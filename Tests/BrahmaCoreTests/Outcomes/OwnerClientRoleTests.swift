@@ -70,7 +70,7 @@ import BrahmaTestSupport
     /// owner-process guards (comments blanked).
     static func guardedApis() throws -> [String] {
         // Plan R: BrahmaCore and every target split out of it (`MovedPaths.targetRoots`), and the engine client (Task 14).
-        let roots = (MovedPaths.targetRoots(of: "Sources/BrahmaCore") + ["Sources/BrahmaEngineClient"]).map { planORepoRoot().appending(path: $0) }
+        let roots = (MovedPaths.targetRoots(of: "Sources/BrahmaCore") + ["Sources/BrahmaEngineClient", "Sources/BrahmaService"]).map { planORepoRoot().appending(path: $0) }
         var names: [String] = []
         for root in roots {
             for case let file as URL in try #require(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)) where file.pathExtension == "swift" {

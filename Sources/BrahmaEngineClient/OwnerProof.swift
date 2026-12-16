@@ -1,5 +1,6 @@
 import Foundation
 import BrahmaSafety
+import BrahmaFoundation
 
 /// The owner proof on a request that drives the engine (Plan R Task 14, ruling 19):
 /// `HMAC-SHA256(ownerKey, nonce ‖ type ‖ id ‖ SHA256(body))`, each field length-prefixed (4 bytes, big-endian). On the
@@ -58,5 +59,22 @@ public enum OwnerProof {
         var difference: UInt8 = 0
         for i in 0..<a.count { difference |= a[i] ^ b[i] }
         return difference == 0
+    }
+}
+
+/// The key an owner proof is made with (Plan R Task 15): the text of `<home>/owner.key` (its 64 hex characters, surrounding
+/// white space dropped) as UTF-8, and only when its SHA-256 is the hash the owner-key store holds for this home, as
+/// `OwnerKey.verify` checks it. The service verifies with it; the app and the CLI sign with it. Read without following a
+/// link; nil when the file is missing, is not this user's plain file, or does not verify.
+public enum OwnerProofKey {
+    public static func load(paths: BrahmaPaths, store: any OwnerKeyStore) -> Data? {
+        guard let data = EngineFiles.readNoFollow(OwnerKey.url(paths: paths), under: paths.home, limit: 4096),
+              let text = String(data: data, encoding: .utf8),
+              let stored = store.hash(for: paths) else { return nil }
+        let key = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty, OwnerKey.constantTimeEqual(SHA256.hex(key), stored.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            return nil
+        }
+        return Data(key.utf8)
     }
 }

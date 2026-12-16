@@ -1,8 +1,151 @@
 import Foundation
+import Testing
+@testable import BrahmaService
+@testable import BrahmaEngineClient
+import BrahmaCore
+@testable import BrahmaSafety
 
-/// A directory for this test case under the process root (`TestScratch.swift`), removed when the case ends. Like
-/// BrahmaSafetyTests, this target links no Keychain code (`BrahmaEngineClient` holds none: `NoKeychainTests` scans it), so
-/// there is nothing to trap.
+/// Ruling S-c1 (as the BrahmaAppModelTests twin): the engine's tools refuse until the process installed them; tests that run
+/// engine git outside a service (creating a company) get one install from the process's PATH with no forbidden roots. A
+/// service under test installs its own (`EngineServiceDeps.installEngineTools`), with its data home's roots.
+let toolPathsInstalled: Bool = {
+    ToolPaths.installProcessWide(forbiddenRoots: [])
+    return true
+}()
+
+/// A directory for this test case under the process root (`TestScratch.swift`), removed when the case ends. This target
+/// links BrahmaCore and the service, never `BrahmaKeychain` (`NoKeychainTests` scans it): every vault here is a `MemoryVault`.
 func tempDir() throws -> URL {
-    try Scratch.dir()
+    _ = toolPathsInstalled
+    return try Scratch.dir()
 }
+
+/// Stub `TurnRunning` for engine tests (copied from `BrahmaAppModelTests`): either completes every turn at once or hangs
+/// until cancelled.
+final class StubRunner: TurnRunning, @unchecked Sendable {
+    enum Mode { case succeed, hangUntilCancelled }
+
+    private let mode: Mode
+    private let lock = NSLock()
+    private var _requestCount = 0
+
+    init(mode: Mode) { self.mode = mode }
+
+    var requestCount: Int { lock.withLock { _requestCount } }
+
+    /// Nothing of an earlier turn is ever left over here (the protocol's default fails closed).
+    func waitForTurnProcesses(agentId: String, records: URL) async throws -> TurnLeftovers { TurnLeftovers() }
+
+    func run(_ request: TurnRequest) -> AsyncThrowingStream<StreamEvent, Error> {
+        lock.withLock { _requestCount += 1 }
+        let sid = request.agent.sessionId
+        let mode = self.mode
+        return AsyncThrowingStream { continuation in
+            switch mode {
+            case .succeed:
+                continuation.yield(.initialized(sessionId: sid, model: "stub"))
+                continuation.yield(.result(TurnResult(isError: false, subtype: "success", text: "ok", costUSD: 0,
+                                                      apiErrorStatus: nil, sessionId: sid)))
+                continuation.finish()
+            case .hangUntilCancelled:
+                break  // yields nothing; the stream ends when the consumer is cancelled
+            }
+        }
+    }
+
+    func waitForChildren() async {}
+}
+
+let passingReport = DoctorReport(cliVersion: "2.1.306", items: [DoctorItem(name: "probe", status: .pass, detail: "ok")], checkedAt: Date())
+let failingReport = DoctorReport(cliVersion: "2.1.306", items: [DoctorItem(name: "probe", status: .fail, detail: "no result line")],
+                                 checkedAt: Date())
+
+/// A peer reading the tests choose (`wrongUidRefused`): the real one, with the uid replaced.
+struct FakePeer: PeerInspecting {
+    var uid: uid_t
+    func identity(fd: Int32) -> PeerIdentity? {
+        SystemPeerInspector().identity(fd: fd).map { PeerIdentity(uid: uid, pid: $0.pid, pidVersion: $0.pidVersion) }
+    }
+}
+
+/// A counter shared with `@Sendable` closures.
+final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var n = 0
+    var value: Int { lock.withLock { n } }
+    @discardableResult func next() -> Int { lock.withLock { n += 1; return n } }
+}
+
+/// A data home for an in-process service (Plan R Task 15 tests): the home under the scratch's short home root (the socket
+/// path stays within 103 bytes), the workspaces beside it, a database seeded by the test, an owner key whose hash an
+/// in-memory store holds, and the service with a stub runner and a passing doctor unless the test passes others.
+final class ServiceHarness: @unchecked Sendable {
+    let paths: BrahmaPaths
+    let keys = InMemoryOwnerKeyStore()
+    let store: Store
+    let build = BuildStamp(version: "0.2.0", build: "dev")
+    private(set) var service: EngineService!
+    private var running: Task<Int32, Never>?
+
+    init() throws {
+        let home = try Scratch.homeDir()
+        paths = BrahmaPaths(home: home, workspaces: try tempDir().appending(path: "workspaces", directoryHint: .isDirectory))
+        try FileManager.default.createDirectory(at: paths.workspaces, withIntermediateDirectories: true)
+        store = try Store(path: paths.database.path, migrations: .apply)
+        try OwnerKey.create(paths: paths, store: keys)
+    }
+
+    var ownerKey: Data { OwnerProofKey.load(paths: paths, store: keys)! }
+
+    /// The deps the tests start from: a stub runner, a passing doctor, fixed tools, this harness's key store.
+    func deps(runner: StubRunner = StubRunner(mode: .succeed),
+              doctor: @escaping @Sendable (String) async -> DoctorReport = { _ in passingReport }) -> EngineServiceDeps {
+        let paths = self.paths
+        return EngineServiceDeps(
+            makeOrchestrator: { store, tools in
+                Orchestrator(store: store, runner: runner, paths: paths, mcpExecutable: tools.mcpExecutable, claudePath: tools.claudePath,
+                             vault: MemoryVault(), ownerPresence: .present)
+            },
+            doctor: doctor,
+            tools: { .success(EngineTools(claudePath: "/usr/bin/true", mcpExecutable: "/tmp/brahma")) },
+            vault: MemoryVault(), ownerKeyStore: keys,
+            ownerShellRefusal: { _ in nil })
+    }
+
+    static let fast = EngineServiceConfig(tickInterval: .milliseconds(20), lockRetryFirst: .milliseconds(50),
+                                          lockRetryMax: .milliseconds(200), stopTimeout: .seconds(15))
+
+    /// Starts `run()` in a task; `exitCode` awaits it.
+    @discardableResult
+    func start(_ deps: EngineServiceDeps? = nil, config: EngineServiceConfig = ServiceHarness.fast) -> EngineService {
+        let service = EngineService(paths: paths, config: config, deps: deps ?? self.deps(), build: build)
+        self.service = service
+        running = Task { await service.run() }
+        return service
+    }
+
+    var exitCode: Int32 { get async { await running?.value ?? -1 } }
+
+    /// Waits for a state `predicate` accepts (event-driven: `EngineService.awaitState`; the suite's time limit bounds it).
+    func waitFor(_ predicate: @escaping @Sendable (ServiceState) -> Bool) async throws {
+        _ = await service.awaitState(where: predicate)
+    }
+
+    func client(role: ClientRole = .app, build: BuildStamp? = nil) -> EngineClient {
+        EngineClient(paths: paths, role: role, build: build ?? self.build)
+    }
+
+    /// `Shutdown(now)` with the owner's proof, then the exit code.
+    func stop() async throws -> Int32 {
+        let client = client()
+        _ = try await client.send(Shutdown(mode: .now), ownerKey: ownerKey)
+        await client.close()
+        return await exitCode
+    }
+
+    /// The entries of `service-starts`, or none.
+    var starts: [CrashLoopGuard.Entry] {
+        get throws { FileManager.default.fileExists(atPath: paths.serviceStarts.path) ? try CrashLoopGuard.read(paths.serviceStarts) : [] }
+    }
+}
+

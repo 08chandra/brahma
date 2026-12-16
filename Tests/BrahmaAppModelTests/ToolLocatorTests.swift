@@ -4,11 +4,12 @@ import Foundation
 @testable import BrahmaModel
 @testable import BrahmaFoundation
 @testable import BrahmaAppModel
+@testable import BrahmaService
 
 @Suite(.scratch) struct ToolLocatorTests {
     @Test func mcpHelperPrefersBundleHelpers() {
         let existing: Set<String> = ["/A/Brahma.app/Contents/Helpers/brahma", "/A/Brahma.app/Contents/MacOS/brahma"]
-        let found = ToolLocator.mcpHelper(appBundle: URL(fileURLWithPath: "/A/Brahma.app"),
+        let found = ToolEnvironment.mcpHelper(appBundle: URL(fileURLWithPath: "/A/Brahma.app"),
                                           executable: URL(fileURLWithPath: "/A/Brahma.app/Contents/MacOS/Brahma"),
                                           isExecutable: { existing.contains($0) })
         #expect(found == "/A/Brahma.app/Contents/Helpers/brahma")
@@ -17,20 +18,20 @@ import Foundation
     @Test func devBuildUsesSiblingBinary() {
         let bundle = URL(fileURLWithPath: "/p/.build/debug")
         let exe = URL(fileURLWithPath: "/p/.build/debug/BrahmaApp")
-        #expect(ToolLocator.mcpHelper(appBundle: bundle, executable: exe, isExecutable: { $0 == "/p/.build/debug/brahma" })
+        #expect(ToolEnvironment.mcpHelper(appBundle: bundle, executable: exe, isExecutable: { $0 == "/p/.build/debug/brahma" })
                 == "/p/.build/debug/brahma")
-        #expect(ToolLocator.mcpHelper(appBundle: bundle, executable: exe, isExecutable: { _ in false }) == nil)
+        #expect(ToolEnvironment.mcpHelper(appBundle: bundle, executable: exe, isExecutable: { _ in false }) == nil)
     }
 
     @Test func claudeOverrideWins() {
         let env = ["BRAHMA_CLAUDE": "/x/fake"]
-        #expect(ToolLocator.claude(environment: env, engineTool: { _ in "/usr/local/bin/claude" },
+        #expect(ToolEnvironment.claude(environment: env, engineTool: { _ in "/usr/local/bin/claude" },
                                    isExecutable: { $0 == "/x/fake" }) == .success("/x/fake"))
         // A bad override never falls back to ToolPaths' claude.
-        #expect(ToolLocator.claude(environment: env, engineTool: { _ in "/usr/local/bin/claude" },
+        #expect(ToolEnvironment.claude(environment: env, engineTool: { _ in "/usr/local/bin/claude" },
                                    isExecutable: { _ in false }) == .failure(.claudeNotFound))
         // B9: a relative override is refused with its own message, never looked up.
-        let relative = ToolLocator.claude(environment: ["BRAHMA_CLAUDE": "claude"], engineTool: { _ in "/usr/local/bin/claude" },
+        let relative = ToolEnvironment.claude(environment: ["BRAHMA_CLAUDE": "claude"], engineTool: { _ in "/usr/local/bin/claude" },
                                           isExecutable: { _ in true })
         #expect(relative == .failure(.claudeOverrideNotAbsolute("claude")))
         #expect(EngineSetupError.claudeOverrideNotAbsolute("bin/claude").message.contains("BRAHMA_CLAUDE must be an absolute path"))
@@ -52,14 +53,14 @@ import Foundation
         let open = try dir("open", mode: 0o777), safe = try dir("safe", mode: 0o755)
         let path = "\(open.path):\(safe.path):/usr/bin:/bin"
         let lookup: (String) -> String? = { ToolPaths.lookup($0, path: path, forbiddenRoots: []) }
-        let given = try ToolLocator.claude(environment: ["PATH": path], engineTool: lookup).get()
+        let given = try ToolEnvironment.claude(environment: ["PATH": path], engineTool: lookup, isExecutable: { FileManager.default.isExecutableFile(atPath: $0) }).get()
         #expect(given == "claude", "the bare name, resolved at each start")
         let started = try ClaudeProcessRunner.executable(given, engineTool: lookup)
         #expect(started == safe.appending(path: "claude").path, "\(started)")
         #expect(!started.hasPrefix(open.path))
         // Only the world-writable one: no claude at all.
         let none: (String) -> String? = { ToolPaths.lookup($0, path: open.path, forbiddenRoots: []) }
-        #expect(ToolLocator.claude(environment: ["PATH": open.path], engineTool: none) == .failure(.claudeNotFound))
+        #expect(ToolEnvironment.claude(environment: ["PATH": open.path], engineTool: none, isExecutable: { FileManager.default.isExecutableFile(atPath: $0) }) == .failure(.claudeNotFound))
         #expect(throws: ToolPathsError.claudeMissing) { try ClaudeProcessRunner.executable("claude", engineTool: none) }
     }
 
@@ -79,11 +80,11 @@ import Foundation
             // App-side git before the first install (the merge panel's branch line): refused, never run.
             var gitBefore = ""
             do { _ = try BranchInspector.info(git: GitWorkspace(root: scratch), key: "ACME-1") } catch { gitBefore = "\(error)" }
-            #expect(ToolLocator.claude(environment: [:]) == .failure(.claudeNotFound), "nothing is looked up before the install")
+            #expect(ToolEnvironment.claude(environment: [:], isExecutable: { FileManager.default.isExecutableFile(atPath: $0) }) == .failure(.claudeNotFound), "nothing is looked up before the install")
             ToolLocator.installEngineTools(paths: paths, store: store, path: finder.path)
-            let first = ToolLocator.claude(environment: [:])
+            let first = ToolEnvironment.claude(environment: [:], isExecutable: { FileManager.default.isExecutableFile(atPath: $0) })
             ToolLocator.installEngineTools(paths: paths, store: store, path: "\(finder.path):\(login.path)")
-            return (gitBefore, first, ToolLocator.claude(environment: [:]), try ClaudeProcessRunner.executable("claude"))
+            return (gitBefore, first, ToolEnvironment.claude(environment: [:], isExecutable: { FileManager.default.isExecutableFile(atPath: $0) }), try ClaudeProcessRunner.executable("claude"))
         }
         #expect(before.contains("nothing is looked up on PATH"), "\(before)")
         #expect(first == .failure(.claudeNotFound))
@@ -98,13 +99,13 @@ import Foundation
     }
 
     @Test func loginPathParsedBetweenMarkers() {
-        #expect(ToolLocator.parseMarkedPath("Welcome!\n__BRAHMA_PATH__/opt/homebrew/bin:/usr/bin__END__\n") == "/opt/homebrew/bin:/usr/bin")
-        #expect(ToolLocator.parseMarkedPath("no markers") == nil)
+        #expect(ToolEnvironment.parseMarkedPath("Welcome!\n__BRAHMA_PATH__/opt/homebrew/bin:/usr/bin__END__\n") == "/opt/homebrew/bin:/usr/bin")
+        #expect(ToolEnvironment.parseMarkedPath("no markers") == nil)
     }
 
     @Test func mergedPathPutsLoginFirstAndDedups() {
-        #expect(ToolLocator.mergePath(login: "/opt/homebrew/bin:/usr/bin", current: "/usr/bin:/bin:") == "/opt/homebrew/bin:/usr/bin:/bin")
-        #expect(ToolLocator.mergePath(login: nil, current: "/usr/bin:/bin") == "/usr/bin:/bin")
+        #expect(ToolEnvironment.mergePath(login: "/opt/homebrew/bin:/usr/bin", current: "/usr/bin:/bin:") == "/opt/homebrew/bin:/usr/bin:/bin")
+        #expect(ToolEnvironment.mergePath(login: nil, current: "/usr/bin:/bin") == "/usr/bin:/bin")
     }
 
     @Test func loginShellPathTimesOut() throws {

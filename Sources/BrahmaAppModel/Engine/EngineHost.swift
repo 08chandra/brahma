@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import BrahmaCore
+import BrahmaService
 
 public enum EngineStatus: Equatable, Sendable {
     case starting, embedded, external, stopping, stopped
@@ -14,34 +15,6 @@ public enum EngineStatus: Equatable, Sendable {
         case .stopping: "stopping"
         case .stopped: "stopped"
         case .failed: "failed"
-        }
-    }
-}
-
-public struct EngineTools: Equatable, Sendable {
-    public var claudePath: String // not drawn: the engine tool the host launches
-    public var mcpExecutable: String // not drawn: the engine tool the host launches
-
-    public init(claudePath: String, mcpExecutable: String) {
-        self.claudePath = claudePath
-        self.mcpExecutable = mcpExecutable
-    }
-}
-
-public enum EngineSetupError: Error, Equatable {
-    case claudeNotFound
-    /// `BRAHMA_CLAUDE` holds a path that is not absolute (B9: never looked up on PATH or in a working directory).
-    case claudeOverrideNotAbsolute(String)
-    case helperMissing(path: String)
-
-    var message: String {
-        switch self {
-        case .claudeNotFound:
-            "Can't find the claude CLI. Install Claude Code, or set BRAHMA_CLAUDE to its path, then relaunch Brahma."
-        case .claudeOverrideNotAbsolute(let value):
-            "BRAHMA_CLAUDE must be an absolute path to the claude CLI; '\(String(value.prefix(300)))' is not. Fix it, then relaunch Brahma."
-        case .helperMissing(let path):
-            "Brahma's helper tool is missing at \(path). Rebuild the app with scripts/make-app.sh."
         }
     }
 }

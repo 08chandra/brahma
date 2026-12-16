@@ -6,7 +6,6 @@
 
   },
   "escape" : {
-    "Sources\/BrahmaAppModel\/Engine\/EngineHost.swift" : 2,
     "Sources\/BrahmaAppModel\/LaunchOptions.swift" : 3,
     "Sources\/BrahmaAppModel\/Owner\/StartupRestore.swift" : 1,
     "Sources\/BrahmaAppModel\/Preview\/AppModel+Artifacts.swift" : 2

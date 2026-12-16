@@ -68,8 +68,10 @@ public enum HomeSnapshot {
 
     /// Top-level directories left out. `owner/` (the owner-key file store's hash) and `secrets/` (the file secret vault's
     /// state, plaintext in a dev home) are left out so a restore never rolls the owner key back and no secret is copied into a
-    /// backup.
-    static let excludedDirectories: Set<String> = ["run", "backups", "tmp", "cache", "owner", "secrets"]
+    /// backup. Plan R Task 15: `logs/` (the engine service's rotated log) is diagnostics the service writes afresh, not state
+    /// to restore, and an old log restored over a new one would mislead; `run/` already leaves out the service's lock, start
+    /// record and socket, which are live per-process state.
+    static let excludedDirectories: Set<String> = ["run", "backups", "tmp", "cache", "owner", "secrets", "logs"]
     static let excludedSuffixes = [".sqlite-wal", ".sqlite-shm", ".sqlite-journal", ".lock"]
     static let preRestorePrefix = ".pre-restore-"
 

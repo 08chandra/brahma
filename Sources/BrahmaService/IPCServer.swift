@@ -1,0 +1,243 @@
+import Foundation
+import BrahmaCore
+import BrahmaEngineClient
+
+/// What the IPC server hands its connections' requests to (the service's actor).
+protocol ServiceRequestHandling: Sendable {
+    /// The answer to a connection's `Hello` (a `Welcome`, or the refusal that closes it), and whether the connection stays.
+    func hello(_ hello: Hello, envelope: Envelope, connection: ServiceConnection) async -> (answer: Envelope, keep: Bool)
+    /// The answer to one request; nil when it is dropped without one.
+    func handle(_ envelope: Envelope, connection: ServiceConnection) async -> Envelope?
+    func closed(_ connection: ServiceConnection) async
+}
+
+/// One client's connection (spec §6.4.4): the nonce its proofs are made over, what its `Hello` said and who sent it (read
+/// once, then and only then), the request ids it used, its nudge allowance, and a serial queue for everything written to it
+/// (answers and events stay in order, and a slow client never blocks the service's actor).
+final class ServiceConnection: @unchecked Sendable {
+    struct Greeted: Sendable {
+        var role: ClientRole
+        var peer: PeerIdentity
+        var buildMismatch: Bool
+    }
+
+    let wire: WireConnection
+    let nonce = OwnerProof.newNonce()
+    private let lock = NSLock()
+    private var _greeted: Greeted?
+    private var lastId: UInt64?
+    private var nudges: [Duration] = []
+    private let outbound = DispatchQueue(label: "brahma.engine.connection")
+
+    init(wire: WireConnection) { self.wire = wire }
+
+    var fd: Int32 { wire.fd }
+    var greeted: Greeted? { lock.withLock { _greeted } }
+    func greet(_ greeted: Greeted) { lock.withLock { _greeted = greeted } }
+
+    /// Whether `id` is new on this connection: ids only go up, so a request (and its proof) is good once (`replayedIdRefused`).
+    func admit(id: UInt64) -> Bool {
+        lock.withLock {
+            if let lastId, id <= lastId { return false }
+            lastId = id
+            return true
+        }
+    }
+
+    /// Whether a nudge at awake time `now` is within `RequestPolicy.nudgesPerSecond`; the rest are dropped.
+    func admitNudge(now: Duration) -> Bool {
+        lock.withLock {
+            nudges.removeAll { now - $0 >= .seconds(1) }
+            guard nudges.count < RequestPolicy.nudgesPerSecond else { return false }
+            nudges.append(now)
+            return true
+        }
+    }
+
+    /// Writes `envelope` after everything sent before it; a write that fails gives the connection up.
+    func send(_ envelope: Envelope) {
+        outbound.async { [wire] in
+            do { try wire.write(envelope) } catch { wire.shutDown() }
+        }
+    }
+
+    /// Writes `envelope`, then ends the connection.
+    func sendAndClose(_ envelope: Envelope) {
+        outbound.async { [wire] in
+            do { try wire.write(envelope) } catch { wire.shutDown() }
+            wire.shutDown()
+        }
+    }
+
+    /// Ends the connection now (a stop; the reader wakes). A write still queued then fails.
+    func shutDown() { wire.shutDown() }
+
+    /// Ends the connection once every write queued so far went out (or failed): a refusal sent just before is never lost.
+    func shutDownAfterWrites() {
+        outbound.async { [wire] in wire.shutDown() }
+    }
+
+    /// Waits until every write queued so far went out or failed (a later one finds the connection shut down).
+    func drain() { outbound.sync {} }
+}
+
+/// The service's socket server: an accept loop on a thread of its own (`LocalSocket.accept`, retried on `EINTR` and
+/// `ECONNABORTED`), one reader thread per connection, and one task per connection that takes its frames in order: the
+/// first must be `Hello`; after it, each request id must be new, and each request is then handled in a task of its own, so
+/// a long one (`LoadSecrets` behind a Keychain dialog) never holds up a `StatusRequest`.
+final class IPCServer: @unchecked Sendable {
+    private let listener: Int32
+    private let handler: any ServiceRequestHandling
+    private let lock = NSLock()
+    private var stopping = false
+    private var connections: [ObjectIdentifier: ServiceConnection] = [:]
+    private let acceptDone = DispatchSemaphore(value: 0)
+    /// How often the accept loop looks at `stopping` while nobody connects.
+    static let pollMilliseconds: Int32 = 100
+
+    init(listener: Int32, handler: any ServiceRequestHandling) {
+        self.listener = listener
+        self.handler = handler
+    }
+
+    func start() {
+        let thread = Thread { [self] in
+            acceptLoop()
+            acceptDone.signal()
+        }
+        thread.name = "brahma.engine.accept"
+        thread.start()
+    }
+
+    /// Stops accepting, ends every connection and closes the listener (the caller removes the socket's name).
+    func stop() {
+        let open: [ServiceConnection] = lock.withLock {
+            stopping = true
+            return Array(connections.values)
+        }
+        acceptDone.wait()
+        open.forEach { connection in
+            connection.drain()   // what was answered goes out first (a `Shutdown`'s `Ack`)
+            connection.shutDown()
+        }
+        close(listener)
+    }
+
+    private var isStopping: Bool { lock.withLock { stopping } }
+
+    private func acceptLoop() {
+        while !isStopping {
+            var poller = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
+            let ready = poll(&poller, 1, Self.pollMilliseconds)
+            if ready <= 0 { continue }   // a timeout, or EINTR: look at `stopping` again
+            let fd: Int32
+            do throws(LocalSocketError) {
+                fd = try LocalSocket.accept(listener)
+            } catch {
+                // EINTR, ECONNABORTED (the client gave up between the poll and the accept), EAGAIN: try again; anything
+                // else is retried too, after a pause, so a transient shortage of descriptors does not spin.
+                if case .system(_, let code) = error, code == EINTR || code == ECONNABORTED || code == EAGAIN || code == EWOULDBLOCK { continue }
+                usleepOnThread(milliseconds: 50)
+                continue
+            }
+            // The listener is blocking, so the accepted socket is too; reads go through `poll`.
+            let connection = ServiceConnection(wire: WireConnection.accepted(fd))
+            let added: Bool = lock.withLock {
+                guard !stopping else { return false }
+                connections[ObjectIdentifier(connection)] = connection
+                return true
+            }
+            guard added else { connection.wire.close(); return }
+            serve(connection)
+        }
+    }
+
+    private func serve(_ connection: ServiceConnection) {
+        let (frames, continuation) = AsyncStream<Envelope>.makeStream()
+        // The reader thread alone closes the descriptor, once it no longer reads it and every queued write went out (or
+        // failed), so a descriptor number the system hands out again is never read or written by this connection.
+        let reader = Thread { [weak self] in
+            while true {
+                let envelope: Envelope?
+                do { envelope = try connection.wire.read(until: nil) } catch { envelope = nil }   // malformed or oversize: closed
+                guard let envelope else { break }
+                continuation.yield(envelope)
+            }
+            continuation.finish()
+            self?.forget(connection)
+        }
+        reader.name = "brahma.engine.connection"
+        reader.start()
+        let handler = self.handler
+        Task.detached {
+            var greeted = false
+            for await envelope in frames {
+                guard envelope.kind == .request else { connection.shutDown(); break }
+                if !greeted {
+                    // A client of another wire version: told so, in this version's words, and the connection ends.
+                    if envelope.type == Hello.type, envelope.v != WireProtocol.version {
+                        connection.sendAndClose(Self.refusal(to: envelope, .protocolMismatch(engine: WireProtocol.version, client: envelope.v)))
+                        break
+                    }
+                    guard envelope.type == Hello.type, let hello = Self.decodeHello(envelope) else { connection.shutDown(); break }
+                    let (answer, keep) = await handler.hello(hello, envelope: envelope, connection: connection)
+                    guard keep else { connection.sendAndClose(answer); break }
+                    connection.send(answer)
+                    greeted = true
+                    _ = connection.admit(id: envelope.id)
+                    continue
+                }
+                guard connection.admit(id: envelope.id) else {
+                    connection.send(Self.refusal(to: envelope, .refused("that request id was already used on this connection")))
+                    continue
+                }
+                // Strict decoding (SVC-4 security review): a body with a key its request type does not know is refused.
+                guard Self.bodyIsStrict(envelope) else {
+                    connection.send(Self.refusal(to: envelope, .refused("malformed request")))
+                    continue
+                }
+                Task.detached {
+                    if let answer = await handler.handle(envelope, connection: connection) { connection.send(answer) }
+                }
+            }
+            connection.shutDownAfterWrites()   // after the last answer went out; wakes the reader, which closes
+            await handler.closed(connection)
+        }
+    }
+
+    private func forget(_ connection: ServiceConnection) {
+        lock.withLock { _ = connections.removeValue(forKey: ObjectIdentifier(connection)) }
+        connection.drain()
+        connection.wire.close()
+    }
+
+    private static func decodeHello(_ envelope: Envelope) -> Hello? {
+        do { return try envelope.decodeStrict(Hello.self) } catch { return nil }
+    }
+
+    /// Whether the request's body reads strictly as its type (`Envelope.decodeStrict`). A type this build does not know
+    /// passes here: the policy table refuses it.
+    static func bodyIsStrict(_ envelope: Envelope) -> Bool {
+        guard let type = WireMessages.requestTypes.first(where: { $0.type == envelope.type }) else { return true }
+        func reads<T: WireRequest>(_ t: T.Type) -> Bool {
+            do {
+                _ = try envelope.decodeStrict(t)
+                return true
+            } catch {
+                return false
+            }
+        }
+        return reads(type)
+    }
+
+    static func refusal(to request: Envelope, _ error: WireError) -> Envelope {
+        let body: JSONValue
+        do { body = try Envelope.bodyOf(error) } catch { body = .null }
+        return Envelope(id: request.id, kind: .response, type: WireError.type, body: body)
+    }
+}
+
+/// A short pause on a plain thread (never a cooperative one).
+private func usleepOnThread(milliseconds: Int) {
+    Thread.sleep(forTimeInterval: Double(milliseconds) / 1000)
+}

@@ -2,6 +2,7 @@ import Testing
 import Foundation
 import BrahmaCore
 @testable import BrahmaAppModel
+import BrahmaService
 
 @MainActor @Suite(.scratch) struct AppModelEngineTests {
     @Test func tickRetriesTakeover() async throws {

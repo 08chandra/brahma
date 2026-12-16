@@ -7,13 +7,19 @@ import Glibc
 import BrahmaSafety
 import BrahmaFoundation
 
-/// Where the engine service listens and what its lock records (Plan R Task 14; the service writes both, Task 15).
+/// Where the engine service listens and what its lock records (Plan R Task 14; the service writes both, Task 15). The paths
+/// themselves are `BrahmaPaths`' (`serviceSocket`, `serviceLock`, `runDir`), the one source of truth.
 public enum EngineSocket {
-    public static let socketName = "engine.sock"
-    public static let lockName = "service.lock"
+    /// The socket's and the lock's names in the run directory (`WireTests` pins them to `BrahmaPaths`').
+    public static var socketName: String { "engine.sock" }
+    public static var lockName: String { "service.lock" }
 
     /// `<home>/run`: the service's private (0700) run directory.
-    public static func runDirectory(_ paths: BrahmaPaths) -> URL { paths.home.appending(path: "run", directoryHint: .isDirectory) }
+    public static func runDirectory(_ paths: BrahmaPaths) -> URL { paths.runDir }
+    /// `<home>/run/engine.sock`.
+    public static func socket(_ paths: BrahmaPaths) -> URL { paths.serviceSocket }
+    /// `<home>/run/service.lock`.
+    public static func lock(_ paths: BrahmaPaths) -> URL { paths.serviceLock }
 }
 
 /// What `<home>/run/service.lock` records while the service holds it: its pid and the process's start time (ruling 16). A
@@ -61,8 +67,7 @@ public struct ServiceLockRecord: Codable, Equatable, Sendable {
     /// The record, read without following a link; nil when it is missing or does not read. Not proof of a live service:
     /// `live` is.
     public static func read(_ paths: BrahmaPaths) -> ServiceLockRecord? {
-        let url = EngineSocket.runDirectory(paths).appending(path: EngineSocket.lockName)
-        guard let data = EngineFiles.readNoFollow(url, under: paths.home, limit: 4096) else { return nil }
+        guard let data = EngineFiles.readNoFollow(paths.serviceLock, under: paths.home, limit: 4096) else { return nil }
         do { return try JSONDecoder().decode(ServiceLockRecord.self, from: data) } catch { return nil }
     }
 }
@@ -162,8 +167,8 @@ enum RequestCodec {
 
 /// One socket to the engine: framed writes (whole frames, serialized) and blocking framed reads. Reads come from one
 /// thread at a time (the async client's reader thread, or the synchronous client's caller).
-final class WireConnection: @unchecked Sendable {
-    let fd: Int32
+package final class WireConnection: @unchecked Sendable {
+    package let fd: Int32
     private let lock = NSLock()
     private var isShutDown = false
     private var isClosed = false
@@ -171,6 +176,13 @@ final class WireConnection: @unchecked Sendable {
     private let writes = DispatchQueue(label: "brahma-engine-client-writes")
 
     private init(fd: Int32) { self.fd = fd }
+
+    /// The service's side of a connection `LocalSocket.accept` returned (Task 15): the same framing, the same send timeout.
+    package static func accepted(_ fd: Int32) -> WireConnection {
+        var limit = timeval(tv_sec: Int(sendTimeout.components.seconds), tv_usec: 0)
+        _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
+        return WireConnection(fd: fd)
+    }
 
     /// A write that cannot go out in this long means the engine stopped reading: the connection is given up.
     static let sendTimeout: Duration = .seconds(5)
@@ -181,7 +193,8 @@ final class WireConnection: @unchecked Sendable {
         let expected = ServiceLockRecord.live(paths)?.pid
         let fd: Int32
         do throws(LocalSocketError) {
-            fd = try LocalSocket.connect(runDir: EngineSocket.runDirectory(paths).path, name: EngineSocket.socketName,
+            let socketURL = paths.serviceSocket
+            fd = try LocalSocket.connect(runDir: socketURL.deletingLastPathComponent().path, name: socketURL.lastPathComponent,
                                          expectedServerPid: expected)
         } catch {
             throw EngineClientError(error)
@@ -193,7 +206,7 @@ final class WireConnection: @unchecked Sendable {
 
     /// Writes one whole frame. Any failure (a timeout, a reset, a short write) shuts the connection down: a frame is never
     /// continued after part of it went out (SVC-4 security review).
-    func write(_ envelope: Envelope) throws {
+    package func write(_ envelope: Envelope) throws {
         let frame = try Framing.encode(envelope)
         try lock.withLock {
             guard !isShutDown else { throw EngineClientError.closed }
@@ -229,7 +242,7 @@ final class WireConnection: @unchecked Sendable {
     }
 
     /// The next frame; nil when the engine closed the connection. Throws `timedOut` once `deadline` (awake time) passes.
-    func read(until deadline: SuspendingClock.Instant?) throws -> Envelope? {
+    package func read(until deadline: SuspendingClock.Instant?) throws -> Envelope? {
         var chunk = [UInt8](repeating: 0, count: 64 * 1024)
         while true {
             if let envelope = try Framing.decode(from: &buffer) { return envelope }
@@ -262,7 +275,7 @@ final class WireConnection: @unchecked Sendable {
     }
 
     /// Wakes a blocked reader and stops further writes; the descriptor stays open until `close`.
-    func shutDown() {
+    package func shutDown() {
         lock.withLock {
             guard !isShutDown else { return }
             isShutDown = true
@@ -271,7 +284,7 @@ final class WireConnection: @unchecked Sendable {
     }
 
     /// Closes the descriptor once (call it from the thread that reads, or when nothing reads).
-    func close() {
+    package func close() {
         shutDown()
         lock.withLock {
             guard !isClosed else { return }
