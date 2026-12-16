@@ -25,7 +25,7 @@ public final class EngineLock: @unchecked Sendable {
 
     /// Plan R Task 16 (ruling 14): whether this process holds the lock for `paths` itself (the service's engine, a restore
     /// in progress). Read without touching the lock: a probe from inside the holder answers at once.
-    public static func isHeldInProcess(paths: BrahmaPaths) -> Bool { held.withLock { ($0[path(paths)] ?? 0) > 0 } }
+    package static func isHeldInProcess(paths: BrahmaPaths) -> Bool { held.withLock { ($0[path(paths)] ?? 0) > 0 } }
 
     static func path(_ paths: BrahmaPaths) -> String { paths.home.appending(path: "orchestrator.lock").path }
 
@@ -82,12 +82,12 @@ public final class EngineLock: @unchecked Sendable {
 
     /// The pid the lock file records while the lock is held and that pid's start time matches (no executable check): what
     /// the engine service reports in `waitingForLock(pid:)` and watches for its exit. Never a pid to signal (`holder`).
-    public static func recordedHolder(paths: BrahmaPaths) -> Int32? { holderEntry(paths: paths)?.pid }
+    package static func recordedHolder(paths: BrahmaPaths) -> Int32? { holderEntry(paths: paths)?.pid }
 
     /// Whether `executablePath` is a Brahma engine's: `brahma` (the CLI, `brahma run` and `brahma engine serve`) or, while the
     /// app still embeds the engine (until Plan R Task 19), the app's main executable (`Brahma` in the bundle, `BrahmaApp`
     /// unbundled). Compared case-insensitively: the disk is.
-    public static func isEngineExecutable(_ executablePath: String) -> Bool {
+    package static func isEngineExecutable(_ executablePath: String) -> Bool {
         let name = URL(fileURLWithPath: executablePath).lastPathComponent.lowercased()
         return name == "brahma" || name == "brahmaapp"
     }
