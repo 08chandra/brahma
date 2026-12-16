@@ -24,19 +24,21 @@ import BrahmaTestSupport
         #expect(ExtensionImporterTests.sourceReads.count == 1)
         #expect(SafetyLint.Rule.pathCodeAlso.count == 2)
         #expect(SafetyLint.Rule.pathRemoveAllowed.count == 44)
+        #expect(SafetyLint.Rule.unixSocketAllowed.count == 10)
     }
 
-    /// The safety lint's baseline: 19 rules, 2,401 hits (Task 0b), split by the root each file sat in before Plan R moved
-    /// anything (a moved file counts under the root it came from, through `MovedPaths`).
+    /// The safety lint's baseline: 19 rules, 2,401 hits (Task 0b), plus SVC-4's `unixSocket` (50 hits: `LocalSocket` and the
+    /// reviewed AF_INET sites), split by the root each file sat in before Plan R moved anything (a moved file counts under the
+    /// root it came from, through `MovedPaths`).
     @Test func safetyLintBaselineIsPinned() throws {
         let baseline = try #require(try SafetyLint.baseline(root: Self.root))
-        #expect(baseline.count == 19, "\(baseline.keys.map(\.rawValue).sorted())")
-        #expect(baseline.values.reduce(0) { $0 + $1.values.reduce(0, +) } == 2_401)
+        #expect(baseline.count == 20, "\(baseline.keys.map(\.rawValue).sorted())")
+        #expect(baseline.values.reduce(0) { $0 + $1.values.reduce(0, +) } == 2_451)
         var byRoot: [String: Int] = [:]
         for files in baseline.values {
             for (path, n) in files { byRoot[Self.originRoot(path), default: 0] += n }
         }
-        #expect(byRoot == ["Sources/BrahmaCore": 2_140, "Sources/BrahmaSafety": 189, "Sources/brahma": 69, "Sources/BrahmaAppModel": 3],
+        #expect(byRoot == ["Sources/BrahmaCore": 2_159, "Sources/BrahmaSafety": 220, "Sources/brahma": 69, "Sources/BrahmaAppModel": 3],
                 "\(byRoot)")
     }
 

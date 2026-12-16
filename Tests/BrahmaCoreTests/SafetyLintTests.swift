@@ -15,7 +15,7 @@ import BrahmaTestSupport
 enum SafetyLint {
     enum Rule: String, CaseIterable {
         case spawn, sandboxPolicy, descriptor, fileAPI, dirWalk, loopbackHTTP, failOpen, alertScope, turnScope, publicBool, idSubject, companyWorkspace,
-             prompt, trustedToken, promptEscape, pathSplit, slashLiteral, pathPrefix, pathRemove
+             prompt, trustedToken, promptEscape, pathSplit, slashLiteral, pathPrefix, pathRemove, unixSocket
 
         /// The code-only pattern (spec §6.8.2). `alertScope` is matched by `alertScopeHits` instead, which reads the argument
         /// list up to the matching `)`. `failOpen` also holds spec §6.7's two other bans (S4): a `catch` with an empty body
@@ -117,6 +117,13 @@ enum SafetyLint {
             case .pathPrefix:
                 let part = #"[\w$]+(?:\([^()\n]*\)|\[[^\[\]\n]*\])?\??"#
                 return #"((?:"# + part + #"\.)*"# + part + #")?\.(hasPrefix|hasSuffix|contains|starts\(\s*with\s*:|dropFirst|dropLast)"#
+            // Plan R Task 14 (SVC-4 security review): sockets go through the kernel's `LocalSocket` (a Unix-domain socket)
+            // or one of the reviewed AF_INET sites (`unixSocketAllowed`): a bare or module-qualified call of socket, bind,
+            // connect, accept/accept4, listen or getpeereid (not a method call, a `func` declaration or an enum `case` of
+            // that name), and any `AF_UNIX`, `sockaddr_un` or `LOCAL_PEER…`.
+            case .unixSocket:
+                return #"(?:(?<![\w.])(?<!func )(?<!case )|\b(?:Darwin|Glibc|Foundation)\.)(?:socket|bind|connect|accept|accept4|listen|getpeereid)\("#
+                    + #"|\bAF_UNIX\b|\bsockaddr_un\b|\bLOCAL_PEER\w*"#
             case .idSubject:
                 return #"\bresolve\(\s*\.(?:preview\(\s*surfaceId\s*:|mainSmoke\(\s*companyId\s*:|release\(\s*releaseId\s*:|verificationRun\(|mergeRun\()"#
             }
@@ -132,7 +139,7 @@ enum SafetyLint {
             case .publicBool: return Self.policyAndPrincipal
             case .pathSplit, .slashLiteral, .pathPrefix: return Self.pathCode
             case .spawn, .sandboxPolicy, .descriptor, .fileAPI, .dirWalk, .loopbackHTTP, .failOpen, .alertScope, .turnScope, .idSubject,
-                 .companyWorkspace, .prompt, .trustedToken, .promptEscape, .pathRemove:
+                 .companyWorkspace, .prompt, .trustedToken, .promptEscape, .pathRemove, .unixSocket:
                 return nil
             }
         }
@@ -177,7 +184,7 @@ enum SafetyLint {
             case .slashLiteral: return SiteExempt.slashLiteral
             case .pathPrefix: return SiteExempt.pathPrefix
             case .spawn, .sandboxPolicy, .descriptor, .fileAPI, .dirWalk, .loopbackHTTP, .failOpen, .alertScope, .turnScope, .publicBool,
-                 .idSubject, .companyWorkspace, .prompt, .trustedToken, .promptEscape, .pathSplit, .pathRemove:
+                 .idSubject, .companyWorkspace, .prompt, .trustedToken, .promptEscape, .pathSplit, .pathRemove, .unixSocket:
                 return [:]
             }
         }
@@ -199,6 +206,7 @@ enum SafetyLint {
             case .failOpen: return ["Sources/BrahmaSafety/", "Sources/BrahmaCore/Principal/"]
             case .alertScope, .idSubject, .prompt: return SafetyLint.scanned.map { $0 + "/" }
             case .pathRemove: return (SafetyLint.scanned + Self.pathCodeAlso).map { $0 + "/" }
+            case .unixSocket: return (SafetyLint.scanned + Self.appAndHelpers).map { $0 + "/" }
             case .trustedToken: return (SafetyLint.scanned + Self.appAndHelpers).map { $0 + "/" }
             case .publicBool: return Self.policyAndPrincipal
             case .pathSplit, .slashLiteral, .pathPrefix: return Self.pathCode
@@ -238,6 +246,7 @@ enum SafetyLint {
             switch self {
             case .sandboxPolicy, .companyWorkspace, .trustedToken: return Self.appAndHelpers
             case .pathSplit, .slashLiteral, .pathPrefix, .pathRemove: return Self.pathCodeAlso
+            case .unixSocket: return Self.appAndHelpers
             case .spawn, .descriptor, .fileAPI, .dirWalk, .loopbackHTTP, .failOpen, .alertScope, .turnScope, .publicBool, .idSubject,
                  .prompt, .promptEscape:
                 return []
@@ -319,6 +328,21 @@ enum SafetyLint {
             "Sources/BrahmaSafety/Process/ChildGroups.swift": "`unlink` of the engine's own child-group record files (`.group`, never followed)",
         ]
 
+        /// `unixSocket`'s allowlist (SVC-4 security review): the kernel's `LocalSocket` and the reviewed AF_INET sites, each
+        /// with its reason, its count baseline-bounded; and two local closures that are merely named `accept`.
+        static let unixSocketAllowed: [String: String] = [
+            "Sources/BrahmaSafety/Net/LocalSocket.swift": "the one Unix-domain socket implementation (Plan R Task 14, security-reviewed)",
+            "Sources/BrahmaSafety/Sandbox/EgressProxy.swift": "the egress proxy's loopback AF_INET listener and its upstream AF_INET connects",
+            "Sources/BrahmaSafety/Helper/LoopbackHTTP.swift": "the helper's loopback AF_INET HTTP request (127.0.0.1 only)",
+            "Sources/BrahmaSafety/Helper/Ops/SelftestOp.swift": "the helper selftest's AF_INET connect probes (the sandbox must refuse them)",
+            "Sources/BrahmaCore/Net/LoopbackListener.swift": "the engine's loopback AF_INET listener (the model gateway and friends)",
+            "Sources/BrahmaCore/Release/DevHost.swift": "the dev release scenario's loopback AF_INET host",
+            "Sources/BrahmaCore/Safety/CanaryGateway.swift": "the canary's AF_INET connect probes of the gateway port (loopback)",
+            "Sources/BrahmaCore/Preview/Supervision.swift": "the preview port allocator's AF_INET/AF_INET6 bind probe (127.0.0.1 / ::1)",
+            "Sources/BrahmaCore/Show/GlobalSearch.swift": "a local closure named `accept` (a search filter), not the C call",
+            "Sources/BrahmaCore/Outcomes/ReplayScrub.swift": "a local closure named `accept` (a scrub predicate), not the C call",
+        ]
+
         static func stem(_ path: String) -> String { String(path.split(separator: "/").last ?? "").replacingOccurrences(of: ".swift", with: "") }
 
         static let appAndHelpers = ["Sources/BrahmaApp", "Sources/BrahmaAppModel", "Sources/BrahmaKeychain", "Sources/BrahmaMapKit",
@@ -352,6 +376,7 @@ enum SafetyLint {
             case .dirWalk:
                 return Self.rawFileExempt.filter { Self.stem($0.key) == "Purge" }
             case .pathRemove: return Self.pathRemoveAllowed
+            case .unixSocket: return Self.unixSocketAllowed
             case .sandboxPolicy, .loopbackHTTP, .failOpen, .alertScope, .turnScope, .publicBool, .idSubject, .prompt, .promptEscape:
                 return [:]
             // None: every split in the kernel and the engine is on the byte (`PathBytes`), the non-filesystem ones too (a
@@ -1034,6 +1059,23 @@ enum SafetyLint {
 
     /// A rule's `zero` directories have no hit. S3 set the first (`spawn` in `Verify/` and `Sandbox/`, S5: all of `BrahmaCore` and
     /// the CLI); later tasks fill the rest.
+    /// SVC-4 security review: `LocalSocket`'s `afterBind:` hook (run between the bind and the re-check) is the tests' alone:
+    /// no source passes it, and it is declared only in `LocalSocket.swift`, internal (no `package` or `public`).
+    @Test func afterBindHookIsTestOnly() throws {
+        let root = EngineGitGuardTests.packageRoot
+        var users: [String] = []
+        for dir in SafetyLint.scanned + SafetyLint.Rule.appAndHelpers {
+            for (path, text) in try SafetyLint.sources(under: dir, root: root) where text.contains("afterBind:") {
+                users.append(path)
+            }
+        }
+        #expect(users == ["Sources/BrahmaSafety/Net/LocalSocket.swift"])
+        let source = try String(contentsOf: root.appending(path: "Sources/BrahmaSafety/Net/LocalSocket.swift"), encoding: .utf8)
+        let declaration = try #require(source.split(separator: "\n").first { $0.contains("func listen(") && $0.contains("afterBind:") })
+        #expect(!declaration.contains("package ") && !declaration.contains("public "), "\(declaration)")
+        #expect(source.components(separatedBy: "afterBind:").count == 3, "declared once and forwarded once (`afterBind: nil`)")
+    }
+
     @Test func zeroScopesAreZero() throws {
         let hits = try SafetyLint.hits(root: Self.root)
         var offenders: [String] = []

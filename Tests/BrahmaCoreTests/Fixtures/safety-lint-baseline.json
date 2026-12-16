@@ -518,5 +518,17 @@
     "Sources/BrahmaCore/Orchestrator+Sandbox.swift" : 1,
     "Sources/BrahmaCore/Safety/SandboxCanary.swift" : 1,
     "Sources/BrahmaCore/Store/Store+Sandbox.swift" : 1
+  },
+  "unixSocket" : {
+    "Sources/BrahmaCore/Net/LoopbackListener.swift" : 4,
+    "Sources/BrahmaCore/Outcomes/ReplayScrub.swift" : 1,
+    "Sources/BrahmaCore/Preview/Supervision.swift" : 4,
+    "Sources/BrahmaCore/Release/DevHost.swift" : 5,
+    "Sources/BrahmaCore/Safety/CanaryGateway.swift" : 4,
+    "Sources/BrahmaCore/Show/GlobalSearch.swift" : 1,
+    "Sources/BrahmaSafety/Helper/LoopbackHTTP.swift" : 3,
+    "Sources/BrahmaSafety/Helper/Ops/SelftestOp.swift" : 3,
+    "Sources/BrahmaSafety/Net/LocalSocket.swift" : 19,
+    "Sources/BrahmaSafety/Sandbox/EgressProxy.swift" : 6
   }
 }
