@@ -57,7 +57,7 @@ import BrahmaTestSupport
         #expect(totals == [
             "alertScope": 0, "companyWorkspace": 2, "descriptor": 352, "dirWalk": 48, "failOpen": 1_047, "fileAPI": 330, "idSubject": 0,
             "loopbackHTTP": 40, "pathPrefix": 0, "pathRemove": 121, "pathSplit": 0, "prompt": 0, "promptEscape": 430, "publicBool": 0,
-            "sandboxPolicy": 12, "slashLiteral": 0, "spawn": 3, "trustedToken": 11, "turnScope": 5, "unixSocket": 51,
+            "sandboxPolicy": 12, "slashLiteral": 0, "spawn": 3, "trustedToken": 11, "turnScope": 5, "unixSocket": 49,
         ])
         // Every key names a file that exists now (a stale key would hold a count no scan can reach).
         for (rule, files) in baseline {

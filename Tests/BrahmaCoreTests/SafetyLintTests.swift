@@ -118,24 +118,23 @@ enum SafetyLint {
                 let part = #"[\w$]+(?:\([^()\n]*\)|\[[^\[\]\n]*\])?\??"#
                 return #"((?:"# + part + #"\.)*"# + part + #")?\.(hasPrefix|hasSuffix|contains|starts\(\s*with\s*:|dropFirst|dropLast)"#
             // Plan R Task 14 (SVC-4 security review): sockets go through the kernel's `LocalSocket` (a Unix-domain socket)
-            // or one of the reviewed AF_INET sites (`unixSocketAllowed`). Matched (the SVC-4 lint review widened it to every
-            // evasion it compiled):
-            // - a bare call of socket, socketpair, bind, connect, accept/accept4, listen or getpeereid, with or without
-            //   backticks and white space before the `(` (not a method call, a `func` declaration or an enum `case`);
-            // - the module-qualified name (`Darwin.connect`, `Glibc.bind`, `Musl.socket`, `Foundation.listen`), called or not
-            //   (a function reference);
-            // - the bare name as a value: after `=`, `(`, `,` or `:` and before `)`, `,`, `;` or the line's end (a
-            //   reference typed `@convention(c)`, or passed on), except a memberwise `self.x = x`;
+            // or one of the reviewed AF_INET sites (`unixSocketAllowed`). Read on `unixSocketCode` (comments and string
+            // contents blanked, interpolations kept), per file less `unixSocketExempt`. Matched (the SVC-4 lint review's
+            // fix-check: every evasion it compiled):
+            // - any bare use of socket, socketpair, bind, connect, accept/accept4, listen, getpeereid or dlsym, with or
+            //   without backticks: a call (white space before the `(` or not), a value (`= connect`, `[connect]`,
+            //   `{ connect }`, `return connect`, `connect as …`, a typed `@convention(c)` reference). Not a member (`.connect`),
+            //   a `func`, `case`, `let` or `var` declaration of that name, or a label (`connect:`);
+            // - the module-qualified name (`Darwin.connect`, `Glibc . bind`, `Musl.socket`, `Foundation.listen`);
             // - Network.framework (`NWConnection`, `NWListener`, `NWEndpoint`, `.unix(path:)`), `CFSocket…`, `AF_`/`PF_`
-            //   `UNIX`/`LOCAL`, `sockaddr_un`, `LOCAL_PEER…`, and `dlsym(` (a symbol looked up by name), except a lookup of a
-            //   literal `posix_spawn_…` name (`Spawn`'s `addclosefrom_np`).
+            //   `UNIX`/`LOCAL`, `sockaddr_un`, `LOCAL_PEER…`, and the other symbol lookups (`NSAddressOfSymbol`,
+            //   `CFBundleGetFunctionPointerForName`).
             case .unixSocket:
-                let names = #"(?:socketpair|socket|bind|connect|accept4|accept|listen|getpeereid)"#
-                return #"(?<![\w.])(?<!func )(?<!case )`?"# + names + #"`?\s*\("#
+                let names = #"(?:socketpair|socket|bind|connect|accept4|accept|listen|getpeereid|dlsym)"#
+                return #"(?<![\w.])(?<!func )(?<!case )(?<!let )(?<!var )`?"# + names + #"`?(?![\w:`])"#
                     + #"|\b(?:Darwin|Glibc|Musl|Foundation)\s*\.\s*`?"# + names + #"`?(?!\w)"#
-                    + #"|(?<=[=(,:]\s{0,8})(?<!self\.\w{1,16} = )`?"# + names + #"`?(?=[ \t]*(?:[),;\n]|$))"#
                     + #"|\bNW(?:Connection|Listener|Endpoint)\b|\.unix\(\s*path\s*:|\bCFSocket\w*|\b(?:AF|PF)_(?:UNIX|LOCAL)\b"#
-                    + #"|\bsockaddr_un\b|\bLOCAL_PEER\w*|\bdlsym\((?![^()\n]*"posix_spawn_\w*")"#
+                    + #"|\bsockaddr_un\b|\bLOCAL_PEER\w*|\bNSAddressOfSymbol\b|\bCFBundleGetFunctionPointerForName\b"#
             case .idSubject:
                 return #"\bresolve\(\s*\.(?:preview\(\s*surfaceId\s*:|mainSmoke\(\s*companyId\s*:|release\(\s*releaseId\s*:|verificationRun\(|mergeRun\()"#
             }
@@ -349,10 +348,28 @@ enum SafetyLint {
             "Sources/BrahmaSafety/Helper/Ops/SelftestOp.swift": "the helper selftest's AF_INET connect probes (the sandbox must refuse them)",
             "Sources/BrahmaCore/Net/LoopbackListener.swift": "the engine's loopback AF_INET listener (the model gateway and friends)",
             "Sources/BrahmaCore/Release/DevHost.swift": "the dev release scenario's loopback AF_INET host",
-            "Sources/BrahmaCore/Safety/CanaryGateway.swift": "the canary's AF_INET connect probes of the gateway port (loopback); one more hit is the prose \"a socket (errno\" of its error text (the SVC-4 lint review widened the pattern to white space before the paren)",
+            "Sources/BrahmaCore/Safety/CanaryGateway.swift": "the canary's AF_INET connect probes of the gateway port (loopback)",
             "Sources/BrahmaCore/Preview/Supervision.swift": "the preview port allocator's AF_INET/AF_INET6 bind probe (127.0.0.1 / ::1)",
             "Sources/BrahmaCore/Show/GlobalSearch.swift": "a local closure named `accept` (a search filter), not the C call",
             "Sources/BrahmaCore/Outcomes/ReplayScrub.swift": "a local closure named `accept` (a scrub predicate), not the C call",
+        ]
+
+        /// `unixSocket`'s per-site exemptions (SVC-4 lint fix-check): file → a pattern of the exact text, read on the hit's own
+        /// line of the file as written (comments and strings kept) → why it is no socket. Each pattern exempts at most as
+        /// many hits on its line as it matches there, and must still exempt one (`unixSocketExemptionsAreLive`).
+        static var unixSocketExempt: [String: [String: String]] { MovedPaths.rekeyed(declaredUnixSocketExempt) }
+
+        static let declaredUnixSocketExempt: [String: [String: String]] = [
+            "Sources/BrahmaCore/Preview/PreviewAdapter.swift": [
+                #"\bself\.(listen) = \1\b"#: "the memberwise init of its `listen` dependency (`PortOwnership`), not the C call",
+            ],
+            "Sources/BrahmaCore/Preview/PreviewLoopback.swift": [
+                #"\{ listen\.ownership\(port: port,"#: "its `listen` dependency (`deps.listen`, a `PortOwnership`), asked who owns the port",
+            ],
+            "Sources/BrahmaSafety/Process/Spawn.swift": [
+                #"\bdlsym\(\s*\w+\s*,\s*"posix_spawn_file_actions_addclosefrom_np"\s*\)"#:
+                    "the lookup of posix_spawn's addclosefrom_np (absent on older macOS), no socket call",
+            ],
         ]
 
         static func stem(_ path: String) -> String { String(path.split(separator: "/").last ?? "").replacingOccurrences(of: ".swift", with: "") }
@@ -682,6 +699,7 @@ enum SafetyLint {
             case .companyWorkspace: found = companyWorkspaceHits(in: EngineGitGuardTests.code(text)).map { ($0.line, $0.text, nil) }
             case .slashLiteral: found = slashLiteralHits(in: slashLiteralCode(text)).map { ($0.line, $0.text, Optional($0.snippet)) }
             case .pathPrefix: found = pathPrefixHits(in: slashLiteralCode(text)).map { ($0.line, $0.text, Optional($0.snippet)) }
+            case .unixSocket: found = unixSocketHits(in: text, path: path).map { ($0.line, $0.text, nil) }
             default: found = regexHits(in: EngineGitGuardTests.code(text), pattern: rule.pattern).map { ($0.line, $0.text, nil) }
             }
             out[rule, default: []] += found.map { (rule, path, Hit(path: path, line: $0.line, text: $0.text), $0.snippet) }
@@ -817,6 +835,90 @@ enum SafetyLint {
             out.append((offset: open, line: line(of: open, in: ns), text: lineText(at: open, in: ns)))
         }
         return out.sorted { $0.offset < $1.offset }.map { ($0.line, $0.text) }
+    }
+
+    /// `unixSocket`'s hits in a file's `text` (read on `unixSocketCode`), less the file's `unixSocketExempt` sites (nil
+    /// `path`: none).
+    static func unixSocketHits(in text: String, path: String?) -> [(line: Int, text: String)] {
+        let hits = regexHits(in: unixSocketCode(text), pattern: Rule.unixSocket.pattern)
+        guard let path, let exempt = Rule.unixSocketExempt[path] else { return hits }
+        let lines = text.components(separatedBy: "\n")
+        var left: [Int: [String: Int]] = [:]
+        return hits.filter { hit in
+            let raw = hit.line <= lines.count ? lines[hit.line - 1] : ""
+            for pattern in exempt.keys.sorted() {
+                let n = left[hit.line]?[pattern] ?? regexHits(in: raw, pattern: pattern).count
+                left[hit.line, default: [:]][pattern] = n
+                if n > 0 {
+                    left[hit.line]?[pattern] = n - 1
+                    return false
+                }
+            }
+            return true
+        }
+    }
+
+    /// `text` with every comment and the inside of every string literal blanked (newlines kept), but each interpolation's
+    /// code kept (`"\(connect(fd, a, l))"` is a call): the prose of a message never reads as a socket call.
+    static func unixSocketCode(_ text: String) -> String {
+        let c = Array(text.unicodeScalars)
+        var out = c
+        func blank(_ j: Int) { if out[j] != "\n" { out[j] = " " } }
+        var i = 0
+        while i < c.count {
+            if c[i] == "/", i + 1 < c.count, c[i + 1] == "/" {
+                while i < c.count, c[i] != "\n" { blank(i); i += 1 }
+                continue
+            }
+            if c[i] == "/", i + 1 < c.count, c[i + 1] == "*" {
+                var depth = 0
+                while i < c.count {
+                    if c[i] == "/", i + 1 < c.count, c[i + 1] == "*" { depth += 1; blank(i); blank(i + 1); i += 2; continue }
+                    if c[i] == "*", i + 1 < c.count, c[i + 1] == "/" {
+                        depth -= 1; blank(i); blank(i + 1); i += 2
+                        if depth == 0 { break }
+                        continue
+                    }
+                    blank(i); i += 1
+                }
+                continue
+            }
+            guard c[i] == "#" || c[i] == "\"" else { i += 1; continue }
+            var hashes = 0, j = i
+            while j < c.count, c[j] == "#" { hashes += 1; j += 1 }
+            guard j < c.count, c[j] == "\"" else { i = j; continue }
+            let quotes = j + 2 < c.count && c[j + 1] == "\"" && c[j + 2] == "\"" ? 3 : 1
+            var k = j + quotes
+            func closes(_ at: Int) -> Bool {
+                guard at + quotes + hashes <= c.count else { return false }
+                return (0..<quotes).allSatisfy { c[at + $0] == "\"" } && (0..<hashes).allSatisfy { c[at + quotes + $0] == "#" }
+            }
+            while k < c.count {
+                if closes(k) { k += quotes + hashes; break }
+                if c[k] == "\\", k + hashes + 1 < c.count, (0..<hashes).allSatisfy({ c[k + 1 + $0] == "#" }) {
+                    let after = k + 1 + hashes
+                    if c[after] == "(" {
+                        // An interpolation: its code stays, up to the matching `)`.
+                        var depth = 0, m = after
+                        while m < c.count {
+                            if c[m] == "(" { depth += 1 } else if c[m] == ")" { depth -= 1; if depth == 0 { break } }
+                            m += 1
+                        }
+                        k = m + 1
+                        continue
+                    }
+                    blank(k); for h in 0..<hashes { blank(k + 1 + h) }
+                    if after < c.count { blank(after) }
+                    k = after + 1
+                    continue
+                }
+                blank(k); k += 1
+            }
+            i = k
+        }
+        var s = String.UnicodeScalarView()
+        s.append(contentsOf: out)
+        return String(s)
     }
 
     static func regexHits(in code: String, pattern: String) -> [(line: Int, text: String)] {
@@ -1090,7 +1192,7 @@ enum SafetyLint {
 
     /// SVC-4 lint review: the `unixSocket` pattern catches every evasion the reviewer compiled, and none of its near misses.
     @Test func unixSocketCatchesEvasions() {
-        func hits(_ code: String) -> Int { SafetyLint.regexHits(in: code, pattern: SafetyLint.Rule.unixSocket.pattern).count }
+        func hits(_ code: String, in path: String? = nil) -> Int { SafetyLint.unixSocketHits(in: code, path: path).count }
         #expect(hits("let fd = socket(AF_UNIX, SOCK_STREAM, 0)") == 2)
         #expect(hits("_ = connect (fd, address, length)") == 1, "white space before the paren")
         #expect(hits("_ = `connect`(fd, address, length)") == 1, "backticks")
@@ -1105,17 +1207,61 @@ enum SafetyLint {
         #expect(hits("let c = NWConnection(to: .unix(path: p), using: .tcp)") == 2, "Network.framework's .unix(path:)")
         #expect(hits("let l = try NWListener(using: params); let e = NWEndpoint.unix(path: p)") == 3)
         #expect(hits("let s = CFSocketCreate(nil, PF_INET, 0, 0, 0, nil, nil)") == 1)
-        #expect(hits("let f = dlsym(handle, \"connect\")") == 1)
         #expect(hits("let p = socketpair(AF_LOCAL, SOCK_STREAM, 0, &fds)") == 2)
         #expect(hits("var t = audit_token_t(); _ = getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, &t, &n)") == 1)
-        // Near misses: methods, declarations, cases, labels and names that only contain a socket word.
+        // The fix-check's evasions.
+        #expect(hits("self.f = connect") == 1, "a member assigned the function")
+        #expect(hits("let f = dlsym(handle, \"connect\")") == 1)
+        #expect(hits("let f = dlsym(handle, c ? \"connect\" : \"posix_spawn_file_actions_addclosefrom_np\")",
+                     in: "Sources/BrahmaSafety/Process/Spawn.swift") == 1, "the ?: literal trick is not the exempt lookup")
+        #expect(hits("let f = dlsym (handle, name)") == 1, "dlsym with white space")
+        #expect(hits("let f = `dlsym`(handle, name)") == 1, "backticked dlsym")
+        #expect(hits("let dl = dlsym\nlet f = dl(handle, name)") == 1, "dlsym as a value")
+        #expect(hits("let f = Darwin.dlsym") == 1)
+        #expect(hits("let f = NSAddressOfSymbol(s); let g = CFBundleGetFunctionPointerForName(b, n)") == 2)
+        #expect(hits("let f = connect as @convention(c) (Int32, UnsafePointer<sockaddr>?, socklen_t) -> Int32") == 1, "connect as CF")
+        #expect(hits("func f() -> F { return connect }") == 1, "return connect")
+        #expect(hits("let f = { connect }()") == 1, "{ connect }()")
+        #expect(hits("let fs = [connect]") == 1, "[connect]")
+        #expect(hits("let f =         connect") == 1, "= and nine spaces")
+        #expect(hits("let f = cond ? connect : bind") == 2, "a ternary")
+        #expect(hits("_ = \"\\(connect(fd, a, l))\"") == 1, "a call inside an interpolation")
+        #expect(hits("_ = #\"\\#(listen(fd, 1))\"#") == 1, "inside a raw string's interpolation")
+        // Near misses: members, declarations, cases, labels, names that only contain a socket word, prose.
         #expect(hits("try client.connect(); self.connect(); conn.accept(x)") == 0)
         #expect(hits("func connect(_ paths: BrahmaPaths) throws -> W\ncase socket(String)") == 0)
-        #expect(hits("let socket = paths.serviceSocket\nLocalSocket.listen(runDir: socket.deletingLastPathComponent().path, name: n)") == 0)
+        #expect(hits("let socket = paths.serviceSocket; var listen = false") == 0, "a declaration")
+        #expect(hits("f(listen: true, connect: x); init(socket: Int32)") == 0, "labels")
         #expect(hits("let listener = try LocalSocket.listen(runDir: d, name: n); f(socketName: x); let acceptDone = s") == 0)
         #expect(hits("let unixTime = 0; .unixEpoch; NWFoo()") == 0)
-        #expect(hits("self.helper = helper; self.listen = listen; self.processes = processes") == 0, "a memberwise init")
-        #expect(hits("let symbol = dlsym(handle, \"posix_spawn_file_actions_addclosefrom_np\")") == 0)
+        #expect(hits("throw Fail(\"could not connect (errno \\(errno)) to the socket\")") == 0, "prose in a message")
+        #expect(hits("/* listen(fd) */ // connect(fd)\nlet s = \"\"\"\nlisten (to me)\n\"\"\"") == 0, "comments and a multiline string")
+        // The per-file exemptions: each file's exact text only.
+        let memberwise = "self.helper = helper; self.listen = listen; self.processes = processes"
+        #expect(hits(memberwise) == 1)
+        #expect(hits(memberwise, in: "Sources/BrahmaCore/Preview/PreviewAdapter.swift") == 0)
+        #expect(hits("self.f = listen", in: "Sources/BrahmaCore/Preview/PreviewAdapter.swift") == 1, "only `self.listen = listen`")
+        let closefrom = "let symbol = dlsym(handle, \"posix_spawn_file_actions_addclosefrom_np\")"
+        #expect(hits(closefrom) == 1)
+        #expect(hits(closefrom, in: "Sources/BrahmaSafety/Process/Spawn.swift") == 0)
+        #expect(hits(closefrom + "; let g = dlsym(handle, name)", in: "Sources/BrahmaSafety/Process/Spawn.swift") == 1,
+                "one exempt lookup exempts one hit")
+        #expect(hits(closefrom, in: "Sources/BrahmaSafety/Process/Other.swift") == 1, "another file is not exempt")
+    }
+
+    /// Every `unixSocketExempt` site still exempts a hit of its file (else the exemption is dropped).
+    @Test func unixSocketExemptionsAreLive() throws {
+        let root = EngineGitGuardTests.packageRoot
+        for (path, sites) in SafetyLint.Rule.unixSocketExempt {
+            let text = try String(contentsOf: root.appending(path: path), encoding: .utf8)
+            let all = SafetyLint.unixSocketHits(in: text, path: nil)
+            let kept = SafetyLint.unixSocketHits(in: text, path: path)
+            #expect(all.count - kept.count == sites.count, "\(path): each exemption exempts one hit")
+            for (pattern, reason) in sites {
+                #expect(!reason.isEmpty)
+                #expect(SafetyLint.regexHits(in: text, pattern: pattern).count == 1, "\(path): \(pattern) matches once")
+            }
+        }
     }
 
     /// SVC-4 security review: `umask(` (process-wide: it tightens every other thread's files while it is set) appears only in
