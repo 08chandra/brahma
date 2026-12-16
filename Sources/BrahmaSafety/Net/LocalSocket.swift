@@ -71,8 +71,9 @@ package enum LocalSocketError: Error, Equatable, Sendable, CustomStringConvertib
 /// - After the bind the entry is checked again on the directory descriptor (a socket owned by this user, else the socket
 ///   is closed and the call refused), then set to 0600 with `fchmodat(AT_SYMLINK_NOFOLLOW)` on the entry (an `fchmod` of
 ///   the socket descriptor does not set the bound path's mode on macOS).
-/// - The bind runs under umask 077, so the socket is never reachable by others even before its chmod; after the bind the
-///   directory must still be in place (`isInPlace`) and the path, opened again, must name the very entry checked on the
+/// - Off Darwin the bind runs under umask 077 (the chmod may not be available there); on macOS it does not (a process-wide
+///   umask would briefly tighten other threads' files), and the 0700 run directory keeps others out until the chmod. After
+///   the bind the directory must still be in place (`isInPlace`) and the path, opened again, must name the very entry checked on the
 ///   descriptor (device and inode), so a run directory swapped by rename is refused.
 /// - Every descriptor is close-on-exec from the moment it exists. macOS sets `SO_NOSIGPIPE` on each; elsewhere there is no
 ///   such option, so a caller writes with `send(…, MSG_NOSIGNAL)` (or ignores SIGPIPE).
@@ -101,12 +102,23 @@ package enum LocalSocket {
         let fd = try newSocket()
         do throws(LocalSocketError) {
             try withAddress(path) { address, length throws(LocalSocketError) in
-                let (result, err) = umaskLock.withLock {
-                    let saved = umask(0o077)
-                    defer { umask(saved) }
+                let bindNow = { () -> (Int32, Int32) in
                     let result = bind(fd, address, length)
                     return (result, errno)
                 }
+                #if canImport(Darwin)
+                // macOS: the 0700 directory and the `fchmodat` below cover the window; a process-wide umask would briefly
+                // tighten the files and children of every other thread (SVC-4 security review).
+                let (result, err) = bindNow()
+                #else
+                // Off Darwin the chmod may be unavailable (an older glibc cannot change a mode without following links), so
+                // the bind itself makes the entry private.
+                let (result, err) = umaskLock.withLock {
+                    let saved = umask(0o077)
+                    defer { umask(saved) }
+                    return bindNow()
+                }
+                #endif
                 guard result == 0 else { throw .system(operation: "bind", errno: err) }
             }
             afterBind?()
@@ -229,7 +241,9 @@ package enum LocalSocket {
         return st
     }
 
+    #if !canImport(Darwin)
     private static let umaskLock = NSLock()
+    #endif
 
     /// The run directory, opened and judged, and the socket's absolute path.
     private static func privateDirectory(_ runDir: String, _ name: String) throws(LocalSocketError) -> (EngineFiles.OpenDirectory, String) {
