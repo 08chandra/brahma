@@ -17,7 +17,7 @@ import BrahmaTestSupport
         #expect(MainGuardTests.mainWriters.count == 4, "\(MainGuardTests.mainWriters.sorted())")
         #expect(MainGuardTests.toolPrefixes.first?.hasSuffix("/MCP/") == true, "the main guard's tool prefix is the MCP directory")
         #expect(EmergencyStopTests.declaredToolDirs.count == 1)
-        #expect(NoKeychainTests.declaredRoots.count == 2)
+        #expect(NoKeychainTests.declaredRoots.count == 3)
         #expect(SecretTests.cliSources.count == 2)
         #expect(AwakeTimeTests.roots == ["Sources", "Tests"], "whole trees")
         // One importer source, read by two tests (Task 0's "2 reads").

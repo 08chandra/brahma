@@ -52,9 +52,13 @@ if [ "$changed" = 1 ]; then
       case "$path" in
         Sources/brahma/*|Sources/brahma-helper/*|Sources/brahma-pdf/*|Sources/BrahmaKeychain/*) targets+=" BrahmaCoreTests" ;;
         Sources/BrahmaApp/*) targets+=" BrahmaAppModelTests" ;;
-        Sources/BrahmaSafety/*|Sources/CSandboxCheck/*) targets+=" BrahmaSafetyTests BrahmaCoreTests" ;;
-        # Plan R: the layers split out of BrahmaCore reach the same tests through it (BrahmaCore re-exports them).
-        Sources/BrahmaCore/*|Sources/BrahmaFoundation/*|Sources/BrahmaModel/*) targets+=" BrahmaCoreTests BrahmaAppModelTests" ;;
+        Sources/BrahmaSafety/*|Sources/CSandboxCheck/*) targets+=" BrahmaSafetyTests BrahmaCoreTests BrahmaServiceTests" ;;
+        Sources/BrahmaCore/*) targets+=" BrahmaCoreTests BrahmaAppModelTests" ;;
+        # Plan R: the layers split out of BrahmaCore reach the same tests through it (BrahmaCore re-exports them), and the
+        # engine client, which sits on them (Task 14).
+        Sources/BrahmaFoundation/*|Sources/BrahmaModel/*) targets+=" BrahmaCoreTests BrahmaAppModelTests BrahmaServiceTests" ;;
+        # The engine client: its own tests, and BrahmaCoreTests' source guards that scan it.
+        Sources/BrahmaEngineClient/*) targets+=" BrahmaServiceTests BrahmaCoreTests" ;;
         Sources/BrahmaAppModel/*) targets+=" BrahmaAppModelTests BrahmaMapKitTests" ;;
         Sources/BrahmaMapKit/*) targets+=" BrahmaMapKitTests" ;;
         Tests/Fixtures/*) whole="shared test fixtures changed" ;;

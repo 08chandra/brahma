@@ -175,9 +175,8 @@ enum PackageManifest {
             }
             return seen
         }
-        // Every name here must be a target (a missing one fails, never skips). `BrahmaEngineClient` joins the list in the
-        // commit that adds the target.
-        let below = ["CSandboxCheck", "BrahmaSafety", "BrahmaFoundation", "BrahmaModel", "brahma-helper"]
+        // Every name here must be a target (a missing one fails, never skips).
+        let below = ["CSandboxCheck", "BrahmaSafety", "BrahmaFoundation", "BrahmaModel", "BrahmaEngineClient", "brahma-helper"]
         for name in below {
             #expect(deps[name] != nil, "\(name) is not a target of the manifest")
             #expect(!closure(name).contains("BrahmaCore"), "\(name) reaches BrahmaCore")

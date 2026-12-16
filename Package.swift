@@ -24,6 +24,9 @@ let package = Package(
         // variables and the small utilities; BrahmaModel the model values (GRDB records). BrahmaCore re-exports both.
         .target(name: "BrahmaFoundation", dependencies: ["BrahmaSafety"]),
         .target(name: "BrahmaModel", dependencies: ["BrahmaFoundation", "BrahmaSafety", .product(name: "GRDB", package: "GRDB.swift")]),
+        // Plan R Task 14 (SVC-4): the engine service's wire and its clients (the app's, the CLI's, `EngineSuspension`'s). Below
+        // BrahmaCore, not re-exported: only what links it sees it.
+        .target(name: "BrahmaEngineClient", dependencies: ["BrahmaSafety", "BrahmaFoundation", "BrahmaModel"]),
         .target(
             name: "BrahmaCore",
             dependencies: [.product(name: "GRDB", package: "GRDB.swift"), "BrahmaSafety", "BrahmaFoundation", "BrahmaModel"]
@@ -52,6 +55,7 @@ let package = Package(
         // (rev 4: permanently; each new test target keeps its own `TestScratch.swift` twin). No dependencies.
         .target(name: "BrahmaTestSupport", path: "Tests/BrahmaTestSupport"),
         .testTarget(name: "BrahmaSafetyTests", dependencies: ["BrahmaSafety"]),
+        .testTarget(name: "BrahmaServiceTests", dependencies: ["BrahmaEngineClient", "BrahmaModel", "BrahmaFoundation", "BrahmaSafety", "BrahmaTestSupport"]),
         .testTarget(
             name: "BrahmaCoreTests",
             dependencies: ["BrahmaCore", "BrahmaModel", "BrahmaFoundation", "BrahmaSafety", "BrahmaKeychain", "BrahmaTestSupport"],

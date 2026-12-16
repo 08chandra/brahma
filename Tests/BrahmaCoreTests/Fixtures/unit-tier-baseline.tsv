@@ -223,3 +223,6 @@ BrahmaSafetyTests/SpawnTests.swift	thread_sleep	1
 BrahmaSafetyTests/TestScratch.swift	date_deadline	1
 BrahmaSafetyTests/TestScratch.swift	process	1
 BrahmaSafetyTests/TestScratch.swift	usleep	1
+BrahmaServiceTests/TestScratch.swift	date_deadline	1
+BrahmaServiceTests/TestScratch.swift	process	1
+BrahmaServiceTests/TestScratch.swift	usleep	1

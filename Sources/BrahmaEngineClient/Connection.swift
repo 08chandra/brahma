@@ -1,0 +1,249 @@
+import Foundation
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
+import BrahmaSafety
+import BrahmaFoundation
+
+/// Where the engine service listens and what its lock records (Plan R Task 14; the service writes both, Task 15).
+public enum EngineSocket {
+    public static let socketName = "engine.sock"
+    public static let lockName = "service.lock"
+
+    /// `<home>/run`: the service's private (0700) run directory.
+    public static func runDirectory(_ paths: BrahmaPaths) -> URL { paths.home.appending(path: "run", directoryHint: .isDirectory) }
+}
+
+/// What `<home>/run/service.lock` records while the service holds it: its pid and the process's start time (ruling 16). A
+/// client sends an owner proof only to the pid recorded here.
+public struct ServiceLockRecord: Codable, Equatable, Sendable {
+    public var pid: Int32
+    public var startTime: Double
+
+    public init(pid: Int32, startTime: Double) {
+        self.pid = pid
+        self.startTime = startTime
+    }
+
+    public func encoded() throws -> Data { try JSONEncoder().encode(self) }
+
+    /// The record, read without following a link; nil when it is missing or does not read.
+    public static func read(_ paths: BrahmaPaths) -> ServiceLockRecord? {
+        let url = EngineSocket.runDirectory(paths).appending(path: EngineSocket.lockName)
+        guard let data = EngineFiles.readNoFollow(url, under: paths.home, limit: 4096) else { return nil }
+        do { return try JSONDecoder().decode(ServiceLockRecord.self, from: data) } catch { return nil }
+    }
+}
+
+public enum EngineClientError: Error, Equatable, Sendable, CustomStringConvertible {
+    /// No engine socket: no service runs (callers that can work without one do, `EngineSuspension`).
+    case notListening(path: String)
+    /// A socket is there but refused the connection (a dead engine's, or a busy one). Not a license to work without the
+    /// service: only `EngineLock` says whether an engine runs.
+    case notAccepting(path: String)
+    /// The socket could not be used (the kernel's `LocalSocket` refusal, as text: its type is the package's own).
+    case socket(String)
+    /// The process that answered is not the service recorded in `service.lock`; no proof is sent to it.
+    case untrustedPeer(String)
+    /// The connection ended.
+    case closed
+    case timedOut
+    case protocolMismatch(engine: Int, client: Int)
+    case unexpected(String)
+
+    public var description: String {
+        switch self {
+        case .notListening(let path): "nothing is listening at \(path)"
+        case .notAccepting(let path): "the engine socket \(path) refused the connection"
+        case .socket(let why): why
+        case .untrustedPeer(let why): "the engine socket is answered by an unexpected process: \(why)"
+        case .closed: "the engine closed the connection"
+        case .timedOut: "the engine did not answer in time"
+        case .protocolMismatch(let engine, let client): "the engine speaks protocol \(engine), this speaks \(client)"
+        case .unexpected(let what): "unexpected answer from the engine: \(what)"
+        }
+    }
+}
+
+extension EngineClientError {
+    init(_ refusal: LocalSocketError) {
+        switch refusal {
+        case .notListening(let path): self = .notListening(path: path)
+        case .notAccepting(let path): self = .notAccepting(path: path)
+        case .peerNotOurs, .peerNotExpected: self = .untrustedPeer(refusal.description)
+        default: self = .socket(refusal.description)
+        }
+    }
+}
+
+/// The client's reconnect backoff: 0.1 s doubling to 5 s, reset on success (Global Constraints).
+struct ReconnectBackoff {
+    static let initial: Duration = .milliseconds(100)
+    static let maximum: Duration = .seconds(5)
+    /// The wait before the next attempt; nil after a success.
+    private(set) var pending: Duration?
+
+    mutating func failed() {
+        pending = pending.map { min($0 * 2, Self.maximum) } ?? Self.initial
+    }
+
+    mutating func succeeded() { pending = nil }
+}
+
+/// Requests in and responses out, shared by both clients.
+enum RequestCodec {
+    /// `request` as the envelope `id`, signed with `ownerKey` over the connection's `nonce` when one is given.
+    static func envelope<R: WireRequest>(_ request: R, id: UInt64, ownerKey: Data?, nonce: Data) throws -> Envelope {
+        let body = try Envelope.bodyOf(request)
+        var proof: String?
+        if let ownerKey {
+            proof = OwnerProof.make(key: ownerKey, nonce: nonce, type: R.type, id: id, body: try Envelope.canonicalBytes(body))
+                .base64EncodedString()
+        }
+        return Envelope(id: id, kind: .request, type: R.type, body: body, proof: proof)
+    }
+
+    /// The response to `R`, or the refusal it carries.
+    static func response<R: WireRequest>(_ envelope: Envelope, to _: R.Type) throws -> R.Response {
+        guard envelope.kind == .response else { throw EngineClientError.unexpected("\(envelope.kind) \(envelope.type)") }
+        if envelope.type == WireError.type { throw try envelope.decode(WireError.self) }
+        return try envelope.decode(R.Response.self)
+    }
+
+    /// The `Welcome` that answers a `Hello`, checked for the protocol.
+    static func welcome(_ envelope: Envelope) throws -> Welcome {
+        let welcome = try response(envelope, to: Hello.self)
+        guard welcome.protocol == WireProtocol.version else {
+            throw EngineClientError.protocolMismatch(engine: welcome.protocol, client: WireProtocol.version)
+        }
+        return welcome
+    }
+}
+
+/// One socket to the engine: framed writes (whole frames, serialized) and blocking framed reads. Reads come from one
+/// thread at a time (the async client's reader thread, or the synchronous client's caller).
+final class WireConnection: @unchecked Sendable {
+    let fd: Int32
+    private let lock = NSLock()
+    private var isShutDown = false
+    private var isClosed = false
+    private var buffer = Data()
+
+    private init(fd: Int32) { self.fd = fd }
+
+    /// A write that cannot go out in this long means the engine stopped reading: the connection is given up.
+    static let sendTimeout: Duration = .seconds(5)
+
+    /// Connects (`LocalSocket.connect`: the run directory and the entry checked, the answering process this user's and the
+    /// one `service.lock` records, checked at connect and never re-read). A proof is only ever sent on such a connection.
+    static func connect(_ paths: BrahmaPaths) throws -> WireConnection {
+        let expected = ServiceLockRecord.read(paths)?.pid
+        let fd: Int32
+        do throws(LocalSocketError) {
+            fd = try LocalSocket.connect(runDir: EngineSocket.runDirectory(paths).path, name: EngineSocket.socketName,
+                                         expectedServerPid: expected)
+        } catch {
+            throw EngineClientError(error)
+        }
+        var limit = timeval(tv_sec: Int(sendTimeout.components.seconds), tv_usec: 0)
+        _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
+        return WireConnection(fd: fd)
+    }
+
+    func write(_ envelope: Envelope) throws {
+        let frame = try Framing.encode(envelope)
+        try lock.withLock {
+            guard !isShutDown else { throw EngineClientError.closed }
+            var sent = 0
+            while sent < frame.count {
+                let n = frame.withUnsafeBytes { raw in
+                    #if canImport(Darwin)
+                    Darwin.write(fd, raw.baseAddress! + sent, frame.count - sent)   // the socket has SO_NOSIGPIPE
+                    #else
+                    Glibc.send(fd, raw.baseAddress! + sent, frame.count - sent, Int32(MSG_NOSIGNAL))
+                    #endif
+                }
+                if n > 0 { sent += n; continue }
+                if n < 0, errno == EINTR { continue }
+                throw EngineClientError.closed
+            }
+        }
+    }
+
+    /// The next frame; nil when the engine closed the connection. Throws `timedOut` once `deadline` (awake time) passes.
+    func read(until deadline: SuspendingClock.Instant?) throws -> Envelope? {
+        var chunk = [UInt8](repeating: 0, count: 64 * 1024)
+        while true {
+            if let envelope = try Framing.decode(from: &buffer) { return envelope }
+            var timeout: Int32 = -1
+            if let deadline {
+                let left = AwakeTime.now.duration(to: deadline)
+                guard left > .zero else { throw EngineClientError.timedOut }
+                let ms = left.components.seconds * 1000 + left.components.attoseconds / 1_000_000_000_000_000
+                timeout = Int32(clamping: max(ms, 1))
+            }
+            var poller = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            let ready = poll(&poller, 1, timeout)
+            if ready < 0 {
+                if errno == EINTR { continue }
+                throw EngineClientError.closed
+            }
+            if ready == 0 { continue }   // the deadline is checked at the top
+            #if canImport(Darwin)
+            let n = Darwin.read(fd, &chunk, chunk.count)
+            #else
+            let n = Glibc.read(fd, &chunk, chunk.count)
+            #endif
+            if n == 0 { return nil }
+            if n < 0 {
+                if errno == EINTR { continue }
+                throw EngineClientError.closed
+            }
+            buffer.append(contentsOf: chunk[0..<n])
+        }
+    }
+
+    /// Wakes a blocked reader and stops further writes; the descriptor stays open until `close`.
+    func shutDown() {
+        lock.withLock {
+            guard !isShutDown else { return }
+            isShutDown = true
+            _ = shutdownSocket(fd)
+        }
+    }
+
+    /// Closes the descriptor once (call it from the thread that reads, or when nothing reads).
+    func close() {
+        shutDown()
+        lock.withLock {
+            guard !isClosed else { return }
+            isClosed = true
+            #if canImport(Darwin)
+            _ = Darwin.close(fd)
+            #else
+            _ = Glibc.close(fd)
+            #endif
+        }
+    }
+}
+
+private func shutdownSocket(_ fd: Int32) -> Int32 {
+    #if canImport(Darwin)
+    Darwin.shutdown(fd, SHUT_RDWR)
+    #else
+    Glibc.shutdown(fd, Int32(SHUT_RDWR))
+    #endif
+}
+
+/// Runs `body` on a thread of its own (blocking socket work never occupies a cooperative thread).
+func onOwnThread<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, any Error>) in
+        let thread = Thread {
+            do { continuation.resume(returning: try body()) } catch { continuation.resume(throwing: error) }
+        }
+        thread.name = "brahma-engine-client"
+        thread.start()
+    }
+}

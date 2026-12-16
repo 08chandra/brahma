@@ -88,8 +88,8 @@ import BrahmaTestSupport
     }
 
     /// The portable roots scanned for Keychain code, as written (`GuardAllowlistTests` pins the count): BrahmaCore (with every
-    /// target split out of it, `MovedPaths.targetRoots`, Plan R) and the kernel.
-    static let declaredRoots = ["Sources/BrahmaCore", "Sources/BrahmaSafety"]   // moved-paths: read through MovedPaths.targetRoots (`roots`)
+    /// target split out of it, `MovedPaths.targetRoots`, Plan R), the kernel and the engine client (Plan R Task 14).
+    static let declaredRoots = ["Sources/BrahmaCore", "Sources/BrahmaSafety", "Sources/BrahmaEngineClient"]   // moved-paths: read through MovedPaths.targetRoots (`roots`)
     static var roots: [String] { MovedPaths.targetRoots(of: declaredRoots[0]) + declaredRoots.dropFirst() }
 
     /// Neither `BrahmaCore` nor the `BrahmaSafety` kernel (Plan S; the same portability rule) holds Keychain code.

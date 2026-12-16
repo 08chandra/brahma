@@ -1,0 +1,72 @@
+import Foundation
+
+/// What `StatusRequest` answers (Plan R Task 14). Plain values: the service maps BrahmaCore's reports into them. Every text
+/// in it is the service's and is shown through the gated display paths like any text read off the socket.
+public struct EngineStatusReport: Codable, Equatable, Sendable {
+    public var state: ServiceState
+    public var pid: Int32
+    public var build: BuildStamp
+    public var startedAt: Date
+    public var lastTickAt: Date?
+    public var runningByCompany: [String: Int]
+    public var holds: [HoldLine]
+    public var secretsHeldNames: [String]
+    public var canary: CanaryLine?
+    public var doctor: DoctorLine?
+    public var installer: InstallerStatus
+
+    public init(state: ServiceState, pid: Int32, build: BuildStamp, startedAt: Date, lastTickAt: Date? = nil,
+                runningByCompany: [String: Int] = [:], holds: [HoldLine] = [], secretsHeldNames: [String] = [],
+                canary: CanaryLine? = nil, doctor: DoctorLine? = nil, installer: InstallerStatus) {
+        self.state = state
+        self.pid = pid
+        self.build = build
+        self.startedAt = startedAt
+        self.lastTickAt = lastTickAt
+        self.runningByCompany = runningByCompany
+        self.holds = holds
+        self.secretsHeldNames = secretsHeldNames
+        self.canary = canary
+        self.doctor = doctor
+        self.installer = installer
+    }
+}
+
+/// One hold on the engine: what holds it and, when known, since when.
+public struct HoldLine: Codable, Equatable, Sendable {
+    public var kind: String
+    public var detail: String
+    public var since: Date?
+
+    public init(kind: String, detail: String, since: Date? = nil) {
+        self.kind = kind
+        self.detail = detail
+        self.since = since
+    }
+}
+
+/// The sandbox canary's last verdict.
+public struct CanaryLine: Codable, Equatable, Sendable {
+    public var passed: Bool
+    public var detail: String
+
+    public init(passed: Bool, detail: String) {
+        self.passed = passed
+        self.detail = detail
+    }
+}
+
+/// The doctor's last run, counted.
+public struct DoctorLine: Codable, Equatable, Sendable {
+    public var passed: Int
+    public var warned: Int
+    public var failed: Int
+    public var at: Date?
+
+    public init(passed: Int, warned: Int, failed: Int, at: Date? = nil) {
+        self.passed = passed
+        self.warned = warned
+        self.failed = failed
+        self.at = at
+    }
+}

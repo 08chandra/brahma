@@ -112,8 +112,8 @@ enum DisplayLint {
         let decl = try! NSRegularExpression(pattern: #"(?m)^[ \t]*public(?:\s+(?:internal|private)\(set\))?(?:\s+(?:static|nonisolated))*\s+(?:var|let)\s+(\w+)\s*:\s*(?:String\??|\[String\])\s*(?:[={]|$)"#)
         var names: Set<String> = []
         // Plan R: BrahmaCore and every target split out of it (`MovedPaths.targetRoots`): a model type moved to BrahmaModel
-        // keeps its public names in the set.
-        let roots = MovedPaths.targetRoots(of: "Sources/BrahmaCore")
+        // keeps its public names in the set. Plan R Task 14: and the engine client's (the app draws its status report).
+        let roots = MovedPaths.targetRoots(of: "Sources/BrahmaCore") + ["Sources/BrahmaEngineClient"]
         for (_, text) in roots.flatMap({ (try? sources(under: $0, root: packageRoot)) ?? [] }) {
             let code = code(text)
             for m in decl.matches(in: code, range: NSRange(code.startIndex..., in: code)) {

@@ -7,3 +7,6 @@ DerivedData/
 site/node_modules/
 site/dist/
 site/.astro/
+# Plan R Task 14: the build stamp make-app.sh writes (ruling 22)
+Sources/brahma/BuildInfo+Stamp.swift
+Sources/BrahmaApp/BuildInfo+Stamp.swift

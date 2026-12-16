@@ -1,0 +1,205 @@
+import Foundation
+
+/// Who is connecting (Plan R Task 14). `suspender` is a process that only suspends and resumes the engine around its own
+/// use of the data home (`withEngineSuspended`, Task 16); it sends no build stamp.
+public enum ClientRole: String, Codable, Sendable, CaseIterable {
+    case app, cli, suspender
+}
+
+/// What `Subscribe` streams: the service's state, or its log (owner proof required).
+public enum EventStream: String, Codable, Sendable, CaseIterable {
+    case state, log
+}
+
+/// How `Shutdown` stops the engine: within the shutdown bound, or at once.
+public enum ShutdownMode: String, Codable, Sendable {
+    case graceful, now
+}
+
+/// A request on the engine socket. `type` names it on the wire (`Envelope.type`); `Response` is what answers it.
+public protocol WireRequest: Codable, Sendable {
+    associatedtype Response: Codable & Sendable
+    static var type: String { get }
+}
+
+/// A request that carries an owner proof (`OwnerProof`); `EngineClient.send(_:ownerKey:)` signs it.
+public protocol OwnerRequest: WireRequest {}
+
+/// An empty answer: the request was taken.
+public struct Ack: Codable, Equatable, Sendable {
+    public init() {}
+}
+
+/// The answer to a request the service may defer (`RestartForUpgrade` while suspended).
+public struct Accepted: Codable, Equatable, Sendable {
+    public var deferredUntilResume: Bool
+    public init(deferredUntilResume: Bool) { self.deferredUntilResume = deferredUntilResume }
+}
+
+// MARK: Requests
+
+/// The first request on every connection; answered with `Welcome` (even across a build mismatch, so the client learns the
+/// engine's stamp).
+public struct Hello: WireRequest, Equatable {
+    public typealias Response = Welcome
+    public static let type = "Hello"
+    public var `protocol`: Int
+    public var role: ClientRole
+    public var build: BuildStamp?
+    public var pid: Int32
+    public init(protocol: Int = WireProtocol.version, role: ClientRole, build: BuildStamp?, pid: Int32) {
+        self.protocol = `protocol`
+        self.role = role
+        self.build = build
+        self.pid = pid
+    }
+}
+
+public struct Welcome: Codable, Equatable, Sendable {
+    public static let type = "Welcome"
+    public var `protocol`: Int
+    public var build: BuildStamp
+    public var schemaVersion: String
+    public var engineId: String
+    public var state: ServiceState
+    /// This connection's owner-proof nonce (`OwnerProof`).
+    public var nonce: Data
+    public init(protocol: Int = WireProtocol.version, build: BuildStamp, schemaVersion: String, engineId: String,
+                state: ServiceState, nonce: Data) {
+        self.protocol = `protocol`
+        self.build = build
+        self.schemaVersion = schemaVersion
+        self.engineId = engineId
+        self.state = state
+        self.nonce = nonce
+    }
+}
+
+public struct StatusRequest: WireRequest, Equatable {
+    public typealias Response = EngineStatusReport
+    public static let type = "StatusRequest"
+    public init() {}
+}
+
+/// Opens the event streams on this connection (`ServiceEvent`). A log subscription needs an owner proof
+/// (`RequestPolicy`); a state subscription does not.
+public struct Subscribe: WireRequest, Equatable {
+    public typealias Response = Ack
+    public static let type = "Subscribe"
+    public var streams: Set<EventStream>
+    public init(streams: Set<EventStream>) { self.streams = streams }
+}
+
+/// Asks for a tick soon. Send-only and rate-limited by the service; nothing answers it.
+public struct Nudge: WireRequest, Equatable {
+    public typealias Response = Ack
+    public static let type = "Nudge"
+    public init() {}
+}
+
+/// Runs the doctor again (and is the only way out of `crashLoop`).
+public struct Recheck: OwnerRequest, Equatable {
+    public typealias Response = Ack
+    public static let type = "Recheck"
+    public init() {}
+}
+
+public struct LoadSecrets: OwnerRequest, Equatable {
+    public typealias Response = Ack
+    public static let type = "LoadSecrets"
+    public var interactive: Bool
+    public init(interactive: Bool) { self.interactive = interactive }
+}
+
+/// Holds the engine for `holderPid`'s own use of the data home; suspends stack, one per holder.
+public struct Suspend: OwnerRequest, Equatable {
+    public typealias Response = Ack
+    public static let type = "Suspend"
+    public var reason: String
+    public var holderPid: Int32
+    public init(reason: String, holderPid: Int32) {
+        self.reason = reason
+        self.holderPid = holderPid
+    }
+}
+
+/// Ends the sender's own suspend (only the pid that suspended may).
+public struct Resume: OwnerRequest, Equatable {
+    public typealias Response = Ack
+    public static let type = "Resume"
+    public init() {}
+}
+
+public struct Shutdown: OwnerRequest, Equatable {
+    public typealias Response = Ack
+    public static let type = "Shutdown"
+    public var mode: ShutdownMode
+    public init(mode: ShutdownMode) { self.mode = mode }
+}
+
+/// Drains the engine and restarts the service on the new build (exit 75).
+public struct RestartForUpgrade: OwnerRequest, Equatable {
+    public typealias Response = Accepted
+    public static let type = "RestartForUpgrade"
+    public init() {}
+}
+
+/// Ruling R-R2: holds the engine (nothing new starts) while an update waits, for a lease the client renews.
+public struct HoldForUpgrade: OwnerRequest, Equatable {
+    public typealias Response = HoldStatus
+    public static let type = "HoldForUpgrade"
+    public var leaseSeconds: Int
+    public init(leaseSeconds: Int) { self.leaseSeconds = leaseSeconds }
+}
+
+public struct ReleaseHold: OwnerRequest, Equatable {
+    public typealias Response = HoldStatus
+    public static let type = "ReleaseHold"
+    public init() {}
+}
+
+public struct HoldStatus: Codable, Equatable, Sendable {
+    public var held: Bool
+    public var leaseRemainingSeconds: Int
+    public var runningByCompany: [String: Int]
+    public init(held: Bool, leaseRemainingSeconds: Int, runningByCompany: [String: Int]) {
+        self.held = held
+        self.leaseRemainingSeconds = leaseRemainingSeconds
+        self.runningByCompany = runningByCompany
+    }
+}
+
+// MARK: Errors and events
+
+/// A refused request, as the response's body (`Envelope.type == WireError.type`).
+public enum WireError: Error, Codable, Equatable, Sendable, CustomStringConvertible {
+    public static let type = "Error"
+    case ownerProofRequired
+    case buildMismatch(engine: BuildStamp, client: BuildStamp)
+    case protocolMismatch(engine: Int, client: Int)
+    case refused(String)
+
+    public var description: String {
+        switch self {
+        case .ownerProofRequired: "the engine needs the owner's proof for that"
+        case .buildMismatch(let engine, let client): "the engine is build \(engine.build), this is build \(client.build)"
+        case .protocolMismatch(let engine, let client): "the engine speaks protocol \(engine), this speaks \(client)"
+        case .refused(let why): why
+        }
+    }
+}
+
+/// What a subscription streams.
+public enum ServiceEvent: Codable, Equatable, Sendable {
+    public static let type = "Event"
+    case state(ServiceState)
+    case log(String)
+}
+
+/// Every request type on the wire (`WireTests.everyRequestHasPolicyRow`).
+public enum WireMessages {
+    public static let requestTypes: [any WireRequest.Type] = [
+        Hello.self, StatusRequest.self, Subscribe.self, Nudge.self, Recheck.self, LoadSecrets.self, Suspend.self, Resume.self,
+        Shutdown.self, RestartForUpgrade.self, HoldForUpgrade.self, ReleaseHold.self,
+    ]
+}

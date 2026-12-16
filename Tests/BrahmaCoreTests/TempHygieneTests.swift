@@ -97,13 +97,14 @@ import Foundation
         #expect(offenders == [], "mark `// scope-escape: ...` (and make no scratch dirs there): \(offenders)")
     }
 
-    /// The four targets' copies of the scratch support are the same file.
+    /// The five targets' copies of the scratch support are the same file.
     @Test func scratchSupportTwinsAreIdentical() throws {
         let core = try Data(contentsOf: Self.tests.appending(path: "BrahmaCoreTests/TestScratch.swift"))
         let app = try Data(contentsOf: Self.tests.appending(path: "BrahmaAppModelTests/TestScratch.swift"))
         let mapKit = try Data(contentsOf: Self.tests.appending(path: "BrahmaMapKitTests/TestScratch.swift"))
         let safety = try Data(contentsOf: Self.tests.appending(path: "BrahmaSafetyTests/TestScratch.swift"))
-        #expect(core == app && core == mapKit && core == safety)
+        let service = try Data(contentsOf: Self.tests.appending(path: "BrahmaServiceTests/TestScratch.swift"))
+        #expect(core == app && core == mapKit && core == safety && core == service)
     }
 
     private static func sources() throws -> [(String, String)] {
