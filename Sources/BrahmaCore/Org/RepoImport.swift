@@ -321,31 +321,31 @@ public enum RepoImport {
                              owner: OwnerPrincipal) throws -> String? {
         try ProcessRole.refuseInAgentProcess()
         guard let company = try store.company(id: companyId) else { throw WorkError.notFound("no such company") }
-        let lock = try LabProvenance.engineLock(paths)
-        defer { withExtendedLifetime(lock) {} }
-        let running = try store.writer.read { db in
-            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM turn WHERE companyId = ? AND outcome = ?",
-                             arguments: [company.id, TurnOutcome.inProgress.rawValue]) ?? 0
-        }
-        if running > 0 {
-            throw LabProvenance.ClearRefused(message: "a turn in \(company.name) is still recorded as running: let the engine recover it first")
-        }
-        // Plan X8 Task 6: a PR-mode company whose remote main was rewritten has its local main held at the old tip; trusting it
-        // first resets main to the fetched tip the mark names (the owner's `adopt-main`, the same guard and checkout), and only
-        // then ends the mark. Ruling X8-42: the reset happens only from exactly the head the hold was taken against; a main that
-        // moved since (a landing, a later fetch) is left alone and nothing is trusted — the next fetch re-checks and re-marks.
-        if company.landing == .pr, let held = try store.rewrittenMainHold(companyId: company.id) {
-            let main = try store.gitWorkspace(root: URL(fileURLWithPath: company.workspacePath, isDirectory: true), companyId: company.id)
-                .head(of: GitWorkspace.mainRef)
-            if main != held.tip {
-                // The check and the reset are one compare-and-set under main's lock (`adoptMain(expecting:)`).
-                do { try store.adoptMain(companyId: company.id, commit: held.tip, expecting: held.from, now: now, owner: owner) } catch WorkError.conflict(let why) {
-                    throw LabProvenance.ClearRefused(message: "main moved since this import was held (\(why); held at \(held.from.prefix(12))); "
-                                                     + "fetch again and re-check")
+        return try LabProvenance.underEngineLock(paths, reason: "trust import") { _ in
+            let running = try store.writer.read { db in
+                try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM turn WHERE companyId = ? AND outcome = ?",
+                                 arguments: [company.id, TurnOutcome.inProgress.rawValue]) ?? 0
+            }
+            if running > 0 {
+                throw LabProvenance.ClearRefused(message: "a turn in \(company.name) is still recorded as running: let the engine recover it first")
+            }
+            // Plan X8 Task 6: a PR-mode company whose remote main was rewritten has its local main held at the old tip; trusting it
+            // first resets main to the fetched tip the mark names (the owner's `adopt-main`, the same guard and checkout), and only
+            // then ends the mark. Ruling X8-42: the reset happens only from exactly the head the hold was taken against; a main that
+            // moved since (a landing, a later fetch) is left alone and nothing is trusted — the next fetch re-checks and re-marks.
+            if company.landing == .pr, let held = try store.rewrittenMainHold(companyId: company.id) {
+                let main = try store.gitWorkspace(root: URL(fileURLWithPath: company.workspacePath, isDirectory: true), companyId: company.id)
+                    .head(of: GitWorkspace.mainRef)
+                if main != held.tip {
+                    // The check and the reset are one compare-and-set under main's lock (`adoptMain(expecting:)`).
+                    do { try store.adoptMain(companyId: company.id, commit: held.tip, expecting: held.from, now: now, owner: owner) } catch WorkError.conflict(let why) {
+                        throw LabProvenance.ClearRefused(message: "main moved since this import was held (\(why); held at \(held.from.prefix(12))); "
+                                                         + "fetch again and re-check")
+                    }
                 }
             }
+            return try store.trustImport(companyId: company.id, now: now, owner: owner)
         }
-        return try store.trustImport(companyId: company.id, now: now, owner: owner)
     }
 
     // MARK: Helpers

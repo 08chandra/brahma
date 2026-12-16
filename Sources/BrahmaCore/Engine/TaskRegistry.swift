@@ -62,8 +62,9 @@ final class TaskRegistry {
     /// The children that are not turns (checks, merges, main smokes, releases): they count against the same caps as turns.
     static let childSlots: [Slot] = [.checkTasks, .mergeTasks, .smokeTasks, .releaseTasks]
 
-    /// What an upgrade drains before the service restarts the engine (Task 16): turns, checks, merges and releases.
-    static let drainableSlots: [Slot] = [.tasks, .checkTasks, .mergeTasks, .releaseTasks]
+    /// What an upgrade drains before the service restarts the engine (Task 16): turns, checks, merges, releases, concierge runs
+    /// and main smokes (engine work an upgrade must not cut off; model probes are counted by `Orchestrator.drainableWork`).
+    static let drainableSlots: [Slot] = [.tasks, .checkTasks, .mergeTasks, .releaseTasks, .conciergeTasks, .smokeTasks]
 
     /// Slot → key → task. A single slot keeps its task under `singleKey`.
     private var slots: [Slot: [String: Task<Void, Never>]] = [:]

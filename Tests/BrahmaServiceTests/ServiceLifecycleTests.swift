@@ -99,9 +99,9 @@ struct ServiceLifecycleTests {
         let built = Counter(), opened = Counter()
         var deps = h.deps()
         let make = deps.makeOrchestrator
-        deps.makeOrchestrator = { store, tools in
+        deps.makeOrchestrator = { store, tools, hold in
             built.next()
-            return make(store, tools)
+            return make(store, tools, hold)
         }
         deps.openStore = { paths in
             Thread.sleep(forTimeInterval: 2)
@@ -315,7 +315,7 @@ struct ServiceLifecycleTests {
     /// launchd would respawn forever; `service.lock` is released and no start is counted.
     @Test func socketEntryRefusedExitsZero() async throws {
         let h = try ServiceHarness()
-        try FileManager.default.createDirectory(at: h.paths.runDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try FileManager.default.createDirectory(at: h.paths.runDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])   // exec-bit fixture: the run directory's private mode, as the service makes it
         try Data("not a socket".utf8).write(to: h.paths.serviceSocket)
         let service = EngineService(paths: h.paths, config: ServiceHarness.fast, deps: h.deps(), build: h.build)
         #expect(await service.run() == 0)
@@ -345,7 +345,7 @@ struct ServiceLifecycleTests {
     /// SVC-5 review fix 7: a starts file that cannot be read fails closed into `crashLoop`; the owner's `Recheck` resets it.
     @Test func unreadableStartsFailClosedUntilRecheck() async throws {
         let h = try ServiceHarness()
-        try FileManager.default.createDirectory(at: h.paths.runDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try FileManager.default.createDirectory(at: h.paths.runDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])   // exec-bit fixture: the run directory's private mode, as the service makes it
         try Data("not json".utf8).write(to: h.paths.serviceStarts)
         h.start()
         try await h.waitFor { $0 == .crashLoop }
@@ -357,8 +357,10 @@ struct ServiceLifecycleTests {
     }
 }
 
+// The process tier's polling waits, shared by the service suites (they live here: this file is process tier only).
+
 /// Polls `condition` (up to `timeout`): a database condition the service raises no event for (process tier only).
-private func eventually(_ timeout: Duration = .seconds(30), _ condition: () throws -> Bool) async throws {
+func eventually(_ timeout: Duration = .seconds(30), _ condition: () throws -> Bool) async throws {
     let deadline = AwakeTime.deadline(after: timeout)
     while AwakeTime.now < deadline {
         if try condition() { return }
@@ -366,4 +368,15 @@ private func eventually(_ timeout: Duration = .seconds(30), _ condition: () thro
     }
     struct Timeout: Error {}
     if try !condition() { throw Timeout() }
+}
+
+/// `eventually` for an async condition (the service's actor state).
+func eventuallyAsync(_ timeout: Duration = .seconds(30), _ condition: () async throws -> Bool) async throws {
+    let deadline = AwakeTime.deadline(after: timeout)
+    while AwakeTime.now < deadline {
+        if try await condition() { return }
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    struct Timeout: Error {}
+    if try await !condition() { throw Timeout() }
 }

@@ -1,5 +1,6 @@
 import Foundation
 import BrahmaSafety
+import BrahmaEngineClient
 
 /// `brahma dev merge-scenario <company>` (Plan 4a Task 10; BRAHMA_DEV=1 only): populates a demo company's merge queue through
 /// the real tools and the real queue, so the Merge queue panel and an item's MERGE section have something to show:
@@ -40,13 +41,16 @@ public enum DevMergeScenario {
                            file: String = defaultFile, executable: String,
                            environment: [String: String] = ProcessInfo.processInfo.environment) async throws -> Summary {
         guard environment["BRAHMA_DEV"] == "1", environment["BRAHMA_AGENT_ID"] == nil else { throw WorkError.forbidden(refusal) }
-        let lock: OrchestratorLock
-        do { lock = try OrchestratorLock.acquire(paths: paths) } catch OrchestratorLockError.alreadyRunning {
+        // Plan R Task 16: a resident service is suspended around the scenario; with none, the lock is taken as before.
+        do {
+            return try await EngineSuspension.withEngineSuspended(paths: paths, reason: "dev merge scenario",
+                                                                  ownerKey: { try OwnerProofKey.fromFile(paths: paths) }) { _ in
+                try await carryOut(store: store, paths: paths, companyId: companyId, vault: vault, itemKey: itemKey, file: file,
+                                   executable: executable, environment: environment)
+            }
+        } catch OrchestratorLockError.alreadyRunning {
             throw WorkError.conflict("an engine is running on this data home; quit the app (or `brahma run`) first")
         }
-        defer { withExtendedLifetime(lock) {} }
-        return try await carryOut(store: store, paths: paths, companyId: companyId, vault: vault, itemKey: itemKey, file: file,
-                                  executable: executable, environment: environment)
     }
 
     private static func carryOut(store: Store, paths: BrahmaPaths, companyId: String, vault: any SecretVault, itemKey: String?,

@@ -115,8 +115,9 @@ struct ServiceHoldTests {
         #expect(try w.turns(ceo).map(\.outcome) == [.succeeded])
     }
 
-    /// Turns, checks, merges and releases count; nothing else in flight does.
-    @Test func drainableWorkCountsTurnsChecksMergesReleases() async throws {
+    /// Turns, checks, merges, releases, concierge runs, main smokes and model probes count (Task 16 picks "drainable" for the
+    /// last three; they are held from starting too: `holdStopsMainSmokeUntilCleared`); nothing else in flight does.
+    @Test func drainableWorkCountsTurnsChecksMergesReleasesConciergeSmokesProbes() async throws {
         let w = try World()
         let o = w.orchestrator
         #expect(await o.drainableWork() == 0)
@@ -129,9 +130,14 @@ struct ServiceHoldTests {
             tasks.append(t)
             await o.plantForTest(slot, t)
         }
-        #expect(await o.drainableWork() == 4)
+        #expect(await o.drainableWork() == 6, "a health check is not drainable")
+        let probe = Task { await gate.wait() }
+        tasks.append(probe)
+        await o.plantForTest(.healthTasks, key: Orchestrator.modelProbeTaskName("r1"), probe)
+        #expect(await o.drainableWork() == 7, "a model probe is")
         await o.clearForTest(.checkTasks)
-        #expect(await o.drainableWork() == 3)
+        #expect(await o.drainableWork() == 6)
+        await o.clearForTest(.healthTasks, key: Orchestrator.modelProbeTaskName("r1"))
         for slot in planted { await o.clearForTest(slot) }
         #expect(await o.drainableWork() == 0)
         gate.open()

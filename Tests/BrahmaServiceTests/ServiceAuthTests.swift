@@ -362,6 +362,31 @@ struct ServiceAuthTests {
         #expect(try await h.stop() == 0)
     }
 
+    /// SVC-5 fix-check: at most `maxUnprovedSubscribers` event subscriptions without the owner's proof; one more is refused.
+    @Test func unprovedSubscriptionsAreCapped() async throws {
+        let h = try ServiceHarness()
+        h.start()
+        try await h.waitFor { $0 == .running }
+        let build = h.build, n = ServiceCore.maxUnprovedSubscribers + 1
+        var open: [WireConnection] = []
+        for _ in 0..<n { open.append(try WireConnection.connect(h.paths)) }
+        defer { open.forEach { $0.close() } }
+        let wires = open
+        let answers: [Envelope?] = try await onOwnThread {
+            try wires.map { wire in
+                try wire.write(try RequestCodec.envelope(Hello(role: .app, build: build, pid: getpid()), id: 1, ownerKey: nil, nonce: Data()))
+                _ = try RequestCodec.welcome(try #require(try wire.read(until: AwakeTime.deadline(after: .seconds(10)))))
+                try wire.write(try RequestCodec.envelope(Subscribe(streams: [.state]), id: 2, ownerKey: nil, nonce: Data()))
+                return try wire.read(until: AwakeTime.deadline(after: .seconds(10)))
+            }
+        }
+        for answer in answers.dropLast() { _ = try RequestCodec.response(try #require(answer), to: Subscribe.self) }
+        #expect(throws: WireError.refused("too many event subscriptions without the owner's proof")) {
+            _ = try RequestCodec.response(try #require(answers.last ?? nil), to: Subscribe.self)
+        }
+        #expect(try await h.stop() == 0)
+    }
+
     /// SVC-5 fix-check: a greeted connection that sends nothing for `connectionIdleTimeout` is closed (idle connections cannot
     /// fill the cap and lock the owner out); one with an event subscription stays open.
     @Test func idleGreetedConnectionClosedSubscriberKept() async throws {

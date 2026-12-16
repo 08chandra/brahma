@@ -77,4 +77,16 @@ public enum OwnerProofKey {
         }
         return Data(key.utf8)
     }
+
+    /// The key a suspending command signs with (Plan R Task 16): the text of `<home>/owner.key`, read without following a link,
+    /// not checked against the owner-key store here (that store may be the Keychain, which a lock-taking command does not
+    /// open): the service checks every proof with its verified key, so a wrong file only makes the proof fail. Throws
+    /// `EngineSuspensionError.noOwnerKey` when there is no key to read.
+    public static func fromFile(paths: BrahmaPaths) throws -> Data {
+        guard let data = EngineFiles.readNoFollow(OwnerKey.url(paths: paths), under: paths.home, limit: 4096),
+              let text = String(data: data, encoding: .utf8) else { throw EngineSuspensionError.noOwnerKey }
+        let key = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { throw EngineSuspensionError.noOwnerKey }
+        return Data(key.utf8)
+    }
 }

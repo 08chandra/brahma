@@ -28,17 +28,17 @@ import BrahmaTestSupport
     }
 
     /// The safety lint's baseline: 19 rules, 2,401 hits (Task 0b), plus SVC-4's `unixSocket` (49 hits: `LocalSocket` and the
-    /// reviewed AF_INET sites, read with string contents blanked since the SVC-4 lint fix-check), split by the root each file sat in before Plan R moved anything (a moved file counts under the
+    /// reviewed AF_INET sites, read with string contents blanked since the SVC-4 lint fix-check), less one `failOpen` in Doctor.swift (SVC-6), split by the root each file sat in before Plan R moved anything (a moved file counts under the
     /// root it came from, through `MovedPaths`).
     @Test func safetyLintBaselineIsPinned() throws {
         let baseline = try #require(try SafetyLint.baseline(root: Self.root))
         #expect(baseline.count == 20, "\(baseline.keys.map(\.rawValue).sorted())")
-        #expect(baseline.values.reduce(0) { $0 + $1.values.reduce(0, +) } == 2_450)
+        #expect(baseline.values.reduce(0) { $0 + $1.values.reduce(0, +) } == 2_449)
         var byRoot: [String: Int] = [:]
         for files in baseline.values {
             for (path, n) in files { byRoot[Self.originRoot(path), default: 0] += n }
         }
-        #expect(byRoot == ["Sources/BrahmaCore": 2_159, "Sources/BrahmaSafety": 219, "Sources/brahma": 69, "Sources/BrahmaAppModel": 3],
+        #expect(byRoot == ["Sources/BrahmaCore": 2_158, "Sources/BrahmaSafety": 219, "Sources/brahma": 69, "Sources/BrahmaAppModel": 3],
                 "\(byRoot)")
     }
 

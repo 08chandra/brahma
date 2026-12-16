@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaEngineClient
 
 /// `brahma dev release-scenario <company>` (Plan L Task 12; BRAHMA_DEV=1 only): populates a demo company's Releases and Inbox
 /// through the real deploy path, against the dev host (`LocalCopyHostingAdapter`, PR-32), never a real provider:
@@ -40,14 +41,17 @@ public enum DevReleaseScenario {
                            environment: [String: String] = ProcessInfo.processInfo.environment, owner: OwnerPrincipal,
                            helper: HelperClient? = nil) async throws -> Summary {
         guard environment["BRAHMA_DEV"] == "1", environment["BRAHMA_AGENT_ID"] == nil else { throw WorkError.forbidden(refusal) }
-        let lock: OrchestratorLock
-        do { lock = try OrchestratorLock.acquire(paths: paths) } catch OrchestratorLockError.alreadyRunning {
+        // Plan R Task 16: a resident service is suspended around the scenario; with none, the lock is taken as before.
+        do {
+            return try await EngineSuspension.withEngineSuspended(paths: paths, reason: "dev release scenario",
+                                                                  ownerKey: { try OwnerProofKey.fromFile(paths: paths) }) { _ in
+                try await carryOut(store: store, paths: paths, companyId: companyId, vault: vault, itemKey: itemKey,
+                                   expectText: expectText, environment: environment, owner: owner,
+                                   helper: try helper ?? liveHelper(store: store, paths: paths))
+            }
+        } catch OrchestratorLockError.alreadyRunning {
             throw WorkError.conflict("an engine is running on this data home; quit the app (or `brahma run`) first")
         }
-        defer { withExtendedLifetime(lock) {} }
-        return try await carryOut(store: store, paths: paths, companyId: companyId, vault: vault, itemKey: itemKey,
-                                  expectText: expectText, environment: environment, owner: owner,
-                                  helper: try helper ?? liveHelper(store: store, paths: paths))
     }
 
     /// Plan S Task S9b: the helper the deploy's smoke of the dev host goes through (`loopbackHTTP` to its port): the

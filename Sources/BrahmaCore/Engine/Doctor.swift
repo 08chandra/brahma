@@ -1,5 +1,6 @@
 import Foundation
 import BrahmaSafety
+import BrahmaEngineClient
 
 public struct DoctorItem: Codable, Equatable, Sendable {
     public enum Status: String, Codable, Sendable { case pass, warn, fail }
@@ -644,16 +645,11 @@ extension Doctor {
         return gatewayItem(status: status, providers: listed)
     }
 
-    /// Whether an engine holds the data home's lock (as `BackupService.planRestore` checks it; nothing is held after this). A
-    /// lock that cannot be checked counts as held: the engine's own record is then shown, as before X1-46.
-    static func engineRunning(paths: BrahmaPaths) -> Bool {
-        do {
-            _ = try OrchestratorLock.acquire(paths: paths)
-            return false
-        } catch {
-            return true
-        }
-    }
+    /// Whether an engine holds the data home's lock (nothing is held after this). A lock that cannot be checked counts as held:
+    /// the engine's own record is then shown, as before X1-46. Plan R Task 16: `EngineSuspension.engineRunning`, a probe that
+    /// never suspends: inside the process that holds the lock (the service's own doctor) it answers at once (ruling 14); a
+    /// resident service is asked for its state; with none, the lock is taken and dropped as before.
+    static func engineRunning(paths: BrahmaPaths) -> Bool { EngineSuspension.engineRunning(paths: paths) }
 
     /// `model-prices`: `warn` naming every model still unpriced that the gateway refused (`refused`) or a gateway turn's `claude`
     /// reported at init (`reported`) in the last 7 days; `pass` otherwise. The pinned table's date is in the detail.

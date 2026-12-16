@@ -37,7 +37,7 @@ extension Orchestrator {
         #expect(Set(Slot.allCases).subtracting(idle) == [.requestPump], "the request pump stays outside isIdle")
         #expect(Slot(rawValue: "walShipper") == nil, "the WAL shipper is no task slot: outside isIdle and the shutdown set")
         #expect(TaskRegistry.childSlots == [.checkTasks, .mergeTasks, .smokeTasks, .releaseTasks])
-        #expect(TaskRegistry.drainableSlots == [.tasks, .checkTasks, .mergeTasks, .releaseTasks])
+        #expect(TaskRegistry.drainableSlots == [.tasks, .checkTasks, .mergeTasks, .releaseTasks, .conciergeTasks, .smokeTasks])
     }
 
     /// Each slot's shutdown step keeps the name `shutdown(bound:)` returned before the registry.
@@ -68,7 +68,7 @@ extension Orchestrator {
         #expect(r.count(owner: .gateTask) == 1)
         #expect(r[keyed: .tasks].keys.sorted() == ["a", "b"])
         #expect(r.otherChildren == 1)
-        #expect(r.drainable == 2)
+        #expect(r.drainable == 3, "two turns and the main smoke")
         #expect(Slot.allCases.reduce(0) { $0 + r.count(owner: $1) } == 5)
         #expect(r.acceptedCount(owner: .tasks) == 2 && r.acceptedCount(owner: .previewTask) == 0)
         #expect(r.remove(owner: .tasks, key: "a") != nil)

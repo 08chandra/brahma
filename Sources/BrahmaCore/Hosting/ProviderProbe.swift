@@ -4,6 +4,7 @@ import Darwin
 #else
 import Glibc
 #endif
+import BrahmaEngineClient
 
 /// The owner-run live provider probe (Plan L Task 15, builder-check 9; `brahma hosting probe <company>`, hidden, owner only).
 /// Deferred since Task 4 (PR-14): every Vercel pin, host list and output format was read from the CLI's package, never seen
@@ -107,19 +108,22 @@ public enum ProviderProbe {
             throw WorkError.invalid(refusalToken)
         }
         guard let account = settings.accountId else { throw WorkError.invalid(refusalAccount) }
-        let lock: OrchestratorLock
-        do { lock = try OrchestratorLock.acquire(paths: paths) } catch OrchestratorLockError.alreadyRunning {
+        // Plan R Task 16: a resident service is suspended around the probe; with none, the lock is taken as before.
+        do {
+            return try await EngineSuspension.withEngineSuspended(paths: paths, reason: "hosting probe",
+                                                                  ownerKey: { try OwnerProofKey.fromFile(paths: paths) }) { _ in
+                let runner = sandbox ?? SandboxRunners.platformDefault(
+                    baseline: { Orchestrator.checkBaseline(store: store, paths: paths) }, proxies: proxies)
+                var base = environment
+                base["BRAHMA_DEV"] = nil
+                let probe = Probe(store: store, paths: paths, company: company, settings: settings, account: account, adapter: adapter,
+                                  vault: vault.nonInteractive(), sandbox: runner, proxies: proxies, http: http, environment: base,
+                                  sleep: sleep, suffix: suffix ?? randomSuffix())
+                return await probe.run()
+            }
+        } catch OrchestratorLockError.alreadyRunning {
             throw WorkError.conflict("an engine is running on this data home; quit the app (or `brahma run`) first")
         }
-        defer { withExtendedLifetime(lock) {} }
-        let runner = sandbox ?? SandboxRunners.platformDefault(baseline: { Orchestrator.checkBaseline(store: store, paths: paths) },
-                                                                proxies: proxies)
-        var base = environment
-        base["BRAHMA_DEV"] = nil
-        let probe = Probe(store: store, paths: paths, company: company, settings: settings, account: account, adapter: adapter,
-                          vault: vault.nonInteractive(), sandbox: runner, proxies: proxies, http: http, environment: base, sleep: sleep,
-                          suffix: suffix ?? randomSuffix())
-        return await probe.run()
     }
 
     // MARK: The run

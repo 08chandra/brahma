@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import BrahmaEngineClient
 
 public enum RestoreError: Error, Equatable, CustomStringConvertible, LocalizedError {
     /// The `OrchestratorLock` is held: the app or `brahma run` is running.
@@ -276,16 +277,20 @@ extension BackupService {
     public func planRestore(snapshot: URL) throws -> RestorePlan { try planRestore(snapshot: snapshot, date: nil) }
 
     public func planRestore(snapshot: URL, date explicitDate: Date?) throws -> RestorePlan {
+        try planRestore(snapshot: snapshot, date: explicitDate, probe: { EngineSuspension.probe(paths: $0) })
+    }
+
+    /// `planRestore` with the engine-lock probe given (tests: a service in the test's own process is asked as another
+    /// process would ask it, `EngineSuspension.probe(paths:timeout:checkInProcess:)`).
+    package func planRestore(snapshot: URL, date explicitDate: Date?, probe probeLock: (BrahmaPaths) -> EngineLockProbe) throws -> RestorePlan {
         guard FileManager.default.fileExists(atPath: snapshot.path) else { throw RestoreError.notFound }
-        do {
-            // Nothing is held after this: the real check is `restore`, which holds the lock throughout.
-            _ = try OrchestratorLock.acquire(paths: lockPaths)
-        } catch OrchestratorLockError.alreadyRunning {
-            throw RestoreError.engineRunning
-        } catch {
-            throw RestoreError.failed("cannot check the engine lock: \(error)")
-        }
-        let openers = try DBOpeners.pids(of: database)
+        // Plan R Task 16: a probe, never a suspension (nothing is held after this: the real check is `restore`, which holds
+        // the lock throughout). The resident service is no obstacle: `restore` suspends it, and its engine's own hold on the
+        // database is let go then; anyone else holding the lock is.
+        let probe = probeLock(lockPaths)
+        if probe == .held { throw RestoreError.engineRunning }
+        let service = probe == .service ? EngineLock.recordedHolder(paths: lockPaths) : nil
+        let openers = try DBOpeners.pids(of: database).filter { $0 != service }
         if !openers.isEmpty { throw RestoreError.dbOpenElsewhere(openers) }
         try validate(snapshot: snapshot)
         let date = explicitDate ?? Self.parse(name: snapshot.lastPathComponent)?.date
@@ -442,12 +447,23 @@ extension BackupService {
     /// `redactor` (Ruling FW-29b follow-up (b)): built from the data home's secrets (`purgeRedactor`), so the carry scrubs a purged
     /// name's redacted spelling too; nil scrubs the raw spelling only, and the note says so. Fix round 1 (I-4): the secrets it could
     /// not load are named in the note.
+    /// Plan R Task 16: under `EngineSuspension.withEngineSuspended` (a resident service is suspended around it: its engine
+    /// quits, closes the database and releases the lock, and resumes on the restored database afterwards).
     public func restore(_ plan: RestorePlan, withFiles: Bool = false, redactor: PurgeRedactor? = nil) throws -> RestoreOutcome {
-        let lock: OrchestratorLock
-        do { lock = try OrchestratorLock.acquire(paths: lockPaths) } catch OrchestratorLockError.alreadyRunning {
+        let lockPaths = self.lockPaths
+        do {
+            return try EngineSuspension.withEngineSuspended(paths: lockPaths, reason: "restore",
+                                                            ownerKey: { try OwnerProofKey.fromFile(paths: lockPaths) }) { _ in
+                try restoreHoldingLock(plan, withFiles: withFiles, redactor: redactor)
+            }
+        } catch OrchestratorLockError.alreadyRunning {
             throw RestoreError.engineRunning
-        } catch { throw RestoreError.failed("cannot take the engine lock: \(error)") }
-        defer { withExtendedLifetime(lock) {} }
+        } catch let error as OrchestratorLockError {
+            throw RestoreError.failed("cannot take the engine lock: \(error)")
+        }
+    }
+
+    private func restoreHoldingLock(_ plan: RestorePlan, withFiles: Bool, redactor: PurgeRedactor?) throws -> RestoreOutcome {
         let fm = FileManager.default
         func openersCheck() throws {
             let openers = try DBOpeners.pids(of: database)

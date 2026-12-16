@@ -634,6 +634,14 @@ Tick participants 1–28, `TurnLauncher`, the test-target split and the optional
 - [ ] **Step 2:** Run them. Expected: FAIL.
 - [ ] **Step 3:** Implement.
 - [ ] **Step 4:** Run the tests and `RestoreTests`, `EmergencyStopTests`, `LabTaintTests`, `ProviderProbeTests`, `StoreOpenGuardTests`, the `WorkspacesCommand` tests, `ModuleGraphTests`, then the full suite. Expected: PASS.
+- **As built (SVC-6, 2026-12-16).**
+  - **Drainable work:** concierge runs, main smokes and model probes count in `drainableWork()` (`TaskRegistry.drainableSlots`; pinned by `ServiceHoldTests` and `TaskRegistryTests`). Timer jobs are deferred under the hold (`TimerTests.jobDeferredUnderServiceHold`).
+  - **`RestartForUpgrade` while `recovering`** (a start or a resume finishing) is answered `deferredUntilResume: false`, and the drain starts once `running`.
+  - **No service:** `EngineSuspension` takes the lock directly when no process holds `service.lock`. That covers a machine whose run directory was never made, as well as a socket that is missing or refused.
+  - **Suspend under ruling 12:** `Suspend`/`Resume` in `waitingForLock`, `failed` and `crashLoop` are acknowledged at once by the policy table; no suspend is recorded.
+  - **Kill-switch tests:** the library-level ones are in `ServiceKillSwitchTests`; the CLI-level wedged-socket and golden-output ones are in `BrahmaCoreTests/ServiceKillSwitchCLITests`. `stopWithoutDatabaseSignalsServicePid` moves to Task 17 (it needs `engine serve`).
+  - **Pre-DB-1 fixture:** built in the test (`ServiceUpgradeTests.olderDatabase`, migrated up to the migration before `vDB1-hot-indexes`) rather than committed as a binary.
+  - **`planRestore`** takes its probe through a package overload, so a service in the test's own process is asked as another process would ask it.
 - [ ] **Step 5: Commit** (the `EngineLock` rides in their own commit).
 
 ### Task 17 (SVC-7): Installer and the `brahma engine` CLI group
@@ -655,6 +663,7 @@ Tick participants 1–28, `TurnLauncher`, the test-target split and the optional
   - `kill` sends SIGKILL to the pid in `service.lock` only after checking that the `flock` is held, that the recorded start time matches the live process and that `proc_pidpath` names `brahma` (ruling 16); then `bootout`, then `EmergencyStop.signalGroups(recordedGroups)`.
   - `engine status` prints rev 1's doctor and status service lines, plus the hold line (R-R2).
 
+- **Carried from the SVC-5 fix-check (bc5ec5f9).** `brahma engine serve` calls `exit(code)` as soon as `EngineService.run()` returns, never waiting on detached tasks or `onThread` threads (a start shutdown gave up on may still be in its Store open; it drops the lock itself). Test: `serve` exits while a Store open is hung. Also from SVC-6: `ServiceKillSwitchTests.stopWithoutDatabaseSignalsServicePid` needs a real `engine serve` process (SIGTERMed, it exits 0), so it lands here; the library path (`EmergencyStop.signalWithoutDatabase` through `EngineLock.holder`) is covered by `EmergencyStopTests` and `EngineLockProcessTests`.
 - [ ] **Step 1: Write the tests:**
   - `LaunchAgentPlistTests`: `defaultHomeLabel`, `otherHomeLabelIsHashed`, `labelHashUsesCanonicalHome`, `renderHasExactKeys` (top-level keys and the `EnvironmentVariables` keys exactly the allowlist, even when `render` is handed extra variables), `claudePathIsAbsolute`.
   - `ServiceInstallerTests`: `installWritesAndBootstraps`, `ensureCurrentRewritesOnlyWhenProgramMissing`, `ensureCurrentAsksWhenProgramDiffers`, `disabledByUserFallsBackToUnmanaged`, `unmanagedSpawnCarriesEnv` (the child's environment is exactly the allowlist), `unmanagedSwitchRefusedForDefaultHome`. The plist goes to a test `LaunchAgents` directory under the scratch, never `~/Library/LaunchAgents`.

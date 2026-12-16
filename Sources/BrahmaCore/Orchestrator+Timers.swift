@@ -20,6 +20,9 @@ extension Orchestrator {
             let next = timer.schedule.next(after: now, timeZone: zone)
             attempt {
                 switch timer.action {
+                // Plan R Task 16: under the service's hold (a suspend, an update waiting, an upgrade) a job timer (backups,
+                // the digest: long work) stays due and fires on the first tick after the hold is released: deferred, not skipped.
+                case .job where serviceHold != nil: break
                 case .job(let name): try fireJob(timer, name: name, next: next, now: now)
                 // While the owner's stop holds a `.turn` timer stays due and fires after the resume (Task 7c).
                 case .turn where engineStoppedNow: break

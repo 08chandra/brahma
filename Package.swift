@@ -29,7 +29,9 @@ let package = Package(
         .target(name: "BrahmaEngineClient", dependencies: ["BrahmaSafety", "BrahmaFoundation", "BrahmaModel"]),
         .target(
             name: "BrahmaCore",
-            dependencies: [.product(name: "GRDB", package: "GRDB.swift"), "BrahmaSafety", "BrahmaFoundation", "BrahmaModel"]
+            dependencies: [.product(name: "GRDB", package: "GRDB.swift"), "BrahmaSafety", "BrahmaFoundation", "BrahmaModel",
+                           // Plan R Task 16: the lock sites call `EngineSuspension` (module-graph.json allows the edge).
+                           "BrahmaEngineClient"]
         ),
         // Plan R Task 15 (SVC-5): the engine service (host, locks, IPC server, auth, crash loop, log, tool environment). Not
         // re-exported; `brahma engine serve` (Task 17) and the app link it.
@@ -43,7 +45,7 @@ let package = Package(
         .executableTarget(
             name: "brahma",
             dependencies: [
-                "BrahmaCore", "BrahmaKeychain",
+                "BrahmaCore", "BrahmaKeychain", "BrahmaEngineClient",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
             ]
         ),

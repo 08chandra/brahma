@@ -102,9 +102,9 @@ final class ServiceHarness: @unchecked Sendable {
               doctor: @escaping @Sendable (String) async -> DoctorReport = { _ in passingReport }) -> EngineServiceDeps {
         let paths = self.paths
         return EngineServiceDeps(
-            makeOrchestrator: { store, tools in
+            makeOrchestrator: { store, tools, hold in
                 Orchestrator(store: store, runner: runner, paths: paths, mcpExecutable: tools.mcpExecutable, claudePath: tools.claudePath,
-                             vault: MemoryVault(), ownerPresence: .present)
+                             vault: MemoryVault(), ownerPresence: .present, initialServiceHold: hold)
             },
             doctor: doctor,
             tools: { .success(EngineTools(claudePath: "/usr/bin/true", mcpExecutable: "/tmp/brahma")) },
@@ -207,4 +207,81 @@ struct DialogKeyStore: OwnerKeyStore {
     }
     func setHash(_ hash: String, for paths: BrahmaPaths) throws { try inner.setHash(hash, for: paths) }
     func removeHash(for paths: BrahmaPaths) { inner.removeHash(for: paths) }
+}
+
+/// A socket at the service's name that a connection reaches and nothing ever answers: listening, never accepting (the
+/// connection waits in the backlog), as a wedged service looks from a client.
+final class WedgedListener: @unchecked Sendable {
+    private let fd: Int32
+    private let paths: BrahmaPaths
+    private var lock: ServiceLock?
+
+    /// Holds `service.lock` as a service does (a client then knows a service is there), and listens at its socket.
+    init(paths: BrahmaPaths) throws {
+        self.paths = paths
+        guard case .held(let held) = try ServiceLock.acquire(paths: paths) else {
+            struct Busy: Error {}
+            throw Busy()
+        }
+        lock = held
+        fd = try LocalSocket.listen(runDir: paths.runDir.path, name: paths.serviceSocket.lastPathComponent)
+    }
+
+    func close() {
+        _ = Darwin.close(fd)
+        _ = Darwin.unlink(paths.serviceSocket.path)
+        lock = nil
+    }
+}
+
+/// An awake clock the test advances by hand; sleepers wake when it passes their deadline (or throw when cancelled). The
+/// `BrahmaCoreTests` one, for the service's lease (`UpgradeHoldTests`).
+final class ManualAwakeClock: AwakeClock, @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: Duration = .seconds(1000)
+    private var nextId: UInt64 = 0
+    private var sleepers: [UInt64: (deadline: Duration, c: CheckedContinuation<Void, Error>)] = [:]
+    private var cancelled: Set<UInt64> = []
+
+    var now: Duration { lock.withLock { current } }
+    var sleeperCount: Int { lock.withLock { sleepers.count } }
+
+    func advance(by d: Duration) {
+        let ready: [CheckedContinuation<Void, Error>] = lock.withLock {
+            current += d
+            let due = sleepers.filter { $0.value.deadline <= current }
+            due.keys.forEach { sleepers[$0] = nil }
+            return due.values.map(\.c)
+        }
+        ready.forEach { $0.resume() }
+    }
+
+    func sleep(until deadline: Duration) async throws {
+        let id: UInt64 = lock.withLock { nextId += 1; return nextId }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+                enum Now { case wake, cancel, wait }
+                let now: Now = lock.withLock {
+                    if cancelled.remove(id) != nil { return .cancel }
+                    if current >= deadline { return .wake }
+                    sleepers[id] = (deadline, c)
+                    return .wait
+                }
+                switch now {
+                case .wake: c.resume()
+                case .cancel: c.resume(throwing: CancellationError())
+                case .wait: break
+                }
+            }
+        } onCancel: {
+            let c: CheckedContinuation<Void, Error>? = lock.withLock {
+                guard let entry = sleepers.removeValue(forKey: id) else {
+                    cancelled.insert(id)
+                    return nil
+                }
+                return entry.c
+            }
+            c?.resume(throwing: CancellationError())
+        }
+    }
 }

@@ -341,7 +341,10 @@ public actor Orchestrator {
                 releaseDeps: ReleaseDependencies? = nil,
                 mcpEnvironment: [String: String] = ProcessInfo.processInfo.environment,
                 modelProbe: ModelProbeGate? = nil, gateway: EngineGateway? = nil, gatewayProblem: String? = nil,
-                ownerPresence: OwnerPresence = .present) {
+                ownerPresence: OwnerPresence = .present, initialServiceHold: String? = nil) {
+        // Plan R Task 16 (SVC-3 review ruling): the service's hold, from the first tick on (a Resume builds a new engine while an
+        // upgrade hold stands; no tick may run unheld before `setServiceHold`).
+        self.serviceHold = initialServiceHold
         self.stopPollSleep = stopPollSleep
         self.modelProbe = modelProbe
         self.engineGateway = gateway
@@ -670,7 +673,7 @@ public actor Orchestrator {
     /// Plan R Task 9: why the service holds the engine (a suspend, an upgrade waiting), or nil. While set the tick's `held` is
     /// true: no turn is admitted or dispatched, and no check, merge, preview, smoke or release starts; work already running
     /// finishes. The service owns the reasons and passes their combined text (Task 16).
-    private(set) var serviceHold: String?
+    package private(set) var serviceHold: String?
 
     /// Sets or clears the service's hold (`serviceHold`); it applies from the next tick.
     package func setServiceHold(_ reason: String?) {
@@ -679,8 +682,15 @@ public actor Orchestrator {
         log(reason.map { "held by the service: \($0)" } ?? "the service's hold is cleared")
     }
 
-    /// What an upgrade drains before the service restarts the engine (Task 16): turns, checks, merges and releases in flight.
-    package func drainableWork() -> Int { registry.drainable }
+    /// What an upgrade drains before the service restarts the engine (Task 16): turns, checks, merges, releases, concierge runs,
+    /// main smokes and model probes in flight. The last three are also held from starting under the service hold (`held`), so
+    /// a drain only waits for what was running when it began.
+    package func drainableWork() -> Int {
+        registry.drainable + healthTasks.keys.filter { PathBytes.hasPrefix($0, Self.modelProbeTaskPrefix) }.count
+    }
+
+    /// The turns running now, per company (`HoldStatus.runningByCompany`, the service's status).
+    package func runningTurnsByCompany() -> [String: Int] { runningByCompany }
 
     /// This engine's limit on concurrently running blocking (git) bodies.
     let blocking: Blocking

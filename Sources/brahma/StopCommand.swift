@@ -1,6 +1,7 @@
 import ArgumentParser
 import Foundation
 import BrahmaCore
+import BrahmaEngineClient
 
 /// `brahma stop`: the owner's emergency stop (Task 7c). The row is written first; then this command itself signals every
 /// process group the engine recorded (`EmergencyStop.signalEngineGroups`: SIGTERM, then SIGKILL after `EmergencyStop.grace`
@@ -34,6 +35,9 @@ struct StopCommand: ParsableCommand {
             FileHandle.standardError.write(Data("brahma stop: not checked: \(safe(problem))\n".utf8))
         }
         print("Nothing runs until you run 'brahma resume'.")
+        // Plan R Task 16 (ruling 17, 18): the resident service is not signalled; it stays up and holds. A bounded, send-only
+        // nudge (≈ 0.5 s, nothing awaited) only makes it notice the stop at its next tick now. The output is unchanged.
+        EngineSuspension.nudge(paths: paths, build: BuildStamp(version: BuildInfo.version, build: BuildInfo.stamp))
     }
 
     /// DB1-R16 wave: the database's schema is not this build's (a newer Brahma wrote it, or it needs a migration this shell may

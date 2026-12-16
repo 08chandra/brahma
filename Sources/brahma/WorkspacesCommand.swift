@@ -1,6 +1,7 @@
 import ArgumentParser
 import Foundation
 import BrahmaCore
+import BrahmaEngineClient
 
 /// Ruling S15-R6: company workspace folders.
 struct WorkspacesGroup: ParsableCommand {
@@ -29,13 +30,16 @@ struct WorkspacesGroup: ParsableCommand {
                 print("Nothing changed. To store the new paths: brahma workspaces repair-paths --yes")
                 return
             }
-            let lock: OrchestratorLock
-            do { lock = try OrchestratorLock.acquire(paths: paths) } catch OrchestratorLockError.alreadyRunning {
-                throw fail("the engine is running (the Brahma app or brahma run): quit it, then repair the paths")
-            }
-            defer { withExtendedLifetime(lock) {} }
+            // Plan R Task 16: a resident service is suspended around the repair; with none, the lock is taken as before.
             let applied: [Store.WorkspacePathRepair]
-            do { applied = try store.repairWorkspacePaths(owner: owner) } catch { throw fail("\(error)") }
+            do {
+                applied = try EngineSuspension.withEngineSuspended(paths: paths, reason: "workspaces repair-paths",
+                                                                   ownerKey: { try OwnerProofKey.fromFile(paths: paths) }) { _ in
+                    try store.repairWorkspacePaths(owner: owner)
+                }
+            } catch OrchestratorLockError.alreadyRunning {
+                throw fail("the engine is running (the Brahma app or brahma run): quit it, then repair the paths")
+            } catch { throw fail("\(error)") }
             print("Stored \(applied.count) workspace path\(applied.count == 1 ? "" : "s").")
         }
     }

@@ -1,6 +1,7 @@
 import Foundation
 import GRDB
 import BrahmaSafety
+import BrahmaEngineClient
 
 /// One commit of an agent's lab and the taint state of the turn that first recorded it (Task 10, read by Task 10b).
 public struct LabCommit: Codable, Equatable, Sendable, FetchableRecord, PersistableRecord {
@@ -718,11 +719,11 @@ public enum LabProvenance {
         guard let company = try store.company(id: companyId) else { throw WorkError.notFound("no such company") }
         // Final-review I3: an import mark ends only through trust-import (refused before anything is snapshotted).
         if try store.importTaint(companyId: companyId) != nil { throw WorkError.invalid(Store.importMarkRefusal(company)) }
-        let lock = try engineLock(paths)
-        defer { withExtendedLifetime(lock) {} }
-        try refuseActiveSessions(store: store, paths: paths, companies: [company])
-        try snapshotTainted(store: store, company: company, now: now, walkLimit: walkLimit)
-        return try store.clearCompanyLabTaint(companyId: companyId, now: now, owner: owner)
+        return try underEngineLock(paths, reason: "clear lab mark") { _ in
+            try refuseActiveSessions(store: store, paths: paths, companies: [company])
+            try snapshotTainted(store: store, company: company, now: now, walkLimit: walkLimit)
+            return try store.clearCompanyLabTaint(companyId: companyId, now: now, owner: owner)
+        }
     }
 
     /// The owner's machine-wide clear (S32, S33), the same critical section over every company.
@@ -730,18 +731,26 @@ public enum LabProvenance {
     public static func clearMachineMark(store: Store, paths: BrahmaPaths, now: Date = Store.now(),
                                         walkLimit: Int = workspaceWalkLimit, owner: OwnerPrincipal) throws -> Bool {
         try ProcessRole.refuseInAgentProcess()
-        let lock = try engineLock(paths)
-        defer { withExtendedLifetime(lock) {} }
-        let companies = try store.companies()
-        try refuseActiveSessions(store: store, paths: paths, companies: companies)
-        // Every workspace is checked whole before any snapshot is written.
-        for company in companies { _ = try labLikeRepos(workspace: URL(fileURLWithPath: company.workspacePath, isDirectory: true), walkLimit: walkLimit) }
-        for company in companies { try snapshotTainted(store: store, company: company, now: now, walkLimit: walkLimit) }
-        return try store.clearMachineLabTaint(now: now, owner: owner)
+        return try underEngineLock(paths, reason: "clear machine lab mark") { _ in
+            let companies = try store.companies()
+            try refuseActiveSessions(store: store, paths: paths, companies: companies)
+            // Every workspace is checked whole before any snapshot is written.
+            for company in companies {
+                _ = try labLikeRepos(workspace: URL(fileURLWithPath: company.workspacePath, isDirectory: true), walkLimit: walkLimit)
+            }
+            for company in companies { try snapshotTainted(store: store, company: company, now: now, walkLimit: walkLimit) }
+            return try store.clearMachineLabTaint(now: now, owner: owner)
+        }
     }
 
-    static func engineLock(_ paths: BrahmaPaths) throws -> OrchestratorLock {
-        do { return try OrchestratorLock.acquire(paths: paths) } catch OrchestratorLockError.alreadyRunning {
+    /// Plan R Task 16 (ruling 10): `body`, the whole critical section, under the engine lock that
+    /// `EngineSuspension.withEngineSuspended` takes and hands it (a resident service suspended around it; with none, the lock
+    /// taken as before). A busy lock is the refusal it always was.
+    static func underEngineLock<T>(_ paths: BrahmaPaths, reason: String, _ body: (EngineLock) throws -> T) throws -> T {
+        do {
+            return try EngineSuspension.withEngineSuspended(paths: paths, reason: reason,
+                                                            ownerKey: { try OwnerProofKey.fromFile(paths: paths) }, body)
+        } catch OrchestratorLockError.alreadyRunning {
             throw ClearRefused(message: "the engine is running (the Brahma app or brahma run): stop it, then clear the mark")
         }
     }

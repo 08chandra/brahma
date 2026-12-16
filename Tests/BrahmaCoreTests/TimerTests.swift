@@ -30,13 +30,13 @@ private struct TimerWorld {
     let paths: BrahmaPaths
     let orchestrator: Orchestrator
 
-    init(jobs: TimerJobRegistry = .system) throws {
+    init(jobs: TimerJobRegistry = .system, initialServiceHold: String? = nil) throws {
         store = try Store.inMemory()
         try store.setOwnerTimeZone("America/New_York")
         let root = try tempDir()
         paths = BrahmaPaths(home: root.appending(path: "home"), workspaces: root.appending(path: "ws"))
         orchestrator = Orchestrator(store: store, runner: fake, paths: paths, mcpExecutable: "/usr/local/bin/brahma",
-                                    clock: clock.function, timerJobs: jobs)
+                                    clock: clock.function, timerJobs: jobs, initialServiceHold: initialServiceHold)
     }
 
     func company(_ name: String = "Acme") throws -> Company {
@@ -66,6 +66,46 @@ private struct TimerWorld {
 }
 
 @Suite(.scratch) struct TimerTests {
+    /// Plan R Task 16 (SVC-3 review ruling): a job timer (backups, the digest) does not fire under the service's hold; it stays
+    /// due (unclaimed) and fires on the first tick after the hold is released: deferred, not skipped.
+    @Test func jobDeferredUnderServiceHold() async throws {
+        let counter = Counter()
+        var jobs = TimerJobRegistry.system
+        jobs.register("test.count") { _ in await counter.hit() }
+        let w = try TimerWorld(jobs: jobs)
+        let c = try w.company()
+        _ = try w.store.upsertTimer(companyId: c.id, name: "count", action: .job("test.count"),
+                                    schedule: .every(seconds: 300), now: w.clock.now)
+        await w.orchestrator.setServiceHold("update waiting")
+        w.clock.advance(301)
+        try await w.cycle()
+        try await w.cycle()
+        #expect(await counter.count == 0, "held: not fired")
+        #expect(try w.timer("count", in: c.id).lastFiredAt == nil, "and not claimed: still due")
+        await w.orchestrator.setServiceHold(nil)
+        try await w.cycle()
+        #expect(await counter.count == 1, "fired on the first tick after the release")
+    }
+
+    /// The hold an engine is built with (`initialServiceHold`: a Resume while an update hold stands) applies from its very
+    /// first tick.
+    @Test func initialServiceHoldHoldsTheFirstTick() async throws {
+        let counter = Counter()
+        var jobs = TimerJobRegistry.system
+        jobs.register("test.count") { _ in await counter.hit() }
+        let w = try TimerWorld(jobs: jobs, initialServiceHold: "update waiting")
+        let c = try w.company()
+        _ = try w.store.upsertTimer(companyId: c.id, name: "count", action: .job("test.count"),
+                                    schedule: .every(seconds: 300), now: w.clock.now)
+        w.clock.advance(301)
+        #expect(await w.orchestrator.serviceHold == "update waiting")
+        try await w.cycle()
+        #expect(await counter.count == 0)
+        await w.orchestrator.setServiceHold(nil)
+        try await w.cycle()
+        #expect(await counter.count == 1)
+    }
+
     @Test func jobFiresAndReschedules() async throws {
         let counter = Counter()
         var jobs = TimerJobRegistry.system

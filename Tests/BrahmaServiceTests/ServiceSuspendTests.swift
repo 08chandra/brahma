@@ -1,0 +1,395 @@
+import Testing
+import Foundation
+import BrahmaModel
+@testable import BrahmaService
+@testable import BrahmaEngineClient
+@testable import BrahmaCore
+@testable import BrahmaSafety
+
+/// Plan R Task 16 (spec §6.4.6, ruling 13, ruling 14): the lock-taking owner commands suspend the resident service around
+/// their work (`EngineSuspension`); the service quits its engine, closes the Store and releases `EngineLock` for them, and
+/// resumes after the last holder's `Resume` or exit.
+@Suite(.scratch, .processTier, .timeLimit(.minutes(3)), .serialized)
+struct ServiceSuspendTests {
+    static func suspender(_ h: ServiceHarness) -> EngineClient { EngineClient(paths: h.paths, role: .suspender, build: nil) }
+
+    /// A child process that lives until it is terminated: a holder other than this process.
+    static func child() throws -> Process {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        p.arguments = ["60"]
+        try p.run()
+        return p
+    }
+
+    static func start(of pid: Int32) throws -> Double { try #require(ProcessTable.entry(pid)?.start) }
+
+    static func isSuspended(_ state: ServiceState) -> Bool { if case .suspended = state { true } else { false } }
+
+    // MARK: The client side
+
+    @Test func noServiceRunsBodyDirectly() throws {
+        let h = try ServiceHarness()
+        let asked = Counter()
+        let value = try EngineSuspension.withEngineSuspended(paths: h.paths, reason: "test", ownerKey: {
+            asked.next()
+            return Data()
+        }) { lock in
+            #expect(EngineLock.isHeldInProcess(paths: h.paths))
+            withExtendedLifetime(lock) {}
+            return 7
+        }
+        #expect(value == 7)
+        #expect(asked.value == 0, "no service: the owner key is never read")
+        #expect(!EngineLock.isHeldInProcess(paths: h.paths), "released after the body")
+    }
+
+    @Test func bodyReceivesTheLock() async throws {
+        let h = try ServiceHarness()
+        h.start()
+        try await h.waitFor { $0 == .running }
+        let key = h.ownerKey, paths = h.paths
+        let service = try #require(h.service)
+        let during: (Bool, Bool) = try await EngineSuspension.withEngineSuspended(paths: paths, reason: "test", ownerKey: { key }) { _ in
+            let state = await service.state
+            let other: Bool
+            do {
+                _ = try EngineLock.acquire(paths: paths)
+                other = true
+            } catch {
+                other = false
+            }
+            return (Self.isSuspended(state), other)
+        }
+        #expect(during.0, "the service is suspended while the body runs")
+        #expect(!during.1, "the body holds the lock: nobody else takes it")
+        try await h.waitFor { $0 == .running }
+        #expect(try await h.stop() == 0)
+    }
+
+    /// The service's restore path: the restore suspends the service, restores under the lock, and resumes it; the restored
+    /// database comes back with the owner's stop (`RestoreCarry`), so the resumed engine runs nothing until `brahma resume`.
+    @Test func restoreSuspendsAndResumes() async throws {
+        let h = try ServiceHarness()
+        h.start()
+        try await h.waitFor { $0 == .running }
+        let snapshot = try BackupService(paths: h.paths, writer: h.store.writer).snapshot(reason: .manual)
+        let paths = h.paths
+        let outcome: RestoreOutcome = try await onOwnThread {
+            let backups = BackupService(paths: paths)
+            let plan = try backups.planRestore(snapshot: snapshot, date: nil) {
+                EngineSuspension.probe(paths: $0, timeout: .seconds(2), checkInProcess: false)
+            }
+            return try backups.restore(plan)
+        }
+        _ = outcome
+        try await h.waitFor { $0 == .running }
+        let restored = try Store(path: paths.database.path, migrations: .apply)
+        #expect(try restored.engineStopped()?.by == "restore", "the restored database carries the owner's stop")
+        let log = try String(contentsOf: paths.logsDir.appending(path: ServiceLog.fileName), encoding: .utf8)
+        #expect(log.contains("suspended") && log.contains("resumed"), "\(log)")
+        #expect(try await h.stop() == 0)
+    }
+
+    @Test func probesNeverSuspend() async throws {
+        let h = try ServiceHarness()
+        h.start()
+        try await h.waitFor { $0 == .running }
+        let paths = h.paths
+        let probe: EngineLockProbe = try await onOwnThread { EngineSuspension.probe(paths: paths, timeout: .seconds(5), checkInProcess: false) }
+        #expect(probe == .service)
+        #expect(await h.service.state == .running)
+        #expect(EngineSuspension.engineRunning(paths: paths), "the in-process lock answers at once")
+        #expect(await h.service.state == .running, "nothing was suspended")
+        #expect(try await h.stop() == 0)
+    }
+
+    /// Ruling 14: a probe from the process that holds the lock answers `held` without asking the socket (a wedged listener
+    /// there would hold a socket probe for its whole timeout).
+    @Test func engineRunningShortCircuitsInProcess() async throws {
+        let h = try ServiceHarness()
+        let lock = try EngineLock.acquire(paths: h.paths)
+        let wedged = try WedgedListener(paths: h.paths)
+        defer { wedged.close() }
+        let paths = h.paths
+        let began = AwakeTime.now
+        let probe = try await onOwnThread { EngineSuspension.probe(paths: paths, timeout: .seconds(20)) }
+        #expect(probe == .held)
+        #expect(AwakeTime.now - began < .seconds(5), "answered without the socket")
+        withExtendedLifetime(lock) {}
+    }
+
+    /// Every place that takes `EngineLock` is the suspension, the lock itself, an engine (`brahma run`, the app's embedded
+    /// engine until Task 19) or the service.
+    @Test func everyHoldingSiteWrapped() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let allowed: Set<String> = [
+            "Sources/BrahmaEngineClient/EngineSuspension.swift", "Sources/BrahmaFoundation/EngineLock.swift",
+            "Sources/brahma/RunCommand.swift", "Sources/BrahmaAppModel/Engine/EngineHost.swift",
+        ]
+        let pattern = try NSRegularExpression(pattern: #"(EngineLock|OrchestratorLock)\.acquire(ForEngine)?\("#)
+        var found: [String] = []
+        let sources = root.appending(path: "Sources")
+        let e = try #require(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
+        for case let url as URL in e where url.pathExtension == "swift" {
+            let rel = String(url.path.dropFirst(root.path.count + 1))
+            if allowed.contains(rel) || rel.hasPrefix("Sources/BrahmaService/") { continue }
+            // Comments left out (a doc comment may name the call).
+            let code = try String(contentsOf: url, encoding: .utf8).replacing(/\/\/[^\n]*/, with: "")
+            if pattern.firstMatch(in: code, range: NSRange(code.startIndex..., in: code)) != nil { found.append(rel) }
+        }
+        #expect(found.isEmpty, "take the lock through EngineSuspension.withEngineSuspended: \(found)")
+    }
+
+    @Test func unresponsiveServiceDoesNotRunBody() async throws {
+        let h = try ServiceHarness()
+        let wedged = try WedgedListener(paths: h.paths)
+        defer { wedged.close() }
+        let ran = Counter(), paths = h.paths
+        let thrown: (any Error)? = try await onOwnThread {
+            do {
+                try EngineSuspension.withEngineSuspended(paths: paths, reason: "test", ownerKey: { Data() },
+                                                         timeouts: SuspensionTimeouts(hello: .milliseconds(300))) { _ in ran.next() }
+                return nil
+            } catch {
+                return error
+            }
+        }
+        guard case EngineSuspensionError.serviceUnresponsive = try #require(thrown) else {
+            Issue.record("expected serviceUnresponsive, got \(String(describing: thrown))")
+            return
+        }
+        #expect(ran.value == 0)
+    }
+
+    /// SVC-4 security review TODO: a `Suspend` not acknowledged in time is `serviceUnresponsive` and the body never runs; a
+    /// `Resume` not acknowledged in time is `serviceUnresponsive` after the body ran. The service waits behind a key-store
+    /// dialog (the proof check), so neither is answered in time.
+    @Test func suspendAndResumeTimeoutsEnforced() async throws {
+        let h = try ServiceHarness()
+        let dialog = DialogLock()
+        var deps = h.deps()
+        deps.ownerKeyStore = DialogKeyStore(inner: h.keys, dialog: dialog)
+        h.start(deps)
+        try await h.waitFor { $0 == .running }
+        let key = h.ownerKey, paths = h.paths
+        let timeouts = SuspensionTimeouts(hello: .seconds(2), suspend: .milliseconds(400), resume: .milliseconds(400))
+        // 1. The suspend waits behind the dialog: not acknowledged in time, the body never runs.
+        dialog.hold()
+        let ran = Counter()
+        let first: (any Error)? = try await onOwnThread {
+            do {
+                try EngineSuspension.withEngineSuspended(paths: paths, reason: "test", ownerKey: { key }, timeouts: timeouts) { _ in ran.next() }
+                return nil
+            } catch {
+                return error
+            }
+        }
+        #expect(first.map { "\($0)" }?.contains("the suspend was not acknowledged within 400 ms") == true, "\(String(describing: first))")
+        #expect(ran.value == 0)
+        dialog.letGo()
+        // The late suspend lands once the dialog goes (its connection is gone); the holder (this process) resumes it.
+        try await h.waitFor { Self.isSuspended($0) }
+        let c = Self.suspender(h)
+        _ = try await c.send(Resume(), ownerKey: key)
+        await c.close()
+        try await h.waitFor { $0 == .running }
+        // 2. The resume waits behind the dialog: the body ran, and the resume is reported unresponsive.
+        let second: (any Error)? = try await onOwnThread {
+            do {
+                try EngineSuspension.withEngineSuspended(paths: paths, reason: "test", ownerKey: { key }, timeouts: timeouts) { _ in
+                    ran.next()
+                    dialog.hold()
+                }
+                return nil
+            } catch {
+                return error
+            }
+        }
+        #expect(ran.value == 1)
+        #expect(second.map { "\($0)" }?.contains("the resume was not acknowledged within 400 ms") == true, "\(String(describing: second))")
+        dialog.letGo()
+        try await h.waitFor { $0 == .running }
+        #expect(try await h.stop() == 0)
+    }
+
+    /// Ruling 11: the async overload does its socket I/O on threads of its own. More suspensions than the cooperative pool
+    /// has threads, each blocked in its owner-key read, leave the pool free.
+    @Test func asyncOverloadDoesNotBlockCooperativeThreads() async throws {
+        let h = try ServiceHarness()
+        h.start()
+        try await h.waitFor { $0 == .running }
+        struct NoKey: Error {}
+        let n = ProcessInfo.processInfo.activeProcessorCount + 2
+        let gate = DispatchSemaphore(value: 0), arrived = Counter(), paths = h.paths
+        let tasks = (0..<n).map { _ in
+            Task {
+                do {
+                    try await EngineSuspension.withEngineSuspended(paths: paths, reason: "test", ownerKey: { @Sendable () throws -> Data in
+                        arrived.next()
+                        gate.wait()
+                        throw NoKey()
+                    }) { _ async in () }
+                    return false
+                } catch is NoKey {
+                    return true
+                } catch {
+                    return false
+                }
+            }
+        }
+        try await eventually { arrived.value == n }
+        #expect(await Task.detached { 42 }.value == 42, "the cooperative pool still runs work")  // scope-escape: returns a constant, makes no scratch dirs
+        for _ in 0..<n { gate.signal() }
+        for task in tasks { #expect(await task.value) }
+        #expect(await h.service.state == .running, "no suspend was sent")
+        #expect(try await h.stop() == 0)
+    }
+
+    // MARK: The service side
+
+    /// Ruling 13: `holderPid` must be the sending process (read at `Hello`), and only a holder resumes.
+    @Test func suspendKeyedByPeerPid() async throws {
+        let h = try ServiceHarness()
+        h.start()
+        try await h.waitFor { $0 == .running }
+        let c = Self.suspender(h)
+        await #expect(throws: WireError.refused("a suspend names the process that sends it")) {
+            _ = try await c.send(Suspend(reason: "test", holderPid: getppid()), ownerKey: h.ownerKey)
+        }
+        #expect(await h.service.state == .running)
+        // A suspend held by another process: this one may not resume it.
+        let other = try Self.child()
+        defer { other.terminate() }
+        #expect(await h.service.core.serialized { await h.service.core.enterSuspend(pid: other.processIdentifier,
+                                                                                    start: (try? Self.start(of: other.processIdentifier)) ?? 0,
+                                                                                    reason: "other") } == nil)
+        await #expect(throws: WireError.refused("only the process that suspended the engine can resume it")) {
+            _ = try await c.send(Resume(), ownerKey: h.ownerKey)
+        }
+        #expect(Self.isSuspended(await h.service.state))
+        await c.close()
+        other.terminate()
+        try await h.waitFor { $0 == .running }
+        #expect(try await h.stop() == 0)
+    }
+
+    /// Task 16 (security re-check b): the holder's exit resumes the engine: the exit itself (`NOTE_EXIT`), a pid already
+    /// gone at registration (`ESRCH`), and a pid whose start time is not the one recorded at `Hello` (reused).
+    @Test func holderDeathResumes() async throws {
+        let h = try ServiceHarness()
+        h.start()
+        try await h.waitFor { $0 == .running }
+        let core = h.service.core
+        // 1. Exits while it holds the suspend.
+        let child = try Self.child()
+        let pid = child.processIdentifier, start = try Self.start(of: pid)
+        #expect(await core.serialized { await core.enterSuspend(pid: pid, start: start, reason: "test") } == nil)
+        #expect(Self.isSuspended(await h.service.state))
+        child.terminate()
+        child.waitUntilExit()
+        try await h.waitFor { $0 == .running }
+        // 2. Already gone when the watch is armed.
+        #expect(await core.serialized { await core.enterSuspend(pid: pid, start: start, reason: "test") } == nil)
+        try await h.waitFor { $0 == .running }
+        // 3. Alive, but not the process that said Hello (another start time).
+        let reused = try Self.child()
+        defer { reused.terminate() }
+        #expect(await core.serialized { await core.enterSuspend(pid: reused.processIdentifier, start: 1, reason: "test") } == nil)
+        try await h.waitFor { $0 == .running }
+        let log = try String(contentsOf: h.paths.logsDir.appending(path: ServiceLog.fileName), encoding: .utf8)
+        #expect(log.components(separatedBy: "suspender exited").count - 1 == 3, "\(log)")
+        #expect(try await h.stop() == 0)
+    }
+
+    @Test func stackedSuspendsResumeAfterLast() async throws {
+        let h = try ServiceHarness()
+        h.start()
+        try await h.waitFor { $0 == .running }
+        let other = try Self.child()
+        defer { other.terminate() }
+        let core = h.service.core
+        let c = Self.suspender(h)
+        _ = try await c.send(Suspend(reason: "first", holderPid: getpid()), ownerKey: h.ownerKey)
+        #expect(Self.isSuspended(await h.service.state))
+        let pid = other.processIdentifier
+        #expect(await core.serialized { await core.enterSuspend(pid: pid, start: try! Self.start(of: pid), reason: "second") } == nil)
+        let holds = try await h.client().status().holds.map(\.detail)
+        #expect(holds.count == 2, "\(holds)")
+        _ = try await c.send(Resume(), ownerKey: h.ownerKey)
+        #expect(Self.isSuspended(await h.service.state), "another holder still stands")
+        other.terminate()
+        try await h.waitFor { $0 == .running }
+        await c.close()
+        #expect(try await h.stop() == 0)
+    }
+
+    @Test func restartWhileSuspendedDeferred() async throws {
+        let h = try ServiceHarness()
+        h.start()
+        try await h.waitFor { $0 == .running }
+        let c = Self.suspender(h), app = h.client()
+        _ = try await c.send(Suspend(reason: "test", holderPid: getpid()), ownerKey: h.ownerKey)
+        let accepted = try await app.send(RestartForUpgrade(), ownerKey: h.ownerKey)
+        #expect(accepted == Accepted(deferredUntilResume: true))
+        #expect(Self.isSuspended(await h.service.state), "still suspended")
+        _ = try await c.send(Resume(), ownerKey: h.ownerKey)
+        #expect(await h.exitCode == EngineServiceConfig.upgradeExitCode, "resumed, drained, exited for the upgrade")
+        #expect(try h.starts.allSatisfy(\.clean))
+        await c.close()
+        await app.close()
+    }
+
+    @Test func holdWhileSuspendedRefused() async throws {
+        let h = try ServiceHarness()
+        h.start()
+        try await h.waitFor { $0 == .running }
+        let c = Self.suspender(h), app = h.client()
+        _ = try await c.send(Suspend(reason: "test", holderPid: getpid()), ownerKey: h.ownerKey)
+        await #expect(throws: WireError.refused("engine suspended (pid \(getpid()))")) {
+            _ = try await app.send(HoldForUpgrade(leaseSeconds: 600), ownerKey: h.ownerKey)
+        }
+        _ = try await c.send(Resume(), ownerKey: h.ownerKey)
+        try await h.waitFor { $0 == .running }
+        await c.close()
+        await app.close()
+        #expect(try await h.stop() == 0)
+    }
+
+    /// After the last `Resume`, the lock held elsewhere: `waitingForLock`, then `running` once it is free.
+    @Test func resumeThatCannotReacquireWaitsForLock() async throws {
+        let h = try ServiceHarness()
+        h.start()
+        try await h.waitFor { $0 == .running }
+        let c = Self.suspender(h)
+        _ = try await c.send(Suspend(reason: "test", holderPid: getpid()), ownerKey: h.ownerKey)
+        var other: EngineLock? = try EngineLock.acquire(paths: h.paths)
+        _ = try await c.send(Resume(), ownerKey: h.ownerKey)
+        try await h.waitFor { if case .waitingForLock = $0 { true } else { false } }
+        other = nil
+        try await h.waitFor { $0 == .running }
+        _ = other
+        await c.close()
+        #expect(try await h.stop() == 0)
+    }
+
+    /// SVC-3 review ruling: the service's hold survives Suspend → Resume: the new engine is built held (no tick runs
+    /// unheld), and the update hold still stands after the last Resume.
+    @Test func serviceHoldSurvivesSuspendResume() async throws {
+        let h = try ServiceHarness()
+        h.start()
+        try await h.waitFor { $0 == .running }
+        let c = Self.suspender(h), app = h.client()
+        _ = try await app.send(HoldForUpgrade(leaseSeconds: 600), ownerKey: h.ownerKey)
+        #expect(await h.service.engineHold == "update waiting")
+        _ = try await c.send(Suspend(reason: "test", holderPid: getpid()), ownerKey: h.ownerKey)
+        _ = try await c.send(Resume(), ownerKey: h.ownerKey)
+        try await h.waitFor { $0 == .running }
+        #expect(await h.service.engineHold == "update waiting", "the resumed engine was built held")
+        _ = try await app.send(ReleaseHold(), ownerKey: h.ownerKey)
+        #expect(await h.service.engineHold == nil)
+        await c.close()
+        await app.close()
+        #expect(try await h.stop() == 0)
+    }
+}

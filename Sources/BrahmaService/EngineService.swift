@@ -25,11 +25,14 @@ public struct EngineServiceConfig: Sendable {
     /// A greeted connection with no request in this long (none in flight, no subscription) is closed, so idle connections
     /// cannot hold every slot (`IPCServer.maxConnections`) and lock the owner out (SVC-5 fix-check).
     public var connectionIdleTimeout: Duration
+    /// How long an upgrade drain waits for running work (`upgradeDrain`; tests shorten it).
+    public var drainTimeout: Duration
 
     public init(tickInterval: Duration = .seconds(1), lockRetryFirst: Duration = .seconds(1), lockRetryMax: Duration = .seconds(30),
                 stopTimeout: Duration = .seconds(15), installer: InstallerStatus = .unmanaged, installSignalHandlers: Bool = false,
-                connectionIdleTimeout: Duration = .seconds(60)) {
+                connectionIdleTimeout: Duration = .seconds(60), drainTimeout: Duration = EngineServiceConfig.upgradeDrain) {
         self.connectionIdleTimeout = connectionIdleTimeout
+        self.drainTimeout = drainTimeout
         self.tickInterval = tickInterval
         self.lockRetryFirst = lockRetryFirst
         self.lockRetryMax = lockRetryMax
@@ -42,9 +45,11 @@ public struct EngineServiceConfig: Sendable {
 /// What the service is built from (Plan R Task 15). Tests inject a stub runner, a passing doctor and fixed tools; `engine
 /// serve` (Task 17) passes the real ones.
 public struct EngineServiceDeps: Sendable {
-    /// The engine, built once the lock is held and the Store is open.
-    public var makeOrchestrator: @Sendable (Store, EngineTools) -> Orchestrator
-    /// Opens the Store (`migrations: .apply`), only ever with `EngineLock` held (ruling 8).
+    /// The engine, built once the lock is held and the Store is open, with the service's hold as it stands then
+    /// (`Orchestrator(initialServiceHold:)`, Task 16: a Resume while an update hold stands builds a held engine).
+    public var makeOrchestrator: @Sendable (Store, EngineTools, _ initialServiceHold: String?) -> Orchestrator
+    /// Opens the Store (`migrations: .apply`, the verified pre-migration snapshot first in `<home>/backups`), only ever with
+    /// `EngineLock` held (ruling 8).
     public var openStore: @Sendable (BrahmaPaths) throws -> Store
     /// The doctor, for a `claude` path, before the lock is taken.
     public var doctor: @Sendable (String) async -> DoctorReport
@@ -70,8 +75,10 @@ public struct EngineServiceDeps: Sendable {
     /// Tests record it instead.
     public var exitNow: @Sendable (Int32) -> Void
 
-    public init(makeOrchestrator: @escaping @Sendable (Store, EngineTools) -> Orchestrator,
-                openStore: @escaping @Sendable (BrahmaPaths) throws -> Store = { try Store(path: $0.database.path, migrations: .apply) },
+    public init(makeOrchestrator: @escaping @Sendable (Store, EngineTools, String?) -> Orchestrator,
+                openStore: @escaping @Sendable (BrahmaPaths) throws -> Store = {
+                    try Store(path: $0.database.path, backupsDir: $0.backupsDir, migrations: .apply)
+                },
                 doctor: @escaping @Sendable (String) async -> DoctorReport,
                 tools: @escaping @Sendable () -> Result<EngineTools, EngineSetupError>,
                 installEngineTools: @escaping @Sendable (BrahmaPaths, [String]) -> Result<ToolPaths, ToolPathsError>
@@ -126,7 +133,7 @@ public struct EngineServiceDeps: Sendable {
 /// orderly stop, a second `serve`, or a refusal found before anything started (ruling 7: launchd's `KeepAlive
 /// {SuccessfulExit false}` then leaves it down).
 public final class EngineService: Sendable {
-    private let core: ServiceCore
+    let core: ServiceCore
 
     public init(paths: BrahmaPaths, config: EngineServiceConfig, deps: EngineServiceDeps, build: BuildStamp) {
         core = ServiceCore(paths: paths, config: config, deps: deps, build: build)
@@ -141,6 +148,9 @@ public final class EngineService: Sendable {
     package func awaitState(where predicate: @escaping @Sendable (ServiceState) -> Bool) async -> ServiceState {
         await core.awaitState(where: predicate)
     }
+
+    /// The running engine's service hold (`Orchestrator.serviceHold`), nil with no engine (tests).
+    package var engineHold: String? { get async { await core.engineHold() } }
 
     /// The refusal that ended `run()` before anything started (ruling 7), as it went to stderr; nil otherwise.
     package var refusal: String? { get async { await core.refusal } }
@@ -161,38 +171,57 @@ actor ServiceCore: ServiceRequestHandling {
     let engineId = UUID().uuidString
     let startedAt: Date
 
-    private var machine = ServiceStateMachine()
-    private var stateWaiters: [(accepts: @Sendable (ServiceState) -> Bool, done: CheckedContinuation<ServiceState, Never>)] = []
-    private var log = ServiceLog.detached()
-    private var serviceLock: ServiceLock?
-    private var server: IPCServer?
-    private var engineLock: EngineLock?
-    private var store: Store?
-    private var orchestrator: Orchestrator?
-    private var engineTask: Task<Void, Never>?
-    private var startTask: Task<Void, Never>?
-    private var lockRetry: Task<Void, Never>?
-    private var lastDoctor: DoctorReport?
-    private var tools: EngineTools?
+    var machine = ServiceStateMachine()
+    var stateWaiters: [(accepts: @Sendable (ServiceState) -> Bool, done: CheckedContinuation<ServiceState, Never>)] = []
+    var log = ServiceLog.detached()
+    var serviceLock: ServiceLock?
+    var server: IPCServer?
+    var engineLock: EngineLock?
+    var store: Store?
+    var orchestrator: Orchestrator?
+    var engineTask: Task<Void, Never>?
+    var startTask: Task<Void, Never>?
+    var lockRetry: Task<Void, Never>?
+    var lastDoctor: DoctorReport?
+    var tools: EngineTools?
     /// This run's start is in `service-starts` as unclean (`CrashLoopGuard.record`), not yet marked clean.
-    private var startCounted = false
-    private var stopping = false
-    private var signals = 0
-    private var tickPending = false
-    private var subscribers: [ObjectIdentifier: (connection: ServiceConnection, streams: Set<EventStream>)] = [:]
-    private var exitCode: Int32?
-    private var exitWaiters: [CheckedContinuation<Int32, Never>] = []
-    private var signalSources: [DispatchSourceSignal] = []
+    var startCounted = false
+    var stopping = false
+    var signals = 0
+    var tickPending = false
+    var subscribers: [ObjectIdentifier: (connection: ServiceConnection, streams: Set<EventStream>)] = [:]
+    var exitCode: Int32?
+    var exitWaiters: [CheckedContinuation<Int32, Never>] = []
+    var signalSources: [DispatchSourceSignal] = []
     private(set) var refusal: String?
     /// The owner-shell check refused this process (SVC-5 review fix 1): terminal, no `Recheck` starts the engine after it.
-    private var ownerShellRefused = false
+    var ownerShellRefused = false
     /// Whether `log` writes to `<home>/logs` (`openLog`).
-    private var logOpened = false
+    var logOpened = false
+
+    // Task 16: suspend, upgrade hold, upgrade drain.
+    /// The reasons the service holds the engine for (`ServiceHolds`).
+    var holds = ServiceHolds()
+    /// The processes that hold a suspend, by pid (ruling 13), and the order they came in.
+    var suspenders: [Int32: Suspender] = [:]
+    var suspendOrder: [Int32] = []
+    /// When the update hold's lease ends (awake time, `deps.awake`), while one stands.
+    var leaseDeadline: Duration?
+    var leaseTask: Task<Void, Never>?
+    /// A `RestartForUpgrade` answered while suspended (or recovering): its drain starts once the engine runs again.
+    var restartDeferred = false
+    var drainTask: Task<Void, Never>?
+    /// The suspend or resume in progress: the next one waits for it, so they never interleave.
+    var transition: Task<Void, Never>?
+    /// The watch on the lock holder's exit while `waitingForLock` (it retries at once when that process exits).
+    var lockHolderWatch: ProcessExitWatch?
     /// A start that shutdown stopped waiting for (its bound passed) still holds `EngineLock` until its Store open returns;
     /// it then closes that Store and drops the lock itself (SVC-5 fix-check).
-    private var startAbandoned = false
+    var startAbandoned = false
+    /// The subscribed connections whose subscription carried no owner proof (`maxUnprovedSubscribers`).
+    var unprovedSubscribers: Set<ObjectIdentifier> = []
     /// "request refused" log lines, rate-limited (SVC-5 review fix 4).
-    private var refusalLog = RefusalLogLimiter()
+    var refusalLog = RefusalLogLimiter()
 
     init(paths: BrahmaPaths, config: EngineServiceConfig, deps: EngineServiceDeps, build: BuildStamp) {
         self.paths = paths
@@ -203,6 +232,8 @@ actor ServiceCore: ServiceRequestHandling {
     }
 
     var state: ServiceState { machine.state }
+
+    func engineHold() async -> String? { await orchestrator?.serviceHold }
 
     // MARK: run
 
@@ -271,7 +302,7 @@ actor ServiceCore: ServiceRequestHandling {
 
     /// A refusal before anything started (ruling 7): to stderr, and to the log when `<home>/logs` is already there. Exit 0:
     /// no crash, no respawn.
-    private func refuseBeforeStart(_ why: String) -> Int32 {
+    func refuseBeforeStart(_ why: String) -> Int32 {
         refusal = why
         say(why)
         if !logOpened, let logs = existingLogsDirectory(), logs { openLog() }
@@ -279,11 +310,11 @@ actor ServiceCore: ServiceRequestHandling {
         return 0
     }
 
-    private func existingLogsDirectory() -> Bool? {
+    func existingLogsDirectory() -> Bool? {
         do { return try EngineFiles.openAnchored(paths.home).kind(of: paths.logsDir.lastPathComponent) == .directory } catch { return nil }
     }
 
-    private func openLog() {
+    func openLog() {
         logOpened = true
         let clock = deps.clock
         do { log = try ServiceLog(paths: paths, clock: clock) } catch {
@@ -297,18 +328,18 @@ actor ServiceCore: ServiceRequestHandling {
     }
 
     /// One line to stderr: `engine serve`'s owner reads it in a terminal; launchd keeps it in the system log.
-    private nonisolated func say(_ line: String) {
+    nonisolated func say(_ line: String) {
         FileHandle.standardError.write(Data(("brahma engine: " + line + "\n").utf8))
     }
 
-    private func waitForExit() async -> Int32 {
+    func waitForExit() async -> Int32 {
         if let exitCode { return exitCode }
         return await withCheckedContinuation { exitWaiters.append($0) }
     }
 
     // MARK: Engine start (steps 3–8)
 
-    private func beginStart() {
+    func beginStart() {
         guard startTask == nil, !stopping, !ownerShellRefused else { return }
         // Belt and braces (SVC-5 review fix 1): the owner-shell check again at every start; a refusal is terminal.
         if let why = deps.ownerShellRefusal(paths) {
@@ -319,9 +350,13 @@ actor ServiceCore: ServiceRequestHandling {
         startTask = Task { await self.startEngine(); self.startFinished() }
     }
 
-    private func startFinished() { startTask = nil }
+    func startFinished() {
+        startTask = nil
+        // A start shutdown gave up on, ended anywhere (the doctor, the lock, the Store): whatever lock it took is dropped.
+        if startAbandoned { dropAbandonedLock() }
+    }
 
-    private func startEngine() async {
+    func startEngine() async {
         move(.doctoring)
         let tools: EngineTools
         switch deps.tools() {
@@ -340,6 +375,12 @@ actor ServiceCore: ServiceRequestHandling {
             return
         }
         guard await takeEngineLock() else { return }
+        await openEngine(tools: tools)
+    }
+
+    /// Steps 6–8, once `EngineLock` is held: the Store (migrations under the lock), the guards, the engine's tools, crash
+    /// recovery, then `running`. Also what a `Resume` runs after it re-took the lock (Task 16).
+    func openEngine(tools: EngineTools) async {
         guard !stopping else {
             dropAbandonedLock()
             return
@@ -390,7 +431,7 @@ actor ServiceCore: ServiceRequestHandling {
             enterFailed("Claude Code at \(tools.claudePath) lies inside the data home or a company workspace; the engine does not run it.")
             return
         }
-        let orchestrator = deps.makeOrchestrator(store, tools)
+        let orchestrator = deps.makeOrchestrator(store, tools, holds.text)
         do { try await orchestrator.start() } catch {
             log.write("crash recovery failed", ["error": .error(error)])
             closeEngine()
@@ -412,22 +453,28 @@ actor ServiceCore: ServiceRequestHandling {
         engineTask = Task.detached { await orchestrator.runForever(interval: interval) }
         countStart()
         move(.running)
+        if restartDeferred {
+            restartDeferred = false
+            beginDrain()
+        }
     }
 
     /// A start that found the service stopping after an await: the lock it took is dropped (whether or not shutdown already
     /// gave up waiting for it).
-    private func dropAbandonedLock() {
+    func dropAbandonedLock() {
         engineLock = nil
         startAbandoned = false
     }
 
     /// Step 5: `EngineLock`, before the Store opens (ruling 8). Held elsewhere: `waitingForLock`, retried on the awake-time
     /// backoff (or at once on `Recheck`); never a crash, never `crashLoop` (ruling 13). False when the start ends here.
-    private func takeEngineLock() async -> Bool {
+    func takeEngineLock() async -> Bool {
         var delay = config.lockRetryFirst
         while !stopping {
             do {
                 engineLock = try EngineLock.acquire(paths: paths, engine: true)
+                lockHolderWatch?.cancel()
+                lockHolderWatch = nil
                 return true
             } catch OrchestratorLockError.alreadyRunning {
                 let holder = EngineLock.recordedHolder(paths: paths)
@@ -446,35 +493,48 @@ actor ServiceCore: ServiceRequestHandling {
         return false
     }
 
-    private func waitForLockRetry(_ delay: Duration) async {
+    func waitForLockRetry(_ delay: Duration) async {
         let awake = deps.awake
         let retry = Task {
             let deadline = awake.now + delay
-            do { try await awake.sleep(until: deadline) } catch { return }   // cancelled: retry now (a Recheck, a stop)
+            do { try await awake.sleep(until: deadline) } catch { return }   // cancelled: retry now (a Recheck, a stop, the holder's exit)
         }
         lockRetry = retry
+        // Task 16: the holder's exit (the pid in the lock file) retries at once, without waiting out the backoff.
+        if lockHolderWatch == nil, let holder = EngineLock.recordedHolder(paths: paths), holder != getpid() {
+            lockHolderWatch = ProcessExitWatch(pid: holder, start: ProcessTable.entry(holder)?.start) { [weak self] in
+                guard let self else { return }
+                Task { await self.lockHolderExited() }
+            }
+        }
         await retry.value
         lockRetry = nil
+    }
+
+    func lockHolderExited() {
+        lockHolderWatch = nil
+        lockRetry?.cancel()
     }
 
     /// The text `failed` carries for a Store that did not open: the schema errors in the owner's words.
     func storeRefusal(_ error: any Error) -> String {
         switch error {
         case StoreError.newerSchema: "database is newer than this engine (build \(build.build))"
+        case StoreError.migrationPending(let count): "database needs migration (\(count) pending); run any brahma owner command first"
         default: "the database did not open: \(ErrorText.shown(error))"
         }
     }
 
     /// `failed(why)`: no engine, the lock released, IPC up and serving `status`; a `Recheck` starts over from the doctor.
     /// Not a crash: this run's start is marked clean (ruling 7).
-    private func enterFailed(_ why: String) {
+    func enterFailed(_ why: String) {
         closeEngine()
         guard !stopping else { return }
         move(.failed(why))
         uncountStart()
     }
 
-    private func closeEngine() {
+    func closeEngine() {
         orchestrator = nil
         log.setGate(nil)
         store = nil
@@ -483,7 +543,7 @@ actor ServiceCore: ServiceRequestHandling {
 
     // MARK: Crash-loop record
 
-    private func countStart() {
+    func countStart() {
         guard !startCounted else { return }
         do {
             try CrashLoopGuard.record(start: deps.clock(), at: paths.serviceStarts)
@@ -493,7 +553,7 @@ actor ServiceCore: ServiceRequestHandling {
         }
     }
 
-    private func uncountStart() {
+    func uncountStart() {
         do {
             try CrashLoopGuard.markClean(at: paths.serviceStarts)
             startCounted = false
@@ -504,7 +564,7 @@ actor ServiceCore: ServiceRequestHandling {
 
     // MARK: State
 
-    private func move(_ next: ServiceState) {
+    func move(_ next: ServiceState) {
         guard machine.state != next else { return }
         let from = machine.state
         guard machine.move(to: next) else {
@@ -523,7 +583,7 @@ actor ServiceCore: ServiceRequestHandling {
         return await withCheckedContinuation { stateWaiters.append((predicate, $0)) }
     }
 
-    private func publish(_ event: ServiceEvent) {
+    func publish(_ event: ServiceEvent) {
         let stream: EventStream
         switch event {
         case .state: stream = .state
@@ -546,6 +606,13 @@ actor ServiceCore: ServiceRequestHandling {
         move(.stopping)
         log.write("stopping", ["exit": .int(Int64(code))])
         lockRetry?.cancel()
+        lockHolderWatch?.cancel()
+        lockHolderWatch = nil
+        for (_, suspender) in suspenders { suspender.watch?.cancel() }
+        suspenders = [:]
+        suspendOrder = []
+        leaseTask?.cancel()
+        leaseTask = nil
         if let start = startTask {
             start.cancel()
             // Bounded (SVC-5 review fix 5): a start stuck in its doctor or its Store never holds the stop up.
@@ -590,7 +657,7 @@ actor ServiceCore: ServiceRequestHandling {
     }
 
     /// The socket's name, removed under `service.lock` (still held here), through `EngineFiles`.
-    private func removeSocketName() {
+    func removeSocketName() {
         do {
             let run = try EngineFiles.openAnchored(paths.runDir)
             try BoundedRemoval.check(paths.serviceSocket, strictlyUnder: paths.runDir)
@@ -637,7 +704,7 @@ actor ServiceCore: ServiceRequestHandling {
         Task { await self.shutdown(exitCode: 0) }
     }
 
-    private func installSignalHandlers() {
+    func installSignalHandlers() {
         signal(SIGPIPE, SIG_IGN)
         for sig in [SIGTERM, SIGINT, SIGHUP] {
             signal(sig, SIG_IGN)
@@ -692,6 +759,7 @@ actor ServiceCore: ServiceRequestHandling {
 
     func closed(_ connection: ServiceConnection) {
         subscribers[ObjectIdentifier(connection)] = nil
+        unprovedSubscribers.remove(ObjectIdentifier(connection))
     }
 
     func handle(_ envelope: Envelope, connection: ServiceConnection) async -> Envelope? {
@@ -730,12 +798,15 @@ actor ServiceCore: ServiceRequestHandling {
             return nil
         case .acknowledgeAtOnce:
             return Self.answer(to: envelope, Ack())
-        case .serve, .serveUnder:
-            return await serve(row.key, envelope, connection)
+        case .serve:
+            return await serve(row.key, envelope, connection, greeted: greeted, under: nil)
+        case .serveUnder(let allowance):
+            return await serve(row.key, envelope, connection, greeted: greeted, under: allowance)
         }
     }
 
-    private func serve(_ key: RequestPolicy.Key, _ envelope: Envelope, _ connection: ServiceConnection) async -> Envelope? {
+    func serve(_ key: RequestPolicy.Key, _ envelope: Envelope, _ connection: ServiceConnection,
+                       greeted: ServiceConnection.Greeted, under allowance: RequestPolicy.Allowance?) async -> Envelope? {
         switch key {
         case .hello:
             return IPCServer.refusal(to: envelope, .refused("this connection already said hello"))
@@ -744,7 +815,14 @@ actor ServiceCore: ServiceRequestHandling {
         case .subscribeState, .subscribeLog:
             let request: Subscribe
             do { request = try envelope.decodeStrict(Subscribe.self) } catch { return IPCServer.refusal(to: envelope, .refused("malformed request")) }
-            subscribers[ObjectIdentifier(connection)] = (connection, request.streams)
+            // SVC-5 fix-check: subscriptions with no owner proof (the state stream) are capped, so they cannot hold the slots.
+            let id = ObjectIdentifier(connection)
+            if envelope.proof == nil, subscribers[id] == nil, unprovedSubscribers.count >= Self.maxUnprovedSubscribers {
+                return IPCServer.refusal(to: envelope, .refused("too many event subscriptions without the owner's proof"))
+            }
+            if envelope.proof == nil, subscribers[id] == nil { unprovedSubscribers.insert(id) }
+            if envelope.proof != nil { unprovedSubscribers.remove(id) }
+            subscribers[id] = (connection, request.streams)
             connection.keepOpenWhileIdle()   // a subscription is idle by design
             return Self.answer(to: envelope, Ack())
         case .nudge:
@@ -769,14 +847,22 @@ actor ServiceCore: ServiceRequestHandling {
             connection.send(Self.answer(to: envelope, Ack()))
             Task { await self.shutdown(exitCode: 0) }
             return nil
-        case .suspend, .resume, .restartForUpgrade, .holdForUpgrade, .releaseHold:
-            return IPCServer.refusal(to: envelope, .refused("this engine build does not take that request yet"))
+        case .suspend:
+            return await suspend(envelope, greeted: greeted)
+        case .resume:
+            return await resume(envelope, peer: greeted.peer)
+        case .restartForUpgrade:
+            return await restartForUpgrade(envelope, connection, under: allowance)
+        case .holdForUpgrade:
+            return await holdForUpgrade(envelope, under: allowance)
+        case .releaseHold:
+            return await releaseHold(envelope)
         }
     }
 
     /// "request refused", at most `RefusalLogLimiter.perWindow` lines a minute; the rest counted and summed up in the next
     /// window's first line (SVC-5 review fix 4).
-    private func logRefusal(_ key: RequestPolicy.Key) {
+    func logRefusal(_ key: RequestPolicy.Key) {
         switch refusalLog.admit(now: deps.awake.now) {
         case .write(let suppressedBefore):
             if suppressedBefore > 0 { log.write("requests refused, not logged", ["count": .int(Int64(suppressedBefore))]) }
@@ -787,7 +873,7 @@ actor ServiceCore: ServiceRequestHandling {
     }
 
     /// One pending tick at most: a nudge while one waits joins it (spec: a hint, coalesced, the same tick code).
-    private func nudge() {
+    func nudge() {
         guard !tickPending, let orchestrator, case .running = machine.state else { return }
         tickPending = true
         Task {
@@ -796,14 +882,14 @@ actor ServiceCore: ServiceRequestHandling {
         }
     }
 
-    private func tickDone() { tickPending = false }
+    func tickDone() { tickPending = false }
 
     /// `Recheck` (ruling 14: the doctor runs off the actor and posts its result back):
     /// - `crashLoop`: the starts forgotten (`CrashLoopGuard.reset`), this start recorded again, the normal path from the doctor;
     /// - `failed`: the normal path from the doctor;
     /// - `waitingForLock`: the lock is tried now;
     /// - `running`: a fresh doctor report for `status`.
-    private func recheck() {
+    func recheck() {
         switch machine.state {
         case .crashLoop:
             do { try CrashLoopGuard.reset(at: paths.serviceStarts) } catch { log.write("start record failed", ["error": .error(error)]) }
@@ -826,10 +912,10 @@ actor ServiceCore: ServiceRequestHandling {
         }
     }
 
-    private func setDoctor(_ report: DoctorReport) { lastDoctor = report }
+    func setDoctor(_ report: DoctorReport) { lastDoctor = report }
 
     /// `LoadSecrets` (ruling 14): on a thread of its own, so the actor keeps answering `status` while a Keychain dialog is up.
-    private func loadSecrets(_ envelope: Envelope) async -> Envelope {
+    func loadSecrets(_ envelope: Envelope) async -> Envelope {
         let request: LoadSecrets
         do { request = try envelope.decodeStrict(LoadSecrets.self) } catch { return IPCServer.refusal(to: envelope, .refused("malformed request")) }
         guard let store, case .running = machine.state else {
@@ -848,12 +934,12 @@ actor ServiceCore: ServiceRequestHandling {
         return Self.answer(to: envelope, Ack())
     }
 
-    private func statusReport() -> EngineStatusReport {
+    func statusReport() -> EngineStatusReport {
         let doctor = lastDoctor.map { report in
             DoctorLine(passed: report.items.filter { $0.status == .pass }.count, warned: report.items.filter { $0.status == .warn }.count,
                        failed: report.items.filter { $0.status == .fail }.count, at: report.checkedAt)
         }
-        return EngineStatusReport(state: machine.state, pid: getpid(), build: build, startedAt: startedAt,
+        return EngineStatusReport(state: machine.state, pid: getpid(), build: build, startedAt: startedAt, holds: holdLines(),
                                   secretsHeldNames: store?.redactor.failedNames ?? [], doctor: doctor, installer: config.installer)
     }
 
@@ -865,9 +951,12 @@ actor ServiceCore: ServiceRequestHandling {
         }
     }
 
-    /// `body` on a thread of its own, its result handed back.
     /// How many times a request's verdict is taken while the state keeps moving under it.
     static let verdictAttempts = 3
+    /// At most this many event subscriptions without the owner's proof at once (the rest are refused).
+    static let maxUnprovedSubscribers = 16
+
+    /// `body` on a thread of its own, its result handed back.
 
     static func onThread<T: Sendable>(_ body: @escaping @Sendable () -> T) async -> T {
         await withCheckedContinuation { (continuation: CheckedContinuation<T, Never>) in
