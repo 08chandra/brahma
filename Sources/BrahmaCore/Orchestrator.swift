@@ -762,6 +762,8 @@ public actor Orchestrator {
     /// bound (`EngineShutdown.run`, fix round 1 I2: nothing runs before the clock starts). Past the bound the shutdown logs
     /// what was still running, by engine-written name (task kinds and engine ids only), kills every process group the engine
     /// recorded (`EngineShutdown.killEngineProcesses`, fix round 1 M1) and returns anyway. Returns those names (tests read them).
+    /// Plan R Task 9 (ruled fix): the gate pass and the taint retry are among the tasks awaited, so none of their Store work
+    /// runs on after this returns and the host closes the Store.
     @discardableResult
     func shutdown(bound: Duration = EngineShutdown.bound) async -> [String] {
         let shipper = walShipper

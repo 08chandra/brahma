@@ -28,6 +28,34 @@ private final class SlowStartAdapter: PreviewAdapter, @unchecked Sendable {
     func stop(_ c: PreviewContext, state: PreviewState) async {}
 }
 
+/// Two passes whose blocking bodies (on `Blocking`'s own threads, as the gate pass and the taint retry run theirs) ignore
+/// cancellation and end only once the test calls `finish`; `finished` counts the bodies that ended, and `bothCancelled`
+/// opens once both passes were cancelled. No sleep and no polling (`UnitTierHygieneTests`).
+private final class BlockedPasses: @unchecked Sendable {
+    let bothCancelled = Gate()
+    private let release = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var ended = 0
+    private var cancels = 0
+    var finished: Int { lock.withLock { ended } }
+
+    func pass(_ blocking: Blocking) -> Task<Void, Never> {
+        Task {
+            await withTaskCancellationHandler {
+                await blocking.run { [self] in
+                    release.wait()
+                    lock.withLock { ended += 1 }
+                }
+            } onCancel: { [self] in
+                if lock.withLock({ cancels += 1; return cancels }) == 2 { bothCancelled.open() }
+            }
+        }
+    }
+
+    /// Lets both bodies end (each waits for one signal; extra signals are harmless).
+    func finish() { release.signal(); release.signal() }
+}
+
 /// The engine's bounded shutdown (Plan 4a Task 9c): the turn kill and the preview stop run together under one bound, what is
 /// still running when it passes is named, and a second quit request kills the recorded groups and records the turns.
 /// Every test here has a time limit (Task 10 fix round 1, I1): a gate left shut by a missed precondition fails the test, never
@@ -286,5 +314,56 @@ struct EngineShutdownTests {
         deadline = AwakeTime.deadline(after: .seconds(10))
         while kill(pid, 0) == 0, AwakeTime.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
         #expect(kill(pid, 0) != 0, "the fake litestream was killed")
+    }
+
+    /// Plan R Task 9, controller ruling "fix, don't pin": the shutdown cancels and awaits the gate pass and the taint retry, so
+    /// neither runs on once `shutdown` has returned (and the host closes the Store). Their bodies ignore cancellation; the
+    /// shutdown returns only after both ended.
+    @Test func gateAndTaintRetryAwaitedBeforeStoreClose() async throws {
+        let w = try World()
+        let o = w.orchestrator
+        let passes = BlockedPasses()
+        defer { passes.finish() }
+        let blocking = await o.blocking
+        let gatePass = passes.pass(blocking), taintRetry = passes.pass(blocking)
+        await o.plantForTest(.gateTask, gatePass)
+        await o.plantForTest(.taintRetryTask, taintRetry)
+        let shutdown = Task {
+            let left = await o.shutdown(bound: .seconds(300))   // a deadlock guard only; see stepsRunConcurrently
+            return (left, passes.finished)
+        }
+        // The shutdown is under way once it has cancelled both; only then may their bodies end.
+        #expect(await passes.bothCancelled.wait(upTo: .seconds(120)), "the shutdown cancelled both passes")
+        passes.finish()
+        let (left, finishedAtReturn) = await shutdown.value
+        #expect(left == [])
+        #expect(finishedAtReturn == 2, "shutdown returned while a pass still ran")
+        // The Store-close probe: what the host does next finds no pass running.
+        #expect(passes.finished == 2)
+        await o.clearForTest(.gateTask)
+        await o.clearForTest(.taintRetryTask)
+    }
+
+    /// Past the bound the fix changes nothing: the passes still running are named and the past-bound kill runs.
+    @Test func pastBoundStillKills() async throws {
+        let w = try World()
+        let o = w.orchestrator
+        let log = LogCapture()
+        o.logSink = { log.append($0) }
+        let passes = BlockedPasses()
+        defer { passes.finish() }
+        let blocking = await o.blocking
+        let gatePass = passes.pass(blocking), taintRetry = passes.pass(blocking)
+        await o.plantForTest(.gateTask, gatePass)
+        await o.plantForTest(.taintRetryTask, taintRetry)
+        let left = await o.shutdown(bound: .milliseconds(500))
+        #expect(Set(left).isSuperset(of: ["gate pass", "taint retry"]), "\(left)")
+        let text = log.text
+        #expect(text.contains("shutdown bound of") && text.contains("killed") && text.contains("gate pass"), "\(text)")
+        passes.finish()
+        await gatePass.value
+        await taintRetry.value
+        await o.clearForTest(.gateTask)
+        await o.clearForTest(.taintRetryTask)
     }
 }

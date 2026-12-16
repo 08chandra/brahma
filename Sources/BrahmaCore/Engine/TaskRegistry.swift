@@ -54,9 +54,10 @@ final class TaskRegistry {
         .secretsTask, .gateTask, .mirrorTask, .taintRetryTask, .pushTask, .stopObserverTask, .previewTask,
     ]
 
-    /// What the shutdown cancels and waits for: the in-flight slots and the request pump, except (today, until the ruled fix)
-    /// the gate pass and the taint retry.
-    static let shutdownSlots: [Slot] = idleSlots.filter { $0 != .gateTask && $0 != .taintRetryTask } + [.requestPump]
+    /// What the shutdown cancels and waits for: every in-flight slot and the request pump. Controller ruling "fix, don't pin"
+    /// (Plan R Task 9): the gate pass and the taint retry are in it, so neither runs on once the shutdown has returned and the
+    /// host closes the Store. Their `Blocking` bodies ignore cancellation; the shutdown's bound still caps the wait.
+    static let shutdownSlots: [Slot] = idleSlots + [.requestPump]
 
     /// The children that are not turns (checks, merges, main smokes, releases): they count against the same caps as turns.
     static let childSlots: [Slot] = [.checkTasks, .mergeTasks, .smokeTasks, .releaseTasks]

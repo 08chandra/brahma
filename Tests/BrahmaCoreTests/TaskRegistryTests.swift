@@ -28,8 +28,9 @@ extension Orchestrator {
         #expect(TaskRegistry.idleSlots.count == 16)
         #expect(Set(TaskRegistry.idleSlots) == idle)
         #expect(TaskRegistry.idleSlots.filter(\.isKeyed).count == 9, "9 dictionaries and 7 singles")
-        // Until the ruled shutdown fix: today's shutdown leaves the gate pass and the taint retry running.
-        #expect(Set(TaskRegistry.shutdownSlots) == idle.subtracting([.gateTask, .taintRetryTask]).union([.requestPump]))
+        // The ruled shutdown fix: the gate pass and the taint retry are awaited too.
+        #expect(TaskRegistry.shutdownSlots.count == 17)
+        #expect(Set(TaskRegistry.shutdownSlots) == idle.union([.requestPump]))
         #expect(Set(Slot.allCases).subtracting(idle) == [.requestPump], "the request pump stays outside isIdle")
         #expect(Slot(rawValue: "walShipper") == nil, "the WAL shipper is no task slot: outside isIdle and the shutdown set")
         #expect(TaskRegistry.childSlots == [.checkTasks, .mergeTasks, .smokeTasks, .releaseTasks])
@@ -77,20 +78,20 @@ extension Orchestrator {
         await t.value
     }
 
-    /// `cancelForShutdown` cancels the shutdown set's tasks only and names one step per task.
+    /// `cancelForShutdown` cancels every task of the shutdown set and names one step per task.
     @Test func cancelForShutdownCancelsTheShutdownSet() async {
         let r = TaskRegistry()
         let gate = Gate()
         func waiter() -> Task<Void, Never> { Task { await gate.wait() } }
-        let turn = waiter(), pump = waiter(), gatePass = waiter()
+        let turn = waiter(), pump = waiter(), gatePass = waiter(), taintRetry = waiter()
         r.insert(turn, owner: .tasks, key: "a1")
         r.insert(pump, owner: .requestPump)
         r.insert(gatePass, owner: .gateTask)
+        r.insert(taintRetry, owner: .taintRetryTask)
         let steps = r.cancelForShutdown()
-        #expect(Set(steps.map(\.name)) == ["turn of agent a1", "engine requests"])
-        #expect(turn.isCancelled && pump.isCancelled)
-        #expect(!gatePass.isCancelled, "outside today's shutdown set")
+        #expect(Set(steps.map(\.name)) == ["turn of agent a1", "engine requests", "gate pass", "taint retry"])
+        #expect(turn.isCancelled && pump.isCancelled && gatePass.isCancelled && taintRetry.isCancelled)
         gate.open()
-        for t in [turn, pump, gatePass] { await t.value }
+        for t in [turn, pump, gatePass, taintRetry] { await t.value }
     }
 }
