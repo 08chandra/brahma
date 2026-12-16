@@ -251,11 +251,19 @@ public enum EmergencyStop {
     /// kills and records its turns and stops its previews); then the turn leaders the runner recorded
     /// (`Store.recordedTurnLeaders`) and the check and merge groups (`ChildGroups`) are signalled as `signalEngineGroups`
     /// does. Previews are recorded only in the database: the engine's quit stops them. Blocking.
+    /// Plan R Task 16: the holder must be a Brahma executable (`EngineLock.holder`), so a lock file naming another program's
+    /// pid is never signalled; the pid, its start time and the held lock are checked as before.
     public static func signalWithoutDatabase(paths: BrahmaPaths, grace: TimeInterval = grace,
                                              signalEngine: (Int32, Int32) -> Int32 = { kill($0, $1) })
         -> (groups: Signalled, engine: Int32?) {
+        signalWithoutDatabase(paths: paths, grace: grace, signalEngine: signalEngine, isEngine: EngineLock.isEngineExecutable)
+    }
+
+    /// `signalWithoutDatabase` with the holder's executable check replaced (tests only: their runner is no `brahma`).
+    package static func signalWithoutDatabase(paths: BrahmaPaths, grace: TimeInterval = grace, signalEngine: (Int32, Int32) -> Int32,
+                                              isEngine: (String) -> Bool) -> (groups: Signalled, engine: Int32?) {
         var engine: Int32?
-        if let pid = OrchestratorLock.holder(paths: paths), pid != getpid(), signalEngine(pid, SIGTERM) == 0 { engine = pid }
+        if let pid = EngineLock.holder(paths: paths, isEngine: isEngine), pid != getpid(), signalEngine(pid, SIGTERM) == 0 { engine = pid }
         // Plan S final minors (10): what could not be read (the child-group records) is in `problems`, as `signalEngineGroups`.
         let children = ChildGroups.liveLeadersReporting(in: ChildGroups.directory(runDir: paths.runDir))
         var out = signalGroups(Store.recordedTurnLeaders(paths: paths).union(children.leaders), grace: grace)

@@ -509,7 +509,7 @@ private final class GroupEvents: @unchecked Sendable {
         let paths = ownerPaths(try tempDir())
         do {
             let lock = try await OrchestratorLock.acquireForEngine(paths: paths, retryAfter: .milliseconds(20))
-            #expect(OrchestratorLock.holder(paths: paths) == getpid(), "first attempt")
+            #expect(OrchestratorLock.holder(paths: paths, isEngine: { _ in true }) == getpid(), "first attempt")
             withExtendedLifetime(lock) {}
         }
         #expect(OrchestratorLock.holder(paths: paths) == nil)
@@ -519,7 +519,7 @@ private final class GroupEvents: @unchecked Sendable {
         let release = Task.detached { try? await Task.sleep(for: .milliseconds(60)); probe.lock = nil }   // scope-escape: only releases the lock, no scratch dirs
         let lock = try await OrchestratorLock.acquireForEngine(paths: paths, retryAfter: .seconds(3))   // ample under a loaded pool
         await release.value
-        #expect(OrchestratorLock.holder(paths: paths) == getpid(), "the retried acquire records the engine")
+        #expect(OrchestratorLock.holder(paths: paths, isEngine: { _ in true }) == getpid(), "the retried acquire records the engine")
         withExtendedLifetime(lock) {}
     }
 
@@ -531,9 +531,10 @@ private final class GroupEvents: @unchecked Sendable {
         var sent: [(Int32, Int32)] = []
         do {
             let lock = try OrchestratorLock.acquire(paths: paths, engine: true)
-            #expect(OrchestratorLock.holder(paths: paths) == getpid())
+            #expect(OrchestratorLock.holder(paths: paths, isEngine: { _ in true }) == getpid())
             // This process holds it: never signalled.
-            let out = EmergencyStop.signalWithoutDatabase(paths: paths, grace: 0) { sent.append(($0, $1)); return 0 }
+            let out = EmergencyStop.signalWithoutDatabase(paths: paths, grace: 0, signalEngine: { sent.append(($0, $1)); return 0 },
+                                                      isEngine: { _ in true })
             #expect(out.engine == nil); #expect(sent.isEmpty)
             withExtendedLifetime(lock) {}
         }
@@ -558,13 +559,14 @@ private final class GroupEvents: @unchecked Sendable {
         #expect(held, "the child never took the lock")
         let start = try #require(ProcessTable.entry(child.pid)).start
         try "\(child.pid) \(start)\n".write(toFile: lockPath, atomically: false, encoding: .utf8)
-        #expect(OrchestratorLock.holder(paths: paths) == child.pid)
-        let out = EmergencyStop.signalWithoutDatabase(paths: paths, grace: 0) { sent.append(($0, $1)); return 0 }
+        #expect(OrchestratorLock.holder(paths: paths, isEngine: { _ in true }) == child.pid)
+        let out = EmergencyStop.signalWithoutDatabase(paths: paths, grace: 0, signalEngine: { sent.append(($0, $1)); return 0 },
+                                                      isEngine: { _ in true })
         #expect(out.engine == child.pid)
         #expect(sent.map(\.0) == [child.pid]); #expect(sent.map(\.1) == [SIGTERM])
         // A recycled pid (the start time differs) is never the holder.
         try "\(child.pid) \(start + 1)\n".write(toFile: lockPath, atomically: false, encoding: .utf8)
-        #expect(OrchestratorLock.holder(paths: paths) == nil)
+        #expect(OrchestratorLock.holder(paths: paths, isEngine: { _ in true }) == nil)
     }
 
     // MARK: What the stop could not read (S4 fix round 1: I1, I2, M8)

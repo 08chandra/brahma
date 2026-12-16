@@ -12,8 +12,20 @@ public enum OrchestratorLockError: Error, Equatable {
 /// crash recovery would corrupt the other's live turns.
 public final class EngineLock: @unchecked Sendable {
     private let fd: Int32
+    private let lockPath: String
 
-    private init(fd: Int32) { self.fd = fd }
+    private init(fd: Int32, lockPath: String) {
+        self.fd = fd
+        self.lockPath = lockPath
+        Self.held.withLock { $0[lockPath, default: 0] += 1 }
+    }
+
+    /// The lock files this process holds now (a count per path), for `isHeldInProcess`.
+    private static let held = HeldLocks()
+
+    /// Plan R Task 16 (ruling 14): whether this process holds the lock for `paths` itself (the service's engine, a restore
+    /// in progress). Read without touching the lock: a probe from inside the holder answers at once.
+    public static func isHeldInProcess(paths: BrahmaPaths) -> Bool { held.withLock { ($0[path(paths)] ?? 0) > 0 } }
 
     static func path(_ paths: BrahmaPaths) -> String { paths.home.appending(path: "orchestrator.lock").path }
 
@@ -34,7 +46,7 @@ public final class EngineLock: @unchecked Sendable {
             let bytes = Array("\(me.pid) \(me.start)\n".utf8)
             _ = bytes.withUnsafeBytes { pwrite(fd, $0.baseAddress, $0.count, 0) }
         }
-        return EngineLock(fd: fd)
+        return EngineLock(fd: fd, lockPath: path(paths))
     }
 
     /// X1-51: how long an engine's start waits before its one retry of a held lock.
@@ -52,9 +64,43 @@ public final class EngineLock: @unchecked Sendable {
         }
     }
 
-    /// The engine that holds the lock now: the pid its file names, only while the lock is held and that pid's start time is
-    /// exactly the one recorded (a recycled pid, a non-engine holder, or no holder at all is nil). Read-only.
-    public static func holder(paths: BrahmaPaths) -> Int32? { holderEntry(paths: paths)?.pid }
+    /// The engine that holds the lock now: the pid its file names, only while the lock is held, that pid's start time is
+    /// exactly the one recorded, and (Plan R Task 16, DB1-carry) its executable is a Brahma one (`isEngine` over the pid's
+    /// executable path, `isEngineExecutable`). A recycled pid, a non-engine holder, another program, or no holder at all is
+    /// nil, so `brahma stop` never signals a process that is not an engine. Off Darwin the executable is not checked. Read-only.
+    public static func holder(paths: BrahmaPaths) -> Int32? { holder(paths: paths, isEngine: isEngineExecutable) }
+
+    /// `holder` with the executable check replaced: tests only (their runner is no `brahma`). The pid is still the recorded
+    /// one, its start time checked and the lock held; only the identification by name is swapped.
+    package static func holder(paths: BrahmaPaths, isEngine: (String) -> Bool) -> Int32? {
+        guard let pid = holderEntry(paths: paths)?.pid else { return nil }
+        #if canImport(Darwin)
+        guard let executable = executablePath(of: pid), isEngine(executable) else { return nil }
+        #endif
+        return pid
+    }
+
+    /// The pid the lock file records while the lock is held and that pid's start time matches (no executable check): what
+    /// the engine service reports in `waitingForLock(pid:)` and watches for its exit. Never a pid to signal (`holder`).
+    public static func recordedHolder(paths: BrahmaPaths) -> Int32? { holderEntry(paths: paths)?.pid }
+
+    /// Whether `executablePath` is a Brahma engine's: `brahma` (the CLI, `brahma run` and `brahma engine serve`) or, while the
+    /// app still embeds the engine (until Plan R Task 19), the app's main executable (`Brahma` in the bundle, `BrahmaApp`
+    /// unbundled). Compared case-insensitively: the disk is.
+    public static func isEngineExecutable(_ executablePath: String) -> Bool {
+        let name = URL(fileURLWithPath: executablePath).lastPathComponent.lowercased()
+        return name == "brahma" || name == "brahmaapp"
+    }
+
+    #if canImport(Darwin)
+    /// The executable `pid` runs (`proc_pidpath`), or nil when it cannot be read.
+    static func executablePath(of pid: Int32) -> String? {
+        var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        let n = proc_pidpath(pid, &buffer, UInt32(buffer.count))
+        guard n > 0 else { return nil }
+        return String(decoding: buffer.prefix(Int(n)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+    }
+    #endif
 
     /// When the engine that holds the lock now started (its process start time), nil as for `holder`. Plan X6a: the soak's
     /// settle clock on this tree, which has no engine service to ask.
@@ -83,7 +129,20 @@ public final class EngineLock: @unchecked Sendable {
     deinit {
         flock(fd, LOCK_UN)
         close(fd)
+        let lockPath = self.lockPath
+        Self.held.withLock { counts in
+            let n = (counts[lockPath] ?? 1) - 1
+            counts[lockPath] = n > 0 ? n : nil
+        }
     }
+}
+
+/// The per-path counts behind `EngineLock.isHeldInProcess`.
+private final class HeldLocks: @unchecked Sendable {
+    private let lock = NSLock()
+    private var counts: [String: Int] = [:]
+
+    func withLock<T>(_ body: (inout [String: Int]) -> T) -> T { lock.withLock { body(&counts) } }
 }
 
 /// Plan R Task 2: the old name, kept so every caller compiles unchanged.
