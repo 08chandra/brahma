@@ -149,3 +149,62 @@ final class ServiceHarness: @unchecked Sendable {
     }
 }
 
+
+/// Values appended from `@Sendable` closures.
+final class Recorder<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [T] = []
+    var values: [T] { lock.withLock { items } }
+    func append(_ value: T) { lock.withLock { items.append(value) } }
+}
+
+/// A Keychain dialog's lock (SVC-5 review fix 3): while it is held, `DialogKeyStore` reads wait for it, as Keychain reads
+/// wait behind an interactive vault dialog.
+final class DialogLock: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var held = false
+    private var waiting = 0
+    private var waiterArrived: [CheckedContinuation<Void, Never>] = []
+
+    func hold() { condition.withLock { held = true } }
+    func letGo() { condition.withLock { held = false; condition.broadcast() } }
+
+    /// Blocks (a plain thread: the service reads the key off its actor) while the dialog is up.
+    func pass() {
+        let arrived: [CheckedContinuation<Void, Never>] = condition.withLock {
+            guard held else { return [] }
+            waiting += 1
+            defer { waiterArrived = [] }
+            return waiterArrived
+        }
+        arrived.forEach { $0.resume() }
+        condition.withLock {
+            while held { condition.wait() }
+            if waiting > 0 { waiting -= 1 }
+        }
+    }
+
+    /// Returns once some read waits behind the dialog.
+    func waitForWaiter() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let now: Bool = condition.withLock {
+                if waiting > 0 { return true }
+                waiterArrived.append(continuation)
+                return false
+            }
+            if now { continuation.resume() }
+        }
+    }
+}
+
+/// An owner key store that waits behind `DialogLock` on every read.
+struct DialogKeyStore: OwnerKeyStore {
+    let inner: InMemoryOwnerKeyStore
+    let dialog: DialogLock
+    func hash(for paths: BrahmaPaths) -> String? {
+        dialog.pass()
+        return inner.hash(for: paths)
+    }
+    func setHash(_ hash: String, for paths: BrahmaPaths) throws { try inner.setHash(hash, for: paths) }
+    func removeHash(for paths: BrahmaPaths) { inner.removeHash(for: paths) }
+}

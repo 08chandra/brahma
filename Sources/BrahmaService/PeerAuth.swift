@@ -19,7 +19,9 @@ public struct PeerIdentity: Equatable, Sendable {
 /// Reads a connection's peer (Plan R Task 15; the SVC-4 security review). On macOS the peer's pid follows the last process
 /// that did I/O on its socket, so the service reads it **once, at `Hello`**, and keeps that reading for the connection:
 /// the turn-leader check and (Task 16) a suspend are keyed by it, and nothing re-reads it. One read gives the uid and the
-/// audit token's pid with its version (`LocalSocket.peer(of:)`); nil when it cannot be read (the connection is refused).
+/// audit token's pid with its version (`LocalSocket.peer(of:)`); nil when it cannot be read (the connection is refused). The
+/// service records that pid's start time (`ProcessTable`, on Linux from `/proc/<pid>/stat`, where the version is 0) and its
+/// ancestry with it, and refuses every later request once the pid's start time differs (`PeerAuth.samePeer`).
 public protocol PeerInspecting: Sendable {
     func identity(fd: Int32) -> PeerIdentity?
 }
@@ -59,10 +61,13 @@ package enum PeerAuth {
 
     /// Whether the proof check passed (`proofOK`) and the turn-leader check passed (`notUnderTurn`) are computed by the
     /// caller only for rows that need a proof; for the others they are not read.
-    package static func decide(row: RequestPolicy.Row, role: ClientRole, state: ServiceState, buildMismatch: Bool,
+    /// `hasProof`: whether the request carries a proof at all; one that needs a proof and has none is refused before anything
+    /// is read (SVC-5 review fix 3).
+    package static func decide(row: RequestPolicy.Row, role: ClientRole, state: ServiceState, buildMismatch: Bool, hasProof: Bool,
                                notUnderTurn: () -> Result<Void, WireError>, proofOK: () -> Bool) -> Verdict {
         guard row.roles.contains(role) else { return .refuse(.refused("a \(role.rawValue) client can't send that")) }
         if row.proof == .required {
+            guard hasProof else { return .refuse(.ownerProofRequired) }
             if case .failure(let refusal) = notUnderTurn() { return .refuse(refusal) }
             guard proofOK() else { return .refuse(.ownerProofRequired) }
         }
@@ -84,15 +89,23 @@ package enum PeerAuth {
         }
     }
 
-    /// Item 4: the peer (its pid read at `Hello`) and its ancestors are no running turn's leader. `leaders` throws when they
-    /// cannot be read: refused (fail closed).
-    package static func notUnderTurn(peerPid: pid_t, leaders: () throws -> Set<Int32>) -> Result<Void, WireError> {
+    /// The SVC-5 security re-check (a): the peer read at `Hello` is still that process: its start time then (`Greeted.start`)
+    /// is still the pid's. A pid that exited and was reused, or a writer that forked and exited, fails.
+    package static func samePeer(_ peer: PeerIdentity, start: Double, now: (pid_t) -> Double?) -> Result<Void, WireError> {
+        now(peer.pid) == start ? .success(()) : .failure(.refused("the process that connected is gone"))
+    }
+
+    /// Item 4: neither the ancestry snapshotted at `Hello` nor today's (the backstop) holds a running turn's leader. `leaders`
+    /// throws when they cannot be read: refused (fail closed).
+    package static func notUnderTurn(peerPid: pid_t, helloAncestors: [Int32], leaders: () throws -> Set<Int32>) -> Result<Void, WireError> {
         let running: Set<Int32>
         do { running = try leaders() } catch {
             return .failure(.refused("the engine can't read which agent turns are running, so it refuses owner requests for now"))
         }
-        if let why = OwnerShellGuard.refusal(environment: [:], ancestors: ProcessAncestry.chain(of: peerPid), runningTurnPids: running) {
-            return .failure(.refused(why))
+        for chain in [helloAncestors, ProcessAncestry.chain(of: peerPid)] {
+            if let why = OwnerShellGuard.refusal(environment: [:], ancestors: chain, runningTurnPids: running) {
+                return .failure(.refused(why))
+            }
         }
         return .success(())
     }

@@ -61,6 +61,9 @@ public struct EngineServiceDeps: Sendable {
     /// The running turns' leaders (D-R11 item 4), from the open Store when there is one and always from the turn records
     /// (ruling 21: the records alone while the Store is closed). Throws when they cannot be read.
     public var turnLeaders: @Sendable (BrahmaPaths, Store?) throws -> Set<Int32>
+    /// Ends the process at once with a code: a second signal, after the engine's groups were killed (SVC-5 review fix 5).
+    /// Tests record it instead.
+    public var exitNow: @Sendable (Int32) -> Void
 
     public init(makeOrchestrator: @escaping @Sendable (Store, EngineTools) -> Orchestrator,
                 openStore: @escaping @Sendable (BrahmaPaths) throws -> Store = { try Store(path: $0.database.path, migrations: .apply) },
@@ -73,7 +76,9 @@ public struct EngineServiceDeps: Sendable {
                 clock: @escaping @Sendable () -> Date = { .now }, awake: any AwakeClock = SystemAwakeClock(),
                 peer: any PeerInspecting = SystemPeerInspector(),
                 ownerShellRefusal: @escaping @Sendable (BrahmaPaths) -> String? = EngineServiceDeps.ownerShellRefusal,
-                turnLeaders: @escaping @Sendable (BrahmaPaths, Store?) throws -> Set<Int32> = EngineServiceDeps.turnLeaders) {
+                turnLeaders: @escaping @Sendable (BrahmaPaths, Store?) throws -> Set<Int32> = EngineServiceDeps.turnLeaders,
+                exitNow: @escaping @Sendable (Int32) -> Void = { exit($0) }) {
+        self.exitNow = exitNow
         self.makeOrchestrator = makeOrchestrator
         self.openStore = openStore
         self.doctor = doctor
@@ -174,6 +179,12 @@ actor ServiceCore: ServiceRequestHandling {
     private var exitWaiters: [CheckedContinuation<Int32, Never>] = []
     private var signalSources: [DispatchSourceSignal] = []
     private(set) var refusal: String?
+    /// The owner-shell check refused this process (SVC-5 review fix 1): terminal, no `Recheck` starts the engine after it.
+    private var ownerShellRefused = false
+    /// Whether `log` writes to `<home>/logs` (`openLog`).
+    private var logOpened = false
+    /// "request refused" log lines, rate-limited (SVC-5 review fix 4).
+    private var refusalLog = RefusalLogLimiter()
 
     init(paths: BrahmaPaths, config: EngineServiceConfig, deps: EngineServiceDeps, build: BuildStamp) {
         self.paths = paths
@@ -201,6 +212,12 @@ actor ServiceCore: ServiceRequestHandling {
                 + "\(LocalSocket.maxPathBytes); set BRAHMA_HOME to a shorter data home")
         }
         do { try DataHomeGuard.lockDown(paths: paths) } catch { return refuseBeforeStart("the data home is refused: \(error)") }
+        // SVC-5 review fix 1: a process inside an agent turn never takes `service.lock` (it would keep the real service out)
+        // and never runs the engine: refused before anything is held, exit 0 (no respawn: it is not launchd's).
+        if let why = deps.ownerShellRefusal(paths) {
+            ownerShellRefused = true
+            return refuseBeforeStart(why)
+        }
         let acquired: ServiceLock.Acquired
         do { acquired = try ServiceLock.acquire(paths: paths) } catch {
             return refuseBeforeStart("the engine service lock is refused: \(error)")
@@ -219,24 +236,27 @@ actor ServiceCore: ServiceRequestHandling {
             let socketURL = paths.serviceSocket
             listener = try LocalSocket.listen(runDir: socketURL.deletingLastPathComponent().path, name: socketURL.lastPathComponent)
         } catch {
-            say("the engine socket could not be opened: \(error)")
+            // SVC-5 review fix 2: refused, not a crash: exit 0 with the reason (a non-zero exit would be respawned forever by
+            // launchd on the same refusal). `service.lock` is released first.
             log.write("socket refused")
             serviceLock = nil
-            return 1
+            return refuseBeforeStart("the engine socket could not be opened: \(error)")
         }
         let server = IPCServer(listener: listener, handler: self)
         self.server = server
         server.start()
         if config.installSignalHandlers { installSignalHandlers() }
-        if let why = deps.ownerShellRefusal(paths) {
-            enterFailed(why)
-        } else {
-            countStart()
-            if CrashLoopGuard.isLooping(at: paths.serviceStarts, now: deps.clock()) {
-                move(.crashLoop)
-            } else {
-                beginStart()
-            }
+        countStart()
+        switch CrashLoopGuard.loopCheck(at: paths.serviceStarts, now: deps.clock()) {
+        case .looping:
+            move(.crashLoop)
+        case .unreadable(let error):
+            // SVC-5 review fix 7: a starts file that cannot be read is no proof of health: fail closed into `crashLoop`, whose
+            // owner-proved `Recheck` resets the file.
+            log.write("start record unreadable", ["error": .error(error)])
+            move(.crashLoop)
+        case .notLooping:
+            beginStart()
         }
         return await waitForExit()
     }
@@ -246,10 +266,8 @@ actor ServiceCore: ServiceRequestHandling {
     private func refuseBeforeStart(_ why: String) -> Int32 {
         refusal = why
         say(why)
-        if let logs = existingLogsDirectory(), logs {
-            openLog()
-            log.write("refused before start")
-        }
+        if !logOpened, let logs = existingLogsDirectory(), logs { openLog() }
+        if logOpened { log.write("refused before start") }
         return 0
     }
 
@@ -258,6 +276,7 @@ actor ServiceCore: ServiceRequestHandling {
     }
 
     private func openLog() {
+        logOpened = true
         let clock = deps.clock
         do { log = try ServiceLog(paths: paths, clock: clock) } catch {
             say("the engine log could not be opened: \(error)")
@@ -282,7 +301,13 @@ actor ServiceCore: ServiceRequestHandling {
     // MARK: Engine start (steps 3–8)
 
     private func beginStart() {
-        guard startTask == nil, !stopping else { return }
+        guard startTask == nil, !stopping, !ownerShellRefused else { return }
+        // Belt and braces (SVC-5 review fix 1): the owner-shell check again at every start; a refusal is terminal.
+        if let why = deps.ownerShellRefusal(paths) {
+            ownerShellRefused = true
+            enterFailed(why)
+            return
+        }
         startTask = Task { await self.startEngine(); self.startFinished() }
     }
 
@@ -309,7 +334,10 @@ actor ServiceCore: ServiceRequestHandling {
         guard await takeEngineLock() else { return }
         move(.recovering)
         let store: Store
-        do { store = try deps.openStore(paths) } catch {
+        let openStore = deps.openStore, paths = self.paths
+        // Off the actor (SVC-5 review fix 3): migrations can take a while; `status` keeps answering.
+        let opened: Result<Store, any Error> = await Self.onThread { Result { try openStore(paths) } }
+        do { store = try opened.get() } catch {
             engineLock = nil
             log.write("store refused", ["error": .error(error)])
             enterFailed(storeRefusal(error))
@@ -483,7 +511,10 @@ actor ServiceCore: ServiceRequestHandling {
         lockRetry?.cancel()
         if let start = startTask {
             start.cancel()
-            await start.value
+            // Bounded (SVC-5 review fix 5): a start stuck in its doctor or its Store never holds the stop up.
+            if !(await Self.waitBounded(start, timeout: config.stopTimeout, awake: deps.awake)) {
+                log.write("start did not stop in time")
+            }
         }
         if let task = engineTask {
             task.cancel()
@@ -551,6 +582,11 @@ actor ServiceCore: ServiceRequestHandling {
             // A second signal: the engine's recorded process groups killed and the turns recorded interrupted, now (as
             // `brahma run`'s second Ctrl-C), then the shutdown path finishes as far as it gets.
             if let store { _ = EngineShutdown.force(store: store, paths: paths) }
+            // SVC-5 review fix 5: then the process ends now, marked clean (the owner asked twice); the socket's name goes too.
+            uncountStart()
+            removeSocketName()
+            log.write("exit on second signal")
+            deps.exitNow(0)
             return
         }
         Task { await self.shutdown(exitCode: 0) }
@@ -588,6 +624,11 @@ actor ServiceCore: ServiceRequestHandling {
         guard peer.pid == hello.pid else {
             return (IPCServer.refusal(to: envelope, .refused("the Hello's pid is not the connecting process's")), false)
         }
+        // Right after the token read: the pid's start time and its ancestry, the identity every later request is held to.
+        guard let start = ProcessTable.entry(peer.pid)?.start else {
+            return (IPCServer.refusal(to: envelope, .refused("the engine can't tell who is connecting")), false)
+        }
+        let ancestors = ProcessAncestry.chain(of: peer.pid)
         // A suspender sends no stamp; any other client without one is a mismatch (fail closed).
         let mismatch: Bool
         if hello.role == .suspender {
@@ -597,7 +638,8 @@ actor ServiceCore: ServiceRequestHandling {
         } else {
             mismatch = true
         }
-        connection.greet(ServiceConnection.Greeted(role: hello.role, peer: peer, buildMismatch: mismatch))
+        connection.greet(ServiceConnection.Greeted(role: hello.role, peer: peer, buildMismatch: mismatch, start: start,
+                                                   ancestors: ancestors))
         let welcome = Welcome(build: build, schemaVersion: Migrations.newest, engineId: engineId, state: machine.state,
                               nonce: connection.nonce)
         return (Self.answer(to: envelope, welcome), true)
@@ -612,14 +654,24 @@ actor ServiceCore: ServiceRequestHandling {
             return IPCServer.refusal(to: envelope, .refused("the engine does not know that request"))
         }
         if row.key == .hello { return IPCServer.refusal(to: envelope, .refused("this connection already said hello")) }
-        let paths = self.paths, deps = self.deps, store = self.store
-        let verdict = PeerAuth.decide(
-            row: row, role: greeted.role, state: machine.state, buildMismatch: greeted.buildMismatch,
-            notUnderTurn: { PeerAuth.notUnderTurn(peerPid: greeted.peer.pid, leaders: { try deps.turnLeaders(paths, store) }) },
-            proofOK: { PeerAuth.proofOK(envelope, nonce: connection.nonce, key: OwnerProofKey.load(paths: paths, store: deps.ownerKeyStore)) })
+        if case .failure(let gone) = PeerAuth.samePeer(greeted.peer, start: greeted.start, now: { ProcessTable.entry($0)?.start }) {
+            return IPCServer.refusal(to: envelope, gone)
+        }
+        let paths = self.paths, deps = self.deps, store = self.store, state = machine.state
+        // Off the actor (SVC-5 review fix 3): the turn leaders and the owner key (a Keychain read that may wait behind a
+        // dialog holding the same lock) are read on a thread of their own; `status` keeps answering meanwhile.
+        let verdict = await Self.onThread {
+            PeerAuth.decide(
+                row: row, role: greeted.role, state: state, buildMismatch: greeted.buildMismatch, hasProof: envelope.proof != nil,
+                notUnderTurn: {
+                    PeerAuth.notUnderTurn(peerPid: greeted.peer.pid, helloAncestors: greeted.ancestors,
+                                          leaders: { try deps.turnLeaders(paths, store) })
+                },
+                proofOK: { PeerAuth.proofOK(envelope, nonce: connection.nonce, key: OwnerProofKey.load(paths: paths, store: deps.ownerKeyStore)) })
+        }
         switch verdict {
         case .refuse(let refusal):
-            if row.proof == .required { log.write("request refused", ["request": .request(row.key)]) }
+            if row.proof == .required { logRefusal(row.key) }
             return IPCServer.refusal(to: envelope, refusal)
         case .ignore:
             return nil
@@ -646,6 +698,9 @@ actor ServiceCore: ServiceRequestHandling {
             if connection.admitNudge(now: deps.awake.now) { nudge() }
             return nil
         case .recheck:
+            if ownerShellRefused {
+                return IPCServer.refusal(to: envelope, .refused("this engine process runs inside an agent turn and never starts the engine"))
+            }
             recheck()
             return Self.answer(to: envelope, Ack())
         case .loadSecrets:
@@ -662,6 +717,18 @@ actor ServiceCore: ServiceRequestHandling {
             return nil
         case .suspend, .resume, .restartForUpgrade, .holdForUpgrade, .releaseHold:
             return IPCServer.refusal(to: envelope, .refused("this engine build does not take that request yet"))
+        }
+    }
+
+    /// "request refused", at most `RefusalLogLimiter.perWindow` lines a minute; the rest counted and summed up in the next
+    /// window's first line (SVC-5 review fix 4).
+    private func logRefusal(_ key: RequestPolicy.Key) {
+        switch refusalLog.admit(now: deps.awake.now) {
+        case .write(let suppressedBefore):
+            if suppressedBefore > 0 { log.write("requests refused, not logged", ["count": .int(Int64(suppressedBefore))]) }
+            log.write("request refused", ["request": .request(key)])
+        case .suppress:
+            break
         }
     }
 

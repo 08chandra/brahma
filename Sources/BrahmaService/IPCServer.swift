@@ -19,6 +19,10 @@ final class ServiceConnection: @unchecked Sendable {
         var role: ClientRole
         var peer: PeerIdentity
         var buildMismatch: Bool
+        /// The peer pid's start time and its ancestry, read right after the peer at `Hello` (the SVC-5 security re-check):
+        /// every later request is refused once the pid's start time differs (`PeerAuth.samePeer`).
+        var start: Double
+        var ancestors: [Int32]
     }
 
     let wire: WireConnection
@@ -27,6 +31,7 @@ final class ServiceConnection: @unchecked Sendable {
     private var _greeted: Greeted?
     private var lastId: UInt64?
     private var nudges: [Duration] = []
+    private var inFlight = 0
     private let outbound = DispatchQueue(label: "brahma.engine.connection")
 
     init(wire: WireConnection) { self.wire = wire }
@@ -43,6 +48,18 @@ final class ServiceConnection: @unchecked Sendable {
             return true
         }
     }
+
+    /// Whether one more request may be handled now (at most `IPCServer.maxInFlight` at once on a connection, SVC-5 review
+    /// fix 4); each admitted one ends with `finished()`.
+    func admitInFlight() -> Bool {
+        lock.withLock {
+            guard inFlight < IPCServer.maxInFlight else { return false }
+            inFlight += 1
+            return true
+        }
+    }
+
+    func finished() { lock.withLock { inFlight -= 1 } }
 
     /// Whether a nudge at awake time `now` is within `RequestPolicy.nudgesPerSecond`; the rest are dropped.
     func admitNudge(now: Duration) -> Bool {
@@ -94,6 +111,12 @@ final class IPCServer: @unchecked Sendable {
     private let acceptDone = DispatchSemaphore(value: 0)
     /// How often the accept loop looks at `stopping` while nobody connects.
     static let pollMilliseconds: Int32 = 100
+    /// SVC-5 review fix 4: a connection that says no `Hello` in this long is closed; at most `maxConnections` at once (one
+    /// more is closed as soon as it is accepted); at most `maxInFlight` requests handled at once per connection (one more
+    /// is refused).
+    static let helloTimeout: Duration = .seconds(5)
+    static let maxConnections = 32
+    static let maxInFlight = 8
 
     init(listener: Int32, handler: any ServiceRequestHandling) {
         self.listener = listener
@@ -142,13 +165,23 @@ final class IPCServer: @unchecked Sendable {
             }
             // The listener is blocking, so the accepted socket is too; reads go through `poll`.
             let connection = ServiceConnection(wire: WireConnection.accepted(fd))
-            let added: Bool = lock.withLock {
-                guard !stopping else { return false }
+            enum Admission { case added, full, stopping }
+            let admission: Admission = lock.withLock {
+                guard !stopping else { return .stopping }
+                guard connections.count < Self.maxConnections else { return .full }
                 connections[ObjectIdentifier(connection)] = connection
-                return true
+                return .added
             }
-            guard added else { connection.wire.close(); return }
-            serve(connection)
+            switch admission {
+            case .stopping:
+                connection.wire.close()
+                return
+            case .full:
+                connection.wire.close()
+                continue
+            case .added:
+                serve(connection)
+            }
         }
     }
 
@@ -168,6 +201,11 @@ final class IPCServer: @unchecked Sendable {
         }
         reader.name = "brahma.engine.connection"
         reader.start()
+        // No `Hello` within `helloTimeout`: the connection ends (the reader wakes and closes it).
+        let helloDeadline = DispatchTime.now() + .milliseconds(Int(Self.helloTimeout.components.seconds) * 1000)
+        DispatchQueue.global().asyncAfter(deadline: helloDeadline) {
+            if connection.greeted == nil { connection.shutDown() }
+        }
         let handler = self.handler
         Task.detached {
             var greeted = false
@@ -196,8 +234,13 @@ final class IPCServer: @unchecked Sendable {
                     connection.send(Self.refusal(to: envelope, .refused("malformed request")))
                     continue
                 }
+                guard connection.admitInFlight() else {
+                    connection.send(Self.refusal(to: envelope, .refused("too many requests at once on this connection")))
+                    continue
+                }
                 Task.detached {
                     if let answer = await handler.handle(envelope, connection: connection) { connection.send(answer) }
+                    connection.finished()
                 }
             }
             connection.shutDownAfterWrites()   // after the last answer went out; wakes the reader, which closes

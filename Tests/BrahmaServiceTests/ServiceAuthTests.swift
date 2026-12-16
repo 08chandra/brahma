@@ -220,14 +220,20 @@ struct ServiceAuthTests {
             for state in states {
                 for mismatch in [false, true] {
                     for role in ClientRole.allCases {
-                        for proof in [false, true] {
+                        for (present, proof) in [(false, false), (true, false), (true, true)] {
                             for underTurn in [false, true] {
+                                var asked = false
                                 let verdict = PeerAuth.decide(
-                                    row: row, role: role, state: state, buildMismatch: mismatch,
-                                    notUnderTurn: { underTurn ? .failure(.refused("turn")) : .success(()) }, proofOK: { proof })
+                                    row: row, role: role, state: state, buildMismatch: mismatch, hasProof: present,
+                                    notUnderTurn: { asked = true; return underTurn ? .failure(.refused("turn")) : .success(()) },
+                                    proofOK: { asked = true; return proof })
                                 let want: PeerAuth.Verdict
                                 if !row.roles.contains(role) {
                                     want = .refuse(.refused(""))
+                                } else if row.proof == .required, !present {
+                                    // SVC-5 review fix 3: no proof at all is refused before anything is read.
+                                    want = .refuse(.ownerProofRequired)
+                                    #expect(!asked, "\(row.key): the leaders or the key were read for a request with no proof")
                                 } else if row.proof == .required, underTurn {
                                     want = .refuse(.refused("turn"))
                                 } else if row.proof == .required, !proof {
@@ -241,7 +247,7 @@ struct ServiceAuthTests {
                                 } else {
                                     want = .serve
                                 }
-                                #expect(same(verdict, want), "\(row.key) \(state) mismatch=\(mismatch) \(role) proof=\(proof) turn=\(underTurn)")
+                                #expect(same(verdict, want), "\(row.key) \(state) mismatch=\(mismatch) \(role) present=\(present) proof=\(proof) turn=\(underTurn)")
                                 if case .refuse(.ownerProofRequired) = want { #expect(verdict == want) }
                                 checked += 1
                             }
@@ -250,7 +256,7 @@ struct ServiceAuthTests {
                 }
             }
         }
-        #expect(checked == RequestPolicy.table.count * states.count * 2 * ClientRole.allCases.count * 4)
+        #expect(checked == RequestPolicy.table.count * states.count * 2 * ClientRole.allCases.count * 6)
     }
 
     /// The client sends a proof only to the process `service.lock` names: a socket answered by another refuses at connect.
@@ -272,5 +278,87 @@ struct ServiceAuthTests {
         }
         await client.close()
         await h.service.shutdown(exitCode: 0)
+    }
+
+    /// The SVC-5 security re-check (a): the peer is held to the start time read at `Hello`; a pid whose start differs now (it
+    /// exited and was reused, or the writer forked and exited) is refused. Turn ancestry is checked on the `Hello` snapshot
+    /// and on today's chain.
+    @Test func peerHeldToItsHelloStartTime() throws {
+        let peer = PeerIdentity(uid: getuid(), pid: getpid(), pidVersion: 0)
+        let start = try #require(ProcessTable.entry(getpid())?.start)
+        func refused(_ now: (pid_t) -> Double?) -> Bool {
+            if case .failure(.refused("the process that connected is gone")) = PeerAuth.samePeer(peer, start: start, now: now) { return true }
+            return false
+        }
+        #expect(!refused { ProcessTable.entry($0)?.start })
+        #expect(refused { _ in start + 1 }, "another process now has the pid")
+        #expect(refused { _ in nil }, "the pid is gone")
+        // A turn leader in the Hello's snapshot is refused even when today's chain no longer holds it (reparented).
+        let leader: Int32 = 999_999
+        if case .success = PeerAuth.notUnderTurn(peerPid: getpid(), helloAncestors: [getpid(), leader], leaders: { [leader] }) {
+            Issue.record("the Hello's ancestry held a running turn's leader")
+        }
+        if case .failure = PeerAuth.notUnderTurn(peerPid: getpid(), helloAncestors: [getpid()], leaders: { [leader] }) {
+            Issue.record("no leader in either chain")
+        }
+    }
+
+    /// SVC-5 review fix 4: a connection that says no `Hello` is closed after `IPCServer.helloTimeout`.
+    @Test func silentConnectionClosedAfterHelloTimeout() async throws {
+        let h = try ServiceHarness()
+        h.start()
+        try await h.waitFor { $0 == .running }
+        let wire = try WireConnection.connect(h.paths)
+        defer { wire.close() }
+        let closed: Envelope? = try await onOwnThread { try wire.read(until: AwakeTime.deadline(after: .seconds(30))) }
+        #expect(closed == nil, "closed without an answer")
+        #expect(try await h.stop() == 0)
+    }
+
+    /// SVC-5 review fix 4: at most `IPCServer.maxConnections` connections; one more is closed at once, and the service still
+    /// answers once one goes.
+    @Test func connectionsAreCapped() async throws {
+        let h = try ServiceHarness()
+        h.start()
+        try await h.waitFor { $0 == .running }
+        var open: [WireConnection] = []
+        for _ in 0..<IPCServer.maxConnections { open.append(try WireConnection.connect(h.paths)) }
+        let extra = try WireConnection.connect(h.paths)
+        let answer: Envelope? = try await onOwnThread { try extra.read(until: AwakeTime.deadline(after: .seconds(4))) }
+        #expect(answer == nil, "the connection past the cap was closed")
+        extra.close()
+        open.forEach { $0.close() }
+        await h.service.shutdown(exitCode: 0)
+        #expect(await h.exitCode == 0)
+    }
+
+    /// SVC-5 review fix 4: at most `IPCServer.maxInFlight` requests are handled at once on a connection; one more is refused.
+    @Test func inFlightRequestsAreBounded() async throws {
+        let h = try ServiceHarness()
+        let release = DispatchSemaphore(value: 0)
+        let entered = Counter()
+        var deps = h.deps()
+        deps.loadSecrets = { _, _ in
+            entered.next()
+            release.wait()
+        }
+        h.start(deps)
+        try await h.waitFor { $0 == .running }
+        let wire = try WireConnection.connect(h.paths)
+        defer { wire.close() }
+        let key = h.ownerKey, build = h.build
+        let refusal: Envelope? = try await onOwnThread {
+            try wire.write(try RequestCodec.envelope(Hello(role: .app, build: build, pid: getpid()), id: 1, ownerKey: nil, nonce: Data()))
+            let welcome = try RequestCodec.welcome(try #require(try wire.read(until: AwakeTime.deadline(after: .seconds(10)))))
+            for id in 2...(IPCServer.maxInFlight + 2) {
+                try wire.write(try RequestCodec.envelope(LoadSecrets(interactive: false), id: UInt64(id), ownerKey: key, nonce: welcome.nonce))
+            }
+            return try wire.read(until: AwakeTime.deadline(after: .seconds(30)))
+        }
+        let first = try #require(refusal)
+        #expect(first.id == UInt64(IPCServer.maxInFlight + 2), "the request past the bound is answered first")
+        #expect(throws: WireError.refused("too many requests at once on this connection")) { _ = try RequestCodec.response(first, to: LoadSecrets.self) }
+        for _ in 0..<IPCServer.maxInFlight { release.signal() }
+        #expect(try await h.stop() == 0)
     }
 }

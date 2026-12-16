@@ -9,6 +9,33 @@ import BrahmaCore
 struct CrashLoopGuardTests {
     func startsFile() throws -> URL { try tempDir().appending(path: "service-starts") }
 
+    /// SVC-5 review fix 7: a file that cannot be read is no proof of health: looping (fail closed); `reset` clears it.
+    @Test func unreadableFileCountsAsLooping() throws {
+        let file = try startsFile()
+        try Data("not json".utf8).write(to: file)
+        #expect(CrashLoopGuard.isLooping(at: file, now: Date(timeIntervalSince1970: 1_000_000)))
+        if case .unreadable = CrashLoopGuard.loopCheck(at: file, now: Date(timeIntervalSince1970: 1_000_000)) {} else {
+            Issue.record("an unreadable file must read as unreadable")
+        }
+        try CrashLoopGuard.reset(at: file)
+        #expect(!CrashLoopGuard.isLooping(at: file, now: Date(timeIntervalSince1970: 1_000_000)))
+    }
+
+    /// SVC-5 review fix 4: at most ten "request refused" lines a minute; the rest are counted into the next window's first.
+    @Test func refusalLogIsRateLimited() {
+        var limiter = RefusalLogLimiter()
+        var written = 0, suppressed = 0
+        for i in 0..<25 {
+            switch limiter.admit(now: .milliseconds(i)) {
+            case .write: written += 1
+            case .suppress: suppressed += 1
+            }
+        }
+        #expect(written == RefusalLogLimiter.perWindow && suppressed == 15)
+        #expect(limiter.admit(now: .seconds(61)) == .write(suppressedBefore: 15), "the count goes with the next window's first line")
+        #expect(limiter.admit(now: .seconds(62)) == .write(suppressedBefore: 0))
+    }
+
     @Test func fiveUncleanStartsInTenMinutesLoop() throws {
         let file = try startsFile()
         let t0 = Date(timeIntervalSince1970: 1_000_000)

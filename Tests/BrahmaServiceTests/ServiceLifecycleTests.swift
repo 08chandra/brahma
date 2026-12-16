@@ -199,29 +199,118 @@ struct ServiceLifecycleTests {
     }
 
     /// Ruling 14: `LoadSecrets` runs off the actor, so `status` answers while a Keychain dialog (here, a load that blocks
-    /// until released) is up.
+    /// until released) is up. SVC-5 review fix 3: the owner key store waits on that same dialog (as the Keychain's lock
+    /// does), and a proved request that reads it meanwhile waits off the actor too: `status` still answers.
     @Test func statusAnswersWhileKeychainDialogUp() async throws {
         let h = try ServiceHarness()
+        let dialog = DialogLock()
         let entered = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
         var deps = h.deps()
+        deps.ownerKeyStore = DialogKeyStore(inner: h.keys, dialog: dialog)
         deps.loadSecrets = { _, interactive in
             #expect(interactive)
+            dialog.hold()
             entered.signal()
             release.wait()
+            dialog.letGo()
         }
         h.start(deps)
         try await h.waitFor { $0 == .running }
-        let loader = h.client(), asker = h.client()
+        let loader = h.client(), rechecker = h.client(), asker = h.client()
         let key = h.ownerKey
         let load = Task { try await loader.send(LoadSecrets(interactive: true), ownerKey: key, timeout: .seconds(60)) }
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             Thread { entered.wait(); done.resume() }.start()   // a plain thread waits, never a cooperative one
         }
+        // A proved request now waits for the key store behind the dialog, off the actor.
+        let recheck = Task { try await rechecker.send(Recheck(), ownerKey: key, timeout: .seconds(60)) }
+        await dialog.waitForWaiter()
         #expect(try await asker.status(timeout: .seconds(5)).state == .running)
         release.signal()
         _ = try await load.value
+        _ = try await recheck.value
         await loader.close()
+        await rechecker.close()
         await asker.close()
+        #expect(try await h.stop() == 0)
+    }
+
+    /// SVC-5 review fix 1: inside an agent turn the service takes nothing: refused before `service.lock` (exit 0: it is not
+    /// launchd's, so nothing respawns it), and the real service can still start.
+    @Test func ownerShellRefusalTakesNoLock() async throws {
+        let h = try ServiceHarness()
+        var deps = h.deps()
+        deps.ownerShellRefusal = { _ in "inside an agent turn" }
+        let service = EngineService(paths: h.paths, config: ServiceHarness.fast, deps: deps, build: h.build)
+        #expect(await service.run() == 0)
+        #expect(await service.refusal == "inside an agent turn")
+        guard case .held(let lock) = try ServiceLock.acquire(paths: h.paths) else {
+            Issue.record("the refused process kept service.lock")
+            return
+        }
+        withExtendedLifetime(lock) {}
+        #expect(!FileManager.default.fileExists(atPath: h.paths.serviceSocket.path), "no socket was opened")
+    }
+
+    /// Belt and braces: the owner-shell check runs again at each start, and a refusal there is terminal: a proved `Recheck`
+    /// is refused and the engine never runs.
+    @Test func ownerShellRefusalAtStartIsTerminal() async throws {
+        let h = try ServiceHarness()
+        let calls = Counter()
+        var deps = h.deps()
+        deps.ownerShellRefusal = { _ in calls.next() == 1 ? nil : "inside an agent turn" }
+        h.start(deps)
+        try await h.waitFor { if case .failed = $0 { true } else { false } }
+        let client = h.client()
+        await #expect(throws: WireError.self) { _ = try await client.send(Recheck(), ownerKey: h.ownerKey) }
+        #expect(await h.service.state == .failed("inside an agent turn"))
+        #expect(calls.value == 2, "no start after the refusal")
+        await client.close()
+        #expect(try await h.stop() == 0)
+    }
+
+    /// SVC-5 review fix 2: a socket that cannot be opened (here a plain file at its name) is a refusal, exit 0, not a crash
+    /// launchd would respawn forever; `service.lock` is released and no start is counted.
+    @Test func socketEntryRefusedExitsZero() async throws {
+        let h = try ServiceHarness()
+        try FileManager.default.createDirectory(at: h.paths.runDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try Data("not a socket".utf8).write(to: h.paths.serviceSocket)
+        let service = EngineService(paths: h.paths, config: ServiceHarness.fast, deps: h.deps(), build: h.build)
+        #expect(await service.run() == 0)
+        #expect(try #require(await service.refusal).contains("engine socket"))
+        #expect(try h.starts.isEmpty, "not counted as a start")
+        guard case .held(let lock) = try ServiceLock.acquire(paths: h.paths) else {
+            Issue.record("service.lock kept after the refusal")
+            return
+        }
+        withExtendedLifetime(lock) {}
+    }
+
+    /// SVC-5 review fix 5: a second signal kills the engine's groups and ends the process at once (marked clean).
+    @Test func secondSignalExitsAfterKillingGroups() async throws {
+        let h = try ServiceHarness()
+        let exits = Recorder<Int32>()
+        var deps = h.deps(runner: StubRunner(mode: .hangUntilCancelled))
+        deps.exitNow = { exits.append($0) }
+        h.start(deps)
+        try await h.waitFor { $0 == .running }
+        await h.service.signalReceived(SIGTERM)
+        await h.service.signalReceived(SIGTERM)
+        #expect(exits.values == [0])
+        #expect(await h.exitCode == 0)
+    }
+
+    /// SVC-5 review fix 7: a starts file that cannot be read fails closed into `crashLoop`; the owner's `Recheck` resets it.
+    @Test func unreadableStartsFailClosedUntilRecheck() async throws {
+        let h = try ServiceHarness()
+        try FileManager.default.createDirectory(at: h.paths.runDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try Data("not json".utf8).write(to: h.paths.serviceStarts)
+        h.start()
+        try await h.waitFor { $0 == .crashLoop }
+        let client = h.client()
+        _ = try await client.send(Recheck(), ownerKey: h.ownerKey)
+        try await h.waitFor { $0 == .running }
+        await client.close()
         #expect(try await h.stop() == 0)
     }
 }
