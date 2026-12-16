@@ -361,4 +361,41 @@ struct ServiceAuthTests {
         for _ in 0..<IPCServer.maxInFlight { release.signal() }
         #expect(try await h.stop() == 0)
     }
+
+    /// SVC-5 fix-check: a greeted connection that sends nothing for `connectionIdleTimeout` is closed (idle connections cannot
+    /// fill the cap and lock the owner out); one with an event subscription stays open.
+    @Test func idleGreetedConnectionClosedSubscriberKept() async throws {
+        let h = try ServiceHarness()
+        var config = ServiceHarness.fast
+        config.connectionIdleTimeout = .milliseconds(300)
+        h.start(config: config)
+        try await h.waitFor { $0 == .running }
+        let idle = try WireConnection.connect(h.paths), subscribed = try WireConnection.connect(h.paths)
+        defer {
+            idle.close()
+            subscribed.close()
+        }
+        let build = h.build
+        enum Outcome: Sendable, Equatable { case closed, frame, stillOpen }
+        let (idleEnd, subscribedEnd): (Outcome, Outcome) = try await onOwnThread {
+            for wire in [idle, subscribed] {
+                try wire.write(try RequestCodec.envelope(Hello(role: .app, build: build, pid: getpid()), id: 1, ownerKey: nil, nonce: Data()))
+                _ = try RequestCodec.welcome(try #require(try wire.read(until: AwakeTime.deadline(after: .seconds(10)))))
+            }
+            try subscribed.write(try RequestCodec.envelope(Subscribe(streams: [.state]), id: 2, ownerKey: nil, nonce: Data()))
+            _ = try subscribed.read(until: AwakeTime.deadline(after: .seconds(10)))   // its Ack
+            let idleEnd: Outcome = try idle.read(until: AwakeTime.deadline(after: .seconds(20))) == nil ? .closed : .frame
+            // Several idle periods later the subscriber is still open: nothing arrives, and the read times out.
+            let subscribedEnd: Outcome
+            do {
+                subscribedEnd = try subscribed.read(until: AwakeTime.deadline(after: .seconds(1))) == nil ? .closed : .frame
+            } catch EngineClientError.timedOut {
+                subscribedEnd = .stillOpen
+            }
+            return (idleEnd, subscribedEnd)
+        }
+        #expect(idleEnd == .closed, "the idle connection was closed")
+        #expect(subscribedEnd == .stillOpen, "the subscription was kept open")
+        #expect(try await h.stop() == 0)
+    }
 }

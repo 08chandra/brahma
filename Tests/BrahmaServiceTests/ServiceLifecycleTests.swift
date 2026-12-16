@@ -91,6 +91,48 @@ struct ServiceLifecycleTests {
         #expect(try h.starts.allSatisfy(\.clean))
     }
 
+    /// SVC-5 fix-check (the reviewer's probe): a stop whose bound passes while the start is still opening the Store does not
+    /// leave an engine behind. The abandoned start, once its open returns, builds no Orchestrator, closes the Store and drops
+    /// the lock; nothing takes the lock again.
+    @Test func stopDuringSlowStoreOpenBuildsNoEngine() async throws {
+        let h = try ServiceHarness()
+        let built = Counter(), opened = Counter()
+        var deps = h.deps()
+        let make = deps.makeOrchestrator
+        deps.makeOrchestrator = { store, tools in
+            built.next()
+            return make(store, tools)
+        }
+        deps.openStore = { paths in
+            Thread.sleep(forTimeInterval: 2)
+            defer { opened.next() }
+            return try Store(path: paths.database.path, migrations: .apply)
+        }
+        var config = ServiceHarness.fast
+        config.stopTimeout = .milliseconds(300)
+        let service = h.start(deps, config: config)
+        try await h.waitFor { $0 == .recovering }
+        await service.signalReceived(SIGTERM)
+        #expect(await h.exitCode == 0)
+        #expect(opened.value == 0, "the stop returned while the Store was still opening")
+        try await eventually { opened.value == 1 }
+        // The abandoned start drops the lock once its open returns; it never builds an engine or takes the lock again.
+        try await eventually { Self.lockIsFree(h.paths) }
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(built.value == 0, "no Orchestrator was built after the stop")
+        #expect(Self.lockIsFree(h.paths))
+        #expect(EngineLock.recordedHolder(paths: h.paths) == nil)
+    }
+
+    static func lockIsFree(_ paths: BrahmaPaths) -> Bool {
+        do {
+            _ = try EngineLock.acquire(paths: paths)
+            return true
+        } catch {
+            return false
+        }
+    }
+
     @Test func sigtermTakesShutdownPath() async throws {
         let h = try ServiceHarness()
         let service = h.start()

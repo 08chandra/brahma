@@ -32,6 +32,10 @@ final class ServiceConnection: @unchecked Sendable {
     private var lastId: UInt64?
     private var nudges: [Duration] = []
     private var inFlight = 0
+    /// When a request last started or ended here (uptime nanoseconds), and whether the connection stays open however long it
+    /// is idle (an event subscription): the idle close (`IPCServer.idleTimeout`).
+    private var lastActive = DispatchTime.now().uptimeNanoseconds
+    private var keptOpen = false
     private let outbound = DispatchQueue(label: "brahma.engine.connection")
 
     init(wire: WireConnection) { self.wire = wire }
@@ -55,11 +59,29 @@ final class ServiceConnection: @unchecked Sendable {
         lock.withLock {
             guard inFlight < IPCServer.maxInFlight else { return false }
             inFlight += 1
+            lastActive = DispatchTime.now().uptimeNanoseconds
             return true
         }
     }
 
-    func finished() { lock.withLock { inFlight -= 1 } }
+    func finished() {
+        lock.withLock {
+            inFlight -= 1
+            lastActive = DispatchTime.now().uptimeNanoseconds
+        }
+    }
+
+    /// Exempts the connection from the idle close (an event subscription, a suspend's holder).
+    func keepOpenWhileIdle() { lock.withLock { keptOpen = true } }
+
+    /// Whether nothing happened here for `timeout` (nothing in flight, not kept open).
+    func isIdle(for timeout: Duration) -> Bool {
+        lock.withLock {
+            guard !keptOpen, inFlight == 0 else { return false }
+            let idle = DispatchTime.now().uptimeNanoseconds &- lastActive
+            return idle >= UInt64(timeout.components.seconds) * 1_000_000_000 + UInt64(timeout.components.attoseconds / 1_000_000_000)
+        }
+    }
 
     /// Whether a nudge at awake time `now` is within `RequestPolicy.nudgesPerSecond`; the rest are dropped.
     func admitNudge(now: Duration) -> Bool {
@@ -117,10 +139,29 @@ final class IPCServer: @unchecked Sendable {
     static let helloTimeout: Duration = .seconds(5)
     static let maxConnections = 32
     static let maxInFlight = 8
+    /// SVC-5 fix-check: a greeted connection idle this long is closed (`EngineServiceConfig.connectionIdleTimeout`), so idle
+    /// connections cannot fill `maxConnections` and lock the owner out.
+    private let idleTimeout: Duration
 
-    init(listener: Int32, handler: any ServiceRequestHandling) {
+    init(listener: Int32, handler: any ServiceRequestHandling, idleTimeout: Duration = .seconds(60)) {
         self.listener = listener
         self.handler = handler
+        self.idleTimeout = idleTimeout
+    }
+
+    /// Looks at `connection` every `idleTimeout` while it is open, and closes it once it is idle that long.
+    private func watchIdle(_ connection: ServiceConnection) {
+        let nanos = UInt64(idleTimeout.components.seconds) * 1_000_000_000 + UInt64(idleTimeout.components.attoseconds / 1_000_000_000)
+        DispatchQueue.global().asyncAfter(deadline: .now() + .nanoseconds(Int(nanos))) { [weak self] in
+            guard let self else { return }
+            let open = self.lock.withLock { !self.stopping && self.connections[ObjectIdentifier(connection)] != nil }
+            guard open else { return }
+            if connection.isIdle(for: self.idleTimeout) {
+                connection.shutDown()
+            } else {
+                self.watchIdle(connection)
+            }
+        }
     }
 
     func start() {
@@ -222,6 +263,7 @@ final class IPCServer: @unchecked Sendable {
                     guard keep else { connection.sendAndClose(answer); break }
                     connection.send(answer)
                     greeted = true
+                    self.watchIdle(connection)
                     _ = connection.admit(id: envelope.id)
                     continue
                 }

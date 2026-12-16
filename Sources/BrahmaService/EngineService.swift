@@ -22,9 +22,14 @@ public struct EngineServiceConfig: Sendable {
     public var installer: InstallerStatus
     /// Whether `run()` handles SIGTERM, SIGINT and SIGHUP itself (`engine serve`); tests call `signalReceived` instead.
     public var installSignalHandlers: Bool
+    /// A greeted connection with no request in this long (none in flight, no subscription) is closed, so idle connections
+    /// cannot hold every slot (`IPCServer.maxConnections`) and lock the owner out (SVC-5 fix-check).
+    public var connectionIdleTimeout: Duration
 
     public init(tickInterval: Duration = .seconds(1), lockRetryFirst: Duration = .seconds(1), lockRetryMax: Duration = .seconds(30),
-                stopTimeout: Duration = .seconds(15), installer: InstallerStatus = .unmanaged, installSignalHandlers: Bool = false) {
+                stopTimeout: Duration = .seconds(15), installer: InstallerStatus = .unmanaged, installSignalHandlers: Bool = false,
+                connectionIdleTimeout: Duration = .seconds(60)) {
+        self.connectionIdleTimeout = connectionIdleTimeout
         self.tickInterval = tickInterval
         self.lockRetryFirst = lockRetryFirst
         self.lockRetryMax = lockRetryMax
@@ -183,6 +188,9 @@ actor ServiceCore: ServiceRequestHandling {
     private var ownerShellRefused = false
     /// Whether `log` writes to `<home>/logs` (`openLog`).
     private var logOpened = false
+    /// A start that shutdown stopped waiting for (its bound passed) still holds `EngineLock` until its Store open returns;
+    /// it then closes that Store and drops the lock itself (SVC-5 fix-check).
+    private var startAbandoned = false
     /// "request refused" log lines, rate-limited (SVC-5 review fix 4).
     private var refusalLog = RefusalLogLimiter()
 
@@ -242,7 +250,7 @@ actor ServiceCore: ServiceRequestHandling {
             serviceLock = nil
             return refuseBeforeStart("the engine socket could not be opened: \(error)")
         }
-        let server = IPCServer(listener: listener, handler: self)
+        let server = IPCServer(listener: listener, handler: self, idleTimeout: config.connectionIdleTimeout)
         self.server = server
         server.start()
         if config.installSignalHandlers { installSignalHandlers() }
@@ -332,11 +340,24 @@ actor ServiceCore: ServiceRequestHandling {
             return
         }
         guard await takeEngineLock() else { return }
+        guard !stopping else {
+            dropAbandonedLock()
+            return
+        }
         move(.recovering)
         let store: Store
         let openStore = deps.openStore, paths = self.paths
         // Off the actor (SVC-5 review fix 3): migrations can take a while; `status` keeps answering.
         let opened: Result<Store, any Error> = await Self.onThread { Result { try openStore(paths) } }
+        // A stop while the Store opened (SVC-5 fix-check): the engine is never built; the Store is closed and the lock,
+        // held through the open so nothing else migrated beside it, is dropped.
+        guard !stopping else {
+            if case .success(let late) = opened {
+                do { try late.close() } catch { log.write("store close failed", ["error": .error(error)]) }
+            }
+            dropAbandonedLock()
+            return
+        }
         do { store = try opened.get() } catch {
             engineLock = nil
             log.write("store refused", ["error": .error(error)])
@@ -376,12 +397,28 @@ actor ServiceCore: ServiceRequestHandling {
             enterFailed("Crash recovery failed: \(ErrorText.shown(error))")
             return
         }
+        // A stop during crash recovery: no engine task; the Store this start opened is closed here, the lock dropped.
+        guard !stopping else {
+            if self.store === store {
+                self.store = nil
+                log.setGate(nil)
+            }
+            do { try store.close() } catch { log.write("store close failed", ["error": .error(error)]) }
+            dropAbandonedLock()
+            return
+        }
         self.orchestrator = orchestrator
         let interval = config.tickInterval
         engineTask = Task.detached { await orchestrator.runForever(interval: interval) }
-        guard !stopping else { return }   // the stop path cancels the task it finds
         countStart()
         move(.running)
+    }
+
+    /// A start that found the service stopping after an await: the lock it took is dropped (whether or not shutdown already
+    /// gave up waiting for it).
+    private func dropAbandonedLock() {
+        engineLock = nil
+        startAbandoned = false
     }
 
     /// Step 5: `EngineLock`, before the Store opens (ruling 8). Held elsewhere: `waitingForLock`, retried on the awake-time
@@ -393,7 +430,7 @@ actor ServiceCore: ServiceRequestHandling {
                 engineLock = try EngineLock.acquire(paths: paths, engine: true)
                 return true
             } catch OrchestratorLockError.alreadyRunning {
-                let holder = EngineLock.holder(paths: paths)
+                let holder = EngineLock.recordedHolder(paths: paths)
                 if ServiceStateMachine.Kind(machine.state) != .waitingForLock {
                     log.write("engine lock held elsewhere", ["holder": .int(Int64(holder ?? 0))])
                 }
@@ -514,6 +551,7 @@ actor ServiceCore: ServiceRequestHandling {
             // Bounded (SVC-5 review fix 5): a start stuck in its doctor or its Store never holds the stop up.
             if !(await Self.waitBounded(start, timeout: config.stopTimeout, awake: deps.awake)) {
                 log.write("start did not stop in time")
+                startAbandoned = true
             }
         }
         if let task = engineTask {
@@ -525,7 +563,14 @@ actor ServiceCore: ServiceRequestHandling {
             }
         }
         engineTask = nil
-        closeEngine()
+        if startAbandoned {
+            // The start still in its Store open holds the lock (it drops it when the open returns); no engine was built.
+            orchestrator = nil
+            log.setGate(nil)
+            store = nil
+        } else {
+            closeEngine()
+        }
         uncountStart()
         move(.stopped)
         let server = self.server
@@ -657,17 +702,25 @@ actor ServiceCore: ServiceRequestHandling {
         if case .failure(let gone) = PeerAuth.samePeer(greeted.peer, start: greeted.start, now: { ProcessTable.entry($0)?.start }) {
             return IPCServer.refusal(to: envelope, gone)
         }
-        let paths = self.paths, deps = self.deps, store = self.store, state = machine.state
         // Off the actor (SVC-5 review fix 3): the turn leaders and the owner key (a Keychain read that may wait behind a
-        // dialog holding the same lock) are read on a thread of their own; `status` keeps answering meanwhile.
-        let verdict = await Self.onThread {
-            PeerAuth.decide(
-                row: row, role: greeted.role, state: state, buildMismatch: greeted.buildMismatch, hasProof: envelope.proof != nil,
-                notUnderTurn: {
-                    PeerAuth.notUnderTurn(peerPid: greeted.peer.pid, helloAncestors: greeted.ancestors,
-                                          leaders: { try deps.turnLeaders(paths, store) })
-                },
-                proofOK: { PeerAuth.proofOK(envelope, nonce: connection.nonce, key: OwnerProofKey.load(paths: paths, store: deps.ownerKeyStore)) })
+        // dialog holding the same lock) are read on a thread of their own; `status` keeps answering meanwhile. The state may
+        // move meanwhile (SVC-5 fix-check): the verdict is taken again for the state it acts in, a few times at most.
+        var verdict: PeerAuth.Verdict = .refuse(.refused("the engine is changing state; try again"))
+        for _ in 0..<Self.verdictAttempts {
+            let paths = self.paths, deps = self.deps, store = self.store, state = machine.state
+            let decided = await Self.onThread {
+                PeerAuth.decide(
+                    row: row, role: greeted.role, state: state, buildMismatch: greeted.buildMismatch, hasProof: envelope.proof != nil,
+                    notUnderTurn: {
+                        PeerAuth.notUnderTurn(peerPid: greeted.peer.pid, helloAncestors: greeted.ancestors,
+                                              leaders: { try deps.turnLeaders(paths, store) })
+                    },
+                    proofOK: { PeerAuth.proofOK(envelope, nonce: connection.nonce, key: OwnerProofKey.load(paths: paths, store: deps.ownerKeyStore)) })
+            }
+            if ServiceStateMachine.Kind(machine.state) == ServiceStateMachine.Kind(state) {
+                verdict = decided
+                break
+            }
         }
         switch verdict {
         case .refuse(let refusal):
@@ -692,6 +745,7 @@ actor ServiceCore: ServiceRequestHandling {
             let request: Subscribe
             do { request = try envelope.decodeStrict(Subscribe.self) } catch { return IPCServer.refusal(to: envelope, .refused("malformed request")) }
             subscribers[ObjectIdentifier(connection)] = (connection, request.streams)
+            connection.keepOpenWhileIdle()   // a subscription is idle by design
             return Self.answer(to: envelope, Ack())
         case .nudge:
             // A hint: nothing answers it (`EngineClient.nudge` writes and waits for nothing); past the rate it is dropped.
@@ -812,6 +866,9 @@ actor ServiceCore: ServiceRequestHandling {
     }
 
     /// `body` on a thread of its own, its result handed back.
+    /// How many times a request's verdict is taken while the state keeps moving under it.
+    static let verdictAttempts = 3
+
     static func onThread<T: Sendable>(_ body: @escaping @Sendable () -> T) async -> T {
         await withCheckedContinuation { (continuation: CheckedContinuation<T, Never>) in
             let thread = Thread { continuation.resume(returning: body()) }
