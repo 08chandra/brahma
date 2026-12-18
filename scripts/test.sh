@@ -9,25 +9,34 @@
 #              told (no git, no main, or a change outside Sources/ and Tests/, such as Package.swift) the whole tier runs
 #   --report   the 15 slowest suites, and the test count per tier
 #   --dry-run  prints the swift test command it would run (and checks the sleep detector), runs nothing
-# Exits with swift test's status. Keeps the Mac awake (caffeinate -i) and warns when it slept anyway.
+#   --deadline S  ends the run after S seconds (default: unit 900, process 1800, all 2700; or BRAHMA_TEST_DEADLINE)
+# Exits with swift test's status, or 124 when the deadline ended it. Keeps the Mac awake (caffeinate -i) and warns when it
+# slept anyway. The deadline is hard (scripts/deadline.sh): SIGTERM to swift test and every process it started, then after
+# 30 s a `sample` of each test helper still running into the log, then SIGKILL of them all. `timeout` alone cannot do it:
+# swift test starts swiftpm-testing-helper in a process group of its own, which `timeout` never signals.
 set -uo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 
-tier=all changed=0 report=0 dry=0 extra=()
+tier=all changed=0 report=0 dry=0 extra=() deadline="${BRAHMA_TEST_DEADLINE:-}"
 while [ $# -gt 0 ]; do
   case "$1" in
     unit|process|all) tier="$1" ;;
     --changed) changed=1 ;;
     --report) report=1 ;;
     --dry-run) dry=1 ;;
+    --deadline) deadline="${2:-}"; shift ;;
     --) shift; extra=("$@"); break ;;
     *) echo "scripts/test.sh: unknown argument '$1'. Use: scripts/test.sh [unit|process|all] [--changed] [--report] [-- args]" >&2; exit 64 ;;
   esac
   shift
 done
 export BRAHMA_TEST_TIER="$tier"
+if [ -z "$deadline" ]; then
+  case "$tier" in unit) deadline=900 ;; process) deadline=1800 ;; *) deadline=2700 ;; esac
+fi
+if ! [[ "$deadline" =~ ^[1-9][0-9]*$ ]]; then echo "scripts/test.sh: --deadline needs a number of seconds" >&2; exit 64; fi
 
 filters=()
 if [ "$tier" = process ]; then
@@ -102,11 +111,13 @@ mkdir -p .build/test-logs
 log=".build/test-logs/$tier-$(date +%Y%m%d-%H%M%S).log"
 echo "scripts/test.sh: tier $tier, log $log"
 if [ "$dry" = 1 ]; then
-  echo "BRAHMA_TEST_TIER=$tier caffeinate -i swift test ${filters[*]+"${filters[*]}"} ${extra[*]+"${extra[*]}"}"
+  echo "BRAHMA_TEST_TIER=$tier scripts/deadline.sh --log $log $deadline -- caffeinate -i swift test ${filters[*]+"${filters[*]}"} ${extra[*]+"${extra[*]}"}"
   echo "sleep detector: awake ${awake0:-?}s, wall ${wall0}s, last wake ${woke0:-?}"
   exit 0
 fi
-caffeinate -i swift test ${filters[@]+"${filters[@]}"} ${extra[@]+"${extra[@]}"} 2>&1 | tee "$log"
+# tee appends (-a) so the deadline's own lines and samples, appended to the same log, are not overwritten.
+: > "$log"
+scripts/deadline.sh --log "$log" "$deadline" -- caffeinate -i swift test ${filters[@]+"${filters[@]}"} ${extra[@]+"${extra[@]}"} 2>&1 | tee -a "$log"
 status=${PIPESTATUS[0]}
 wall1=$(date +%s) awake1=$(awake) woke1=$(waketime)
 wall=$((wall1 - wall0))

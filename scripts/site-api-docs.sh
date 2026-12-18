@@ -63,7 +63,7 @@ fi
 start=$(date +%s)
 
 echo "site-api-docs: building all targets (debug)"
-timeout 1200 swift build
+timeout -k 30 1200 swift build
 BIN=$(swift build --show-bin-path)
 SDK=$(xcrun --sdk macosx --show-sdk-path)
 EXTRACT=$(xcrun --find swift-symbolgraph-extract)
@@ -89,7 +89,7 @@ done
 rm -rf "$GRAPHS"
 mkdir -p "$GRAPHS"
 for module in "${MODULES[@]}"; do
-  if ! timeout 300 "$EXTRACT" -module-name "$module" \
+  if ! timeout -k 30 300 "$EXTRACT" -module-name "$module" \
     -target "$(uname -m)-apple-macosx14.0" -sdk "$SDK" \
     -I "$BIN/Modules" "${mapflags[@]}" ${incflags[@]+"${incflags[@]}"} \
     -module-cache-path "$BIN/ModuleCache" \
@@ -129,7 +129,7 @@ for module in "${MODULES[@]}"; do
   cp "${files[@]}" "$graphs/"
   echo "site-api-docs: docc convert $module ($count symbols) -> $OUT/$lc"
   t0=$(date +%s)
-  timeout 600 "$DOCC" convert "$catalog" \
+  timeout -k 30 600 "$DOCC" convert "$catalog" \
     --fallback-display-name "$module" \
     --fallback-bundle-identifier "brahma.$lc" \
     --additional-symbol-graph-dir "$graphs" \

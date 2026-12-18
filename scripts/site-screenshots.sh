@@ -34,7 +34,7 @@ APP_BUNDLE=.build/Brahma.app
 APP_BIN="$APP_BUNDLE/Contents/MacOS/Brahma"
 if [ "$REBUILD" = 1 ] || [ ! -x "$APP_BIN" ] || [ -n "$(find Sources -type f -newer "$APP_BIN" -print -quit)" ]; then
   echo "site-screenshots: building .build/Brahma.app (debug)"
-  timeout 1200 scripts/make-app.sh debug
+  timeout -k 30 1200 scripts/make-app.sh debug
 else
   echo "site-screenshots: .build/Brahma.app is newer than Sources/, skipping build"
 fi
@@ -67,15 +67,15 @@ seed_step() {
 seed_home() {
   rm -rf "$ROOT"
   mkdir -p "$BRAHMA_HOME" "$BRAHMA_WORKSPACES"
-  seed_step seed.log timeout 600 scripts/seed-demo.sh
+  seed_step seed.log timeout -k 30 600 scripts/seed-demo.sh
   for company in Acme Initech; do
-    seed_step "profile-$company.log" timeout 60 "$CLI" company profile "$company" workspace
+    seed_step "profile-$company.log" timeout -k 30 60 "$CLI" company profile "$company" workspace
   done
 }
 
 # ui-snapshot.sh with the CLI's per-process dev/demo store warnings filtered out; its own exit status is kept.
 snap() {
-  timeout 300 scripts/ui-snapshot.sh "$@" 2>&1 | grep -v 'dev/demo' || [ "${PIPESTATUS[0]}" = 0 ]
+  timeout -k 30 300 scripts/ui-snapshot.sh "$@" 2>&1 | grep -v 'dev/demo' || [ "${PIPESTATUS[0]}" = 0 ]
 }
 
 # name:select — an empty select is the default console (mission-control) view. `map` is selected by the app but is not

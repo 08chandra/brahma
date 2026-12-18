@@ -15,10 +15,17 @@ Requires macOS 14+, Swift 6 and the `claude` CLI on your `PATH`, logged in.
 
 ```
 swift build
-swift test                                   # every tier but live (unit + process: real processes, Seatbelt, ports), no network
-scripts/test.sh unit                         # the fast, opt-in unit-only run (BRAHMA_TEST_TIER=unit); `process`, `all`, --changed, --report
-BRAHMA_LIVE=1 swift test --filter LiveSmokeTests   # real claude turns (haiku), uses subscription quota
+timeout -k 30 2700 swift test                # every tier but live (unit + process: real processes, Seatbelt, ports), no network
+timeout -k 30 900 swift test --filter X      # one suite
+scripts/test.sh unit                         # the fast, opt-in unit-only run (BRAHMA_TEST_TIER=unit); `process`, `all`, --changed, --report, --deadline
+BRAHMA_LIVE=1 timeout -k 30 900 swift test --filter LiveSmokeTests   # real claude turns (haiku), uses subscription quota
 ```
+
+Bound every test run. `timeout -k 30 <secs>` sends SIGKILL 30 s after its SIGTERM, which a busy `swift test` ignores (a plain
+`timeout` never ends such a run). `swift test` starts its `swiftpm-testing-helper` in a process group of its own, which `timeout`
+cannot reach, so `scripts/test.sh` enforces its own deadline (`--deadline`, default 900 s for `unit`, 1800 s for `process` and
+2700 s for `all`) through `scripts/deadline.sh`: SIGTERM to `swift test` and every process it started, then after 30 s a
+`sample` of each helper still running into the log, then SIGKILL. Prefer `scripts/test.sh` for long runs.
 
 The binary is `.build/debug/brahma` (or `swift run brahma ...`). Companies are addressed by name or slug,
 case-insensitively.
