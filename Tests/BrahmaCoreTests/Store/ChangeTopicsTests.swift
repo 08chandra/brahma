@@ -189,6 +189,34 @@ import BrahmaEngineClient
         #expect(restored.epochChanged(since: live) && restored.moved(since: live) == Set(Topic.allCases))
     }
 
+    /// The new epoch is in the file renamed into place (`carryForward`), not only in the restore's record (step 6): a restore
+    /// whose recording fails has still replaced the database, and every reader must still reload.
+    @Test func restoreWhoseRecordingFailsStillChangesEpoch() throws {
+        let env = try BackupEnv()
+        _ = try env.company("Acme")
+        // Step 6's insert fails in the restored database: the snapshot carries a trigger that refuses it.
+        try env.store.writer.write { db in
+            try Migrations.createRestoreTables(db)
+            try db.execute(sql: """
+                CREATE TRIGGER testRefuseRestoreRecord BEFORE INSERT ON restoreEvent
+                BEGIN SELECT RAISE(ABORT, 'test: the restore record fails'); END
+                """)
+        }
+        let service = env.service()
+        let snapshot = try service.snapshot(reason: .manual)
+        let live = try env.store.changeSeqs()
+        try env.store.close()
+        #expect(throws: (any Error).self) { _ = try service.restore(try service.planRestore(snapshot: snapshot)) }
+        let queue = try DatabaseQueue(path: env.paths.database.path)
+        defer { try? queue.close() }
+        let restored = try queue.read { db in
+            (try String.fetchOne(db, sql: "SELECT epoch FROM changeEpoch WHERE id = 1"),
+             try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM restoreEvent") ?? 0)
+        }
+        #expect(restored.1 == 0, "the recording did fail")
+        #expect(restored.0 != nil && restored.0 != live.epoch)
+    }
+
     @Test func changedEventWireShape() throws {
         let event = ChangedEvent(epoch: "e1", seqs: [.work: 3, .inbox: 1])
         let data = try JSONEncoder().encode(event)

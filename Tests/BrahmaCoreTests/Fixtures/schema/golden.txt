@@ -227,7 +227,7 @@ table ask ask CREATE TABLE "ask" ("id" TEXT PRIMARY KEY NOT NULL, "companyId" TE
 table branchFreshness branchFreshness CREATE TABLE "branchFreshness" ("itemId" TEXT PRIMARY KEY NOT NULL REFERENCES "workItem"("id") ON DELETE CASCADE, "mergeBase" TEXT NOT NULL, "behindSinceActive" DOUBLE NOT NULL, "notified" BOOLEAN NOT NULL DEFAULT 0)
 table broadcastLog broadcastLog CREATE TABLE "broadcastLog" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "senderId" TEXT NOT NULL, "createdAt" DATETIME NOT NULL)
 table changeEpoch changeEpoch CREATE TABLE changeEpoch (id INTEGER PRIMARY KEY CHECK (id = 1), epoch TEXT NOT NULL)
-table changeTopic changeTopic CREATE TABLE changeTopic (topic TEXT PRIMARY KEY NOT NULL, seq INTEGER NOT NULL DEFAULT 0)
+table changeTopic changeTopic CREATE TABLE changeTopic (topic TEXT PRIMARY KEY NOT NULL, seq INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID
 table channel channel CREATE TABLE "channel" ("id" TEXT PRIMARY KEY NOT NULL, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "name" TEXT NOT NULL, "kind" TEXT NOT NULL, "createdAt" DATETIME NOT NULL, UNIQUE ("companyId", "name"))
 table channelMember channelMember CREATE TABLE "channelMember" ("channelId" TEXT NOT NULL REFERENCES "channel"("id") ON DELETE CASCADE, "member" TEXT NOT NULL, PRIMARY KEY ("channelId", "member"))
 table checkSnapshot checkSnapshot CREATE TABLE "checkSnapshot" ("itemId" TEXT NOT NULL REFERENCES "workItem"("id") ON DELETE CASCADE, "checkRevision" INTEGER NOT NULL, "dir" TEXT NOT NULL, "manifest" TEXT NOT NULL, PRIMARY KEY ("itemId", "checkRevision"))
@@ -523,9 +523,6 @@ trigger ct_mainAcceptance_u mainAcceptance CREATE TRIGGER "ct_mainAcceptance_u" 
 trigger ct_mainSmokeRun_d mainSmokeRun CREATE TRIGGER "ct_mainSmokeRun_d" AFTER DELETE ON "mainSmokeRun" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'releases'; END
 trigger ct_mainSmokeRun_i mainSmokeRun CREATE TRIGGER "ct_mainSmokeRun_i" AFTER INSERT ON "mainSmokeRun" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'releases'; END
 trigger ct_mainSmokeRun_u mainSmokeRun CREATE TRIGGER "ct_mainSmokeRun_u" AFTER UPDATE ON "mainSmokeRun" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'releases'; END
-trigger ct_measureCounter_d measureCounter CREATE TRIGGER "ct_measureCounter_d" AFTER DELETE ON "measureCounter" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'usage'; END
-trigger ct_measureCounter_i measureCounter CREATE TRIGGER "ct_measureCounter_i" AFTER INSERT ON "measureCounter" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'usage'; END
-trigger ct_measureCounter_u measureCounter CREATE TRIGGER "ct_measureCounter_u" AFTER UPDATE ON "measureCounter" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'usage'; END
 trigger ct_measureMeta_d measureMeta CREATE TRIGGER "ct_measureMeta_d" AFTER DELETE ON "measureMeta" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'usage'; END
 trigger ct_measureMeta_i measureMeta CREATE TRIGGER "ct_measureMeta_i" AFTER INSERT ON "measureMeta" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'usage'; END
 trigger ct_measureMeta_u measureMeta CREATE TRIGGER "ct_measureMeta_u" AFTER UPDATE ON "measureMeta" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'usage'; END
@@ -767,17 +764,17 @@ provider: adapter="anthropic", baseURL="https://api.anthropic.com", builtin=1, c
 provider: adapter="openai-compatible", baseURL="https://api.openai.com/v1", builtin=1, createdAt="2026-11-21 00:00:00.000", host="api.openai.com", id="openai", keySecret="BRAHMA_KEY_OPENAI", lan=0
 provider: adapter="openai-compatible", baseURL="https://openrouter.ai/api/v1", builtin=1, createdAt="2026-11-21 00:00:00.000", host="openrouter.ai", id="openrouter", keySecret="BRAHMA_KEY_OPENROUTER", lan=0
 provider: adapter="openai-compatible", baseURL="https://api.groq.com/openai/v1", builtin=1, createdAt="2026-11-21 00:00:00.000", host="api.groq.com", id="groq", keySecret="BRAHMA_KEY_GROQ", lan=0
-changeTopic: seq=0, topic="companies"
 changeTopic: seq=0, topic="agents"
-changeTopic: seq=0, topic="turns"
-changeTopic: seq=0, topic="messages"
-changeTopic: seq=0, topic="work"
+changeTopic: seq=0, topic="companies"
+changeTopic: seq=0, topic="engine"
+changeTopic: seq=0, topic="events"
+changeTopic: seq=0, topic="handbook"
 changeTopic: seq=0, topic="inbox"
+changeTopic: seq=0, topic="memory"
+changeTopic: seq=0, topic="messages"
 changeTopic: seq=0, topic="preview"
 changeTopic: seq=0, topic="releases"
 changeTopic: seq=0, topic="resources"
-changeTopic: seq=0, topic="handbook"
-changeTopic: seq=0, topic="memory"
+changeTopic: seq=0, topic="turns"
 changeTopic: seq=0, topic="usage"
-changeTopic: seq=0, topic="engine"
-changeTopic: seq=0, topic="events"
+changeTopic: seq=0, topic="work"

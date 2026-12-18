@@ -42,7 +42,7 @@ package enum ChangeTopics {
         "memoryDoc": .memory, "memoryEntry": .memory, "memoryRead": .memory,
         // Usage, prices and owner-wide budget settings.
         "usageState": .usage, "gatewayCharge": .usage, "gatewayUnpriced": .usage, "priceRow": .usage, "providerCap": .usage,
-        "dailyShareClosure": .usage, "ultraReservation": .usage, "measureCounter": .usage, "measureMeta": .usage,
+        "dailyShareClosure": .usage, "ultraReservation": .usage, "measureMeta": .usage,
         "nextRequestDay": .usage, "ownerSettings": .usage,
         // The engine: stop, holds, probes, timers, owner-wide preferences and clients, restores.
         "engineHold": .engine, "engineProbe": .engine, "engineStop": .engine, "timer": .engine, "sandboxCanary": .engine,
@@ -66,6 +66,8 @@ package enum ChangeTopics {
         "changeTopic": "the counters themselves",
         "changeEpoch": "the epoch itself; a restore rotates it and every reader reloads",
         "companyActivity": "accrued on every engine tick (CompanyClock.accrueActiveTime): as a topic it would move every second",
+        "measureCounter": "accrued on every engine tick (MeasureRecorder.record: a running company's active and idle seconds): "
+            + "as a topic usage would move every second; the measure views reload with the usage topic's other writes",
         "engineRequest": "the engine's queue of a turn's helper requests (brahma mcp to the engine); no screen shows it",
         "gateRequest": "the engine gate's request queue (brahma mcp to the engine); no screen shows it",
         "turnCredential": "a turn's credential rows, engine-internal",

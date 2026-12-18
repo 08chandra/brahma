@@ -12,7 +12,11 @@ final class FakeChangeSource: ChangeSource, @unchecked Sendable {
     private(set) var reads = 0
     private(set) var closed = false
 
-    init(epoch: String = "e1") {
+    /// Runs inside each `read()`, before it answers (a test holds a read here).
+    let duringRead: (@Sendable () -> Void)?
+
+    init(epoch: String = "e1", duringRead: (@Sendable () -> Void)? = nil) {
+        self.duringRead = duringRead
         event = ChangedEvent(epoch: epoch, seqs: Dictionary(uniqueKeysWithValues: Topic.allCases.map { ($0, Int64(0)) }))
     }
 
@@ -28,7 +32,10 @@ final class FakeChangeSource: ChangeSource, @unchecked Sendable {
     }
 
     func dataVersion() throws -> Int64 { lock.withLock { version } }
-    func read() throws -> ChangedEvent { lock.withLock { reads += 1; return event } }
+    func read() throws -> ChangedEvent {
+        duringRead?()
+        return lock.withLock { reads += 1; return event }
+    }
     func close() throws { lock.withLock { closed = true } }
 }
 
@@ -189,6 +196,40 @@ struct ChangeFeedTests {
         #expect(sent.events.isEmpty)
         feed.check()
         #expect(sent.events.count == 1 && attempts.value == 3)
+        withExtendedLifetime(key) {}
+    }
+
+    /// A check reads without holding the feed's lock: while a read is held (a busy database), subscribing, unsubscribing and
+    /// replacing the source return at once, and what the held read returns, from a source no longer current, is dropped.
+    @Test func readsOutsideTheLock() {
+        let inRead = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+        let slow = FakeChangeSource(epoch: "old") {
+            inRead.signal()
+            release.wait()
+        }
+        let feed = ChangeFeed(clock: ManualAwakeClock(), trigger: .manual)
+        feed.setSource { slow }
+        let key = Key(), sent = Sent()
+        feed.subscribe(ObjectIdentifier(key)) { sent.append($0) }
+        let checkedResult = Sent(), checkDone = DispatchSemaphore(value: 0)
+        Thread {
+            if let event = feed.check() { checkedResult.append(event) }
+            checkDone.signal()
+        }.start()
+        inRead.wait()
+        // The read is held: none of these waits for it.
+        let other = Key()
+        feed.subscribe(ObjectIdentifier(other)) { _ in }
+        feed.unsubscribe(ObjectIdentifier(other))
+        let fresh = FakeChangeSource(epoch: "new")
+        feed.setSource { fresh }
+        release.signal()
+        checkDone.wait()
+        #expect(checkedResult.events.isEmpty, "the stale read is dropped")
+        #expect(slow.isClosed, "the source opened for it, replaced meanwhile, is closed by the check that opened it")
+        #expect(sent.events.isEmpty)
+        feed.check()
+        #expect(sent.events.map(\.epoch) == ["new"])
         withExtendedLifetime(key) {}
     }
 

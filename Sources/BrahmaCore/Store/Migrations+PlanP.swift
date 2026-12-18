@@ -14,7 +14,7 @@ extension Migrations {
             // schema); a later table gets its triggers in its own migration. `activityEvent`, the hottest table, has no trigger:
             // its topic (`events`) is read from its AUTOINCREMENT sequence, which every insert already moves.
             try db.execute(sql: """
-                CREATE TABLE changeTopic (topic TEXT PRIMARY KEY NOT NULL, seq INTEGER NOT NULL DEFAULT 0);
+                CREATE TABLE changeTopic (topic TEXT PRIMARY KEY NOT NULL, seq INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
                 CREATE TABLE changeEpoch (id INTEGER PRIMARY KEY CHECK (id = 1), epoch TEXT NOT NULL);
                 INSERT INTO changeEpoch (id, epoch) VALUES (1, lower(hex(randomblob(16))));
                 INSERT INTO changeTopic (topic, seq) VALUES
@@ -54,7 +54,7 @@ extension Migrations {
                 ("memoryDoc", "memory"), ("memoryEntry", "memory"), ("memoryRead", "memory"),
                 ("usageState", "usage"), ("gatewayCharge", "usage"), ("gatewayUnpriced", "usage"), ("priceRow", "usage"),
                 ("providerCap", "usage"), ("dailyShareClosure", "usage"), ("ultraReservation", "usage"),
-                ("measureCounter", "usage"), ("measureMeta", "usage"), ("nextRequestDay", "usage"), ("ownerSettings", "usage"),
+                ("measureMeta", "usage"), ("nextRequestDay", "usage"), ("ownerSettings", "usage"),
                 ("engineHold", "engine"), ("engineProbe", "engine"), ("engineStop", "engine"), ("timer", "engine"),
                 ("sandboxCanary", "engine"), ("probeGate", "engine"), ("hookGate", "engine"), ("modelProbe", "engine"),
                 ("modelProbeRequest", "engine"), ("machineTaint", "engine"), ("ownerPrefs", "engine"),

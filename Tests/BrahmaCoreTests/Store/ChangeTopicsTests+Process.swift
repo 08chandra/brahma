@@ -6,20 +6,21 @@ import GRDB
 @testable import BrahmaFoundation
 
 /// Plan P Task 5 (POL-1; spec §5.5, pinned numbers): the triggers' cost on the two hottest tables. Timing, so process tier.
-/// 10,000 inserts into `activityEvent` and into `message`, one transaction each as the engine writes them, into an in-memory
-/// copy of the schema with and without the table's `ct_` triggers, timed in thread CPU time (the machine's load does not
-/// count): the throughput with them must be at least `gate` of the throughput without, or the table is not trigger-mapped. `activityEvent` failed it (0.67 on the first run), so it is
-/// `ChangeTopics.cursorPolled` ("cursor-polled (bench)"): its topic is read from its AUTOINCREMENT sequence and the app keeps
-/// its cursor for it (Task 7).
-@Suite(.scratch, .processTier, .timeLimit(.minutes(5)))
+/// 10,000 inserts into `activityEvent` and into `message`, one transaction each as the engine writes them, into a file-backed
+/// (WAL) copy of the schema with and without the table's `ct_` triggers, timed in thread CPU time (the machine's load does
+/// not count): the throughput with them must be at least `gate` of the throughput without, or the table is not
+/// trigger-mapped. `activityEvent` failed it (0.67 on the first run), so it is `ChangeTopics.cursorPolled` ("cursor-polled
+/// (bench)"): its topic is read from its AUTOINCREMENT sequence and the app keeps its cursor for it (Task 7).
+@Suite(.scratch, .processTier, .timeLimit(.minutes(10)))
 struct ChangeTopicsBenchTests {
     static let gate = 0.80
     static let rows = 10_000
 
-    /// An in-memory store with no foreign keys (the rows name no real company or channel) and no change triggers but, with
-    /// `triggers`, `table`'s own (`ChangeTopics.triggerSQL`).
+    /// A store on a scratch file, as the engine's (WAL, the Store's own settings, so each commit writes its pages to the log),
+    /// with no foreign keys (the rows name no real company or channel) and no change triggers but, with `triggers`, `table`'s
+    /// own (`ChangeTopics.triggerSQL`). POL-1 review: an in-memory store left out the log page the counter's update costs.
     static func store(triggers: Bool, table: String) throws -> Store {
-        let store = try Store.inMemory()
+        let store = try Store(path: try tempDir().appending(path: "brahma.sqlite").path, migrations: .apply)
         try store.writer.writeWithoutTransaction { db in
             try db.execute(sql: "PRAGMA foreign_keys = OFF")
             for mapped in ChangeTopics.map.keys {
@@ -34,9 +35,11 @@ struct ChangeTopicsBenchTests {
 
     /// CPU seconds of the writing thread for `rows` single-row insert transactions of `sql` (the row number is its only
     /// argument), all on one connection inside one database access, so the thread's CPU clock covers exactly the inserts and
-    /// the machine's load (other lanes, other suites) does not count.
+    /// the machine's load (other lanes, other suites) does not count. The log writes' CPU counts; the wait for the disk does
+    /// not (the same one sync per commit with or without the trigger, so leaving it out makes the ratio stricter).
     static func time(_ store: Store, _ sql: String) throws -> Double {
-        try store.writer.writeWithoutTransaction { db in
+        defer { try? store.close() }
+        return try store.writer.writeWithoutTransaction { db in
             func cpu() -> Double {
                 var t = timespec()
                 clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t)

@@ -71,4 +71,29 @@ struct ChangeFeedProcessTests {
         await client.close()
         #expect(try await h.stop() == 0)
     }
+
+    /// A new client and an engine of an older build, which refuses a Subscribe naming `changes` as malformed (it cannot
+    /// decode the stream): only the changes stream ends; the state stream is subscribed again without it and keeps going.
+    @Test func olderEngineEndsOnlyTheChangesStream() async throws {
+        let service = try FakeService { service, request in
+            guard request.type == Subscribe.type else { return [] }
+            let subscribe = try? request.decode(Subscribe.self)
+            if subscribe?.streams.contains(.changes) ?? true {
+                return [service.reply(to: request, WireError.refused("malformed request"), type: WireError.type)]
+            }
+            return [service.reply(to: request, Ack(), type: Subscribe.type),
+                    Envelope(id: 0, kind: .event, type: ServiceEvent.type,
+                             body: (try? Envelope.bodyOf(ServiceEvent.state(.running))) ?? .null)]
+        }
+        let client = EngineClient(paths: service.paths, role: .app, build: service.stamp)
+        var state = await client.events([.state]).makeAsyncIterator()
+        var changes = await client.changes().makeAsyncIterator()
+        #expect(await changes.next() == nil, "the changes stream ends")
+        #expect(await state.next() == .state(.running), "the state stream does not")
+        await client.close()
+        service.finish()
+        let subscribes = service.received.filter { $0.type == Subscribe.type }.compactMap { try? $0.decode(Subscribe.self) }
+        #expect(subscribes.contains { $0.streams.contains(.changes) }, "it was asked for")
+        #expect(subscribes.last?.streams == [.state], "then the rest without it")
+    }
 }

@@ -25,7 +25,10 @@ enum SchemaDump {
         }
         lines.append("# rows")
         for table in seededTables {
-            for row in try Row.fetchAll(db, sql: "SELECT * FROM \(table) ORDER BY rowid") {
+            // In insertion order; a WITHOUT ROWID table (changeTopic) has no rowid, and its rows are in key order.
+            let withoutRowid = try String.fetchOne(db, sql: "SELECT sql FROM sqlite_master WHERE name = ?", arguments: [table])?
+                .uppercased().hasSuffix("WITHOUT ROWID") ?? false
+            for row in try Row.fetchAll(db, sql: "SELECT * FROM \(table) ORDER BY \(withoutRowid ? "1" : "rowid")") {
                 let pairs = row.columnNames.sorted().map { "\($0)=\(row[$0] as DatabaseValue)" }
                 lines.append("\(table): " + pairs.joined(separator: ", "))
             }

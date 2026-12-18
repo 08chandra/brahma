@@ -20,6 +20,8 @@ public actor EngineClient {
     private var nextId: UInt64 = 1
     private var pending: [UInt64: CheckedContinuation<Envelope, any Error>] = [:]
     private var subscribers: [UUID: AsyncStream<ServiceEvent>.Continuation] = [:]
+    /// The streams each subscriber asked for (only to end the `changes`-only ones when an older engine refuses that stream).
+    private var subscriberStreams: [UUID: Set<EventStream>] = [:]
     private var subscription: (streams: Set<EventStream>, ownerKey: (@Sendable () -> Data?)?)?
     private var backoff = ReconnectBackoff()
     private var reconnecting: Task<Void, Never>?
@@ -95,7 +97,9 @@ public actor EngineClient {
 
     /// The service's events on `streams` (a log stream needs the owner key, which `ownerKey` is asked for each time the
     /// subscription is sent, so the key is never held here). Subscriptions add up: every stream gets every subscribed event.
-    /// Kept across reconnects; ends when the client is closed.
+    /// Kept across reconnects; ends when the client is closed, or when the service refuses the subscription. One exception:
+    /// an engine of an older build refuses a subscription naming `changes` (Plan P Task 6), which it does not know; the
+    /// subscription is then sent again without it, and only the subscribers that asked for nothing else end.
     public func events(_ streams: Set<EventStream>, ownerKey: (@Sendable () -> Data?)? = nil) -> AsyncStream<ServiceEvent> {
         let (stream, continuation) = AsyncStream.makeStream(of: ServiceEvent.self, bufferingPolicy: .bufferingNewest(256))
         guard !isClosed else {
@@ -104,6 +108,7 @@ public actor EngineClient {
         }
         let id = UUID()
         subscribers[id] = continuation
+        subscriberStreams[id] = streams
         continuation.onTermination = { [weak self] _ in Task { await self?.unsubscribe(id) } }
         subscription = ((subscription?.streams ?? []).union(streams), ownerKey ?? subscription?.ownerKey)
         Task { await self.subscribeOrRetry() }
@@ -120,6 +125,7 @@ public actor EngineClient {
         welcome = nil
         for continuation in subscribers.values { continuation.finish() }
         subscribers = [:]
+        subscriberStreams = [:]
         failPending(EngineClientError.closed)
     }
 
@@ -210,6 +216,7 @@ public actor EngineClient {
 
     private func unsubscribe(_ id: UUID) {
         subscribers.removeValue(forKey: id)
+        subscriberStreams.removeValue(forKey: id)
         if subscribers.isEmpty { subscription = nil }
     }
 
@@ -217,13 +224,40 @@ public actor EngineClient {
         guard let s = subscription, !isClosed else { return }
         do {
             _ = try await send(Subscribe(streams: s.streams), ownerKey: s.streams.contains(.log) ? s.ownerKey?() : nil)
-        } catch is WireError {
-            // Refused (a log stream without the owner's proof, say): asking again changes nothing; the streams end.
+        } catch let error as WireError {
+            // An older engine refuses a Subscribe naming `changes` as malformed (it cannot decode the stream): the others are
+            // asked for again without it, and only the subscribers of nothing but `changes` end. A refusal for another
+            // reason (a log stream without the owner's proof, say) comes again on that retry and ends every stream.
+            if s.streams.contains(.changes), error != .ownerProofRequired {
+                dropChangesStream()
+                await subscribeOrRetry()
+                return
+            }
+            // Refused: asking again changes nothing; the streams end.
             for continuation in subscribers.values { continuation.finish() }
             subscribers = [:]
+            subscriberStreams = [:]
             subscription = nil
         } catch {
             scheduleReconnect()
+        }
+    }
+
+    /// Takes `changes` out of the subscription: a subscriber of it alone ends, one of more streams keeps the rest.
+    private func dropChangesStream() {
+        for (id, streams) in subscriberStreams where streams.contains(.changes) {
+            let rest = streams.subtracting([.changes])
+            if rest.isEmpty {
+                subscriberStreams.removeValue(forKey: id)
+                subscribers.removeValue(forKey: id)?.finish()
+            } else {
+                subscriberStreams[id] = rest
+            }
+        }
+        if subscribers.isEmpty {
+            subscription = nil
+        } else if let s = subscription {
+            subscription = (s.streams.subtracting([.changes]), s.ownerKey)
         }
     }
 
