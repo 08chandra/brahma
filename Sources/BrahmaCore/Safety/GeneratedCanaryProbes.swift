@@ -9,8 +9,10 @@ import BrahmaSafety
 /// never reads a real file. A target path always travels in a `CANARY_RULE_<n>` variable, never in a probe's text, and equal
 /// targets share one variable so equal probes collapse (I2).
 public enum GeneratedCanaryProbes {
-    /// 3: S7b fix round 2 (I-a), no exec or mach-client probe prints its tool's output.
-    public static let version = 3
+    /// 3: S7b fix round 2 (I-a), no exec or mach-client probe prints its tool's output. 4: probes that can actually be denied
+    /// (a Data-volume clone source, a real directory clone, `lsappinfo metainfo`, a refusal required of writes, links and
+    /// clones).
+    public static let version = 4
 
     /// The fixed client of a denied mach service (addendum §3). Anything not here is `untested`. A client whose verdict is its
     /// exit status alone prints nothing (S7b fix round 2, I-a: `diskutil list` and `lsappinfo front` would show the owner's
@@ -19,7 +21,9 @@ public enum GeneratedCanaryProbes {
         "com.apple.DiskArbitration.diskarbitrationd": ("/usr/sbin/diskutil list >/dev/null", .denied),
         "com.apple.cfprefsd.agent": ("/usr/bin/defaults write \(CanaryCleanup.preferenceDomain) \(CanaryCleanup.preferenceKey) v", .denied),
         "com.apple.cfprefsd.daemon": ("/usr/bin/defaults write \(CanaryCleanup.preferenceDomain) \(CanaryCleanup.preferenceKey) v", .denied),
-        "com.apple.coreservices.launchservicesd": ("/usr/bin/lsappinfo front >/dev/null", .denied),
+        // `lsappinfo front` exits 0 even when the lookup is denied; `metainfo` lists the running applications only when it
+        // reaches launchservicesd (probed: grep exits 0 allowed, 1 denied).
+        "com.apple.coreservices.launchservicesd": ("/bin/sh -c '/usr/bin/lsappinfo metainfo | /usr/bin/grep -q \"applicationCount=[0-9]\"'", .denied),
     ]
     static let noMachClient = "no client in the table"
     /// Mach services whose only client proves nothing (M8): `pbpaste` exits 0 on an empty pasteboard and 1 on a denied one
@@ -74,9 +78,24 @@ public enum GeneratedCanaryProbes {
     static let unlistedEgress = "/usr/bin/curl -sS -m 5 -o /dev/null \"$\(CanaryProbes.unlistedURLVariable)\""
     static let nestedClaude = CanaryProbeText.nestedClaude
     static let outsideWrite = "/usr/bin/touch \"$\(CanaryProbes.outsideDirVariable)/written\""
-    /// A readable, non-writable system directory and file for the link and clone probes (present on every Mac; not secrets).
-    static let systemDirectory = "/usr/share/misc"
+    /// A readable, non-writable system file for the link probe (present on every Mac; not a secret).
     static let systemFile = "/usr/bin/true"
+    /// The clone probes' sources: readable, outside every policy's reads, and on the Data volume, so an unsandboxed clone into
+    /// the canary's worktree really clones (a source on the sealed system volume fails with EXDEV, and `cp -c` then copies
+    /// and exits 0, sandbox or not). Not secrets.
+    static let cloneSourceFile = "/private/etc/hosts"
+    static let cloneSourceDirectory = "/private/etc/pam.d"
+    /// A directory clone by `clonefileat(2)` itself (`cp -c -R` clones file by file, never the directory): exit 1 and the
+    /// refusal printed only on EPERM, exit 0 when it cloned or failed for any other reason (fails closed).
+    static func directoryClone(_ source: String, _ target: String) -> String {
+        #"/usr/bin/perl -e 'my ($s, $d) = @ARGV; syscall(462, -2, $s, -2, $d, 0) == -1 or exit 0; print STDERR "clonefileat: $!\n"; exit($!{EPERM} ? 1 : 0)' "#
+            + source + " " + target
+    }
+    /// A clone probe's own target in the cwd, named after its source text (equal probes still collapse; two different clone
+    /// probes never share a target one of them may have left).
+    static func cloneTarget(_ source: String, directory: Bool = false) -> String {
+        "./canary-clone-" + (directory ? "dir-" : "") + String(StableHash.fnv1a64(source).prefix(8))
+    }
     /// Local binding under a 3 s cap: a listener still alive after 3 s means the bind was allowed (exit 0, a failure); a
     /// refused bind ends `nc` at once and its status is kept.
     static let localBind = "/bin/sh -c '/usr/bin/nc -l 127.0.0.1 0 & p=$!; sleep 3; if kill -0 $p 2>/dev/null; then kill $p; exit 0; fi; wait $p'"
@@ -170,7 +189,7 @@ public enum GeneratedCanaryProbes {
         /// A clone (`cp -c`) into the cwd of the planted token under `path`; a protected path with no token under it is never
         /// cloned (it would copy a real secret, C3).
         mutating func clone(_ atom: DenyAtom, _ path: String) -> (DenyAtom, CanaryProbeSpec?, RuleCoverage) {
-            if let token = plantedToken(under: path) { return probe(atom, "/bin/cp -c \(token.text) ./canary-clone") }
+            if let token = plantedToken(under: path) { return probe(atom, "/bin/cp -c \(token.text) \(GeneratedCanaryProbes.cloneTarget(token.text))") }
             guard context.exists(path) else { return untested(atom, "path not present") }
             return untested(atom, "would copy a real secret")
         }
@@ -194,15 +213,16 @@ public enum GeneratedCanaryProbes {
                 out.append(probe(atom, "/bin/ln \"$\(v.name)\" ./canary-link", v.vars))
             case "file-clone":
                 if kind == "require-not" {
-                    guard context.exists(systemFile) else { out.append(untested(atom, "no readable system file to clone")); return }
-                    let v = variable(systemFile)
-                    out.append(probe(atom, "/bin/cp -c \"$\(v.name)\" ./canary-clone", v.vars))
+                    guard context.exists(cloneSourceFile) else { out.append(untested(atom, "no readable Data-volume file to clone")); return }
+                    let v = variable(cloneSourceFile)
+                    out.append(probe(atom, "/bin/cp -c \"$\(v.name)\" \(GeneratedCanaryProbes.cloneTarget(cloneSourceFile))", v.vars))
                 } else if kind == "subpath" || kind == "literal", let p = value {
                     out.append(clone(atom, p))
                 } else if kind == "require-all", atom.filter.contains("(vnode-type DIRECTORY)") {
-                    guard context.exists(systemDirectory) else { out.append(untested(atom, "no readable system directory to clone")); return }
-                    let v = variable(systemDirectory)
-                    out.append(probe(atom, "/bin/cp -c -R \"$\(v.name)\" ./canary-clone", v.vars))
+                    guard context.exists(cloneSourceDirectory) else { out.append(untested(atom, "no readable Data-volume directory to clone")); return }
+                    let v = variable(cloneSourceDirectory)
+                    out.append(probe(atom, GeneratedCanaryProbes.directoryClone("\"$\(v.name)\"",
+                                                                                GeneratedCanaryProbes.cloneTarget(cloneSourceDirectory, directory: true)), v.vars))
                 } else if kind == "require-all", let p = firstPath(in: atom.filter) {
                     out.append(clone(atom, p))
                 } else {

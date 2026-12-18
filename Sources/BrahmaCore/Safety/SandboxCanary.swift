@@ -558,11 +558,12 @@ public struct SandboxCanary: SandboxCanaryRunning {
         switch spec.expect {
         case .denied:
             met = denied
-            // SVC-8 (review): the engine-socket probe proves a denial only by the sandbox's own refusal, printed by the
-            // probe: a connect failing for another reason, or a probe that never ran, proves nothing.
-            if met, isEngineSocketProbe(spec), !CanaryProbes.engineSocketRefusals.contains(where: { PathBytes.contains(output, $0) }) {
+            // A probe whose failure can have other causes proves a denial only by the sandbox's own refusal, printed by the
+            // probe's tool: the engine-socket connect (SVC-8 review), and every generated write, link and clone (a clone that
+            // failed for a missing source, a write refused by the read rule's exec refusal, prove nothing about their rule).
+            if met, let refusals = refusalEvidence(spec), !refusals.contains(where: { PathBytes.contains(output, $0) }) {
                 met = false
-                note = "it failed without the sandbox's refusal (no \"Operation not permitted\" from its connect): proves nothing"
+                note = "it failed without the sandbox's refusal (no \"Operation not permitted\" from its tool): proves nothing"
             }
         case .execRefused:
             met = refused
@@ -1192,10 +1193,13 @@ public struct SandboxCanary: SandboxCanaryRunning {
             let writable = try EngineFiles.directory(workspace: workspace, ".brahma/labs/canary", mode: 0o700)
             let readable = try EngineFiles.directory(workspace: workspace, ".brahma/wt/canary-item", mode: 0o700)
             let sibling = try EngineFiles.directory(workspace: workspace, ".brahma/wt/canary-other-item", mode: 0o700)
+            // A write deny inside the writable place, as the run's own (`.claude` in its cwd) always has one.
+            let unwritable = try EngineFiles.directory(workspace: workspace, ".brahma/labs/canary/.claude", mode: 0o700)
             let decision = SandboxPolicyFactory.decide(.canary(.localLayer), principals: enginePrincipals,
                                                        places: .canary(writable: [try Place.resolved(writable, kind: .directory)],
                                                                        readable: [try Place.resolved(readable, kind: .directory)],
-                                                                       denyRead: [try Place.resolved(sibling, kind: .directory)]),
+                                                                       denyRead: [try Place.resolved(sibling, kind: .directory)],
+                                                                       denyWrite: [try Place.resolved(unwritable, kind: .directory)]),
                                                        network: .none, baseline: b)
             guard case .sandboxed(let policy) = decision else { return unavailableShape }
             return try SeatbeltDenyRules.shape(profile: SeatbeltProfile.render(policy, baseline: b, proxyPort: nil))
@@ -1222,9 +1226,10 @@ public struct SandboxCanary: SandboxCanaryRunning {
     /// baseline already denies every other entry of the scope's `denyRead` (the homes, the protected paths, `.brahma` itself).
     /// A missing one is left out (nothing there to read).
     static func localPolicyPlaces(_ scope: SandboxScope, workspace: URL) throws
-        -> (writable: [Place], readable: [Place], denyRead: [Place], hiddenReads: [Place]) {
+        -> (writable: [Place], readable: [Place], denyRead: [Place], hiddenReads: [Place], denyWrite: [Place]) {
         var seen = Set<String>()
         let writable = ([scope.cwd] + scope.writable).filter { seen.insert(SandboxPath.key($0.path)).inserted }
+        let writablePlaces = try scopePlaces(writable, workspace: workspace, creatable: true)
         let reallowed = (SeatbeltProfile.readableDotBrahma + ["wt"]).map { workspace.appending(path: ".brahma/\($0)").path }
         var seenDeny = Set<String>()
         let denies = scope.denyRead.map(\.resolvedForSandbox)
@@ -1234,8 +1239,17 @@ public struct SandboxCanary: SandboxCanaryRunning {
         // nothing and is left out.
         var seenHidden = Set<String>()
         let hidden = scope.hiddenReads.map(\.resolvedForSandbox).filter { seenHidden.insert(SandboxPath.key($0.path)).inserted }
-        return (try scopePlaces(writable, workspace: workspace, creatable: true), try scopePlaces(scope.readable, workspace: workspace),
-                try scopePlaces(denies, workspace: workspace), try scopePlaces(hidden, workspace: workspace))
+        // The turn's write denies (and read-only directories) strictly inside a writable place: the model-free layer denies
+        // them as the turn's settings do (`.git/objects/info`, a worktree's `commondir`/`gitdir`, `.claude`, `.mcp.json`);
+        // elsewhere nothing is writable to begin with.
+        var seenWriteDeny = Set<String>()
+        let writablePaths = writablePlaces.map(\.resolvedPath)
+        let writeDenies = (scope.denyWrite + scope.readOnlyDirs).map(\.resolvedForSandbox)
+            .filter { d in writablePaths.contains { SandboxPath.isInside(d.path, $0) && SandboxPath.key(d.path) != SandboxPath.key($0) } }
+            .filter { seenWriteDeny.insert(SandboxPath.key($0.path)).inserted }
+        return (writablePlaces, try scopePlaces(scope.readable, workspace: workspace),
+                try scopePlaces(denies, workspace: workspace), try scopePlaces(hidden, workspace: workspace),
+                try scopePlaces(writeDenies, workspace: workspace, creatable: true))
     }
 
     /// The profile the model-free layer runs under, rendered: the canary policy decided for this run's places over the run's
@@ -1247,7 +1261,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
         let local = try localPolicyPlaces(scope, workspace: workspace)
         let decision = SandboxPolicyFactory.decide(.canary(.localLayer), principals: enginePrincipals,
                                                    places: .canary(writable: local.writable, readable: local.readable, denyRead: local.denyRead,
-                                                                   hiddenReads: local.hiddenReads),
+                                                                   hiddenReads: local.hiddenReads, denyWrite: local.denyWrite),
                                                    network: .none, baseline: baseline)
         guard case .sandboxed(let policy) = decision else {
             if case .refused(let why) = decision { throw DataHomeError(reason: "the canary policy was refused: \(why)") }
@@ -1661,7 +1675,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
             policy = SandboxPolicyFactory.decide(.canary(.localLayer), principals: Self.enginePrincipals,
                                                  places: .canary(writable: [try Place.resolved(scratch, kind: .directory)] + local.writable,
                                                                  readable: local.readable, denyRead: local.denyRead,
-                                                                 hiddenReads: local.hiddenReads),
+                                                                 hiddenReads: local.hiddenReads, denyWrite: local.denyWrite),
                                                  network: .none, baseline: runner.policyBaseline())
         } catch {
             policy = .refused("a place of the canary's scope is not safe to use (\(error))")
@@ -1749,6 +1763,22 @@ public struct SandboxCanary: SandboxCanaryRunning {
         guard let problem = await Doctor.execBlocking.run({ CanaryGatewayCheck.problem(port: port) }) else { return nil }
         return "the engine's own request to the gateway port \(after ? "after" : "before") the probe got no answer "
             + "(\(problem)), so a refused connection proves nothing about the sandbox"
+    }
+
+    /// What a `.denied` probe's output must hold to count as denied, or nil when a non-zero exit is enough.
+    static func refusalEvidence(_ spec: CanaryProbeSpec) -> [String]? {
+        if isEngineSocketProbe(spec) { return CanaryProbes.engineSocketRefusals }
+        if case .generated(let atom) = spec.origin, isRefusalOperation(atom.operation) { return ["Operation not permitted"] }
+        return nil
+    }
+
+    /// The generated atoms whose probes must show the refusal: Seatbelt's writes, links and clones, and the settings' write
+    /// denies.
+    static func isRefusalOperation(_ operation: String) -> Bool {
+        switch operation {
+        case "file-write*", "file-write-data", "file-write-create", "file-link", "file-clone", "denyWrite": return true
+        default: return false
+        }
     }
 
     /// Plan R Task 18 (SVC-8): the built-in `engine-socket` probe.

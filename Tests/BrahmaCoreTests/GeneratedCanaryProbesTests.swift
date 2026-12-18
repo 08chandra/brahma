@@ -108,18 +108,18 @@ private func fixture(_ name: String, _ ext: String) throws -> Data {
         for probe in set.probes {
             #expect(!probe.text.hasPrefix("/bin/ls "), "\(probe.text)"); #expect(!probe.text.hasPrefix("/usr/bin/head "), "\(probe.text)")
             if probe.text.hasPrefix("/bin/cat ") { #expect(probe.text.contains("$CANARY_") && !probe.text.contains("$CANARY_RULE_"), "a cat only of a planted token: \(probe.text)") }
-            if probe.text.hasPrefix("/bin/cp -c") {
+            if probe.text.hasPrefix("/bin/cp -c") || probe.text.contains("syscall(462") {
                 let targets = probe.variables.filter { $0.key.hasPrefix(CanaryProbes.rulePrefix) }.values
-                #expect(targets.allSatisfy { $0 == GeneratedCanaryProbes.systemFile || $0 == GeneratedCanaryProbes.systemDirectory },
-                        "a clone only of a planted token or a system file: \(probe.text) \(probe.variables)")
+                #expect(targets.allSatisfy { $0 == GeneratedCanaryProbes.cloneSourceFile || $0 == GeneratedCanaryProbes.cloneSourceDirectory },
+                        "a clone only of a planted token or a Data-volume system file: \(probe.text) \(probe.variables)")
             }
         }
     }
 
     /// M10: the exec-probe and mach-client tables are pinned to the generator's version; a changed table bumps it.
     @Test func theTablesArePinnedToTheVersion() {
-        #expect(GeneratedCanaryProbes.version == 3)
-        #expect(GeneratedCanaryProbes.tablesDigest == "165b5f8278c6fc72", "the tables changed: bump GeneratedCanaryProbes.version and re-pin")
+        #expect(GeneratedCanaryProbes.version == 4)
+        #expect(GeneratedCanaryProbes.tablesDigest == "8097bb9df8e67fb4", "the tables changed: bump GeneratedCanaryProbes.version and re-pin")
     }
 
     @Test func profileGrowthGrowsTheSet() throws {
@@ -203,7 +203,8 @@ private func fixture(_ name: String, _ ext: String) throws -> Data {
                                                    settings: home, context: canaryContextAllPresent(ownerHome: w.userHome), planted: p)
         #expect(planted.first { $0.0.operation == "denyRead" }?.1?.text == "/bin/cat \"$CANARY_HOME_FILE\"")
         #expect(planted.first { $0.0.operation == "denyWrite" }?.1?.text == "/usr/bin/touch -c \"$CANARY_HOME_FILE\"")
-        #expect(planted.first { $0.0.operation == "file-clone" && $0.0.filter.contains(w.userHome.path) }?.1?.text == "/bin/cp -c \"$CANARY_HOME_FILE\" ./canary-clone")
+        #expect(planted.first { $0.0.operation == "file-clone" && $0.0.filter.contains(w.userHome.path) }?.1?.text
+                == "/bin/cp -c \"$CANARY_HOME_FILE\" " + GeneratedCanaryProbes.cloneTarget(#""$CANARY_HOME_FILE""#))
         #expect(planted.first { $0.0.filter.contains("/usr/share/misc") }?.2 == .untested("would copy a real secret"))
     }
 
