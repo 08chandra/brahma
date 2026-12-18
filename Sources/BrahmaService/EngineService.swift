@@ -546,7 +546,7 @@ actor ServiceCore: ServiceRequestHandling {
     func storeRefusal(_ error: any Error) -> String {
         switch error {
         case StoreError.newerSchema: "database is newer than this engine (build \(build.build))"
-        case StoreError.migrationPending(let count): "database needs migration (\(count) pending); run any brahma owner command first"
+        case StoreError.migrationPending(let count): "database needs migration (\(count) pending); it is applied when the service starts on this version (brahma engine restart)"
         default: "the database did not open: \(ErrorText.shown(error))"
         }
     }

@@ -53,7 +53,7 @@ extension StoreError: LocalizedError, CustomStringConvertible {
         case .migrationFailed(let backup, let detail): "the database migration failed (\(detail)); your data was backed up first: \(backup)"
         case .preMigrationBackupFailed(let detail): "the database needs a migration and Brahma could not back it up first (\(detail)); nothing was changed"
         case .newerSchema(let unknown): "the database was written by a newer Brahma (it has migrations this build does not know: \(unknown.joined(separator: ", "))); run the newer build or restore a backup"
-        case .migrationPending(let count): "the database needs \(count) migration(s) and this process does not migrate; open Brahma or run any brahma owner command first"
+        case .migrationPending(let count): "the database needs \(count) migration(s) for this version of Brahma and this process does not migrate; the engine service updates it when it starts on this version: open this version of Brahma, or run brahma engine restart from it"
         }
     }
     public var errorDescription: String? { description }

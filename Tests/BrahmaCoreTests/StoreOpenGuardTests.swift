@@ -58,7 +58,7 @@ import GRDB
 
     @Test func newerSchemaMessage() {
         #expect("\(StoreError.newerSchema(unknown: ["a", "b"]))" == "the database was written by a newer Brahma (it has migrations this build does not know: a, b); run the newer build or restore a backup")
-        #expect("\(StoreError.migrationPending(count: 3))" == "the database needs 3 migration(s) and this process does not migrate; open Brahma or run any brahma owner command first")
+        #expect("\(StoreError.migrationPending(count: 3))" == "the database needs 3 migration(s) for this version of Brahma and this process does not migrate; the engine service updates it when it starts on this version: open this version of Brahma, or run brahma engine restart from it")
     }
 
     @Test func refuseIfPendingRefusesNonEmptyOldDatabase() throws {
