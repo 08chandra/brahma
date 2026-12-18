@@ -743,6 +743,6 @@ private func runPrefix(_ prefix: String, _ command: String, environment: [String
     try p.run()
     let o = out.fileHandleForReading.readDataToEndOfFile()
     let e = err.fileHandleForReading.readDataToEndOfFile()
-    p.waitUntilExit()
+    TestReap.wait(p, limit: TestReap.runLimit)
     return (p.terminationStatus, String(decoding: o, as: UTF8.self), String(decoding: e, as: UTF8.self))
 }

@@ -140,7 +140,7 @@ struct RefWorld {
         try p.run()
         let o = out.fileHandleForReading.readDataToEndOfFile()
         let r = err.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
+        TestReap.wait(p, limit: TestReap.runLimit)
         if p.terminationStatus != 0 {
             throw TestFailure("git \(args.joined(separator: " ")) failed: \(String(decoding: r, as: UTF8.self))")
         }

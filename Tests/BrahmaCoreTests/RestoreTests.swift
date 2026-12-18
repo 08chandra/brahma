@@ -39,7 +39,7 @@ import BrahmaTestSupport
         child.standardOutput = output
         child.standardError = FileHandle.nullDevice
         try child.run()
-        defer { try? input.fileHandleForWriting.close(); child.terminate(); child.waitUntilExit() }
+        defer { try? input.fileHandleForWriting.close(); child.terminate(); TestReap.wait(child) }
         #expect(Data("SELECT count(*) FROM company;\n".utf8).withUnsafeBytes { Spawn.writeAll(input.fileHandleForWriting.fileDescriptor, $0) } == 0)
         let answer = output.fileHandleForReading.availableData       // it answered, so the connection is open
         #expect(String(decoding: answer, as: UTF8.self).contains("2"))
@@ -49,7 +49,7 @@ import BrahmaTestSupport
         #expect(throws: RestoreError.dbOpenElsewhere(pids)) { try service.planRestore(snapshot: snapshot) }
         // Closing the connection lets it through.
         try input.fileHandleForWriting.close()
-        child.waitUntilExit()
+        TestReap.wait(child)
         #expect(try DBOpeners.pids(of: env.paths.database).isEmpty)
         _ = try service.planRestore(snapshot: snapshot)
     }
@@ -1803,7 +1803,7 @@ func runBrahma(_ args: [String], home: URL, extra: [String: String] = [:]) throw
     try p.run()
     let o = out.fileHandleForReading.readDataToEndOfFile()
     let e = err.fileHandleForReading.readDataToEndOfFile()
-    p.waitUntilExit()
+    TestReap.wait(p, limit: TestReap.runLimit)
     return BrahmaResult(status: p.terminationStatus, stdout: String(decoding: o, as: UTF8.self), stderr: String(decoding: e, as: UTF8.self))
 }
 

@@ -22,7 +22,7 @@ import BrahmaService
         DispatchQueue.global().async { errData = err.fileHandleForReading.readDataToEndOfFile(); drained.signal() }  // scope-escape: reads a pipe, makes no scratch dirs
         let outData = out.fileHandleForReading.readDataToEndOfFile()
         drained.wait()
-        p.waitUntilExit()
+        TestReap.wait(p, limit: TestReap.runLimit)
         return CLIRun(status: p.terminationStatus, stdout: String(decoding: outData, as: UTF8.self), stderr: String(decoding: errData, as: UTF8.self))
     }
 

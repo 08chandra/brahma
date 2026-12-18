@@ -102,7 +102,7 @@ struct LiveGatewayTests {
         p.standardOutput = FileHandle.nullDevice
         p.standardError = FileHandle.nullDevice
         try p.run()
-        p.waitUntilExit()
+        TestReap.wait(p, limit: TestReap.runLimit)
         #expect(!control.deniedHosts.isEmpty, "the deny log sees claude's own login reaching for its API")
     }
 

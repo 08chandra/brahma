@@ -99,7 +99,7 @@ enum HelperProbe {
             p.standardOutput = FileHandle.nullDevice
             p.standardError = FileHandle.nullDevice
             try p.run()
-            p.waitUntilExit()
+            TestReap.wait(p, limit: TestReap.runLimit)
             guard p.terminationStatus == 0, FileManager.default.isExecutableFile(atPath: binary.path) else { return nil }
             return binary.resolvedForSandbox
         } catch {

@@ -323,7 +323,7 @@ struct ServiceSuspendTests {
         #expect(await core.serialized { await core.enterSuspend(pid: pid, start: start, reason: "test", connection: Self.noConnection) } == nil)
         #expect(Self.isSuspended(await h.service.state))
         child.terminate()
-        child.waitUntilExit()
+        TestReap.wait(child)
         try await h.waitFor { $0 == .running }
         // 2. Already gone when the watch is armed.
         #expect(await core.serialized { await core.enterSuspend(pid: pid, start: start, reason: "test", connection: Self.noConnection) } == nil)

@@ -477,7 +477,7 @@ struct SeededBytes {
         p.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
         p.currentDirectoryURL = dir
         p.arguments = ["-q", "-X", "-9", "out.zip", "s.txt"]
-        try p.run(); p.waitUntilExit()
+        try p.run(); TestReap.wait(p, limit: TestReap.runLimit)
         let zip = try Data(contentsOf: dir.appending(path: "out.zip"))
         #expect(throws: Self.refusal("zip-inside.pdf")) { try check(cf, embedded(zip), canonical: "zip-inside.pdf", archives: reader) }
         // gzip data inside: can't be scanned, refused.

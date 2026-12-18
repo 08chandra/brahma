@@ -16,7 +16,7 @@ import Testing
         p.standardOutput = out; p.standardError = out; p.standardInput = FileHandle.nullDevice
         try p.run()
         let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        p.waitUntilExit()
+        TestReap.wait(p, limit: TestReap.runLimit)
         #expect(p.terminationStatus == 0, "\(text)")
         #expect(text.contains("checks hold"), "\(text)")
     }

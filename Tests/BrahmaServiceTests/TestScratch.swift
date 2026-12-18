@@ -610,7 +610,43 @@ enum TemplateRepo {
         env["GIT_CEILING_DIRECTORIES"] = Scratch.gitCeilings
         p.environment = env
         try p.run()
-        p.waitUntilExit()
+        TestReap.wait(p, limit: TestReap.runLimit)
         guard p.terminationStatus == 0 else { throw Failed(description: "\(tool) \(args.joined(separator: " ")) exited \(p.terminationStatus)") }
+    }
+}
+
+/// A bounded wait for a child `Process` a test started (fix-check after the SVC-9 review: a bare `waitUntilExit` hung a run
+/// past its timeout with no output). It waits for the child's exit as an event (its `terminationHandler`, chained after any
+/// the test set; Foundation delivers it off the run loop), at most `limit` of awake time (`DispatchTime`), then SIGKILLs the
+/// pid and waits `killGrace` more. A child still there after that is recorded as an issue against the calling test, and the
+/// wait returns. True when the child ended within `limit` on its own.
+enum TestReap {
+    /// A child the test has already told to stop (terminate, interrupt, a signal, its stdin closed).
+    static let reapLimit: Duration = .seconds(10)
+    /// A command the test runs to its end: far past any honest run, short of the run's own `timeout 900`.
+    static let runLimit: Duration = .seconds(600)
+    static let killGrace: Duration = .seconds(3)
+
+    @discardableResult
+    static func wait(_ process: Process, limit: Duration = reapLimit, fileID: String = #fileID, filePath: String = #filePath,
+                     line: Int = #line, column: Int = #column) -> Bool {
+        let ended = DispatchSemaphore(value: 0)
+        let previous = process.terminationHandler
+        process.terminationHandler = { p in
+            previous?(p)
+            ended.signal()
+        }
+        if !process.isRunning { return true }
+        if ended.wait(timeout: .now() + seconds(limit)) == .success { return true }
+        let pid = process.processIdentifier
+        kill(pid, SIGKILL)
+        if ended.wait(timeout: .now() + seconds(killGrace)) == .success || !process.isRunning { return false }
+        Issue.record("child pid \(pid) (\(process.executableURL?.lastPathComponent ?? "?")) did not exit within \(limit) nor after SIGKILL",
+                     sourceLocation: SourceLocation(fileID: fileID, filePath: filePath, line: line, column: column))
+        return false
+    }
+
+    private static func seconds(_ d: Duration) -> Double {
+        Double(d.components.seconds) + Double(d.components.attoseconds) / 1e18
     }
 }

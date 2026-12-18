@@ -156,7 +156,7 @@ final class RecordingRunner: SandboxedRunner, @unchecked Sendable {
         p.standardOutput = out; p.standardError = out; p.standardInput = FileHandle.nullDevice
         do { try p.run() } catch { return CheckOutcome(exitCode: nil, timedOut: false, tail: "\(error)") }
         let data = out.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
+        TestReap.wait(p, limit: TestReap.runLimit)
         try? data.write(to: outputURL)
         return CheckOutcome(exitCode: p.terminationStatus, timedOut: false, tail: String(decoding: data, as: UTF8.self))
     }
@@ -184,7 +184,7 @@ final class RecordingRunner: SandboxedRunner, @unchecked Sendable {
         do { try p.run() } catch { return CheckOutcome(exitCode: nil, timedOut: false, tail: "\(error)") }
         let data = out.fileHandleForReading.readDataToEndOfFile()
         _ = err.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
+        TestReap.wait(p, limit: TestReap.runLimit)
         if data.count > stdoutCap { return CheckOutcome(exitCode: nil, timedOut: false, tail: GroupRun.outputExceeded) }
         FileManager.default.createFile(atPath: stdoutURL.path, contents: data)
         return CheckOutcome(exitCode: p.terminationStatus, timedOut: false, tail: "")

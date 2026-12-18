@@ -93,7 +93,7 @@ final class LoopbackGitServer {
             if let data = FileManager.default.contents(atPath: portFile.path), let n = Int(String(decoding: data, as: UTF8.self)) { found = n; break }
             Thread.sleep(forTimeInterval: 0.05)
         }
-        guard let found else { process.terminate(); process.waitUntilExit(); throw FakeError(description: "the loopback git server did not start") }
+        guard let found else { process.terminate(); TestReap.wait(process); throw FakeError(description: "the loopback git server did not start") }
         port = found
     }
 
@@ -120,6 +120,6 @@ final class LoopbackGitServer {
     func stop() {
         guard process.isRunning else { return }
         process.terminate()
-        process.waitUntilExit()
+        TestReap.wait(process)
     }
 }

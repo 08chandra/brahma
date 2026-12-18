@@ -70,7 +70,7 @@ import Darwin
         chmod.executableURL = URL(fileURLWithPath: "/bin/chmod")
         chmod.arguments = ["+a", "everyone allow list,search", dir]
         try chmod.run()
-        chmod.waitUntilExit()
+        TestReap.wait(chmod, limit: TestReap.runLimit)
         try #require(chmod.terminationStatus == 0)
         #expect(try mode(dir).permissions == 0o700, "the mode alone reads private")
         #expect(refusal { () throws(LocalSocketError) in try LocalSocket.listen(runDir: dir, name: "engine.sock") } == .runDirHasACL(path: dir))

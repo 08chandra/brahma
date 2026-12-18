@@ -241,7 +241,7 @@ enum PerfSeed {
         p.arguments = ["-c", "git fast-import --quiet --force < \"$1\"", "sh", input.path]
         p.currentDirectoryURL = root
         try p.run()
-        p.waitUntilExit()
+        TestReap.wait(p, limit: TestReap.runLimit)
         guard p.terminationStatus == 0 else { throw FakeError(description: "fast-import failed") }
     }
 }

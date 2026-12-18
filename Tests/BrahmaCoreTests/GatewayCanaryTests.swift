@@ -36,7 +36,7 @@ import Glibc
         p.standardOutput = pipe
         p.standardError = pipe
         try p.run()
-        p.waitUntilExit()
+        TestReap.wait(p, limit: TestReap.runLimit)
         return (p.terminationStatus, String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))
     }
 

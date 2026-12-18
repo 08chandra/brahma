@@ -34,7 +34,7 @@ import Foundation
         try p.run()
         let data = out.fileHandleForReading.readDataToEndOfFile()
         let errors = err.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
+        TestReap.wait(p, limit: TestReap.runLimit)
         try #require(p.terminationStatus == 0, "\(String(decoding: errors, as: UTF8.self))")
         let dumped = try JSONDecoder().decode(Dump.self, from: data).targets.map { t in
             PackageManifest.Target(name: t.name, kind: PackageManifest.Kind(rawValue: t.type) ?? .regular, path: t.path,

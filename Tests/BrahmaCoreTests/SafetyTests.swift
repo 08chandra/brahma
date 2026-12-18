@@ -28,7 +28,7 @@ import Foundation
                 let p = Process()
                 p.executableURL = URL(fileURLWithPath: "/usr/bin/true")
                 p.standardInput = FileHandle.nullDevice; p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
-                if (try? p.run()) != nil { p.waitUntilExit() }
+                if (try? p.run()) != nil { TestReap.wait(p, limit: TestReap.runLimit) }
             }
         }
     }

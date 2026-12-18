@@ -99,7 +99,7 @@ import GRDB
         let pipe = Pipe()
         p.standardOutput = pipe
         try p.run()
-        p.waitUntilExit()
+        TestReap.wait(p, limit: TestReap.runLimit)
         return String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
     }
 

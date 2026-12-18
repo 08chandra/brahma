@@ -16,7 +16,7 @@ private func brahma(_ args: [String], home: URL? = nil) throws -> (status: Int32
     p.standardOutput = FileHandle.nullDevice
     try p.run()
     let data = err.fileHandleForReading.readDataToEndOfFile()
-    p.waitUntilExit()
+    TestReap.wait(p, limit: TestReap.runLimit)
     return (p.terminationStatus, String(decoding: data, as: UTF8.self))
 }
 

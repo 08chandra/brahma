@@ -786,7 +786,7 @@ extension PushTests {
         try p.run()
         feedChildInput(inp, Data((stdin ?? "").utf8))
         let o = out.fileHandleForReading.readDataToEndOfFile(), e = err.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
+        TestReap.wait(p, limit: TestReap.runLimit)
         return (p.terminationStatus, String(decoding: o, as: UTF8.self), String(decoding: e, as: UTF8.self))
     }
 

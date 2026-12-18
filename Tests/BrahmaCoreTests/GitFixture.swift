@@ -51,7 +51,7 @@ struct GitFixture {
         try p.run()
         let o = out.fileHandleForReading.readDataToEndOfFile()
         let r = err.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
+        TestReap.wait(p, limit: TestReap.runLimit)
         if p.terminationStatus != 0, !allowFailure {
             throw FakeError(description: "git \(args.joined(separator: " ")) failed: \(String(decoding: r, as: UTF8.self))")
         }

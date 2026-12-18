@@ -22,7 +22,7 @@ import GRDB
         inp.fileHandleForWriting.write(Data(stdin.utf8))
         try inp.fileHandleForWriting.close()
         let o = out.fileHandleForReading.readDataToEndOfFile(), e = err.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
+        TestReap.wait(p, limit: TestReap.runLimit)
         return BrahmaResult(status: p.terminationStatus, stdout: String(decoding: o, as: UTF8.self), stderr: String(decoding: e, as: UTF8.self))
     }
 
@@ -233,7 +233,7 @@ import GRDB
         try store.close()
         let stdout = queuedLine + String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         let stderr = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        waiting.waitUntilExit()
+        TestReap.wait(waiting, limit: TestReap.runLimit)
         #expect(waiting.terminationStatus == 0, "\(stderr)")
         #expect(stdout.hasSuffix("anthropic/claude-sonnet-5-5: agent (streaming ✓, context 64k ✓, tools 19/20 ✓, smoke ✓)\n"), "\(stdout)")
         let after = try brahma(["providers"], home: home).stdout

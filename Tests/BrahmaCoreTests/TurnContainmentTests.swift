@@ -286,7 +286,7 @@ private let perl = "/usr/bin/perl"
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
         p.arguments = ["-p", w.profile, perl, "-e", "use POSIX; exit 0 if fork; POSIX::setsid(); exit 0 if fork; open(F, \">\", $ARGV[0]); print F \"$$\\n\"; close F; exec \"/bin/sleep\", \"300\"", pidFile.path]
-        try p.run(); p.waitUntilExit()
+        try p.run(); TestReap.wait(p, limit: TestReap.runLimit)
         let escapee = try await pid(in: pidFile)
         try TurnRecords.add(TurnRecord(leader: 999_999, leaderStart: since, since: since, machMarker: w.marker), agentId: "a1", in: w.records)
         let left = try await TurnRegistry().waitUntilGone("a1", records: w.records, deadline: .seconds(10))
@@ -345,7 +345,7 @@ private let perl = "/usr/bin/perl"
             return marked
         })
         #expect(found == [])
-        p.waitUntilExit()
+        TestReap.wait(p, limit: TestReap.runLimit)
         #expect(p.terminationReason == .uncaughtSignal, "a marked process whose first reads failed outlived its turn")
     }
 

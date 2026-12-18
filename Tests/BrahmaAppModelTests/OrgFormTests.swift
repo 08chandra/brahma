@@ -56,7 +56,7 @@ import BrahmaCore
             p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
             p.arguments = ["git", "-C", repo.path, "-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"] + args
             p.environment = ProcessInfo.processInfo.environment.merging(["GIT_CONFIG_GLOBAL": "/dev/null"]) { _, n in n }
-            try p.run(); p.waitUntilExit()
+            try p.run(); TestReap.wait(p, limit: TestReap.runLimit)
         }
         var form = CompanyForm(name: "Acme", goal: "Ship", agentCount: 6)
         form.source = .repo(repo.path)

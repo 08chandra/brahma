@@ -9,24 +9,30 @@
 #              told (no git, no main, or a change outside Sources/ and Tests/, such as Package.swift) the whole tier runs
 #   --report   the 15 slowest suites, and the test count per tier
 #   --dry-run  prints the swift test command it would run (and checks the sleep detector), runs nothing
+#   --timeout SECONDS  (or BRAHMA_TEST_TIMEOUT) past it, the test process is sampled into the log (`sample <pid> 3`), then
+#              stopped (exit 124): a hung run leaves its stacks behind. Run it inside an outer `timeout` a little longer
+#              (`timeout 7200 scripts/test.sh all --timeout 7000`): the outer one signals the whole group at once, too late
+#              to sample. A TERM or INT to this script samples and stops the same way.
 # Exits with swift test's status. Keeps the Mac awake (caffeinate -i) and warns when it slept anyway.
 set -uo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 
-tier=all changed=0 report=0 dry=0 extra=()
+tier=all changed=0 report=0 dry=0 extra=() timeout_s="${BRAHMA_TEST_TIMEOUT:-}"
 while [ $# -gt 0 ]; do
   case "$1" in
     unit|process|all) tier="$1" ;;
     --changed) changed=1 ;;
     --report) report=1 ;;
     --dry-run) dry=1 ;;
+    --timeout) shift; timeout_s="${1:-}" ;;
     --) shift; extra=("$@"); break ;;
-    *) echo "scripts/test.sh: unknown argument '$1'. Use: scripts/test.sh [unit|process|all] [--changed] [--report] [-- args]" >&2; exit 64 ;;
+    *) echo "scripts/test.sh: unknown argument '$1'. Use: scripts/test.sh [unit|process|all] [--changed] [--report] [--timeout s] [-- args]" >&2; exit 64 ;;
   esac
   shift
 done
+case "$timeout_s" in ''|*[!0-9]*) [ -n "$timeout_s" ] && { echo "scripts/test.sh: --timeout takes whole seconds, not '$timeout_s'" >&2; exit 64; } ;; esac
 export BRAHMA_TEST_TIER="$tier"
 
 filters=()
@@ -112,7 +118,7 @@ waketime() { sysctl -n kern.waketime 2>/dev/null | sed -E 's/^\{ sec = ([0-9]+),
 wall0=$(date +%s) awake0=$(awake) woke0=$(waketime)
 # Review C: a test run makes no defaults domain. The names of the test-made plists in ~/Library/Preferences (`brahma.tests.*`,
 # `brahma.mapbench.*`) are listed before and after (read only: nothing there is removed, the owner decides about old ones).
-prefs_list() { ls -1 "$HOME/Library/Preferences" 2>/dev/null | grep -E '^brahma\.(tests|mapbench)\.' | LC_ALL=C sort; }
+prefs_list() { ls -1 "$HOME/Library/Preferences" 2>/dev/null | grep -E '^(brahma\.(tests|mapbench)\.|brahma-test-drops-)' | LC_ALL=C sort; }
 prefs0="$(mktemp -t brahma-prefs)"
 prefs_list > "$prefs0"
 mkdir -p .build/test-logs
@@ -124,8 +130,48 @@ if [ "$dry" = 1 ]; then
   rm -f "$prefs0"
   exit 0
 fi
-caffeinate -i swift test ${filters[@]+"${filters[@]}"} ${extra[@]+"${extra[@]}"} 2>&1 | tee "$log"
-status=${PIPESTATUS[0]}
+# The run in the background (a trap runs only while the script waits), watched by --timeout; on a timeout or a TERM/INT the
+# test process is sampled into the log before it is stopped. Only this run's own processes are signalled.
+descendants() { local c; for c in $(pgrep -P "$1" 2>/dev/null); do echo "$c"; descendants "$c"; done; }
+stopped=""
+stop_run() {
+  [ -n "$stopped" ] && return
+  stopped="$1"
+  echo "scripts/test.sh: $1: sampling the test process into $log, then stopping the run" >&2
+  local pid cmd out
+  for pid in $(descendants "$runpid"); do
+    cmd=$(ps -o command= -p "$pid" 2>/dev/null)
+    case "$cmd" in
+      *PackageTests*|*xctest*|*swiftpm-testing-helper*)
+        out="$(mktemp -t brahma-sample)"
+        if sample "$pid" 3 -file "$out" >/dev/null 2>&1; then
+          { echo "== scripts/test.sh: sample of pid $pid ($cmd)"; cat "$out"; } >> "$log"
+        else
+          echo "== scripts/test.sh: pid $pid could not be sampled" >> "$log"
+        fi
+        rm -f "$out" ;;
+    esac
+  done
+  kill -TERM $(descendants "$runpid") "$runpid" 2>/dev/null
+}
+trap 'stop_run "timed out after ${timeout_s} s"' USR1
+trap 'stop_run "stopped by a signal"' TERM INT
+caffeinate -i swift test ${filters[@]+"${filters[@]}"} ${extra[@]+"${extra[@]}"} > >(tee "$log") 2>&1 &
+runpid=$!
+watchdog=""
+if [ -n "$timeout_s" ]; then
+  ( sleep "$timeout_s"; kill -USR1 $$ 2>/dev/null ) &
+  watchdog=$!
+fi
+while :; do
+  wait "$runpid"; status=$?
+  kill -0 "$runpid" 2>/dev/null || break
+done
+if [ -n "$watchdog" ]; then pkill -P "$watchdog" 2>/dev/null; kill "$watchdog" 2>/dev/null; fi
+case "$stopped" in
+  timed*) status=124 ;;
+  stopped*) status=143 ;;
+esac
 wall1=$(date +%s) awake1=$(awake) woke1=$(waketime)
 wall=$((wall1 - wall0))
 if [ -n "$awake0" ] && [ -n "$awake1" ]; then

@@ -117,7 +117,7 @@ import GRDB
             try p.run()
             input.fileHandleForWriting.write(Data("\(answer)\n".utf8))
             let terminal = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-            p.waitUntilExit()
+            TestReap.wait(p, limit: TestReap.runLimit)
             try? input.fileHandleForWriting.close()
             let stderr = (try? String(contentsOf: errFile, encoding: .utf8)) ?? ""
             #expect(stderr.contains("write \(out.path)? [y/N]"), "\(answer): \(stderr)")

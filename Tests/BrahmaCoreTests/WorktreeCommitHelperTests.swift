@@ -157,7 +157,7 @@ import Testing
         e["GIT_CONFIG_GLOBAL"] = "/dev/null"
         for (k, v) in env { e[k] = v }
         p.environment = e
-        try p.run(); p.waitUntilExit()
+        try p.run(); TestReap.wait(p, limit: TestReap.runLimit)
         return Forged(commit: commit, tree: tree, pack: try Data(contentsOf: packFile))
     }
 

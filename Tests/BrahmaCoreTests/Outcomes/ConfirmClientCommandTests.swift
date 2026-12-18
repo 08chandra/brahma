@@ -62,7 +62,7 @@ import GRDB
             input.fileHandleForWriting.write(Data(line.utf8))
             let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
             try? input.fileHandleForWriting.close()
-            p.waitUntilExit()
+            TestReap.wait(p, limit: TestReap.runLimit)
             return text
         }
         for no in ["n\n", "\n"] {

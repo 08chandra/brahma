@@ -1779,7 +1779,7 @@ import Foundation
         try p.run()
         feedChildInput(input, Data(stdin.utf8))
         let data = out.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
+        TestReap.wait(p, limit: TestReap.runLimit)
         return String(decoding: data, as: UTF8.self)
     }
 
@@ -2487,7 +2487,7 @@ import Foundation
         env["GIT_CEILING_DIRECTORIES"] = Scratch.gitCeilings   // never a repository above the scratch root
         p.environment = env
         p.standardInput = FileHandle.nullDevice; p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
-        try p.run(); p.waitUntilExit()
+        try p.run(); TestReap.wait(p, limit: TestReap.runLimit)
         #expect(FileManager.default.fileExists(atPath: dir.deletingLastPathComponent().appending(path: "escaped.txt").path), "the script ran")
         let found = (try? String(contentsOf: dir.deletingLastPathComponent().appending(path: "found.txt"), encoding: .utf8)) ?? ""
         #expect(!found.contains(repo.path), "the check found the engine repository: \(found)")
@@ -2611,7 +2611,7 @@ import Foundation
         p.arguments = ["git", "-C", f.root.path, "-c", "core.precomposeunicode=false", "update-index", "--index-info"]
         p.environment = ProcessInfo.processInfo.environment.merging(env.merging(["GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CEILING_DIRECTORIES": Scratch.gitCeilings]) { $1 }) { $1 }
         p.standardInput = try FileHandle(forReadingFrom: infoFile)
-        try p.run(); p.waitUntilExit()
+        try p.run(); TestReap.wait(p, limit: TestReap.runLimit)
         #expect(p.terminationStatus == 0)
         let tree = try f.git(["write-tree"], env: env)
         let names = try f.git(["-c", "core.precomposeunicode=false", "ls-tree", "-z", "--name-only", tree])

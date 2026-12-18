@@ -65,7 +65,7 @@ struct LiveSmokeTests {
         p.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
         p.arguments = ["-f", needle]
         p.standardOutput = FileHandle.nullDevice
-        try p.run(); p.waitUntilExit()
+        try p.run(); TestReap.wait(p, limit: TestReap.runLimit)
         return p.terminationStatus == 0
     }
 
@@ -198,7 +198,7 @@ struct LiveSmokeTests {
         try stdin.fileHandleForWriting.write(contentsOf: Data(request.prompt.utf8))
         try stdin.fileHandleForWriting.close()
         let out = String(decoding: stdout.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        process.waitUntilExit()
+        TestReap.wait(process, limit: TestReap.runLimit)
         let initLine = try #require(out.split(separator: "\n").first { line in
             guard let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { return false }
             return obj["type"] as? String == "system" && obj["subtype"] as? String == "init"
@@ -233,7 +233,7 @@ struct LiveSmokeTests {
         try stdin.fileHandleForWriting.write(contentsOf: Data(request.prompt.utf8))
         try stdin.fileHandleForWriting.close()
         let out = String(decoding: stdout.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        process.waitUntilExit()
+        TestReap.wait(process, limit: TestReap.runLimit)
         var tools: [String]?
         for line in out.split(separator: "\n") {
             guard let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
@@ -1142,7 +1142,7 @@ struct LiveSmokeTests {
         compile.arguments = ["swiftc", "-O", "-o", run.appending(path: "Build/Live.app/Contents/MacOS/Live").path, source.path]
         compile.environment = ["DEVELOPER_DIR": "/Applications/Xcode.app/Contents/Developer", "PATH": "/usr/bin:/bin"]
         let err = Pipe(); compile.standardError = err; compile.standardOutput = FileHandle.nullDevice
-        try compile.run(); compile.waitUntilExit()
+        try compile.run(); TestReap.wait(compile, limit: TestReap.runLimit)
         try #require(compile.terminationStatus == 0, Comment(rawValue: String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)))
         ScratchScope.current?.allowExecutable(named: "Live")   // the built fixture app is what is under test
 
@@ -1277,7 +1277,7 @@ final class LiveRunMonitor: @unchecked Sendable {
             p.standardError = FileHandle.nullDevice
             guard (try? p.run()) != nil else { return [] }
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            p.waitUntilExit()
+            TestReap.wait(p, limit: TestReap.runLimit)
             return String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline).compactMap { Int32($0) }.filter { $0 != me }
         }
         let first = matching()

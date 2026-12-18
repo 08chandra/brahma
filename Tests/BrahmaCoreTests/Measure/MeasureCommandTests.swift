@@ -19,7 +19,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
     p.standardInput = FileHandle.nullDevice
     try p.run()
     let o = out.fileHandleForReading.readDataToEndOfFile(), r = err.fileHandleForReading.readDataToEndOfFile()
-    p.waitUntilExit()
+    TestReap.wait(p, limit: TestReap.runLimit)
     return (p.terminationStatus, String(decoding: o, as: UTF8.self), String(decoding: r, as: UTF8.self))
 }
 
@@ -110,7 +110,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         git.arguments = ["-C", workspace, "-c", "user.name=Someone", "-c", "user.email=someone@example.com", "-c", "commit.gpgsign=false",
                          "commit", "--allow-empty", "-qm", "made outside Brahma"]
         git.environment = ["PATH": "/usr/bin:/bin", "HOME": owner.url.path, "GIT_CONFIG_NOSYSTEM": "1"]
-        try git.run(); git.waitUntilExit()
+        try git.run(); TestReap.wait(git, limit: TestReap.runLimit)
         try #require(git.terminationStatus == 0)
         let r = try brahma(["measure", "Acme", "--verify-landings"], home: owner.url)
         #expect(r.status == 1, "\(r.stdout)\(r.stderr)")

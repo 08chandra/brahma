@@ -143,7 +143,7 @@ import BrahmaTestSupport
         p.currentDirectoryURL = f.root.deletingLastPathComponent()
         p.arguments = ["-q", "-r", "-y", zip.path, "demo"]
         p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
-        try p.run(); p.waitUntilExit()
+        try p.run(); TestReap.wait(p, limit: TestReap.runLimit)
         try #require(p.terminationStatus == 0)
         let staged = try await ExtensionImporter.stage(source: .zip(zip), paths: try paths(), helper: Self.helper())
         #expect(staged.id == "demo"); #expect(staged.source.sourceType == "zip")
@@ -352,7 +352,7 @@ import BrahmaTestSupport
         let zp = Process()
         zp.executableURL = URL(fileURLWithPath: "/usr/bin/zip"); zp.currentDirectoryURL = dir
         zp.arguments = ["-q", "-r", zip.path, name]; zp.standardOutput = FileHandle.nullDevice; zp.standardError = FileHandle.nullDevice
-        try zp.run(); zp.waitUntilExit()
+        try zp.run(); TestReap.wait(zp, limit: TestReap.runLimit)
         try #require(zp.terminationStatus == 0)
     }
 

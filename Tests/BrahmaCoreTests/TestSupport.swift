@@ -94,7 +94,7 @@ func initOwnerKey(home: URL, extraArgs: [String] = []) throws -> Int32 {
     p.standardOutput = FileHandle.nullDevice
     p.standardError = FileHandle.nullDevice
     try p.run()
-    p.waitUntilExit()
+    TestReap.wait(p, limit: TestReap.runLimit)
     return p.terminationStatus
 }
 

@@ -103,7 +103,7 @@ struct LiveSandboxProbeTests {
         try stdin.fileHandleForWriting.write(contentsOf: Data(request.prompt.utf8))
         try stdin.fileHandleForWriting.close()
         let out = String(decoding: stdout.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        process.waitUntilExit()
+        TestReap.wait(process, limit: TestReap.runLimit)
         try out.write(to: URL(fileURLWithPath: "/tmp/brahma-probe-1b-stream.jsonl"), atomically: true, encoding: .utf8)
 
         var skills: [String] = [], agents: [String] = [], tools: [String] = [], result = "", cost = 0.0
@@ -139,7 +139,7 @@ struct LiveSandboxProbeTests {
             mcp.standardError = err; mcp.standardInput = inp; mcp.standardOutput = FileHandle.nullDevice
             try mcp.run()
             try? inp.fileHandleForWriting.close()
-            mcp.waitUntilExit()
+            TestReap.wait(mcp, limit: TestReap.runLimit)
             print("PROBE (a) mcp server exit \(mcp.terminationStatus): \(String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).prefix(600))")
         }
         let posted = try store.messages(channelId: try #require(try store.channel(companyId: company.id, name: "general")).id, limit: 20)
@@ -149,7 +149,7 @@ struct LiveSandboxProbeTests {
         git.arguments = ["git", "-C", company.workspacePath, "log", "-1", "--format=%s", "refs/heads/item/\(item.key)"]
         let gitOut = Pipe()
         git.standardOutput = gitOut; git.standardError = FileHandle.nullDevice
-        try git.run(); git.waitUntilExit()
+        try git.run(); TestReap.wait(git, limit: TestReap.runLimit)
         let subject = String(decoding: gitOut.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         let head: String? = subject == "probe-d" ? "PASS" : "FAIL"
         print("PROBE init tools: \(tools.joined(separator: ", "))")
@@ -265,7 +265,7 @@ struct LiveSandboxProbeTests {
             try process.run()
             try stdin.fileHandleForWriting.write(contentsOf: Data(f.prompt.utf8)); try stdin.fileHandleForWriting.close()
             let out = String(decoding: stdout.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-            process.waitUntilExit()
+            TestReap.wait(process, limit: TestReap.runLimit)
             var toolResults: [String] = []
             for line in out.split(separator: "\n") {
                 guard let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { continue }

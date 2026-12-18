@@ -408,7 +408,7 @@ final class CLIGateHome {
         git.arguments = ["-C", h.company.workspacePath, "-c", "user.name=Someone", "-c", "user.email=someone@example.com",
                          "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "outside \(value) end"]
         git.environment = ["PATH": "/usr/bin:/bin", "HOME": h.owner.url.path, "GIT_CONFIG_NOSYSTEM": "1"]
-        try git.run(); git.waitUntilExit()
+        try git.run(); TestReap.wait(git, limit: TestReap.runLimit)
         try #require(git.terminationStatus == 0)
         try h.sql("UPDATE company SET name = ? WHERE id = ?", ["Acme \(value)", h.company.id])
         let landings = [["measure", "acme", "--verify-landings"], ["measure", "acme", "--verify-landings", "--format", "json"]]

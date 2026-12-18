@@ -79,7 +79,7 @@ import GRDB
                 #expect(Store.recordedTurnLeaders(paths: paths) == [pid])
             }
             try Data().write(to: URL(fileURLWithPath: marker.path + ".go"))
-            p.waitUntilExit()
+            TestReap.wait(p, limit: TestReap.runLimit)
             let text = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
             try? FileManager.default.removeItem(at: marker); try? FileManager.default.removeItem(atPath: marker.path + ".go")
             return (p.terminationStatus, text)

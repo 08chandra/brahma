@@ -36,7 +36,7 @@ import Testing
             if fd >= 0 { opened = true; close(fd) }
             usleep(2_000)
         }
-        p.waitUntilExit()
+        TestReap.wait(p, limit: TestReap.runLimit)
         return (opened, p.terminationStatus, try String(contentsOf: outFile, encoding: .utf8), try String(contentsOf: errFile, encoding: .utf8))
     }
 

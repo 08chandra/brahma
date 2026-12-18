@@ -286,7 +286,7 @@ final class RecordingPushRunner: GitPushRunning, @unchecked Sendable {
             p.executableURL = URL(fileURLWithPath: "/bin/sh")
             p.arguments = ["-c", snippet + " erase"]
             p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice; p.standardInput = FileHandle.nullDevice
-            try p.run(); p.waitUntilExit()
+            try p.run(); TestReap.wait(p, limit: TestReap.runLimit)
             return p.terminationStatus
         }
         #expect(try shell(String(arg.dropFirst("credential.helper=!".count))) == 0, "the quoted helper runs")
@@ -316,7 +316,7 @@ final class RecordingPushRunner: GitPushRunning, @unchecked Sendable {
             p.standardInput = FileHandle.nullDevice; p.standardOutput = output; p.standardError = FileHandle.nullDevice
             try p.run()
             let out = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-            p.waitUntilExit()
+            TestReap.wait(p, limit: TestReap.runLimit)
             return out
         }
         #expect(try run("get") == "username=x-access-token\npassword=\(token)\n")

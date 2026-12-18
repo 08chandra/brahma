@@ -31,7 +31,7 @@ func planOBrahma(_ args: [String], home: URL, env: [String: String] = [:], stdin
         try p.run()
     }
     let o = out.fileHandleForReading.readDataToEndOfFile(), r = err.fileHandleForReading.readDataToEndOfFile()
-    p.waitUntilExit()
+    TestReap.wait(p, limit: TestReap.runLimit)
     return (p.terminationStatus, String(decoding: o, as: UTF8.self), String(decoding: r, as: UTF8.self))
 }
 

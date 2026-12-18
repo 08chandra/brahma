@@ -293,7 +293,7 @@ final class Upstream {
         e["GIT_CONFIG_GLOBAL"] = "/dev/null"
         p.environment = e
         p.standardInput = try FileHandle(forReadingFrom: input)
-        try p.run(); p.waitUntilExit()
+        try p.run(); TestReap.wait(p, limit: TestReap.runLimit)
         #expect(p.terminationStatus == 0)
         return try env.upstream.git(["rev-parse", "refs/heads/main"])
     }

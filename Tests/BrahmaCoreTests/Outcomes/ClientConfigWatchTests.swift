@@ -90,7 +90,7 @@ import GRDB
                 let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/git"); p.currentDirectoryURL = wt
                 p.arguments = args
                 p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
-                try p.run(); p.waitUntilExit()
+                try p.run(); TestReap.wait(p, limit: TestReap.runLimit)
                 #expect(p.terminationStatus == 0, "git \(args.first ?? "")")
             }
             try m.write("src/\(i.key).txt", "work", in: wt)
@@ -159,7 +159,7 @@ import GRDB
             p.arguments = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"] + args
             p.environment = ["PATH": "/usr/bin:/bin", "HOME": repo.path, "GIT_CONFIG_NOSYSTEM": "1"]
             let out = Pipe(); p.standardOutput = out; p.standardError = FileHandle.nullDevice
-            try p.run(); p.waitUntilExit()
+            try p.run(); TestReap.wait(p, limit: TestReap.runLimit)
             return String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         _ = try git(["init", "-q", "-b", "main"])
@@ -177,7 +177,7 @@ import GRDB
             p.arguments = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"] + args
             p.environment = ["PATH": "/usr/bin:/bin", "HOME": repo.path, "GIT_CONFIG_NOSYSTEM": "1"]
             let out = Pipe(); p.standardOutput = out; p.standardError = FileHandle.nullDevice
-            try p.run(); p.waitUntilExit()
+            try p.run(); TestReap.wait(p, limit: TestReap.runLimit)
             return String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         _ = try git(["init", "-q", "-b", "main"])

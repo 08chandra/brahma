@@ -161,7 +161,7 @@ import Foundation
             p.standardError = err; p.standardOutput = FileHandle.nullDevice; p.standardInput = FileHandle.nullDevice
             try p.run()
             let r = err.fileHandleForReading.readDataToEndOfFile()
-            p.waitUntilExit()
+            TestReap.wait(p, limit: TestReap.runLimit)
             return (p.terminationStatus, String(decoding: r, as: UTF8.self))
         }
         let (status, stderr) = try run(["BRAHMA_WORKSPACES": repo.path])

@@ -137,7 +137,7 @@ import Testing
         p.currentDirectoryURL = dir
         p.arguments = ["-q", "-X", "-9", "out.zip"] + files.map(\.0)
         try p.run()
-        p.waitUntilExit()
+        TestReap.wait(p, limit: TestReap.runLimit)
         return try Data(contentsOf: dir.appending(path: "out.zip"))
     }
 

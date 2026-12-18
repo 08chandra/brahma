@@ -364,7 +364,7 @@ func endToEndBinary() throws {
     ]
     feedChildInput(inPipe, Data((requests.joined(separator: "\n") + "\n").utf8))
     let out = String(decoding: outPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-    p.waitUntilExit()
+    TestReap.wait(p, limit: TestReap.runLimit)
     #expect(p.terminationStatus == 0)
     let lines = out.split(separator: "\n").map(String.init)
     try #require(lines.count == 3)
@@ -390,7 +390,7 @@ private func binaryPosts(_ bin: URL, dbPath: String, _ w: MCPWorld, agent: Agent
     }
     feedChildInput(inPipe, Data((requests.joined(separator: "\n") + "\n").utf8))
     let out = String(decoding: outPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-    p.waitUntilExit()
+    TestReap.wait(p, limit: TestReap.runLimit)
     #expect(p.terminationStatus == 0)
     return out.split(separator: "\n").map { !$0.contains("\"isError\":true") }
 }
@@ -488,7 +488,7 @@ func binaryQuotasComeFromTheCredential() throws {
         p.standardInput = FileHandle.nullDevice; p.standardOutput = FileHandle.nullDevice; p.standardError = err
         try p.run()
         let e = err.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
+        TestReap.wait(p, limit: TestReap.runLimit)
         #expect(p.terminationStatus == 0, "\(extra)")
         return String(decoding: e, as: UTF8.self)
     }

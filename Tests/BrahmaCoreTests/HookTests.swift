@@ -58,7 +58,7 @@ import Foundation
         p.standardError = err; p.standardOutput = FileHandle.nullDevice; p.standardInput = FileHandle.nullDevice
         try p.run()
         let stderr = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        p.waitUntilExit()
+        TestReap.wait(p, limit: TestReap.runLimit)
         #expect(p.terminationStatus != 0)
         #expect(stderr.contains("Brahma: possible secret (aws-key) in staged changes — commit blocked."), "\(stderr)")
         #expect(!stderr.contains("AKIAABCDEFGHIJKLMNOP"), "the hook never echoes the match")
@@ -89,7 +89,7 @@ import Foundation
         p.standardError = err; p.standardOutput = FileHandle.nullDevice; p.standardInput = FileHandle.nullDevice
         try p.run()
         let stderr = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        p.waitUntilExit()
+        TestReap.wait(p, limit: TestReap.runLimit)
         return (p.terminationStatus, stderr)
     }
 
@@ -173,7 +173,7 @@ import Foundation
         let out = Pipe(); p.standardOutput = out; p.standardError = FileHandle.nullDevice
         try p.run()
         let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        p.waitUntilExit()
+        TestReap.wait(p, limit: TestReap.runLimit)
         #expect(text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init).sorted() == ["", "# hi", "++ two", "+++ three", "added"].sorted(), "\(text.debugDescription)")
     }
 
@@ -193,7 +193,7 @@ import Foundation
         p.standardError = err; p.standardOutput = FileHandle.nullDevice; p.standardInput = FileHandle.nullDevice
         try p.run()
         let stderr = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        p.waitUntilExit()
+        TestReap.wait(p, limit: TestReap.runLimit)
         #expect(p.terminationStatus == 0, "advisory: the commit goes through")
         #expect(stderr.contains("Brahma: you deleted test files: Tests/FooTests.swift src/a.spec.js. Your reviewer must approve this explicitly."), "\(stderr)")
         #expect(!stderr.contains("keep.js"))

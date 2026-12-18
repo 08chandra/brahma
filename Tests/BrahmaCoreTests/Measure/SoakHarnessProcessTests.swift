@@ -19,7 +19,7 @@ import Foundation
         p.standardOutput = out; p.standardError = err; p.standardInput = FileHandle.nullDevice
         try p.run()
         let o = out.fileHandleForReading.readDataToEndOfFile(), e = err.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
+        TestReap.wait(p, limit: TestReap.runLimit)
         return (p.terminationStatus, String(decoding: o, as: UTF8.self), String(decoding: e, as: UTF8.self))
     }
 
@@ -37,7 +37,7 @@ import Foundation
             guard p.isRunning else { break }
             Thread.sleep(forTimeInterval: 0.1)
         }
-        if p.isRunning { kill(p.processIdentifier, SIGKILL); p.waitUntilExit() }
+        if p.isRunning { kill(p.processIdentifier, SIGKILL); TestReap.wait(p) }
         throw MeasureError.invalid("the engine did not take the lock")
     }
 
@@ -50,7 +50,7 @@ import Foundation
         let file = state.appending(path: "checkpoint-1.json")
 
         let first = try startEngine(home: home)
-        defer { if first.isRunning { kill(first.processIdentifier, SIGKILL); first.waitUntilExit() } }
+        defer { if first.isRunning { kill(first.processIdentifier, SIGKILL); TestReap.wait(first) } }
         let taken = try cli(["measure", "Acme", "--soak-checkpoint", file.path], home: home)
         #expect(taken.status == 0, "\(taken.stderr)")
         let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
@@ -62,14 +62,14 @@ import Foundation
 
         // A crash: SIGKILL to that pid only.
         kill(first.processIdentifier, SIGKILL)
-        first.waitUntilExit()
+        TestReap.wait(first)
         #expect(first.terminationReason == .uncaughtSignal)
         let notRunning = try cli(["measure", "Acme", "--soak-verify", file.path], home: home, env: ["BRAHMA_SOAK_SETTLE": "0"])
         #expect(notRunning.status == 2, "\(notRunning.stdout)\(notRunning.stderr)")
         #expect(notRunning.stdout.contains("verdict: wait"))
 
         let second = try startEngine(home: home)
-        defer { if second.isRunning { kill(second.processIdentifier, SIGTERM); second.waitUntilExit() } }
+        defer { if second.isRunning { kill(second.processIdentifier, SIGTERM); TestReap.wait(second) } }
         let unsettled = try cli(["measure", "Acme", "--soak-verify", file.path], home: home)
         #expect(unsettled.status == 2); #expect(unsettled.stdout.contains("settled: wait"))
         let verified = try cli(["measure", "Acme", "--soak-verify", file.path], home: home, env: ["BRAHMA_SOAK_SETTLE": "0"])

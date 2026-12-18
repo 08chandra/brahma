@@ -369,7 +369,7 @@ private struct TimerWorld {
             p.standardInput = FileHandle.nullDevice
             try p.run()
             let data = out.fileHandleForReading.readDataToEndOfFile()
-            p.waitUntilExit()
+            TestReap.wait(p, limit: TestReap.runLimit)
             return (p.terminationStatus, String(decoding: data, as: UTF8.self))
         }
         let all = try run(["timers"])

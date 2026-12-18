@@ -91,7 +91,7 @@ struct LiveShowBarTests {
             p.arguments = ["-C", dir.path] + args
             p.standardOutput = FileHandle.nullDevice
             p.standardError = FileHandle.nullDevice
-            try p.run(); p.waitUntilExit()
+            try p.run(); TestReap.wait(p, limit: TestReap.runLimit)
             guard p.terminationStatus == 0 else { throw CocoaError(.fileWriteUnknown) }
         }
 
@@ -373,7 +373,7 @@ enum LiveRunGuard {
             p.standardError = FileHandle.nullDevice
             guard (try? p.run()) != nil else { return [] }
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            p.waitUntilExit()
+            TestReap.wait(p, limit: TestReap.runLimit)
             return String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline).compactMap { Int32($0) }.filter { $0 != me }
         }
         let first = matching()

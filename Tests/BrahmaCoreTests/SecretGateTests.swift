@@ -190,7 +190,7 @@ struct StubArchiveReader: ArchiveReader {
             p.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
             p.currentDirectoryURL = dir
             p.arguments = ["-q", "-X", "-9", "out.zip"] + files.keys.sorted()
-            try p.run(); p.waitUntilExit()
+            try p.run(); TestReap.wait(p, limit: TestReap.runLimit)
             return try Data(contentsOf: dir.appending(path: "out.zip"))
         }
         let padding = String(repeating: "lorem ipsum ", count: 40)
@@ -272,7 +272,7 @@ struct StubArchiveReader: ArchiveReader {
         p.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
         p.currentDirectoryURL = dir
         p.arguments = ["-czf", "out.tar.gz", "secret.txt"]
-        try p.run(); p.waitUntilExit()
+        try p.run(); TestReap.wait(p, limit: TestReap.runLimit)
         let tgz = try Data(contentsOf: dir.appending(path: "out.tar.gz"))
         #expect(throws: WorkError.self) { try check(cf, tgz, ext: "gz", canonical: "out.tar.gz", archives: reader) }
         // A gzip member inside a zip is refused too.
@@ -432,7 +432,7 @@ struct StubArchiveReader: ArchiveReader {
         p.executableURL = URL(fileURLWithPath: "/usr/bin/gzip")
         p.currentDirectoryURL = dir
         p.arguments = ["-n", "a.svg"]
-        try p.run(); p.waitUntilExit()
+        try p.run(); TestReap.wait(p, limit: TestReap.runLimit)
         let svgz = try Data(contentsOf: dir.appending(path: "a.svg.gz"))
         #expect(throws: WorkError.invalid("icon.svgz is compressed as gzip, which can't be scanned for secrets; share the files inside instead")) {
             try check(cf, svgz, ext: "svgz", canonical: "icon.svgz")

@@ -20,7 +20,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
     p.standardInput = FileHandle.nullDevice
     try p.run()
     let o = out.fileHandleForReading.readDataToEndOfFile(), r = err.fileHandleForReading.readDataToEndOfFile()
-    p.waitUntilExit()
+    TestReap.wait(p, limit: TestReap.runLimit)
     return (p.terminationStatus, String(decoding: o, as: UTF8.self), String(decoding: r, as: UTF8.self))
 }
 
@@ -154,7 +154,7 @@ private final class HTTPSFixture {
         openssl.arguments = ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key.path, "-out", caFile.path,
                              "-days", "1", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"]
         openssl.standardOutput = FileHandle.nullDevice; openssl.standardError = FileHandle.nullDevice
-        try openssl.run(); openssl.waitUntilExit()
+        try openssl.run(); TestReap.wait(openssl, limit: TestReap.runLimit)
         try #require(openssl.terminationStatus == 0, "openssl could not make the test certificate")
         process = Process()
         process.executableURL = try FakeTools.script("brahma-test-git-https", Self.server)
@@ -166,7 +166,7 @@ private final class HTTPSFixture {
             if let text = try? String(contentsOf: portFile, encoding: .utf8), let n = Int(text) { found = n; break }
             Thread.sleep(forTimeInterval: 0.05)
         }
-        guard let found else { process.terminate(); process.waitUntilExit(); throw FakeError(description: "the https fixture did not start") }
+        guard let found else { process.terminate(); TestReap.wait(process); throw FakeError(description: "the https fixture did not start") }
         port = found
     }
 
@@ -175,7 +175,7 @@ private final class HTTPSFixture {
     func stop() {
         guard process.isRunning else { return }
         process.terminate()
-        process.waitUntilExit()
+        TestReap.wait(process)
     }
 }
 

@@ -64,7 +64,7 @@ struct LiveCollabTests {
             p.arguments = ["-C", dir.path] + args
             p.standardOutput = FileHandle.nullDevice
             p.standardError = FileHandle.nullDevice
-            try p.run(); p.waitUntilExit()
+            try p.run(); TestReap.wait(p, limit: TestReap.runLimit)
             guard p.terminationStatus == 0 else { throw CocoaError(.fileWriteUnknown) }
         }
 

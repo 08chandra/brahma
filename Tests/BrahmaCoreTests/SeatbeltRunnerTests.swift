@@ -1505,7 +1505,7 @@ struct SeatbeltRunnerTests {
             feedChildInput(inPipe, Data(input.utf8))
         }
         let data = out.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
+        TestReap.wait(p, limit: TestReap.runLimit)
         return (p.terminationStatus, String(decoding: data, as: UTF8.self))
     }
 

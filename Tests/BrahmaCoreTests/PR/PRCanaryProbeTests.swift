@@ -57,7 +57,7 @@ import Testing
             p.currentDirectoryURL = dir
             p.environment = ["PATH": "/usr/bin:/bin", "HOME": dir.path, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"]
             p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
-            try p.run(); p.waitUntilExit()
+            try p.run(); TestReap.wait(p, limit: TestReap.runLimit)
             #expect(p.terminationStatus != 0, "\(probe)")
             // Positive control: the same probe finds a planted credential.
             let q = Process()
@@ -67,7 +67,7 @@ import Testing
             q.environment = ["PATH": "/usr/bin:/bin", "HOME": dir.path, "GIT_CONFIG_NOSYSTEM": "1", "GITHUB_PUSH_TOKEN": "x",
                              "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader", "GIT_CONFIG_VALUE_0": "x"]
             q.standardOutput = FileHandle.nullDevice; q.standardError = FileHandle.nullDevice
-            try q.run(); q.waitUntilExit()
+            try q.run(); TestReap.wait(q, limit: TestReap.runLimit)
             #expect(q.terminationStatus == 0, "positive control: \(probe)")
         }
     }

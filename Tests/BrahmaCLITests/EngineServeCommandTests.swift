@@ -55,6 +55,45 @@ import BrahmaCore
         #expect(try runBrahma(["engine", "stop"], env: env).status == 0)
     }
 
+    /// Fix-check (review B3): the owner-stopped marker is written when the owner stops the service (IPC `Shutdown`, SIGTERM),
+    /// cleared when a service starts, and never written by a death the service cannot see (SIGKILL): the app then starts it
+    /// again instead of showing Stopped.
+    @Test func ownerStopMarkerFollowsHowTheServiceEnded() async throws {
+        let owner = try OwnerTestHome(short: true)
+        let paths = ownerPaths(owner.url)
+        var env = cliEnvironment(home: owner.url)
+        env["BRAHMA_CLAUDE"] = try FakeTools.script("claude", "exit 0").path
+        func serveUntilRunning() async throws -> ServeProcess {
+            let serve = try ServeProcess(["engine", "serve", "--unmanaged", "--skip-doctor"], env: env, scratch: try tempDir())
+            let running = await eventually(within: .seconds(60)) { await serviceStatus(paths, within: .seconds(1))?.state == .running }
+            if !running { serve.kill() }
+            try #require(running, "the service never ran: \(serve.output())")
+            return serve
+        }
+
+        let first = try await serveUntilRunning()
+        defer { first.kill() }
+        #expect(!OwnerStopMarker.exists(paths))
+        let stopped = try runBrahma(["engine", "stop"], env: env)
+        #expect(stopped.status == 0, "\(stopped.stderr)")
+        #expect(await first.exitCode(within: .seconds(30)) == 0, "\(first.output())")
+        #expect(OwnerStopMarker.exists(paths), "an owner's Shutdown marks the stop")
+
+        let second = try await serveUntilRunning()
+        defer { second.kill() }
+        #expect(!OwnerStopMarker.exists(paths), "a start clears the mark")
+        kill(second.pid, SIGTERM)
+        #expect(await second.exitCode(within: .seconds(30)) == 0, "\(second.output())")
+        #expect(OwnerStopMarker.exists(paths), "SIGTERM (the owner, or launchd's bootout) marks the stop")
+
+        let third = try await serveUntilRunning()
+        defer { third.kill() }
+        #expect(!OwnerStopMarker.exists(paths))
+        third.kill()
+        #expect(third.process.terminationReason == .uncaughtSignal)
+        #expect(!OwnerStopMarker.exists(paths), "a SIGKILL leaves no mark: the app starts the service again")
+    }
+
     /// SVC-7 review m2: refused while the engine is suspended for an owner command (the service keeps running, still
     /// suspended), and refused when the live service's status cannot be read (never a restart on a guess).
     @Test func restartRefusedWhileSuspendedOrUnanswered() async throws {
@@ -115,7 +154,7 @@ import BrahmaCore
         sleeper.executableURL = URL(fileURLWithPath: "/bin/sleep")
         sleeper.arguments = ["120"]
         try sleeper.run()
-        defer { sleeper.terminate(); sleeper.waitUntilExit() }
+        defer { sleeper.terminate(); TestReap.wait(sleeper) }
         let start = try #require(ProcessTable.entry(sleeper.processIdentifier)?.start)
         try FileManager.default.createDirectory(at: paths.runDir, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])   // exec-bit fixture: the service's run dir is 0700
@@ -180,7 +219,8 @@ import BrahmaCore
         holder.standardOutput = FileHandle.nullDevice
         holder.standardError = FileHandle.nullDevice
         try holder.run()
-        defer { holder.terminate(); holder.waitUntilExit() }
+        // Its stdin closed first (sqlite3 ends at EOF), then SIGTERM; a bounded reap, never a bare `waitUntilExit`.
+        defer { try? input.fileHandleForWriting.close(); holder.terminate(); TestReap.wait(holder) }
         input.fileHandleForWriting.write(Data("BEGIN EXCLUSIVE; INSERT INTO hold VALUES (1); SELECT 1;\n".utf8))
 
         let serve = try ServeProcess(["engine", "serve", "--unmanaged", "--skip-doctor"], env: env, scratch: try tempDir())
@@ -217,7 +257,7 @@ func run(_ executable: String, _ arguments: [String], env: [String: String]? = n
     DispatchQueue.global().async { errData = err.fileHandleForReading.readDataToEndOfFile(); drained.signal() }  // scope-escape: reads a pipe, makes no scratch dirs
     let outData = out.fileHandleForReading.readDataToEndOfFile()
     drained.wait()
-    p.waitUntilExit()
+    TestReap.wait(p, limit: TestReap.runLimit)
     return CLIRun(status: p.terminationStatus, stdout: String(decoding: outData, as: UTF8.self), stderr: String(decoding: errData, as: UTF8.self))
 }
 
@@ -239,7 +279,7 @@ func initOwnerKey(home: URL) throws -> Int32 {
     p.standardOutput = FileHandle.nullDevice
     p.standardError = FileHandle.nullDevice
     try p.run()
-    p.waitUntilExit()
+    TestReap.wait(p, limit: TestReap.runLimit)
     return p.terminationStatus
 }
 
@@ -283,7 +323,7 @@ final class ServeProcess: @unchecked Sendable {
     }
 
     func kill() {
-        if process.isRunning { Darwin.kill(process.processIdentifier, SIGKILL); process.waitUntilExit() }
+        if process.isRunning { Darwin.kill(process.processIdentifier, SIGKILL); TestReap.wait(process) }
     }
 
     func output() -> String {

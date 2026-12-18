@@ -22,7 +22,7 @@ import Glibc
         p.standardOutput = out; p.standardError = FileHandle.nullDevice
         try p.run()
         let data = out.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
+        TestReap.wait(p, limit: TestReap.runLimit)
         return String(decoding: data, as: UTF8.self).split(separator: "\n").compactMap { line in
             let cols = line.split(separator: " ", omittingEmptySubsequences: true)
             guard cols.count == 2, let pid = Int32(cols[0]), let group = Int32(cols[1]), group == pgid else { return nil }

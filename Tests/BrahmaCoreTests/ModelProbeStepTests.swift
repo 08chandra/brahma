@@ -439,7 +439,7 @@ final class ProbeStepCanary: SandboxCanaryRunning, @unchecked Sendable {
         try p.run()
         let o = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         let e = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        p.waitUntilExit()
+        TestReap.wait(p, limit: TestReap.runLimit)
         #expect(p.terminationStatus == 0, "\(e)")
         // Ruling S5-4 (Plan S lane A): the scratch server gets the engine's git as every turn's does; none resolved, no `--git`.
         var git = ""
