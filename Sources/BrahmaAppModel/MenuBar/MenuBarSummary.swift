@@ -96,6 +96,8 @@ public struct MenuBarSummary: Equatable, Sendable {
         case .stopping?: "Engine: stopping…"
         case .stopped?: "Engine: stopped"
         case .updatePending?: "Engine: updating to this version…"
+        case .newerEngine?: "Engine: newer than this app — update Brahma"
+        case .otherBuild?: "Engine: another build of Brahma"
         case .crashLoop?: "Engine: stopped after repeated crashes"
         case .failed(let m)?: "Engine: stopped — \(m)"
         case nil: "Engine: not connected"

@@ -1,5 +1,6 @@
 import Foundation
 import BrahmaCore
+import BrahmaEngineClient
 
 public enum ModeBreakdown {
     /// "This week by mode: Quick 3% · Standard 41% · Deep 38% · Plan 4% · Ultra 14%": each mode's share of the week's spend.
@@ -284,8 +285,18 @@ extension AppModel {
     /// leaves the hold and says why.
     public func retryEngine() async {
         guard let engine else { errorMessage = "Brahma isn't connected to its engine. See Settings › Engine."; return }
-        guard let line = await engine.recheck() else {
-            errorMessage = "Brahma's engine did not finish its check. See Settings › Engine."
+        let line: DoctorLine
+        switch await engine.recheck() {
+        case .finished(let finished): line = finished
+        case .requested:
+            // Review B5: not the same as a check that did not finish.
+            errorMessage = "Brahma's engine isn't running, so it was asked to start again from its check. Its state is in Settings › Engine."
+            return
+        case .unfinished:
+            errorMessage = "Brahma's engine did not finish its check in time. See Settings › Engine."
+            return
+        case .notSent:
+            errorMessage = "Brahma's engine did not take the check. See Settings › Engine."
             return
         }
         guard line.failed == 0 else {

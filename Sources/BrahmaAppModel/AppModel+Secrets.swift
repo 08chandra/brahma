@@ -20,7 +20,16 @@ extension AppModel {
     /// The owner's explicit "Load secrets" (spike 3): the engine service reads every secret with the interactive store, so
     /// macOS may ask to allow access to `brahma` (answer Allow); then this app's own store reloads, and only when it still
     /// can't read them does the app read with its own interactive store (macOS may ask once more, for Brahma).
+    static let secretsLoadInProgress = "Loading the secrets is already in progress. macOS may be waiting for you to answer its Keychain dialog."
+
     public func loadSecrets() async {
+        // Review B5: one at a time (macOS may be waiting for the owner to answer a Keychain dialog).
+        guard !secretsLoadRunning else {
+            errorMessage = Self.secretsLoadInProgress
+            return
+        }
+        secretsLoadRunning = true
+        defer { secretsLoadRunning = false }
         if let engine, engine.isConnected {
             do { try await engine.loadSecrets() } catch {
                 secretsBanner = "Brahma's engine still can't read its secrets: \(error)"

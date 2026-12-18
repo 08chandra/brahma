@@ -18,8 +18,13 @@ public enum EngineStatus: Equatable, Sendable {
     case stopping
     /// No service answers and none is being started (the owner stopped it).
     case stopped
-    /// The service is another build: it finishes its running work, then restarts on this one (`RestartForUpgrade`).
+    /// The service is an older build: it finishes its running work, then restarts on this one (`RestartForUpgrade`).
     case updatePending
+    /// The service is a newer build than this app (review B4): it is never asked to restart; the app should be updated.
+    case newerEngine
+    /// The service is another build whose order cannot be told (a `dev` build, a stamp without a build number): never
+    /// restarted on its own; the owner restarts it from Settings › Engine to run this version.
+    case otherBuild
     /// The service stopped after repeated crashes; a Recheck starts it again.
     case crashLoop
     case failed(String)
@@ -103,8 +108,9 @@ extension ServiceInstaller: ServiceInstalling {}
 /// first (ruling 8), checks the LaunchAgent names this app's `brahma` (`ensureCurrent`; a different program that exists is the
 /// owner's call, `repointCandidate`, ruling 9), and starts the service when none answers: launchd's job, or an unmanaged run
 /// when the LaunchAgent is not installed or the owner disabled it. Then it reads the service's status every `pollInterval`,
-/// reconnecting with the client backoff (0.1 s doubling to 5 s). A service of another build is asked once to restart on this
-/// one (`RestartForUpgrade`) and shown as `updatePending`. Quitting the app leaves the service running (`close`).
+/// reconnecting with the client backoff (0.1 s doubling to 5 s). An older service is asked once per launch to restart on this
+/// build (`RestartForUpgrade`, `UpgradeAsks`) and shown as `updatePending`; a newer one is never asked (`newerEngine`), nor one
+/// whose order cannot be told (`otherBuild`, review B4). Quitting the app leaves the service running (`close`).
 @MainActor @Observable
 public final class EngineConnection {
     public private(set) var status: EngineStatus = .starting
@@ -145,6 +151,14 @@ public final class EngineConnection {
     /// When this connection last started the service (awake seconds); no second start inside `launchGrace`.
     @ObservationIgnored private var lastLaunch: Double?
     @ObservationIgnored private var polls = 0
+    /// When a service that answered before was first found gone (awake seconds); reset when one answers.
+    @ObservationIgnored private var goneSince: Double?
+    /// The once-per-launch `RestartForUpgrade` (shared with the boot's `ClientStore`).
+    @ObservationIgnored let upgradeAsks: UpgradeAsks
+    /// Whether the owner stopped the service (`OwnerStopMarker`); tests pass their own.
+    @ObservationIgnored let stoppedByOwner: @Sendable (BrahmaPaths) -> Bool
+    /// A Load secrets is running (review B5): a second one is answered at once.
+    @ObservationIgnored private(set) var loadingSecrets = false
 
     /// How long a started service is given to answer before it is started again.
     static let launchGrace: Double = 20
@@ -156,7 +170,8 @@ public final class EngineConnection {
 
     public init(paths: BrahmaPaths, client: any EngineClientProtocol, installer: (any ServiceInstalling)?, program: URL?,
                 build: BuildStamp, ownerKeyStore: (any OwnerKeyStore)?, ownerKey: @escaping @Sendable () -> Data?,
-                pollInterval: Duration = .seconds(1),
+                pollInterval: Duration = .seconds(1), upgradeAsks: UpgradeAsks = .shared,
+                stoppedByOwner: @escaping @Sendable (BrahmaPaths) -> Bool = OwnerStopMarker.exists,
                 sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
                 now: @escaping @Sendable () -> Double = { AwakeTime.uptime() }) {
         self.paths = paths
@@ -167,6 +182,8 @@ public final class EngineConnection {
         self.ownerKey = ownerKey
         self.ownerKeyStore = ownerKeyStore
         self.pollInterval = pollInterval
+        self.upgradeAsks = upgradeAsks
+        self.stoppedByOwner = stoppedByOwner
         self.sleep = sleep
         self.now = now
     }
@@ -228,40 +245,63 @@ public final class EngineConnection {
         report = read
         lastState = read.state
         lastLaunch = nil
-        if welcome.build.mismatches(build) {
-            status = .updatePending
-            await askForUpgrade(engineBuild: welcome.build)
-        } else {
+        goneSince = nil
+        let engine = welcome.build
+        if !engine.mismatches(build) {
             status = EngineStatus(read.state)
+        } else if engine.isOlder(than: build) {
+            status = .updatePending
+            await askForUpgrade(engineBuild: engine)
+        } else if engine.isNewer(than: build) {
+            status = .newerEngine
+        } else {
+            status = .otherBuild
         }
         return true
     }
 
-    /// A service of another build is asked once to finish its work and restart on this build.
+    /// An older service is asked to finish its work and restart on this build: once per launch (`UpgradeAsks`, shared with
+    /// the boot's store open).
     private func askForUpgrade(engineBuild: BuildStamp) async {
-        guard upgradeAskedFor != engineBuild else { return }
         guard let key = ownerKey() else {
-            problem = "the engine service is another build and this app has no owner key to ask it to restart"
+            problem = "the engine service is an older build and this app has no owner key to ask it to restart"
             return
         }
+        guard upgradeAsks.claim() else { return }
         upgradeAskedFor = engineBuild
         do { _ = try await client.restartForUpgrade(ownerKey: key) } catch {
             problem = "the engine service did not accept the restart for this version: \(error)"
         }
     }
 
-    /// No service answered: started again unless the owner stopped it, or it stopped cleanly, or launchd keeps it.
+    /// No service answered (review B3). The installer is read again (a job launchd let go is no longer `loaded`). A service the
+    /// owner stopped (from here, or `OwnerStopMarker`: `brahma engine stop`) is `stopped` and left alone (past this
+    /// connection's own start's grace). Otherwise it is started: at once when none answered since this connection began;
+    /// within `launchGrace` of this connection's own start or of a loaded job's going (launchd's `KeepAlive` may be
+    /// restarting it), `starting`; after that, started from here
+    /// (`launch`: a loaded job is kickstarted), so a job that exited cleanly between polls (a `busy` exit, `brahma engine
+    /// kill`) never leaves the app at `starting`.
     private func unreachable() async {
-        if ownerStopped || lastState == .stopped || lastState == .stopping {
+        await readInstaller()
+        if ownerStopped {
             status = .stopped
             return
         }
+        // This connection's own start (Start, Restart, Install) is given its grace first: the marker it may still find is
+        // the stop that start undoes (the service removes it when it starts).
         if let lastLaunch, now() - lastLaunch < Self.launchGrace {
             status = .starting
             return
         }
-        // A job launchd keeps alive (`KeepAlive`) that answered before: launchd starts it again, not the app.
-        if lastState != nil, installerStatus == .loaded {
+        if lastState != nil || goneSince != nil, stoppedByOwner(paths) {
+            status = .stopped
+            return
+        }
+        if lastState != nil {
+            if goneSince == nil { goneSince = now() }
+            lastState = nil
+        }
+        if let goneSince, installerStatus == .loaded, now() - goneSince < Self.launchGrace {
             status = .starting
             return
         }
@@ -310,37 +350,40 @@ public final class EngineConnection {
 
     // MARK: Requests
 
-    /// The owner's Retry: the service runs its doctor again (`Recheck`). When it runs, the fresh report's counts once it is
-    /// in (at most `recheckWait`); otherwise nil (a stopped or crash-looping service starts again from its doctor, which
-    /// the status shows).
-    public func recheck() async -> DoctorLine? {
+    /// The owner's Retry: the service runs its doctor again (`Recheck`). Review B5: what happened, told apart (`RecheckOutcome`).
+    public func recheck() async -> RecheckOutcome {
         guard let key = ownerKey() else {
             problem = "this app has no owner key to ask the engine service"
-            return nil
+            return .notSent
         }
         let running = lastState == .running
         let before = report?.doctor?.at
         do { try await client.recheck(ownerKey: key) } catch {
             problem = "the engine service did not run its check: \(error)"
-            return nil
+            return .notSent
         }
-        guard running else { return nil }
+        // A stopped, failed or crash-looping service starts again from its doctor; the status shows how that goes.
+        guard running else { return .requested }
         let deadline = now() + Double(Self.recheckWait.components.seconds)
         while now() < deadline {
             if let read = try? await client.status(timeout: Self.statusTimeout) {
                 report = read
-                if let doctor = read.doctor, doctor.at != before { return doctor }
+                if let doctor = read.doctor, doctor.at != before { return .finished(doctor) }
             }
-            do { try await sleep(.milliseconds(500)) } catch { return nil }
+            do { try await sleep(.milliseconds(500)) } catch { return .unfinished }
         }
         problem = "the engine service's check did not finish in time"
-        return nil
+        return .unfinished
     }
 
     /// The owner's Load secrets (spike 3): the service reads every secret with the interactive store, so macOS may ask the
     /// owner to allow access to it. Throws what the service answered.
     public func loadSecrets() async throws {
         guard let key = ownerKey() else { throw EngineConnectionError.noOwnerKey }
+        // Review B5: one at a time (the first may be waiting on the owner's Keychain dialog).
+        guard !loadingSecrets else { throw EngineConnectionError.loadInProgress }
+        loadingSecrets = true
+        defer { loadingSecrets = false }
         try await client.loadSecrets(interactive: true, ownerKey: key, timeout: Self.loadSecretsWait)
         await poll()
     }
@@ -478,11 +521,39 @@ public final class EngineConnection {
 
 package enum EngineConnectionError: Error, Equatable, CustomStringConvertible {
     case noOwnerKey
+    case loadInProgress
     package var description: String {
         switch self {
         case .noOwnerKey: "this app has no owner key to ask the engine service"
+        case .loadInProgress: "loading the secrets is already in progress (macOS may be waiting for you to answer its Keychain dialog)"
         }
     }
+}
+
+/// What the owner's Retry got (review B5).
+public enum RecheckOutcome: Equatable, Sendable {
+    /// The running service ran its check: its fresh counts.
+    case finished(DoctorLine)
+    /// The service was not running: it was asked to start again from its check (the status shows how that goes).
+    case requested
+    /// The running service did not finish its check in time.
+    case unfinished
+    /// Not asked: no owner key, or the service did not take the request (`problem` says which).
+    case notSent
+}
+
+/// The once-per-launch `RestartForUpgrade` (review B4): the boot's store open and the connection share it, so an older
+/// service is asked at most once while this app runs.
+public final class UpgradeAsks: @unchecked Sendable {
+    public static let shared = UpgradeAsks()
+    private let lock = NSLock()
+    private var asked = false
+
+    public init() {}
+
+    /// True the first time only.
+    public func claim() -> Bool { lock.withLock { defer { asked = true }; return !asked } }
+    public var claimed: Bool { lock.withLock { asked } }
 }
 
 extension EngineConnection {

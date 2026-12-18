@@ -202,6 +202,8 @@ public final class AppModel {
     public var engine: EngineConnection?
     /// Settings › Engine's log tail (raw: drawn through the app-wide gate, `engineSettings`).
     var engineLogLines: [String] = []
+    /// A Load secrets is running (review B5): the button's second press is told so instead of starting another.
+    @ObservationIgnored var secretsLoadRunning = false
     /// Runs after each tick that read the database without error.
     @ObservationIgnored public var afterTick: (@MainActor () async -> Void)?
     /// Posts owner banners. Nil in headless runs and before the app has set one up: nothing is delivered or marked then.

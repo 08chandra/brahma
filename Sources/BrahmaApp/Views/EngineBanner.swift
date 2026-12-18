@@ -93,6 +93,18 @@ struct EngineBanner: View {
                     ProgressView().controlSize(.small)
                     Text(verbatim: "Updating the engine: running work finishes first, then it restarts on this version of Brahma.")
                 }
+            case .newerEngine:
+                bar(color: BrahmaTheme.warning, icon: "arrow.down.circle") {
+                    Text(verbatim: "A newer Brahma engine is running — update this app. Until then Brahma shows what it can and leaves the engine alone.")
+                    Spacer(minLength: 12)
+                    Button("Engine settings", action: openEngineSettings).buttonStyle(.brahma)
+                }
+            case .otherBuild:
+                bar(color: BrahmaTheme.warning, icon: "questionmark.circle") {
+                    Text(verbatim: "Another build of Brahma runs the engine, and Brahma can't tell which is newer. Restart it in Settings › Engine to run this version.")
+                    Spacer(minLength: 12)
+                    Button("Engine settings", action: openEngineSettings).buttonStyle(.brahma)
+                }
             case .suspended:
                 bar(color: BrahmaTheme.ready, icon: "pause.circle") {
                     Text(verbatim: "Engine paused for an owner command:")

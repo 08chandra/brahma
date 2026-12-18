@@ -41,6 +41,8 @@ extension EngineStatus {
         case .stopping: .engine("Stopping")
         case .stopped: .engine("Stopped")
         case .updatePending: .engine("Updating: running work finishes, then the engine restarts on this version")
+        case .newerEngine: .engine("A newer Brahma engine is running: update this app")
+        case .otherBuild: .engine("Another build of Brahma runs the engine: Restart runs this version")
         case .crashLoop: .engine("Stopped after repeated crashes; Recheck starts it again")
         case .failed(let why): gate.line("Failed: \(why)", max: 400)
         }
@@ -48,7 +50,7 @@ extension EngineStatus {
 
     var isProblem: Bool {
         switch self {
-        case .failed, .crashLoop, .stopped: true
+        case .failed, .crashLoop, .stopped, .newerEngine, .otherBuild: true
         case .starting, .service, .suspended, .waitingForLock, .stopping, .updatePending: false
         }
     }
