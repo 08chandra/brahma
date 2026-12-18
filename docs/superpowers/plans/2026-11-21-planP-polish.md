@@ -38,6 +38,85 @@ From Plan S, P relies on these:
 
 The counts in this plan were taken on `planC-collab` 91e84e9. **Task 1 Step 1 regenerates them on merged `main`.**
 
+## Rev 2 (2026-12-18, POL-0): re-pathed onto the post-SVC layout
+
+The consolidated plan (`plans/2026-12-15-consolidated-plan.md`, Phase 3) renames Tasks 5–20 to POL-1…POL-19 and drops R's full module split, so many paths below were wrong. This block overrides the rest of the file wherever they disagree. Tasks 1–4 are done on `main` ("As implemented (pre-R)" below).
+
+**Where and when.**
+- POL starts early (consolidated §10.2 pace rulings) on branch `planP-pol`, cut from `planR` `e9fec02e` (SVC-6 done; SVC-7 in flight on `planR`). The branch merges `planR` later, so its changes are additive and stay off `Sources/brahma/EngineCommands.swift`, `Sources/BrahmaService/Install/` and the CLI goldens.
+- POL-1 and POL-2 run now. POL-3 (Task 7) waits for SVC-9, because the app is not yet a client of the service (`AppModel` still runs the engine in-process and has no `EngineClient`).
+
+**Toolchain and models.**
+- Swift 6.4.2 or later. The owner's Mac runs Xcode's Swift 6.4.4. The manifest stays `swift-tools-version: 6.0`, `.macOS(.v14)`. Every `swift` command keeps the `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` prefix.
+- Every `swift test` / `scripts/test.sh` run by an agent is wrapped in `timeout 900` (§10.2 P7). Service suites carry `.timeLimit`.
+- Models (§10.2 P6): Opus implements. Fable does the kernel, security and plan reviews. This replaces "Opus, per the owner's model policy" in Task 20 Step 3.
+- The commit trailer is `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. The old `Claude-Session` line is dropped.
+
+**The layout.** The module graph is `BrahmaSafety → BrahmaFoundation → BrahmaModel → BrahmaCore`. `BrahmaEngineClient` sits on Safety/Foundation/Model, below BrahmaCore, which imports it. `BrahmaService` sits on BrahmaCore and the client. There is no `BrahmaStore`, `BrahmaDomain`, `BrahmaEngine`, `BrahmaGuardTests`, `BrahmaAppTests` or `BrahmaCLITests` target (the last arrives only if SVC-7 creates it).
+
+| Plan P path | Real path (rev 2) |
+|---|---|
+| `Sources/BrahmaStore/ChangeTopics.swift` | `Sources/BrahmaCore/Store/ChangeTopics.swift` |
+| `Sources/BrahmaStore/Migrations.swift` (`"vP-change-topics"`) | `Sources/BrahmaCore/Store/Migrations+PlanP.swift` (`registerPlanP`, called after the last registration in `migrator()`: `registerPlanS` on this tree; after `registerPlanX4`'s `vX8-isolation` and LEAK-3's migration when those land first) |
+| `Topic` "in `BrahmaStore`" | `Sources/BrahmaEngineClient/Wire/ChangedEvent.swift`, beside `ChangedEvent`. The wire and BrahmaCore both need `Topic`. The client may not import BrahmaCore, but BrahmaCore already imports the client. Putting it in BrahmaModel would widen the umbrella's public surface instead. |
+| `Tests/BrahmaStoreTests/{ChangeTopicsTests,ChangeTopicsBenchTests}.swift` | `Tests/BrahmaCoreTests/Store/ChangeTopicsTests.swift`, `Tests/BrahmaCoreTests/Store/ChangeTopicsTests+Process.swift` (the bench is `.processTier`, so it gets its own suite file per the P 1–4 precedent) |
+| `Restore` writes a new `changeEpoch` | `Sources/BrahmaCore/Backup/Restore.swift` (`recordRestoreEvent`) |
+| `Sources/BrahmaService/ChangeFeed.swift` | unchanged. It hooks into `EngineService.swift` (`ServiceCore`). |
+| `Sources/BrahmaEngineClient/Wire/Messages.swift` (`Stream.changes`, `ChangedEvent`) | `EventStream.changes` and `ServiceEvent.changed(ChangedEvent)` in `Messages.swift`. The new `RequestPolicy` row is `subscribeChanges`. The client API is `EngineClient.changes()` (`Sources/BrahmaEngineClient/ChangeEvents.swift`). |
+| `Tests/BrahmaServiceTests/ChangeFeedTests.swift` | unchanged (plus `ChangeFeedTests+Process.swift` for the in-process service leg) |
+| `Sources/BrahmaAppModel/Live/{ChangeSubscription,SnapshotParts}.swift` | unchanged (the `Live/` folder exists) |
+| R's `EngineConnection`, `FakeEngineClient` | Neither exists. POL-3 uses `EngineClient` (SVC-9 wires it into the app) and a fake defined in `Tests/BrahmaAppModelTests`. |
+| `Sources/BrahmaDomain/<Dir>/…` | `Sources/BrahmaCore/<Dir>/…` (for example `Sources/BrahmaCore/Lifecycle/Store+Control.swift` for `ownerRetryNow`) |
+| `Sources/BrahmaEngine/Turns/TurnRegistry.swift` | `Sources/BrahmaCore/Turns/TurnProcess.swift` (as implemented in P 1–4) |
+| `Sources/BrahmaEngine/Testing/ScriptedTurnRunner.swift`, `Tests/BrahmaEngineTests/GoldenPathTests.swift` | `Sources/BrahmaCore/Testing/ScriptedTurnRunner.swift`, `Tests/BrahmaCoreTests/GoldenPathTests.swift` |
+| `Tests/BrahmaGuardTests/{UnitTierHygiene,ThemeLint,…}Tests.swift` | `Tests/BrahmaCoreTests/…` for core lints (P 1–4 precedent). App lints (`ThemeLintTests`) go in `Tests/BrahmaAppModelTests/…`. |
+| `Tests/BrahmaCLITests/{CLITreeFrozen,CLIHelp,CLIErrorStyle,CLIHint}Tests.swift` + `Fixtures/cli-tree.tsv` | `Tests/BrahmaCLITests/…` if SVC-7 created that target, else `Tests/BrahmaCoreTests/CLI/…` with the fixture in `Tests/BrahmaCoreTests/Fixtures/`. The CLI goldens (`Fixtures/cli-golden/help.txt`) already freeze the help text, so Task 8's string edits regenerate them in the same commit. |
+| `Tests/BrahmaAppTests/ScreenInventoryTests.swift` | `Tests/BrahmaAppModelTests/ScreenInventoryTests+Process.swift` (`.processTier`; it launches the built app through `scripts/ui-inventory.sh`) |
+| `Sources/BrahmaApp/Theme/{BrahmaTheme,ThemeHex}.swift` | `Sources/BrahmaApp/Theme/BrahmaTheme.swift` and `Sources/BrahmaAppModel/Presentation/ThemeHex.swift` (the single source is already in the model target) |
+| `brahma engine serve --unmanaged` (Task 18) | the SVC-7 command (whatever spelling SVC-7 lands) |
+
+**Counts regenerated on `planR` `e9fec02e`** (they replace spec §6's `planC-collab` column):
+
+| What | Count | How counted |
+|---|---|---|
+| Database tables | 152 in `sqlite_master`, which is 136 real tables once FTS virtual and shadow tables (15) and `grdb_migrations` are excluded. Each gets a topic or an `unobserved` reason (POL-1). | `Tests/BrahmaCoreTests/Fixtures/schema/golden.txt` |
+| Screens | 46 top-level view files and 7 subfolders (`Changes`, `Handbook`, `Map`, `Outcomes`, `Preview`, `Refs`, `Resources`) | `Sources/BrahmaApp/Views` |
+| CLI tree | 68 visible top-level entries, 222 commands with a help page, 183 of them leaves | `Fixtures/cli-golden/help.txt`. SVC-7 adds the `engine` subcommands, and POL-4 re-counts after it. |
+| CLI abstracts / discussions / option help | 215 / 37 / 426 | `abstract:` / `discussion:` / `help:` in `Sources/brahma` |
+| CLI error messages | 322 `fail(` + 49 `ValidationError(` | `Sources/brahma` |
+| Hint strings naming commands | 287 in 121 files | string literals containing `brahma <word>` in `Sources/**/*.swift` |
+| README `brahma …` lines | 213 | `README.md` |
+| Test files that invoke the CLI | 34 | `Tests/` |
+| Unit-tier construct baseline | 228 rows: 87 `Task.sleep`, 22 `Thread.sleep`, 21 `usleep`, 122 `Process()`, 110 shell `sleep`, 49 `Date()` deadlines, 11 port binds | `Tests/BrahmaCoreTests/Fixtures/unit-tier-baseline.tsv` |
+| App polling loops | `AppModel.startPolling` 500 ms, plus `MapController` and the map panel loops (unchanged since spec §6) | `Sources/BrahmaAppModel` |
+
+**Rows queued from other lanes** (VM and REL are on their own branches; none is merged here):
+- **POL-1.** When `planX4-vm` merges, its `vX8-isolation` tables get topics: `isolationImage` → `engine`, `vmInstance` → `engine`, `isolationNotice` → `inbox`.
+  - If VM lands on `main` before POL, `registerPlanP` moves after `registerPlanX4` and the three tables join vP's frozen list, since vP has not shipped.
+  - If POL lands first, VM adds a `vX8-isolation-topics` migration with the three tables' triggers, copied from `ChangeTopics.triggerSQL`.
+  - LEAK-3 ("migration in the same window as POL-1") follows the same rule for any table it adds. A column added to `ask` needs nothing.
+  - `ChangeTopicsTests.everyTableMapped` and `everyMappedTableHasTriggers` fail until this is done.
+- **POL-4.** The frozen CLI tree includes SVC-7's `engine …` rows, VM's `isolation` rows and REL's release rows, as merged.
+- **POL-6.** The screen inventory includes VM's ISOLATION panel, SVC-9's Settings › Engine and REL's Updates.
+
+**Deviations from Tasks 5–6 as written** (POL-1, POL-2):
+- **Frozen list in the migration.** The migration holds its own frozen list of (table, topic) pairs and builds the triggers from it. `MigrationFreezeTests` forbids a migration from calling live code such as `ChangeTopics.map`. `ChangeTopicsTests` pins the live map, the frozen list and the schema to each other. A later lane that adds a table adds its triggers in its own migration (copied from `ChangeTopics.triggerSQL`).
+- **Trigger names.** Triggers are `ct_<table>_i|u|d`. The epoch is `lower(hex(randomblob(16)))` (literal SQL, no `UUID()`).
+- **Unobserved tables.**
+  - `companyActivity` is written by `accrueActiveTime` on every tick, so as a topic it would move every second. Views read it on their part's reload and on the 60 s safety refresh.
+  - The engine's internal queues and caches: `engineRequest`, `gateRequest`, `turnCredential`, `refCounter`, `taintOrder`, `memoryCursor`, and the `memoryShadow*` search shadow.
+  - `changeTopic` and `changeEpoch` themselves.
+  - Each has its reason in `ChangeTopics.unobserved`.
+- **Dedicated read connection.** `ChangeFeed` reads `PRAGMA data_version` on a read-only connection of its own (`ChangeWatch`), not on the Store's pool. The counter is per connection, and a pool's reads move between connections.
+  - The watch follows the service's Store: it is closed whenever the Store is (suspend, restore, stop), so a restore's openers check never finds it.
+  - A Store reopened after a resume is read in full, and the new epoch or seqs are pushed.
+- **No tick hook.** The feed checks every 100 ms of awake time while at least one connection subscribes to `changes`. It does not also check on the engine tick: with no subscriber there is no one to push to, and while subscribed the 100 ms check already runs more often than the 1 s tick. `Orchestrator` is not touched.
+- **Coalescing.** It is per subscriber, leading edge plus trailing edge. A change goes out at once, and the changes inside the next 100 ms go out as one event with the final seqs.
+- **Wire and policy.**
+  - `subscribeChanges` needs no proof (topic ids and counters only, no data; DB decision 3).
+  - It is for the `app` and `cli` roles, and is served under a build mismatch, when unhealthy and while suspended, like the state stream. This matters because a combined `[.state, .changes]` subscription falls under the changes row, and refusing it would cost the app its state stream during an upgrade.
+  - It counts toward the 16 unproved subscriptions (`maxUnprovedSubscribers`) and is exempt from the idle close, like every subscription.
+
 ## Global Constraints
 
 All of Plan R's Global Constraints still apply. Copied here:
