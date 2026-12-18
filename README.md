@@ -29,10 +29,14 @@ A native SwiftUI app (dark ops-console look) over the same engine.
 
 - Build with `scripts/make-app.sh`, then open `.build/Brahma.app` or copy it to `/Applications`.
 - It uses the same data as the CLI (`BRAHMA_HOME`, `BRAHMA_WORKSPACES`).
-- The engine runs inside the app unless `brahma run` holds the lock; then the app shows a banner and takes over
-  automatically when the terminal engine stops.
-- Closing the window keeps Brahma running in the menu bar (pause/resume companies, open, quit). Quit Brahma
-  stops the agents (in-flight turns are interrupted and the agents return to ready); relaunching resumes.
+- The engine runs as a service (`brahma engine serve`), not inside the app. The app connects to it, starts it when none
+  runs, and reconnects if it restarts. Settings › Engine shows its state, holds, doctor and log, and installs it as a
+  login service (`brahma engine install`: it then starts at login and restarts after a crash, with the app open or not).
+  Without the login service the app runs it unmanaged while it is open. While `brahma run` holds the engine lock the
+  service waits, and the app shows a banner; the service takes over when the terminal engine stops.
+- Closing the window keeps Brahma running in the menu bar (pause/resume companies, open, quit). Quit Brahma leaves the
+  engine running, so agents keep working; ⌥ Quit (or Stop Engine and Quit in the menu bar) stops it first (in-flight turns
+  are interrupted and the agents return to ready).
 - `BRAHMA_CLAUDE` overrides the `claude` path; otherwise `claude` is found on the PATH read from your login shell.
 
 ## Commands
