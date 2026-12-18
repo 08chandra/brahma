@@ -253,7 +253,9 @@ public struct ToolPaths: Sendable, Equatable {
     }
     private static let memo = Memo()
 
-    /// `<git> --version`'s number, asked once per git per process; nil when it cannot be read.
+    /// `<git> --version`'s number, asked once per git per process; nil when it cannot be read. Only an answer is kept: a
+    /// failed probe (a spawn refused or timed out under load) is asked again next time, never memoized for the process
+    /// (SVC-6 fix-check: one failure made every later engine start fail).
     public static func probeGitVersion(_ git: String) -> String? {
         if let known = memo.lock.withLock({ memo.versions[git] }) { return known }
         var answer: String?
@@ -265,11 +267,12 @@ public struct ToolPaths: Sendable, Equatable {
         } catch {
             answer = nil
         }
-        memo.lock.withLock { memo.versions[git] = .some(answer) }
+        if let answer { memo.lock.withLock { memo.versions[git] = .some(answer) } }
         return answer
     }
 
-    /// `xcrun --find <name>` (macOS), asked once per name per process; nil elsewhere or when it cannot answer.
+    /// `xcrun --find <name>` (macOS), asked once per name per process; nil elsewhere or when it cannot answer. As above, a
+    /// failure is not memoized.
     public static func systemXcrunFind(_ name: String) -> String? {
         #if os(macOS)
         if let known = memo.lock.withLock({ memo.found[name] }) { return known }
@@ -284,7 +287,7 @@ public struct ToolPaths: Sendable, Equatable {
         } catch {
             answer = nil
         }
-        memo.lock.withLock { memo.found[name] = .some(answer) }
+        if let answer { memo.lock.withLock { memo.found[name] = .some(answer) } }
         return answer
         #else
         return nil

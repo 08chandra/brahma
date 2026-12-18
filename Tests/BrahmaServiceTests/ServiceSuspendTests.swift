@@ -456,6 +456,48 @@ struct ServiceSuspendTests {
         #expect(try await h.stop() == 0)
     }
 
+    /// SVC-6 fix-check (nit): a suspension nested inside another in the same process cannot take the lock the outer one
+    /// holds, and says so (not "another engine is running"); the outer suspension is unaffected.
+    @Test func nestedSuspensionInOneProcessSaysSo() async throws {
+        let h = try ServiceHarness()
+        h.start()
+        try await h.waitFor { $0 == .running }
+        let (paths, key) = (h.paths, h.ownerKey)
+        let inner: (any Error)? = try await EngineSuspension.withEngineSuspended(paths: paths, reason: "outer", ownerKey: { key }) { (_: EngineLock) async -> (any Error)? in
+            do {
+                try await EngineSuspension.withEngineSuspended(paths: paths, reason: "inner", ownerKey: { key }) { (_: EngineLock) async in }
+                return nil
+            } catch {
+                return error
+            }
+        }
+        #expect(inner as? EngineSuspensionError == .heldByThisProcess, "\(String(describing: inner))")
+        try await h.waitFor { $0 == .running }
+        #expect(try await h.stop() == 0)
+    }
+
+    /// SVC-6 fix-check (M1): a `Suspend` in the resume window whose resume lands in `waitingForLock` (another holder took the
+    /// lock first) waits for the state, not for the resume task, which keeps retrying the lock: the suspend is answered,
+    /// and so is every request behind it.
+    @Test func suspendDuringResumeWaitingForLockDoesNotStall() async throws {
+        let h = try ServiceHarness()
+        h.start()
+        try await h.waitFor { $0 == .running }
+        let first = Self.suspender(h), second = Self.suspender(h)
+        _ = try await first.send(Suspend(reason: "first", holderPid: getpid()), ownerKey: h.ownerKey)
+        var held: EngineLock? = try EngineLock.acquire(paths: h.paths)   // another holder, before the resume can re-take it
+        _ = try await first.send(Resume(), ownerKey: h.ownerKey)
+        await first.close()
+        _ = try await second.send(Suspend(reason: "second", holderPid: getpid()), ownerKey: h.ownerKey, timeout: .seconds(10))
+        _ = try await second.send(Resume(), ownerKey: h.ownerKey, timeout: .seconds(10))
+        await second.close()
+        try await h.waitFor { if case .waitingForLock = $0 { true } else { false } }
+        withExtendedLifetime(held) {}
+        held = nil
+        try await h.waitFor { $0 == .running }
+        #expect(try await h.stop() == 0)
+    }
+
     /// Review 4: a restart deferred until resume is not lost when the resume cannot take the lock (`waitingForLock`): the
     /// service exits 75 there.
     @Test func deferredRestartExitsWhenResumeWaitsForLock() async throws {

@@ -110,6 +110,12 @@ final class ServiceHarness: @unchecked Sendable {
             },
             doctor: doctor,
             tools: { .success(EngineTools(claudePath: "/usr/bin/true", mcpExecutable: "/tmp/brahma")) },
+            // SVC-6 fix-check: the process's one seed install (`toolPathsInstalled`), not a fresh `git --version`/`xcrun` probe
+            // per start: one probe failing under load made every later start in the process fail.
+            installEngineTools: { _, _ in
+                _ = toolPathsInstalled
+                return ToolPaths.engine()
+            },
             vault: MemoryVault(), ownerKeyStore: keys,
             ownerShellRefusal: { _ in nil })
     }
@@ -131,7 +137,25 @@ final class ServiceHarness: @unchecked Sendable {
         return service
     }
 
-    var exitCode: Int32 { get async { await running?.value ?? -1 } }
+    /// `run()`'s exit code. SVC-6 fix-check (H1): never past the test's own cancellation (its time limit): cancelled, the
+    /// service is told to shut down and this returns -1 at once, whether or not `run()` has returned (an unstructured
+    /// task's `value` ignores cancellation, so awaiting it alone could hang a test far past its limit).
+    var exitCode: Int32 {
+        get async {
+            guard let running else { return -1 }
+            let service = self.service
+            let answer = OnceAnswer<Int32>()
+            return await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    answer.wait(continuation)
+                    Task { answer.give(await running.value) }
+                }
+            } onCancel: {
+                if let service { Task { await service.shutdown(exitCode: 1) } }
+                answer.give(-1)
+            }
+        }
+    }
 
     struct StateWaitEnded: Error, CustomStringConvertible {
         let state: ServiceState
@@ -307,5 +331,37 @@ final class ManualAwakeClock: AwakeClock, @unchecked Sendable {
             }
             c?.resume(throwing: CancellationError())
         }
+    }
+}
+
+/// A continuation resumed by the first answer only (`ServiceHarness.exitCode`: `run()`'s code or the cancellation's -1); an
+/// answer given before the continuation is there is kept for it.
+final class OnceAnswer<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<T, Never>?
+    private var early: T?
+    private var done = false
+
+    func wait(_ c: CheckedContinuation<T, Never>) {
+        let ready: T? = lock.withLock {
+            if let early, !done { done = true; return early }
+            continuation = c
+            return nil
+        }
+        if let ready { c.resume(returning: ready) }
+    }
+
+    func give(_ value: T) {
+        let waiting: CheckedContinuation<T, Never>? = lock.withLock {
+            guard !done else { return nil }
+            guard let c = continuation else {
+                if early == nil { early = value }
+                return nil
+            }
+            done = true
+            continuation = nil
+            return c
+        }
+        waiting?.resume(returning: value)
     }
 }

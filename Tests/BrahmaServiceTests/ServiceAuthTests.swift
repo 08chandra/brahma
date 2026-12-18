@@ -323,9 +323,10 @@ struct ServiceAuthTests {
         try await h.waitFor { $0 == .running }
         var open: [WireConnection] = []
         for _ in 0..<IPCServer.maxConnections { open.append(try WireConnection.connect(h.paths)) }
-        // The service may close the connection past the cap before `connect` reads its peer (ENOTCONN): closed too.
+        // The service may close the connection past the cap before `connect` reads its peer (ENOTCONN), or the listen
+        // backlog may refuse it outright (ECONNREFUSED): closed too.
         let extra: WireConnection
-        do { extra = try WireConnection.connect(h.paths) } catch where "\(error)".contains("not connected") {
+        do { extra = try WireConnection.connect(h.paths) } catch where "\(error)".contains("not connected") || "\(error)".contains("refused the connection") {
             open.forEach { $0.close() }
             await h.service.shutdown(exitCode: 0)
             #expect(await h.exitCode == 0)

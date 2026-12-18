@@ -206,10 +206,15 @@ extension ServiceCore {
             default:
                 break
             }
-            // SVC-6 review 7: the last suspend just ended and its resume is under way: it finishes first, then whatever it
-            // brought back is suspended properly (never a suspend acknowledged while the engine is coming back).
-            if case .suspended = machine.state, suspenders.isEmpty, let resuming = startTask {
-                await resuming.value
+            // SVC-6 review 7: the last suspend just ended and its resume is under way: it leaves `.suspended` first, then
+            // whatever it brought back is suspended properly (never a suspend acknowledged while the engine is coming back).
+            // SVC-6 fix-check (M1): the state is awaited, never the resume task itself: a resume that lands in
+            // `waitingForLock` keeps retrying, and awaiting it here (inside `serialized`) would stall every Resume, close,
+            // holder exit and upgrade settle behind it.
+            if case .suspended = machine.state, suspenders.isEmpty, startTask != nil {
+                _ = await awaitState { state in
+                    if case .suspended = state { false } else { true }
+                }
                 continue
             }
             break

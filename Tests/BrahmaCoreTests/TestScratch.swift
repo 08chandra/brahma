@@ -133,7 +133,6 @@ enum Scratch {
     ///   left in the home for good).
     /// A root of another checkout that still exists is left to that checkout's sweep. Only `mayRemove` paths are ever removed.
     static func deadRoots(in base: URL, prefix: String, checkout: String = Scratch.checkout, now: Date = Date()) -> [URL] {
-        _ = now
         return ((try? FileManager.default.contentsOfDirectory(atPath: base.path)) ?? []).compactMap { name in
             guard name.hasPrefix(prefix), let other = pidNumber(name.dropFirst(prefix.count)), other != pid else { return nil }
             let url = base.appending(path: name, directoryHint: .isDirectory)

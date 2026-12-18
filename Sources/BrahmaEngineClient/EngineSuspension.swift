@@ -28,6 +28,9 @@ public enum EngineSuspensionError: Error, Equatable, Sendable, CustomStringConve
     case noOwnerKey
     /// The service stepped aside, then took the engine lock back before this command could (SVC-6 review 8).
     case serviceRetookLock
+    /// This process already holds the engine lock through an outer suspension: a nested one cannot take it again (the
+    /// SVC-6 fix-check nit: it said to quit the app, which holds nothing here).
+    case heldByThisProcess
 
     public var description: String {
         switch self {
@@ -35,6 +38,7 @@ public enum EngineSuspensionError: Error, Equatable, Sendable, CustomStringConve
         case .refused(let why): "the engine service refused to pause the engine: \(why)"
         case .noOwnerKey: "the engine service is running and pausing it needs the owner key (owner.key): run 'brahma owner init'"
         case .serviceRetookLock: "the engine service restarted before this command could start; try again"
+        case .heldByThisProcess: "this process already holds the engine lock for an earlier pause of the engine; finish that first"
         }
     }
 
@@ -59,6 +63,17 @@ public enum EngineLockProbe: Equatable, Sendable {
 /// the connection refused) the lock is taken directly, exactly as before. Nothing else in the sources takes the lock
 /// (`ServiceSuspendTests.everyHoldingSiteWrapped`).
 public enum EngineSuspension {
+    /// How many engine locks `withEngineSuspended` holds in this process now, per data home: a nested suspension's busy
+    /// lock is then this process's own (`EngineSuspensionError.heldByThisProcess`), not another engine's.
+    private final class HeldHere: @unchecked Sendable {
+        private let lock = NSLock()
+        private var counts: [String: Int] = [:]
+        static func key(_ paths: BrahmaPaths) -> String { paths.home.standardizedFileURL.path }
+        func add(_ n: Int, _ paths: BrahmaPaths) { lock.withLock { counts[Self.key(paths), default: 0] += n } }
+        func any(_ paths: BrahmaPaths) -> Bool { lock.withLock { counts[Self.key(paths), default: 0] > 0 } }
+    }
+    private static let heldHere = HeldHere()
+
     /// Runs `body` with the engine lock held, the service (if any) suspended around it. `ownerKey` is asked only when a service
     /// answers (`OwnerProofKey.fromFile`). A busy lock throws `OrchestratorLockError.alreadyRunning`, as `EngineLock.acquire`
     /// does, so every caller keeps its own words for it. A `Suspend` the service does not acknowledge in time is
@@ -74,11 +89,13 @@ public enum EngineSuspension {
         var lock: EngineLock?
         do { lock = try EngineLock.acquire(paths: paths) } catch {
             session.endAfterFailure()
-            throw session.lockError(error, paths: paths)
+            throw session.lockError(error, paths: paths, heldHere: heldHere.any(paths))
         }
+        heldHere.add(1, paths)
         let result: Result<T, any Error>
         do { result = .success(try body(lock!)) } catch { result = .failure(error) }
         lock = nil   // released before the Resume: the service re-takes it
+        heldHere.add(-1, paths)
         switch result {
         case .success(let value):
             do { try session.end() } catch { warn(Self.resumeWarning(error)) }
@@ -98,11 +115,13 @@ public enum EngineSuspension {
         var lock: EngineLock?
         do { lock = try EngineLock.acquire(paths: paths) } catch {
             await onThread { session.endAfterFailure() }
-            throw session.lockError(error, paths: paths)
+            throw session.lockError(error, paths: paths, heldHere: heldHere.any(paths))
         }
+        heldHere.add(1, paths)
         let result: Result<T, any Error>
         do { result = .success(try await body(lock!)) } catch { result = .failure(error) }
         lock = nil
+        heldHere.add(-1, paths)
         switch result {
         case .success(let value):
             do { try await onOwnThread { try session.end() } } catch { warn(Self.resumeWarning(error)) }
@@ -251,8 +270,10 @@ public enum EngineSuspension {
 
         /// The error for an engine lock this suspension could not take: when the service was asked and then holds the lock
         /// itself again (its pid is the lock's recorded holder), `serviceRetookLock` (SVC-6 review 8); otherwise `error`
-        /// as it was (another engine, `brahma run`, holds it).
-        func lockError(_ error: any Error, paths: BrahmaPaths) -> any Error {
+        /// as it was (another engine, `brahma run`, holds it). A busy lock while this process holds one through an outer
+        /// suspension (`heldHere`) is `heldByThisProcess`.
+        func lockError(_ error: any Error, paths: BrahmaPaths, heldHere: Bool = false) -> any Error {
+            if heldHere, case OrchestratorLockError.alreadyRunning = error { return EngineSuspensionError.heldByThisProcess }
             guard client != nil, case OrchestratorLockError.alreadyRunning = error,
                   let service = ServiceLockRecord.read(paths)?.pid, EngineLock.recordedHolder(paths: paths) == service else { return error }
             return EngineSuspensionError.serviceRetookLock
