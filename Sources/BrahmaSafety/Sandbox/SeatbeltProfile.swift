@@ -15,6 +15,7 @@ import Foundation
 /// (deny file-read* file-read-data (subpath "<each policy read deny>"))                                         ; B19
 /// (deny file-write* (require-not (require-any (subpath "<each writable>") <toolchain writes>
 ///     (literal "/dev/null") (literal "/dev/tty") (literal "/dev/dtracehelper") (regex #"^/dev/fd/"))))
+/// (deny file-write* file-link (subpath "<each policy write deny>"))                                           ; canary denyWrite
 /// (allow file-write-create (regex #"^<T>/TemporaryDirectory\.[A-Za-z0-9]+(/\.keep-directory)?$"))         ; toolchain only
 /// (deny file-write-data file-write-unlink … (regex #"^<T>/TemporaryDirectory\."))                            ; toolchain only
 /// (deny file-write-create (require-all (regex #"^<T>/TemporaryDirectory\.") <not a directory or regular file>)) ; toolchain only
@@ -258,6 +259,11 @@ public enum SeatbeltProfile {
         let allowedWrites = writable.map(subpath) + writes + ["(literal \"/dev/null\")", "(literal \"/dev/tty\")",
                                                              "(literal \"/dev/dtracehelper\")", "(regex #\"^/dev/fd/\")"]
         lines.append("(deny file-write* (require-not (require-any " + allowedWrites.joined(separator: " ") + ")))")
+        // The policy's write denies inside its writable entries (a turn-mirroring policy's `denyWrite`), right after the
+        // write rule so they win over the entry around them; a hard link is a write too (it would give the file a writable
+        // name), so it is denied with them.
+        let deniedWrites = unique(policy.denyWrite)
+        if !deniedWrites.isEmpty { lines.append("(deny file-write* file-link " + deniedWrites.map(subpath).joined(separator: " ") + ")") }
         lines += tempCreateRules
         // A hard link would give a file the command cannot read a readable name inside a writable entry, and a clone
         // (`clonefile`, `cp -c`) a single-link copy of it that passes the engine's `EngineFiles.copyProblem`. Seatbelt already
