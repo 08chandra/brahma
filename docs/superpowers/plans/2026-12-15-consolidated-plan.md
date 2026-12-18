@@ -733,6 +733,18 @@ The owner delegated these points from the PRE reports to the controller. Each is
 | Q9 | Benchmark (`docs/bench/DESIGN.md`) | **Budgets as proposed: $25 / 4 h per code run, $15 / 3 h per non-code run.** Published runs use API billing only (reproducible, cost reportable). The scripted ask policy answers asks; no owner input during runs. Code is scored by hidden upstream tests; non-code by **two blinded graders (the owner plus one outside reviewer)**, and a non-code result is not published until both have graded. Hold back 20% of issues per edition. The repo list is fixed at BENCH-0 and pre-registered by hash. | BENCH-0 |
 | Q10 | OpenAI model prices (`docs/research/x1-prices.md`) | **Ruling 36 stands: OpenAI-compatible models are not pinned; the owner prices them.** The X1 plan's Task 6 is superseded on this point. The dated seed may be shown as a *suggested* price the owner confirms with one action; an unconfirmed model has no price and its turns stay blocked under a dollar cap. Anthropic pins stay upper bounds; refresh them (Sonnet 5.5 cache read, `ModePolicy.cacheWritePerMTokLE`) in PROV's price task, never lowering below the official page of the day. | PROV |
 
+### 10.2 Pace rulings (2026-12-17, controller, under the owner's delegation and "turn up usage … finish everything as fast as possible")
+
+| # | Point | Ruling |
+|---|---|---|
+| P1 | Code-lane cap | **Up to 4 code lanes** (was 2 while BrahmaSafety is edited). **Kernel edits stay strictly serialised**: one kernel commit in flight at a time, each in its own commit with a Fable high-effort security review, merged before the next starts. A lane may not split into sub-lanes during another lane's kernel window. |
+| P2 | SVC-8 | Runs in parallel with SVC-7 on branch `planR-svc8`, merged into `planR` after review. |
+| P3 | VM-5 kernel edits K1–K4 | Wait for the **reviewed SVC-8 kernel commit**, not for SVC-8 on `main`. |
+| P4 | REL | Resumes before SVC-10 (REL-1/2/3/4/6 on a branch that merges `planR`); REL-5 and REL-7 wait for SVC-7. |
+| P5 | Later-phase plans | CHAN-0 and CONT-0 full plans are written now and revisited after DOG-1 (each has a DOG-1 revisit list). |
+| P6 | Models | Opus for implementers; Fable for kernel/security and plan reviews. |
+| P7 | Tests | Every `swift test` / `scripts/test.sh` run by an agent is wrapped in a timeout; service suites carry `.timeLimit`. |
+
 ## 11. Contradictions found in the owner's answers
 
 1. **X3b + X11 "together" vs X11's dependencies.** X11 needs Stripe (X10) and walkthroughs (X9), both listed after it. Resolution here: TPL's plan is written with PROD; TPL is built after CHAN2-1 (Stripe) and WALK.
