@@ -214,7 +214,8 @@ import GRDB
         var priced = zeroRow
         priced.inPerMTok = 1; priced.outPerMTok = 2
         let r = try Rig.meter(rig.store, clock: rig.clock, prices: [priced]).reserve(g, model: "brahma-deep", maxTokens: 1000, body: Self.ascii(3))
-        #expect(r.provider == "anthropic" && r.model == "claude-opus-9-9" && abs(r.estimateUSD - (1 * 1 + 1000 * 2) / 1e6) < 1e-12)
+        // Input is reserved at the higher of the input and cache-write rates; an unset write rate is 2.5× input (Ruling 37).
+        #expect(r.provider == "anthropic" && r.model == "claude-opus-9-9" && abs(r.estimateUSD - (1 * 2.5 + 1000 * 2) / 1e6) < 1e-12)
 
         let gateway = try ModelGatewayRig([ModelGatewayTests.ok])
         let refused = try await gateway.exchange(ModelGatewayTests.body("brahma-deep"), token: gateway.grant(aliases: ["brahma-deep": target]))

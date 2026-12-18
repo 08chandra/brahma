@@ -39,7 +39,8 @@ import Foundation
 ///
 /// **Responses**: content → a text block; `tool_calls` → `tool_use` blocks (arguments parsed strictly; arguments that are not
 /// a JSON object, or are not text at all, become the marker input `{"_brahma_invalid_arguments": true}` that no tool takes,
-/// so the turn sees a tool error, never a run on garbage; none at all is `{}`); `finish_reason` → `stop_reason`;
+/// so the turn sees a tool error, never a run on garbage; none at all is `{}`); `refusal` → a text block; `finish_reason` →
+/// `stop_reason` (`content_filter` or refusal text → `refusal`);
 /// `usage` → `GatewayUsage` (`OpenAICompatibleStream.usage`). Errors are relayed redacted, like the `anthropic` adapter's.
 /// **Billing of errors** (Ruling 55): a 4xx bills nothing; a 5xx is charged the estimate (an aggregator may bill partial work).
 public struct OpenAICompatibleAdapter: ProviderAdapter {
@@ -438,6 +439,17 @@ public struct OpenAICompatibleAdapter: ProviderAdapter {
             if !text.isEmpty { content.append(.object([.init("type", .string("text")), .init("text", .string(text))])) }
         default: throw malformed
         }
+        // R4: refusal text is a text block, and the reply stops with `refusal`.
+        var refused = false
+        switch message["refusal"] {
+        case .none, .some(.null): break
+        case .some(.string(let text)):
+            if !text.isEmpty {
+                refused = true
+                content.append(.object([.init("type", .string("text")), .init("text", .string(text))]))
+            }
+        default: throw malformed
+        }
         switch message["tool_calls"] {
         case .none, .some(.null): break
         case .some(.array(let calls)):
@@ -463,7 +475,7 @@ public struct OpenAICompatibleAdapter: ProviderAdapter {
         default: throw malformed
         }
         let hasToolCalls = content.contains { $0["type"] == .string("tool_use") }
-        let stop = OpenAICompatibleStream.stopReason(choice["finish_reason"]?.stringValue, hasToolCalls: hasToolCalls)
+        let stop = OpenAICompatibleStream.stopReason(choice["finish_reason"]?.stringValue, hasToolCalls: hasToolCalls, refused: refused)
         let usage = tree["usage"].flatMap(OpenAICompatibleStream.usage)
         let shown = usage ?? OpenAICompatibleStream.zeroUsage
         let out: StrictJSON = .object([

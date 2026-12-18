@@ -1,0 +1,1 @@
+{"id":"chatcmpl-w1","type":"message","role":"assistant","model":"gpt-6.2-sol","content":[{"type":"text","text":"Done."}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":1000,"output_tokens":5,"cache_read_input_tokens":4000,"cache_creation_input_tokens":7000}}

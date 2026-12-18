@@ -186,14 +186,17 @@ enum OpenAIFixture {
 
     // MARK: Responses
 
-    /// Four whole-response goldens: text (cached prompt tokens are cache reads), tool calls (exact arguments; empty
-    /// arguments are `{}`), a length stop and a content filter; each usage is final.
+    /// Whole-response goldens: text (cached prompt tokens are cache reads), tool calls (exact arguments; empty arguments are
+    /// `{}`), a length stop, a content filter and a `refusal` (both stop with `refusal`, the refusal text a text block: R4),
+    /// and cache writes (R3: written prompt tokens are cache writes, not input); each usage is final.
     @Test func responseGoldens() async throws {
         let cases: [(String, GatewayUsage)] = [
             ("text", GatewayUsage(inputTokens: 20, outputTokens: 5, cacheReadTokens: 100, cacheWriteTokens: 0)),
             ("tool-call", GatewayUsage(inputTokens: 300, outputTokens: 40, cacheReadTokens: 0, cacheWriteTokens: 0)),
             ("length", GatewayUsage(inputTokens: 10, outputTokens: 3, cacheReadTokens: 0, cacheWriteTokens: 0)),
             ("content-filter", GatewayUsage(inputTokens: 10, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0)),
+            ("refusal", GatewayUsage(inputTokens: 40, outputTokens: 6, cacheReadTokens: 0, cacheWriteTokens: 0)),
+            ("cache-write", GatewayUsage(inputTokens: 1000, outputTokens: 5, cacheReadTokens: 4000, cacheWriteTokens: 7000)),
         ]
         for (name, usage) in cases {
             let (outcome, error, response) = try await Self.respond(try OpenAIFixture.data("response-\(name)", "json"))

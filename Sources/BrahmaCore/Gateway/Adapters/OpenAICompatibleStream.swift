@@ -19,11 +19,15 @@ import Foundation
 /// at most `maxStreamBytes`. Text is never held: each delta is emitted as it is read. A line that is not JSON, a provider
 /// error chunk, `[DONE]` or the end of the stream before a finish reason also end the reply with an `error` event.
 ///
-/// Usage (Ruling X1-37): `prompt_tokens` less `prompt_tokens_details.cached_tokens` is input, the cached tokens are cache
-/// reads, `completion_tokens` is output. It is final (`outcome.complete`) only when a usage chunk arrived with or after the
-/// finish reason and the stream then ended normally (`[DONE]`, or its end with nothing wrong). A usage with a count that is
-/// not a whole number from 0 to `GatewayUsage.maxTokens` (−5, 10¹²), or cached tokens above the prompt, is no usage at all:
-/// the meter charges the estimate, never a negative or absurd amount.
+/// A refusal (R4, `docs/research/x1b-0-probes.md` §3): `delta.refusal` text is streamed as text, like `content`, and the reply
+/// stops with `refusal`, as does `finish_reason: content_filter` (Messages' `refusal` is how Anthropic's own refusals end).
+///
+/// Usage (Ruling X1-37, R3): `prompt_tokens` less `prompt_tokens_details.cached_tokens` and `.cache_write_tokens` is input,
+/// the cached tokens are cache reads, the written ones cache writes, `completion_tokens` is output. It is final
+/// (`outcome.complete`) only when a usage chunk arrived with or after the finish reason and the stream then ended normally
+/// (`[DONE]`, or its end with nothing wrong). A usage with a count that is not a whole number from 0 to
+/// `GatewayUsage.maxTokens` (−5, 10¹²), or cached and written tokens above the prompt, is no usage at all: the meter charges
+/// the estimate, never a negative or absurd amount.
 public struct OpenAICompatibleStream {
     /// The longest SSE line read (a 50 MB event is refused at 1 MiB, never buffered).
     public static let maxLineBytes = 1 << 20
@@ -51,6 +55,8 @@ public struct OpenAICompatibleStream {
     private var calls: [Int: ToolCall] = [:]
     private var callOrder: [Int] = []
     private var finishReason: String?
+    /// The reply sent `delta.refusal` text.
+    private var refused = false
     private var usage: GatewayUsage?
     private var usageInvalid = false
     private var usageAfterFinish = false
@@ -193,6 +199,12 @@ public struct OpenAICompatibleStream {
                     if !text.isEmpty { events += self.text(text) }
                 default: return events + malformed()
                 }
+                switch delta["refusal"] {
+                case .none, .some(.null): break
+                case .some(.string(let text)):
+                    if !text.isEmpty { refused = true; events += self.text(text) }
+                default: return events + malformed()
+                }
                 switch delta["tool_calls"] {
                 case .none, .some(.null): break
                 case .some(.array(let deltas)):
@@ -310,7 +322,7 @@ public struct OpenAICompatibleStream {
             events.append(.contentBlockDelta(index: block, delta: .object(["type": .string("input_json_delta"), "partial_json": .string(input)])))
             events.append(.contentBlockStop(index: block))
         }
-        finishReason = Self.stopReason(reason, hasToolCalls: !callOrder.isEmpty)
+        finishReason = Self.stopReason(reason, hasToolCalls: !callOrder.isEmpty, refused: refused)
         calls.removeAll()
         toolBytes = 0
         return events
@@ -352,10 +364,11 @@ public struct OpenAICompatibleStream {
 
     /// `finish_reason` as a Messages `stop_reason` (Ruling 58 m2): `length` → `max_tokens`; otherwise `tool_use` exactly when
     /// the reply made tool calls (whatever the reason says: `stop`, `content_filter` or an unknown one with calls, and never
-    /// `tool_use` without one), else `end_turn`.
-    static func stopReason(_ reason: String?, hasToolCalls: Bool) -> String {
+    /// `tool_use` without one); otherwise `refusal` for `content_filter` or a reply that sent refusal text (R4), else `end_turn`.
+    static func stopReason(_ reason: String?, hasToolCalls: Bool, refused: Bool) -> String {
         if reason == "length" { return "max_tokens" }
-        return hasToolCalls ? "tool_use" : "end_turn"
+        if hasToolCalls { return "tool_use" }
+        return (reason == "content_filter" || refused) ? "refusal" : "end_turn"
     }
 
     /// What a tool call whose arguments are not a JSON object is given instead: no tool takes it, so it fails validation.
@@ -400,12 +413,19 @@ public struct OpenAICompatibleStream {
     }
 
     /// A Chat Completions `usage` object as `GatewayUsage`, or nil when any count is missing, not a whole number, below zero,
-    /// above `GatewayUsage.maxTokens`, or the cached tokens exceed the prompt.
+    /// above `GatewayUsage.maxTokens`, or the cached and written tokens together exceed the prompt.
+    ///
+    /// `prompt_tokens` holds both: OpenAI's prompt-caching guide (developers.openai.com/api/docs/guides/prompt-caching,
+    /// retrieved 2026-12-18) splits a usage of 12,000 input, 4,000 `cached_tokens` and 7,000 `cache_write_tokens` as "1,000
+    /// input tokens are ordinary input: `12000 - 4000 - 7000`", and "`cached_tokens` counts billed reads and excludes tokens
+    /// charged as writes", so the three never overlap. Writes cost 1.25× (30-minute) or 2.5× (12-hour) input, which Chat does
+    /// not split: they are metered at the write rate, never below input (`Price.cacheWriteRate`), so a reply is never metered
+    /// lower than when its writes were read as plain input.
     static func usage(_ value: StrictJSON) -> GatewayUsage? {
         guard case .object = value, let prompt = count(value["prompt_tokens"]), let completion = count(value["completion_tokens"]) else {
             return nil
         }
-        var cached = 0
+        var cached = 0, written = 0
         switch value["prompt_tokens_details"] {
         case .none, .some(.null): break
         case .some(let details):
@@ -416,9 +436,16 @@ public struct OpenAICompatibleStream {
                 guard let c = count(n) else { return nil }
                 cached = c
             }
+            switch details["cache_write_tokens"] {
+            case .none, .some(.null): break
+            case .some(let n):
+                guard let w = count(n) else { return nil }
+                written = w
+            }
         }
-        guard cached <= prompt else { return nil }
-        return GatewayUsage(inputTokens: prompt - cached, outputTokens: completion, cacheReadTokens: cached, cacheWriteTokens: 0)
+        guard cached + written <= prompt else { return nil }
+        return GatewayUsage(inputTokens: prompt - cached - written, outputTokens: completion, cacheReadTokens: cached,
+                            cacheWriteTokens: written)
     }
 
     /// A token count: a JSON integer from 0 to `GatewayUsage.maxTokens`.

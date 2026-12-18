@@ -16,9 +16,10 @@ import Testing
         #expect(fresh.stdout.contains("anthropic/claude-haiku-5-5  in $0.5  out $2.5  cache read $0.05  cache write $1  pinned 2026-10-06\n"), "\(fresh.stdout)")
         #expect(!fresh.stdout.contains("owner"), "\(fresh.stdout)")
 
+        // An unset cache-write rate shows the rate in force: 2.5× input (Ruling 37).
         let set = try runBrahma(["settings", "model-price", "openai/gpt-x", "1.5", "6", "--cache-read", "0.4"], home: home)
         #expect(set.status == 0, "\(set.stderr)")
-        #expect(set.stdout == "openai/gpt-x  in $1.5  out $6  cache read $0.4  cache write $1.5  owner\n", "\(set.stdout)")
+        #expect(set.stdout == "openai/gpt-x  in $1.5  out $6  cache read $0.4  cache write $3.75  owner\n", "\(set.stdout)")
         let over = try runBrahma(["settings", "model-price", "anthropic/claude-opus-5-5", "7", "30", "--cache-read", "0.5",
                                   "--cache-write", "9"], home: home)
         #expect(over.status == 0, "\(over.stderr)")
@@ -29,8 +30,8 @@ import Testing
         #expect(try runBrahma(["settings", "model-price", "openrouter/acme/model-1", "3", "4"], home: home).status == 0)
 
         let list = try runBrahma(["settings", "model-price"], home: home).stdout
-        #expect(list.contains("openai/gpt-x  in $1.5  out $6  cache read $0.4  cache write $1.5  owner\n"), "\(list)")
-        #expect(list.contains("openrouter/acme/model-1  in $3  out $4  cache read $3  cache write $3  owner\n"), "\(list)")
+        #expect(list.contains("openai/gpt-x  in $1.5  out $6  cache read $0.4  cache write $3.75  owner\n"), "\(list)")
+        #expect(list.contains("openrouter/acme/model-1  in $3  out $4  cache read $3  cache write $7.5  owner\n"), "\(list)")
         #expect(list.contains("anthropic/claude-opus-5-5  in $7  out $30  cache read $0.5  cache write $9  owner\n"), "\(list)")
         #expect(list.contains("anthropic/claude-opus-5-5  in $4  out $20  cache read $0.2  cache write $8  pinned 2026-10-06, overridden by owner\n"), "\(list)")
 

@@ -65,7 +65,7 @@ extension SettingsGroup {
                 let source = "pinned \(PriceBook.pinnedOn)" + (ownerKeys.contains(key) ? ", overridden by owner" : "")
                 entries.append((key: key, rank: 1, price: Optional(price), source: source))
             }
-            print("USD per million tokens; pinned prices as of \(PriceBook.pinnedOn); an unset cache rate is the pinned rate, else the input rate")
+            print("USD per million tokens; pinned prices as of \(PriceBook.pinnedOn); an unset cache rate is the pinned rate, else the input rate (cache write: 2.5× input)")
             for e in entries.sorted(by: { ($0.key, $0.rank) < ($1.key, $1.rank) }) { print(Self.line(e.key, e.price, e.source)) }
         }
 

@@ -6,7 +6,7 @@ import Foundation
 /// tool calls accumulated by index, usage only from the final chunk (Ruling X1-37), every bound enforced (Review Focus 3),
 /// and the event order `claude` requires (inventory (d)).
 @Suite(.scratch, .serialized) struct OpenAICompatibleStreamTests {
-    static let fixtures = ["stream-text", "stream-tool-call", "stream-interleaved", "stream-no-usage"]
+    static let fixtures = ["stream-text", "stream-tool-call", "stream-interleaved", "stream-no-usage", "stream-cache-write", "stream-refusal"]
 
     /// An SSE body of `data:` lines, ended by `[DONE]` unless `done` is false.
     static func sse(_ chunks: [String], done: Bool = true) -> Data {
@@ -140,6 +140,53 @@ import Foundation
         #expect(cut.outcome.usage == usage && !cut.outcome.complete)
         // …while the body's own end, after the finish reason and usage, is a normal end.
         #expect(cut.end(redact: OpenAIFixture.redact).last == .messageStop && cut.outcome.complete)
+    }
+
+    /// R3: cache writes (`prompt_tokens_details.cache_write_tokens`) are cache writes, cached tokens cache reads, and input is
+    /// what is left of the prompt (OpenAI's own example: 12,000 − 4,000 − 7,000 = 1,000 ordinary input tokens). Writes and
+    /// reads together above the prompt are no usage (the meter charges the estimate).
+    @Test func cacheWritesAreCounted() throws {
+        let (events, stream) = Self.run(try OpenAIFixture.data("stream-cache-write", "sse"))
+        let usage = GatewayUsage(inputTokens: 1000, outputTokens: 5, cacheReadTokens: 4000, cacheWriteTokens: 7000)
+        #expect(Self.read(events) == Reading(text: "Done.", stopReason: "end_turn", usage: usage))
+        #expect(stream.outcome == UsageOutcome(usage: usage, complete: true))
+
+        let only = #"{"prompt_tokens":100,"completion_tokens":1,"prompt_tokens_details":{"cache_write_tokens":100}}"#
+        #expect(OpenAICompatibleStream.usage(try StrictJSON.parse(Data(only.utf8)))
+                    == GatewayUsage(inputTokens: 0, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 100))
+        for bad in [#"{"prompt_tokens":100,"completion_tokens":1,"prompt_tokens_details":{"cached_tokens":60,"cache_write_tokens":41}}"#,
+                    #"{"prompt_tokens":100,"completion_tokens":1,"prompt_tokens_details":{"cache_write_tokens":-1}}"#,
+                    #"{"prompt_tokens":100,"completion_tokens":1,"prompt_tokens_details":{"cache_write_tokens":"5"}}"#] {
+            #expect(OpenAICompatibleStream.usage(try StrictJSON.parse(Data(bad.utf8))) == nil, "\(bad)")
+        }
+    }
+
+    /// Ruling 37: reading cache writes never meters a stream lower than reading them as plain input did (before R3), whatever
+    /// the write rate the owner set or left unset; an unset write rate is the upper bound, 2.5× input.
+    @Test func cacheWritesNeverLowerTheCost() throws {
+        let (_, stream) = Self.run(try OpenAIFixture.data("stream-cache-write", "sse"))
+        let now = try #require(stream.outcome.usage)
+        let before = GatewayUsage(inputTokens: now.inputTokens + now.cacheWriteTokens, outputTokens: now.outputTokens,
+                                  cacheReadTokens: now.cacheReadTokens, cacheWriteTokens: 0)
+        for write in [nil, 0.5, 2.0, 2.5, 5.0] as [Double?] {
+            let price = Price(inPerMTok: 2, outPerMTok: 10, cacheReadPerMTok: 0.1, cacheWritePerMTok: write)
+            #expect(price.cost(now) >= price.cost(before), "\(String(describing: write))")
+        }
+        let unset = Price(inPerMTok: 2, outPerMTok: 10, cacheReadPerMTok: 0.1, cacheWritePerMTok: nil)
+        #expect(abs(unset.cost(now) - (1000 * 2 + 5 * 10 + 4000 * 0.1 + 7000 * 5) / 1_000_000) < 1e-12, "\(unset.cost(now))")
+    }
+
+    /// R4: `delta.refusal` text streams as a text block and the reply stops with `refusal`; so does `content_filter`.
+    @Test func refusalsStopWithRefusal() throws {
+        let (events, stream) = Self.run(try OpenAIFixture.data("stream-refusal", "sse"))
+        #expect(Self.read(events) == Reading(text: "I can't help with that.", stopReason: "refusal",
+                                             usage: GatewayUsage(inputTokens: 40, outputTokens: 6, cacheReadTokens: 0, cacheWriteTokens: 0)))
+        #expect(Self.orderingViolation(events) == nil && stream.outcome.complete)
+        let filtered = Self.run(Self.sse([#"{"choices":[{"index":0,"delta":{"content":"Part"}}]}"#,
+                                          #"{"choices":[{"index":0,"delta":{},"finish_reason":"content_filter"}]}"#])).events
+        #expect(Self.read(filtered).stopReason == "refusal" && Self.read(filtered).text == "Part")
+        let bad = Self.run(Self.sse([#"{"choices":[{"index":0,"delta":{"refusal":7}}]}"#])).events
+        #expect(bad.last == .error(type: "api_error", message: "Brahma: the provider stream is malformed"))
     }
 
     /// No usage chunk: the usage is nil (the meter charges the estimate); the client still gets a whole, ordered stream.
@@ -320,16 +367,20 @@ import Foundation
     }
 
     /// Ruling 58 m2: `tool_use` exactly when the reply made tool calls (unless it stopped at `length`), whatever the finish
-    /// reason says; never `tool_use` without a call.
+    /// reason says; never `tool_use` without a call. Without calls, `content_filter` is `refusal` (R4).
     @Test func stopReasonFollowsToolCalls() {
         let table: [(String?, Bool, String)] = [
             ("stop", false, "end_turn"), ("stop", true, "tool_use"), ("tool_calls", true, "tool_use"), ("tool_calls", false, "end_turn"),
-            ("content_filter", true, "tool_use"), ("content_filter", false, "end_turn"), ("length", true, "max_tokens"),
+            ("content_filter", true, "tool_use"), ("content_filter", false, "refusal"), ("length", true, "max_tokens"),
             ("length", false, "max_tokens"), ("weird", true, "tool_use"), ("weird", false, "end_turn"), (nil, false, "end_turn"),
         ]
         for (reason, calls, expected) in table {
-            #expect(OpenAICompatibleStream.stopReason(reason, hasToolCalls: calls) == expected, "\(String(describing: reason)) \(calls)")
+            #expect(OpenAICompatibleStream.stopReason(reason, hasToolCalls: calls, refused: false) == expected, "\(String(describing: reason)) \(calls)")
         }
+        // Refusal text (R4): `refusal` unless the reply made tool calls or hit its length.
+        #expect(OpenAICompatibleStream.stopReason("stop", hasToolCalls: false, refused: true) == "refusal")
+        #expect(OpenAICompatibleStream.stopReason("stop", hasToolCalls: true, refused: true) == "tool_use")
+        #expect(OpenAICompatibleStream.stopReason("length", hasToolCalls: false, refused: true) == "max_tokens")
         let call = #"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c","function":{"name":"Read","arguments":"{}"}}]}}]}"#
         let filtered = Self.run(Self.sse([call, #"{"choices":[{"index":0,"delta":{},"finish_reason":"content_filter"}]}"#])).events
         #expect(Self.read(filtered).stopReason == "tool_use")
