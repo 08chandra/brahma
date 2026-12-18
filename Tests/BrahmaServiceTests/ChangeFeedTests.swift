@@ -233,6 +233,37 @@ struct ChangeFeedTests {
         withExtendedLifetime(key) {}
     }
 
+    /// A suspend (`setSource(nil)`) during an open in progress: it returns only once what that open made is closed (the
+    /// check that opened it finds the source replaced and closes it before reading), so a restore's openers check right
+    /// after finds nothing open. The opener holds until the feed's generation moved, i.e. until `setSource(nil)` began.
+    @Test func noSourceWaitsForAnOpenInProgress() {
+        let slow = FakeChangeSource(epoch: "slow")
+        let inOpen = DispatchSemaphore(value: 0)
+        let feed = ChangeFeed(clock: ManualAwakeClock(), trigger: .manual)
+        feed.setSource {
+            let before = feed.currentGeneration
+            inOpen.signal()
+            while feed.currentGeneration == before { sched_yield() }
+            return slow
+        }
+        let key = Key(), sent = Sent()
+        feed.subscribe(ObjectIdentifier(key)) { sent.append($0) }
+        let checkedResult = Sent(), checkDone = DispatchSemaphore(value: 0)
+        Thread {
+            if let event = feed.check() { checkedResult.append(event) }
+            checkDone.signal()
+        }.start()
+        inOpen.wait()
+        feed.setSource(nil)
+        #expect(slow.isClosed, "closed before setSource(nil) returned")
+        checkDone.wait()
+        #expect(checkedResult.events.isEmpty && sent.events.isEmpty, "nothing read from it, nothing sent")
+        #expect(slow.readCount == 0)
+        feed.check()
+        #expect(sent.events.isEmpty, "no source now")
+        withExtendedLifetime(key) {}
+    }
+
     /// The timer loop runs only while anyone subscribes, and ends with the last subscriber.
     @Test func timerRunsOnlyWhileSubscribed() async {
         let source = FakeChangeSource()

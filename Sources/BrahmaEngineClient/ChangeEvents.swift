@@ -5,9 +5,9 @@ extension EngineClient {
     /// counters first, then a `ChangedEvent` whenever a topic moved, at most one every `ChangeFeed.coalesce` (100 ms). Topic
     /// ids and counters only, never data; the reader reloads what depends on `ChangedEvent.moved(since:)`. Needs no owner
     /// proof. Kept across reconnects like every subscription (the service sends the counters again on each one, so nothing
-    /// that moved meanwhile is missed); ends when the client is closed, or when a service that does not know the stream (an
-    /// older build) refuses it: then only this stream ends, and the client's other subscriptions are sent again without it
-    /// (`events`). A reader keeps its own fallback poll and safety refresh for the times there is no stream. Nothing is
+    /// that moved meanwhile is missed); ends when the client is closed, or at once with a service that does not serve the
+    /// stream (an older build: its Welcome does not list `WireCapability.changes`), while the client's other subscriptions
+    /// go on without it (`events`). A reader keeps its own fallback poll and safety refresh for the times there is no stream. Nothing is
     /// pushed while the engine is suspended, stopped or failed (it has no store open): a connected, silent stream is not
     /// proof that nothing changed; the state stream says which state the engine is in.
     public func changes() -> AsyncStream<ChangedEvent> {

@@ -65,14 +65,35 @@ public struct Welcome: Codable, Equatable, Sendable {
     public var state: ServiceState
     /// This connection's owner-proof nonce (`OwnerProof`).
     public var nonce: Data
+    /// What this engine serves beyond the protocol version (`WireCapability`); nil from an engine that predates the list
+    /// (an older client ignores the key). Plan P Task 6: a client subscribes to `changes` only when it is listed.
+    public var capabilities: [String]?
     public init(protocol: Int = WireProtocol.version, build: BuildStamp, schemaVersion: String, engineId: String,
-                state: ServiceState, nonce: Data) {
+                state: ServiceState, nonce: Data, capabilities: [String]? = nil) {
         self.protocol = `protocol`
         self.build = build
         self.schemaVersion = schemaVersion
         self.engineId = engineId
         self.state = state
         self.nonce = nonce
+        self.capabilities = capabilities
+    }
+}
+
+/// The names a `Welcome` lists in `capabilities`: what an engine serves that an older one, of the same protocol version, does
+/// not.
+public enum WireCapability {
+    /// The `changes` event stream (`EventStream.changes`, Plan P Task 6).
+    public static let changes = "changes"
+    /// Every capability this build serves.
+    public static let all = [changes]
+}
+
+extension Welcome {
+    /// Whether the engine listed `capability` (an engine that sent no list serves none).
+    public func serves(_ capability: String) -> Bool {
+        guard let capabilities else { return false }
+        return capabilities.contains(capability)
     }
 }
 

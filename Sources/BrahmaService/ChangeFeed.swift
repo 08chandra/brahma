@@ -62,6 +62,14 @@ package final class ChangeFeed: @unchecked Sendable {
     private var stopped = false
     /// Closes that failed (a statement still alive); the connection then closes when its last reference goes.
     private var closeFailures = 0
+    /// Opens in progress (a check inside its opener, before what it opened is stored or closed). `setSource(nil)` and `stop`
+    /// wait for them, so the file is closed when they return (a restore's openers check runs right after a suspend).
+    private let opening = DispatchGroup()
+    /// The longest `setSource(nil)` and `stop` wait for an open in progress: past `ChangeWatch`'s 1 s busy timeout.
+    package static let openWait: DispatchTimeInterval = .seconds(2)
+
+    /// The generation now (tests).
+    package var currentGeneration: Int { lock.withLock { generation } }
 
     package init(clock: any AwakeClock, trigger: ChangeFeedTrigger = .timer(ChangeFeed.checkInterval),
                  coalesce: Duration = ChangeFeed.coalesce) {
@@ -71,7 +79,8 @@ package final class ChangeFeed: @unchecked Sendable {
     }
 
     /// The source to read from now on (nil: none). The current one is closed at once (after a read in progress on it
-    /// ends); the next check opens the new one and reads it in full.
+    /// ends); the next check opens the new one and reads it in full. With nil, it returns once nothing of the old Store's is
+    /// open: an open in progress (bounded by `openWait`) ends first, and the check that made it closes what it opened.
     package func setSource(_ open: (@Sendable () throws -> any ChangeSource)?) {
         let old = lock.withLock { () -> (any ChangeSource)? in
             generation += 1
@@ -80,6 +89,7 @@ package final class ChangeFeed: @unchecked Sendable {
             return takeSourceLocked()
         }
         close(old)
+        if open == nil { _ = opening.wait(timeout: .now() + Self.openWait) }
     }
 
     /// Sends `send` the counters from the next check on (replacing an earlier subscription under the same `id`).
@@ -112,6 +122,7 @@ package final class ChangeFeed: @unchecked Sendable {
             return takeSourceLocked()
         }
         close(old)
+        _ = opening.wait(timeout: .now() + Self.openWait)
     }
 
     /// What a check read, outside the lock.
@@ -132,21 +143,41 @@ package final class ChangeFeed: @unchecked Sendable {
                                           lastVersion: Int64?, full: Bool)? in
             guard !stopped, !subscribers.isEmpty, !checking else { return nil }
             checking = true
-            return (generation, source, source == nil ? opener : nil, lastVersion, current == nil)
+            let opener = source == nil ? self.opener : nil
+            if opener != nil { opening.enter() }
+            return (generation, source, opener, lastVersion, current == nil)
         }
         guard let begun else { return nil }
 
-        // 2. Without it: open, `data_version`, and the counters when it moved.
-        var opened: (any ChangeSource)?
-        if begun.source == nil, let opener = begun.opener {
+        // 2. Without it: open (what was opened is stored at once, or closed at once if the source was replaced meanwhile),
+        // `data_version`, and the counters when it moved.
+        var src = begun.source
+        var fresh = false
+        if let opener = begun.opener {
+            var opened: (any ChangeSource)?
             do { opened = try opener() } catch { opened = nil }
+            if let new = opened {
+                let stored = lock.withLock { () -> Bool in
+                    guard begun.generation == generation, !stopped else { return false }
+                    source = new
+                    lastVersion = nil
+                    return true
+                }
+                if stored {
+                    src = new
+                    fresh = true
+                } else {
+                    close(new)
+                }
+            }
+            opening.leave()
         }
         let reading: Reading
-        if let src = begun.source ?? opened {
+        if let src {
             do {
                 let version = try src.dataVersion()
                 // A newly opened source has no last version: it is read in full.
-                let last = opened == nil ? begun.lastVersion : nil
+                let last = fresh ? nil : begun.lastVersion
                 reading = version != last || begun.full ? .read(version: version, event: try src.read()) : .unmoved
             } catch {
                 reading = .failed
@@ -158,23 +189,17 @@ package final class ChangeFeed: @unchecked Sendable {
         // 3. Under the lock again: what was read applies only if the source is still the one read from.
         var toClose: [any ChangeSource] = []
         var toSend: [(@Sendable (ChangedEvent) -> Void, ChangedEvent)] = []
-        let fresh = lock.withLock { () -> ChangedEvent? in
+        let changed = lock.withLock { () -> ChangedEvent? in
             checking = false
-            guard begun.generation == generation, !stopped else {
-                if let opened { toClose.append(opened) }
-                return nil
-            }
-            if let opened {
-                source = opened
-                lastVersion = nil
-            }
-            var fresh: ChangedEvent?
+            // Replaced meanwhile: `setSource` took (and closed) what was stored; the reading is of a source gone.
+            guard begun.generation == generation, !stopped else { return nil }
+            var changed: ChangedEvent?
             switch reading {
             case .read(let version, let event):
                 lastVersion = version
                 if event != current {
                     current = event
-                    fresh = event
+                    changed = event
                 }
             case .failed:
                 // A read that failed (the file went away, a busy recovery): reopened and read in full next time.
@@ -183,7 +208,7 @@ package final class ChangeFeed: @unchecked Sendable {
             case .unmoved, .noSource:
                 break
             }
-            guard let current else { return fresh }
+            guard let current else { return changed }
             let now = clock.now
             for (id, subscriber) in subscribers where subscriber.sent != current {
                 if let at = subscriber.sentAt, now - at < coalesce { continue }
@@ -191,12 +216,12 @@ package final class ChangeFeed: @unchecked Sendable {
                 subscribers[id]?.sentAt = now
                 toSend.append((subscriber.send, current))
             }
-            return fresh
+            return changed
         }
         for old in toClose { close(old) }
         // Sent by the one check in progress, so in order per subscriber; a connection's send only queues the write.
         for (send, event) in toSend { send(event) }
-        return fresh
+        return changed
     }
 
     private func takeSourceLocked() -> (any ChangeSource)? {

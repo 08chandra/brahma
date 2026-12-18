@@ -98,8 +98,9 @@ public actor EngineClient {
     /// The service's events on `streams` (a log stream needs the owner key, which `ownerKey` is asked for each time the
     /// subscription is sent, so the key is never held here). Subscriptions add up: every stream gets every subscribed event.
     /// Kept across reconnects; ends when the client is closed, or when the service refuses the subscription. One exception:
-    /// an engine of an older build refuses a subscription naming `changes` (Plan P Task 6), which it does not know; the
-    /// subscription is then sent again without it, and only the subscribers that asked for nothing else end.
+    /// `changes` (Plan P Task 6) is asked for only from an engine whose Welcome lists it (`WireCapability.changes`), and
+    /// dropped too when an engine refuses it the way an older build does (`isUnknownStreamRefusal`); the rest is subscribed
+    /// without it, and only the subscribers that asked for nothing else end. Any other refusal ends every stream.
     public func events(_ streams: Set<EventStream>, ownerKey: (@Sendable () -> Data?)? = nil) -> AsyncStream<ServiceEvent> {
         let (stream, continuation) = AsyncStream.makeStream(of: ServiceEvent.self, bufferingPolicy: .bufferingNewest(256))
         guard !isClosed else {
@@ -221,19 +222,25 @@ public actor EngineClient {
     }
 
     private func subscribeOrRetry() async {
-        guard let s = subscription, !isClosed else { return }
+        guard var s = subscription, !isClosed else { return }
         do {
+            // Plan P Task 6: `changes` is asked for only from an engine that lists it in its Welcome. One that does not
+            // (an older build) would refuse the whole Subscribe; the others are asked for without it, and only the
+            // subscribers of nothing but `changes` end.
+            if s.streams.contains(.changes), !(try await self.connect()).serves(WireCapability.changes) {
+                dropChangesStream()
+                guard let rest = subscription, !isClosed else { return }
+                s = rest
+            }
             _ = try await send(Subscribe(streams: s.streams), ownerKey: s.streams.contains(.log) ? s.ownerKey?() : nil)
         } catch let error as WireError {
-            // An older engine refuses a Subscribe naming `changes` as malformed (it cannot decode the stream): the others are
-            // asked for again without it, and only the subscribers of nothing but `changes` end. A refusal for another
-            // reason (a log stream without the owner's proof, say) comes again on that retry and ends every stream.
-            if s.streams.contains(.changes), error != .ownerProofRequired {
+            // The fallback: an engine that listed `changes` and still refuses it the way an older build does.
+            if s.streams.contains(.changes), Self.isUnknownStreamRefusal(error) {
                 dropChangesStream()
                 await subscribeOrRetry()
                 return
             }
-            // Refused: asking again changes nothing; the streams end.
+            // Refused (a log stream without the owner's proof, say): asking again changes nothing; the streams end.
             for continuation in subscribers.values { continuation.finish() }
             subscribers = [:]
             subscriberStreams = [:]
@@ -241,6 +248,14 @@ public actor EngineClient {
         } catch {
             scheduleReconnect()
         }
+    }
+
+    /// How an engine that cannot read a stream in a Subscribe refuses it: its strict body check (`IPCServer.bodyIsStrict`,
+    /// which every build since SVC-4 runs first) answers "malformed request"; a request it has no policy row for answers
+    /// "the engine does not know that request". Any other refusal is not about the stream.
+    static func isUnknownStreamRefusal(_ error: WireError) -> Bool {
+        guard case .refused(let why) = error else { return false }
+        return why == "malformed request" || why == "the engine does not know that request"
     }
 
     /// Takes `changes` out of the subscription: a subscriber of it alone ends, one of more streams keeps the rest.

@@ -46,6 +46,8 @@ struct WireTests {
         try roundTrip(ReleaseHold(), type: ReleaseHold.type)
         try roundTrip(Welcome(build: Self.stamp, schemaVersion: "v42", engineId: "e-1", state: .running, nonce: Self.nonce),
                       type: Welcome.type, kind: .response)
+        try roundTrip(Welcome(build: Self.stamp, schemaVersion: "v42", engineId: "e-1", state: .running, nonce: Self.nonce,
+                              capabilities: WireCapability.all), type: Welcome.type, kind: .response)
         try roundTrip(Self.report(), type: StatusRequest.type, kind: .response)
         try roundTrip(HoldStatus(held: true, leaseRemainingSeconds: 540, runningByCompany: ["c1": 1]), type: HoldForUpgrade.type, kind: .response)
         try roundTrip(Accepted(deferredUntilResume: true), type: RestartForUpgrade.type, kind: .response)

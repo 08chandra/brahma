@@ -814,7 +814,7 @@ actor ServiceCore: ServiceRequestHandling {
         connection.greet(ServiceConnection.Greeted(role: hello.role, peer: peer, buildMismatch: mismatch, start: start,
                                                    ancestors: ancestors))
         let welcome = Welcome(build: build, schemaVersion: Migrations.newest, engineId: engineId, state: machine.state,
-                              nonce: connection.nonce)
+                              nonce: connection.nonce, capabilities: WireCapability.all)
         return (Self.answer(to: envelope, welcome), true)
     }
 

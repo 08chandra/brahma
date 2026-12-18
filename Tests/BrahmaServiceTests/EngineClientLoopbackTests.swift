@@ -14,6 +14,8 @@ final class FakeService: @unchecked Sendable {
     let paths: BrahmaPaths
     let nonce = Data((0..<32).map { UInt8(255 - $0) })
     let stamp = BuildStamp(version: "0.2.0", build: "dev")
+    /// What the Welcome lists (`Welcome.capabilities`); nil, as from an engine that predates the list, by default.
+    let capabilities: [String]?
     private let listener: Int32
     private let lockFd: Int32
     private let lock = NSLock()
@@ -23,8 +25,9 @@ final class FakeService: @unchecked Sendable {
 
     /// `lockPid` and `startTime` (default: that process's real start) are what `service.lock` records; `holdLock: false`
     /// leaves the file unlocked, as a dead service leaves it.
-    init(lockPid: Int32 = getpid(), startTime: Double? = nil, holdLock: Bool = true,
+    init(lockPid: Int32 = getpid(), startTime: Double? = nil, holdLock: Bool = true, capabilities: [String]? = nil,
          answer: @escaping @Sendable (FakeService, Envelope) -> [Envelope] = { _, _ in [] }) throws {
+        self.capabilities = capabilities
         let home = try Scratch.homeDir()
         paths = BrahmaPaths(home: home, workspaces: home.appending(path: "workspaces", directoryHint: .isDirectory))
         let run = EngineSocket.runDirectory(paths)
@@ -64,7 +67,8 @@ final class FakeService: @unchecked Sendable {
             while let envelope = (try? Framing.decode(from: &buffer)) ?? nil {
                 lock.withLock { log.append(envelope) }
                 let out = envelope.type == Hello.type
-                    ? [reply(to: envelope, Welcome(build: stamp, schemaVersion: "v1", engineId: "e-test", state: .running, nonce: nonce), type: Welcome.type)]
+                    ? [reply(to: envelope, Welcome(build: stamp, schemaVersion: "v1", engineId: "e-test", state: .running, nonce: nonce,
+                                            capabilities: capabilities), type: Welcome.type)]
                     : answer(self, envelope)
                 for response in out {
                     guard let frame = try? Framing.encode(response) else { continue }

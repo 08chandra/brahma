@@ -72,19 +72,31 @@ struct ChangeFeedProcessTests {
         #expect(try await h.stop() == 0)
     }
 
-    /// A new client and an engine of an older build, which refuses a Subscribe naming `changes` as malformed (it cannot
-    /// decode the stream): only the changes stream ends; the state stream is subscribed again without it and keeps going.
-    @Test func olderEngineEndsOnlyTheChangesStream() async throws {
-        let service = try FakeService { service, request in
-            guard request.type == Subscribe.type else { return [] }
-            let subscribe = try? request.decode(Subscribe.self)
-            if subscribe?.streams.contains(.changes) ?? true {
-                return [service.reply(to: request, WireError.refused("malformed request"), type: WireError.type)]
-            }
-            return [service.reply(to: request, Ack(), type: Subscribe.type),
-                    Envelope(id: 0, kind: .event, type: ServiceEvent.type,
-                             body: (try? Envelope.bodyOf(ServiceEvent.state(.running))) ?? .null)]
+    /// The Subscribe an engine of a build before Plan P could read: its `EventStream` had `state` and `log` only.
+    struct OlderSubscribe: Codable {
+        enum Stream: String, Codable { case state, log }
+        var streams: Set<Stream>
+    }
+
+    /// An engine of an older build, answering a Subscribe as it does: its strict body check (`IPCServer.bodyIsStrict`)
+    /// cannot read a stream it does not know and refuses "malformed request"; else an `Ack` and one state event.
+    static func olderEngine(_ service: FakeService, _ request: Envelope) -> [Envelope] {
+        guard request.type == Subscribe.type else { return [] }
+        guard (try? request.decodeStrict(OlderSubscribe.self)) != nil else {
+            return [service.reply(to: request, WireError.refused("malformed request"), type: WireError.type)]
         }
+        return [service.reply(to: request, Ack(), type: Subscribe.type),
+                Envelope(id: 0, kind: .event, type: ServiceEvent.type, body: (try? Envelope.bodyOf(ServiceEvent.state(.running))) ?? .null)]
+    }
+
+    static func subscribes(_ service: FakeService) -> [Set<EventStream>] {
+        service.received.filter { $0.type == Subscribe.type }.compactMap { try? $0.decode(Subscribe.self).streams }
+    }
+
+    /// A new client and an engine of an older build (its Welcome lists no capabilities): `changes` is never asked for; the
+    /// changes stream ends, the state stream goes on.
+    @Test func olderEngineEndsOnlyTheChangesStream() async throws {
+        let service = try FakeService(answer: Self.olderEngine)
         let client = EngineClient(paths: service.paths, role: .app, build: service.stamp)
         var state = await client.events([.state]).makeAsyncIterator()
         var changes = await client.changes().makeAsyncIterator()
@@ -92,8 +104,41 @@ struct ChangeFeedProcessTests {
         #expect(await state.next() == .state(.running), "the state stream does not")
         await client.close()
         service.finish()
-        let subscribes = service.received.filter { $0.type == Subscribe.type }.compactMap { try? $0.decode(Subscribe.self) }
-        #expect(subscribes.contains { $0.streams.contains(.changes) }, "it was asked for")
-        #expect(subscribes.last?.streams == [.state], "then the rest without it")
+        #expect(!Self.subscribes(service).isEmpty && Self.subscribes(service).allSatisfy { !$0.contains(.changes) },
+                "decided from the Welcome: \(Self.subscribes(service))")
+    }
+
+    /// The fallback: an engine that lists `changes` yet refuses it the way an older build does. The Subscribe is sent again
+    /// without it; only the changes stream ends.
+    @Test func olderEngineRefusalDropsOnlyChanges() async throws {
+        let service = try FakeService(capabilities: WireCapability.all, answer: Self.olderEngine)
+        let client = EngineClient(paths: service.paths, role: .app, build: service.stamp)
+        var state = await client.events([.state]).makeAsyncIterator()
+        var changes = await client.changes().makeAsyncIterator()
+        #expect(await changes.next() == nil, "the changes stream ends")
+        #expect(await state.next() == .state(.running), "the state stream does not")
+        await client.close()
+        service.finish()
+        #expect(Self.subscribes(service).contains { $0.contains(.changes) }, "it was asked for")
+        #expect(Self.subscribes(service).last == [.state], "then the rest without it")
+    }
+
+    /// Any other refusal of a Subscribe naming `changes` is not retried: as before, every stream of it ends.
+    @Test func otherRefusalIsNotRetried() async throws {
+        let service = try FakeService(capabilities: WireCapability.all) { service, request in
+            guard request.type == Subscribe.type else { return [] }
+            return [service.reply(to: request, WireError.refused("too many event subscriptions without the owner's proof"),
+                                  type: WireError.type)]
+        }
+        let client = EngineClient(paths: service.paths, role: .app, build: service.stamp)
+        var events = await client.events([.state, .changes]).makeAsyncIterator()
+        #expect(await events.next() == nil, "the whole subscription ends")
+        await client.close()
+        service.finish()
+        #expect(Self.subscribes(service) == [[.state, .changes]], "sent once, not again without changes")
+        #expect(!EngineClient.isUnknownStreamRefusal(.buildMismatch(engine: service.stamp, client: service.stamp)))
+        #expect(!EngineClient.isUnknownStreamRefusal(.protocolMismatch(engine: 1, client: 2)))
+        #expect(!EngineClient.isUnknownStreamRefusal(.ownerProofRequired))
+        #expect(EngineClient.isUnknownStreamRefusal(.refused("malformed request")))
     }
 }
