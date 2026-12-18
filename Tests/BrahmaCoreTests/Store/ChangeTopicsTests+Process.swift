@@ -7,8 +7,8 @@ import GRDB
 
 /// Plan P Task 5 (POL-1; spec §5.5, pinned numbers): the triggers' cost on the two hottest tables. Timing, so process tier.
 /// 10,000 inserts into `activityEvent` and into `message`, one transaction each as the engine writes them, into an in-memory
-/// copy of the schema with and without the table's `ct_` triggers: the throughput with them must be at least `gate` of the
-/// throughput without, or the table is not trigger-mapped. `activityEvent` failed it (0.67 on the first run), so it is
+/// copy of the schema with and without the table's `ct_` triggers, timed in thread CPU time (the machine's load does not
+/// count): the throughput with them must be at least `gate` of the throughput without, or the table is not trigger-mapped. `activityEvent` failed it (0.67 on the first run), so it is
 /// `ChangeTopics.cursorPolled` ("cursor-polled (bench)"): its topic is read from its AUTOINCREMENT sequence and the app keeps
 /// its cursor for it (Task 7).
 @Suite(.scratch, .processTier, .timeLimit(.minutes(5))) struct ChangeTopicsBenchTests {
@@ -31,15 +31,25 @@ import GRDB
         return store
     }
 
-    /// Seconds for `rows` single-row insert transactions of `sql` (the row number is its only argument).
+    /// CPU seconds of the writing thread for `rows` single-row insert transactions of `sql` (the row number is its only
+    /// argument), all on one connection inside one database access, so the thread's CPU clock covers exactly the inserts and
+    /// the machine's load (other lanes, other suites) does not count.
     static func time(_ store: Store, _ sql: String) throws -> Double {
-        let clock = ContinuousClock()
-        let start = clock.now
-        for i in 0..<rows {
-            try store.writer.write { db in try db.execute(sql: sql, arguments: [i]) }
+        try store.writer.writeWithoutTransaction { db in
+            func cpu() -> Double {
+                var t = timespec()
+                clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t)
+                return Double(t.tv_sec) + Double(t.tv_nsec) / 1e9
+            }
+            let start = cpu()
+            for i in 0..<rows {
+                try db.inTransaction {
+                    try db.execute(sql: sql, arguments: [i])
+                    return .commit
+                }
+            }
+            return cpu() - start
         }
-        let elapsed = clock.now - start
-        return Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
     }
 
     static let inserts: [(table: String, sql: String)] = [
@@ -49,14 +59,14 @@ import GRDB
 
     @Test func triggerOverheadWithinGate() throws {
         for insert in Self.inserts {
-            // The better of two runs each, interleaved, so a burst of machine load hits both sides alike.
+            // The better of three runs each, interleaved.
             var with = Double.infinity, without = Double.infinity
-            for _ in 0..<2 {
+            for _ in 0..<3 {
                 without = min(without, try Self.time(try Self.store(triggers: false, table: insert.table), insert.sql))
                 with = min(with, try Self.time(try Self.store(triggers: true, table: insert.table), insert.sql))
             }
             let ratio = without / with
-            print("ChangeTopicsBenchTests: \(insert.table): \(Self.rows) inserts, \(String(format: "%.3f", without)) s without triggers, \(String(format: "%.3f", with)) s with: throughput ratio \(String(format: "%.2f", ratio))")
+            print("ChangeTopicsBenchTests: \(insert.table): \(Self.rows) inserts, \(String(format: "%.3f", without)) s CPU without triggers, \(String(format: "%.3f", with)) s with: throughput ratio \(String(format: "%.2f", ratio))")
             // A table under the gate must not be trigger-mapped (cursor-polled or unobserved instead).
             #expect(ratio >= Self.gate || ChangeTopics.map[insert.table] == nil,
                     "\(insert.table): throughput with triggers is \(ratio) of without (gate \(Self.gate)); make it cursor-polled")
