@@ -207,6 +207,28 @@ enum OpenAIFixture {
         }
     }
 
+    /// R4 whole responses: `content` and `refusal` are one text block (as the stream sends them), tool calls alongside a
+    /// refusal are kept (`tool_use`), and a `content_filter` reply's tool calls are never read — not even one with a bad name.
+    @Test func wholeRefusalsAndFilteredToolCalls() async throws {
+        func reply(_ message: String, _ finish: String) -> Data {
+            Data(#"{"id":"c","model":"m","choices":[{"index":0,"message":\#(message),"finish_reason":"\#(finish)"}],"usage":{"prompt_tokens":4,"completion_tokens":2}}"#.utf8)
+        }
+        let usage = #""usage":{"input_tokens":4,"output_tokens":2,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}"#
+        let mixed = reply(#"{"role":"assistant","content":"Partly: ","refusal":"not that.","tool_calls":[{"id":"call_1","type":"function","function":{"name":"Read","arguments":"{\"p\":1}"}}]}"#, "tool_calls")
+        let filtered = reply(#"{"role":"assistant","content":"Part","refusal":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"Read","arguments":"{}"}},{"id":"x","type":"function","function":{"name":"bad name","arguments":"{"}}]}"#, "content_filter")
+        let cases: [(Data, String)] = [
+            (mixed, #"{"id":"c","type":"message","role":"assistant","model":"m","content":[{"type":"text","text":"Partly: not that."},{"type":"tool_use","id":"call_1","name":"Read","input":{"p":1}}],"stop_reason":"tool_use","stop_sequence":null,"#),
+            (filtered, #"{"id":"c","type":"message","role":"assistant","model":"m","content":[{"type":"text","text":"Part"}],"stop_reason":"end_turn","stop_sequence":null,"#),
+        ]
+        for (body, expected) in cases {
+            let (outcome, error, response) = try await Self.respond(body)
+            #expect(error == nil && outcome?.complete == true, "\(String(describing: error))")
+            #expect(response?.text == expected + usage, "\(response?.text ?? "")")
+        }
+        let bad = try await Self.respond(reply(#"{"role":"assistant","content":null,"refusal":["no"]}"#, "stop"))
+        #expect(bad.error == .upstream(status: 502, message: "Brahma: the provider sent a malformed response"))
+    }
+
     /// The error golden: an OpenAI error body echoing the key. As a 401 it is relayed as a 400 (the turn ends at once); inside
     /// a 200 it is a 502; either way redacted.
     @Test func errorResponseGolden() async throws {

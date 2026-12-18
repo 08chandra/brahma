@@ -19,8 +19,9 @@ import Foundation
 /// at most `maxStreamBytes`. Text is never held: each delta is emitted as it is read. A line that is not JSON, a provider
 /// error chunk, `[DONE]` or the end of the stream before a finish reason also end the reply with an `error` event.
 ///
-/// A refusal (R4, `docs/research/x1b-0-probes.md` §3): `delta.refusal` text is streamed as text, like `content`, and the reply
-/// stops with `refusal`, as does `finish_reason: content_filter` (Messages' `refusal` is how Anthropic's own refusals end).
+/// A refusal (R4, `docs/research/x1b-0-probes.md` §3): `delta.refusal` text is streamed as text, like `content`. A reply the
+/// provider filtered (`finish_reason: content_filter`) never runs a tool: its tool calls, whole or partial, are dropped. Both
+/// stop with `end_turn` until `emitRefusalStopReason` is turned on (see there).
 ///
 /// Usage (Ruling X1-37, R3): `prompt_tokens` less `prompt_tokens_details.cached_tokens` and `.cache_write_tokens` is input,
 /// the cached tokens are cache reads, the written ones cache writes, `completion_tokens` is output. It is final
@@ -37,6 +38,12 @@ public struct OpenAICompatibleStream {
     public static let maxStreamBytes = 64 << 20
     /// The most tool calls one reply may make.
     public static let maxToolCalls = 128
+
+    /// Whether a refusal (`content_filter`, or refusal text without tool calls) stops with Messages' `refusal` rather than
+    /// `end_turn`. Off until a live probe shows what `claude` does with it (x1b-0-probes.md §9, L5 O5): `claude` reads
+    /// `refusal` as an assistant error with its own fallback-model path, and a gateway turn's `--fallback-model` is its
+    /// `--model` (`ClaudeGatewayCompile`), so it might resend the request (charged twice) or end the turn as an error.
+    static let emitRefusalStopReason = false
 
     /// One tool call being accumulated.
     private struct ToolCall {
@@ -305,9 +312,11 @@ public struct OpenAICompatibleStream {
         return events
     }
 
-    /// The finish reason: the open text block closes, every tool call is emitted whole, in the order the calls began.
+    /// The finish reason: the open text block closes, every tool call is emitted whole, in the order the calls began — none
+    /// when the provider filtered the reply (`content_filter`): a filtered reply never runs a tool.
     private mutating func finish(_ reason: String) -> [CanonicalStreamEvent] {
         var events = closeText()
+        if reason == "content_filter" { callOrder.removeAll() }
         guard callOrder.allSatisfy({ Self.isToolName(calls[$0]?.name ?? "") }) else {
             return events + error(type: "api_error", message: Self.invalidToolName)
         }
@@ -322,7 +331,7 @@ public struct OpenAICompatibleStream {
             events.append(.contentBlockDelta(index: block, delta: .object(["type": .string("input_json_delta"), "partial_json": .string(input)])))
             events.append(.contentBlockStop(index: block))
         }
-        finishReason = Self.stopReason(reason, hasToolCalls: !callOrder.isEmpty, refused: refused)
+        finishReason = Self.stopReason(reason, hasToolCalls: !callOrder.isEmpty, refused: refused, emitRefusal: Self.emitRefusalStopReason)
         calls.removeAll()
         toolBytes = 0
         return events
@@ -364,11 +373,13 @@ public struct OpenAICompatibleStream {
 
     /// `finish_reason` as a Messages `stop_reason` (Ruling 58 m2): `length` → `max_tokens`; otherwise `tool_use` exactly when
     /// the reply made tool calls (whatever the reason says: `stop`, `content_filter` or an unknown one with calls, and never
-    /// `tool_use` without one); otherwise `refusal` for `content_filter` or a reply that sent refusal text (R4), else `end_turn`.
-    static func stopReason(_ reason: String?, hasToolCalls: Bool, refused: Bool) -> String {
+    /// `tool_use` without one), except `content_filter`, which never is (its calls are dropped); a refusal — `content_filter`,
+    /// or refusal text without calls (R4) — is `refusal` when `emitRefusal`, else `end_turn`; anything else is `end_turn`.
+    static func stopReason(_ reason: String?, hasToolCalls: Bool, refused: Bool, emitRefusal: Bool) -> String {
         if reason == "length" { return "max_tokens" }
-        if hasToolCalls { return "tool_use" }
-        return (reason == "content_filter" || refused) ? "refusal" : "end_turn"
+        let filtered = reason == "content_filter"
+        if hasToolCalls, !filtered { return "tool_use" }
+        return (filtered || refused) && emitRefusal ? "refusal" : "end_turn"
     }
 
     /// What a tool call whose arguments are not a JSON object is given instead: no tool takes it, so it fails validation.

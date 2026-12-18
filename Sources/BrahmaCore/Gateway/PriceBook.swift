@@ -83,13 +83,15 @@ public struct PriceBook: Sendable {
     }
 
     /// Why the owner may not set `row`, or nil: the one price rule, enforced by `Store.setPriceRow` and by `init(owner:)`. Every rate is finite and not negative; zero is only for a provider whose adapter
-    /// is `local`, which X1 does not have (X1b), so a zero rate is refused for every provider (Ruling 36).
+    /// is `local`, which X1 does not have (X1b), so a zero rate is refused for every provider (Ruling 36). A cache-write rate is
+    /// never below the input rate (Ruling 37: a write metered cheaper than input would under-count).
     public static func refusal(for row: PriceRow) -> String? {
         let rates = [row.inPerMTok, row.outPerMTok] + [row.cacheReadPerMTok, row.cacheWritePerMTok].compactMap { $0 }
         guard rates.allSatisfy({ $0.isFinite && $0 >= 0 }) else {
             return "prices must be finite and zero or more dollars per million tokens"
         }
         guard rates.allSatisfy({ $0 > 0 }) else { return "zero prices are only for local providers" }
+        if let write = row.cacheWritePerMTok, write < row.inPerMTok { return "the cache-write price must be at least the input price" }
         return nil
     }
 }

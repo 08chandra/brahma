@@ -420,6 +420,7 @@ From CCD `env-vars`, `network-config`, `data-usage`, `llm-gateway-connect`, `llm
 - **R4. Stop-reason and refusal fixes in the CC translation.**
   - `content_filter` → `refusal`.
   - `delta.refusal` text → a text block and `refusal`.
+  - Shipped: the text block, and a `content_filter` reply's tool calls dropped. The `refusal` stop reason is held at `end_turn` until probe O5 shows how `claude` treats it.
   - Keep "any parsed tool call ⇒ `tool_use`".
   - Map Gemini, Converse and Responses per §3; unknown values → `end_turn` for a normal finish, an `error` event for the malformed family.
 - **R5. Pings.**
@@ -546,6 +547,7 @@ ASK='Weather in Paris and Tokyo? Call the tool once for each city.'
 - **O2.** O1 as sent today (`role: "system"`, `max_tokens`) on each pinned model: accepted, or 400? Then with `developer` and `max_completion_tokens`.
 - **O3.** A `prompt_cache_breakpoint` with `"ttl":"12h"` on Chat: 400 or accepted? Then the same on Responses with `store: false`. Read `input_tokens_details.cache_write_tokens_details`.
 - **O4.** Responses with a tool call and `store: false`: the event order (`content_part.added` before the first `output_text.delta`?), the reasoning item with `encrypted_content`, and the second turn without echoing it (error, or quality only?).
+- **O5. `claude` on `stop_reason: "refusal"` (gates R4's stop reason).** The translation keeps `end_turn` for refusals (`OpenAICompatibleStream.emitRefusalStopReason = false`) until this runs. Serve a gateway reply forced to a refusal to the real `claude -p`, compiled as a gateway turn is (`--model brahma-standard --fallback-model brahma-standard`, `ANTHROPIC_BASE_URL` at a loopback stub that answers every `/v1/messages` with `message_start`, one text block "I can't help with that.", `message_delta {"stop_reason":"refusal"}`, `message_stop`, and logs each request). Record: how many `/v1/messages` requests one turn sends (more than one = a retry, i.e. a double charge), the exit code, the `--output-format stream-json` `result` event (`subtype`, `is_error`, `stop_reason`, the text), and the `claude --version`. Repeat with `end_turn` as the control. Flip the flag only if the turn ends once, not as an error, with the text intact.
 
 ### L6 Local servers
 

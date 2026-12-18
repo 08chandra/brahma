@@ -146,5 +146,9 @@ import Testing
                      owner("openai", "gpt-x", 1, 2, cacheWrite: 0)] {
             #expect(PriceBook.refusal(for: zero) == "zero prices are only for local providers", "\(zero)")
         }
+        // Ruling 37: a cache-write price below the input price is refused (never silently raised); equal is fine.
+        #expect(PriceBook.refusal(for: owner("openai", "gpt-x", 2, 8, cacheWrite: 1.99)) == "the cache-write price must be at least the input price")
+        #expect(PriceBook.refusal(for: owner("openai", "gpt-x", 2, 8, cacheWrite: 2)) == nil)
+        #expect(PriceBook(owner: [owner("openai", "cheap-write", 2, 8, cacheWrite: 1)]).price(provider: "openai", model: "cheap-write") == nil)
     }
 }

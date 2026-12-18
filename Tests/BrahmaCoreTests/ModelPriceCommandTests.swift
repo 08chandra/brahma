@@ -55,6 +55,8 @@ import Testing
         #expect(help.stdout.contains("brahma settings model-price openai/"), "\(help.stdout)")
         let flatHelp = help.stdout.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         #expect(flatHelp.contains("a cache rate you leave unset keeps the pinned rate"), "\(help.stdout)")
+        #expect(flatHelp.contains("2.5x the input price (cache write, an upper bound)"), "\(help.stdout)")
+        #expect(flatHelp.contains("a cache-write price is never below the input price"), "\(help.stdout)")
     }
 
     @Test func refusesNegativeAndNaN() throws {
@@ -83,6 +85,14 @@ import Testing
             #expect(r.status == 1, "\(args)")
             #expect(r.stderr == "brahma: zero prices are only for local providers\n", "\(args): \(r.stderr)")
         }
+        #expect(!(try runBrahma(["settings", "model-price"], home: home).stdout.contains("owner")), "nothing was written")
+    }
+
+    /// Ruling 37: a `--cache-write` below the input price is refused with the reason, and nothing is written.
+    @Test func refusesCacheWriteBelowInput() throws {
+        let owner = try OwnerTestHome(); let home = owner.url
+        let r = try runBrahma(["settings", "model-price", "openai/gpt-x", "2", "8", "--cache-write", "1"], home: home)
+        #expect(r.status == 1 && r.stderr == "brahma: the cache-write price must be at least the input price\n", "\(r.stderr)")
         #expect(!(try runBrahma(["settings", "model-price"], home: home).stdout.contains("owner")), "nothing was written")
     }
 
