@@ -6,7 +6,6 @@ BrahmaAppModelTests/ArtifactParsingTests.swift	thread_sleep	1
 BrahmaAppModelTests/ChangesLiveSupport.swift	task_sleep	1
 BrahmaAppModelTests/ChangesTabModelTests.swift	task_sleep	4
 BrahmaAppModelTests/ContainedRemovalTests.swift	date_deadline	1
-BrahmaAppModelTests/EngineHostTests.swift	task_sleep	1
 BrahmaAppModelTests/MapControllerTests.swift	date_deadline	1
 BrahmaAppModelTests/MeasureModelTests.swift	thread_sleep	1
 BrahmaAppModelTests/NoticeModelTests.swift	date_deadline	2

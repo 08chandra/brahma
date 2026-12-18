@@ -29,6 +29,7 @@ struct Sidebar: View {
 
                 SectionHeader(title: "Settings")
                 NavRow(title: "Company", icon: "slider.horizontal.3", item: .companySettings, model: model)
+                NavRow(title: "Engine", icon: "engine.combustion", item: .settingsEngine, model: model)
                 NavRow(title: "Backups", icon: "externaldrive", item: .settingsBackups, model: model)
                 NavRow(title: "What needs your approval", icon: "checkmark.shield", item: .approvals, model: model)
 

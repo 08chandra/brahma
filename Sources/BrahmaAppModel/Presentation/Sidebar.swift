@@ -17,6 +17,8 @@ public enum SidebarItem: Hashable, Sendable {
     /// Inbox › Grants (the ledger and presets) and Inbox › Digest.
     case inboxGrants, inboxDigest
     case settingsBackups
+    /// Settings › Engine (Plan R Task 19, symbol `engine.combustion`): the engine service, its login service and its log.
+    case settingsEngine
     /// Company › Settings: permissions, network, secrets, notifications.
     case companySettings
     /// Settings › What needs your approval (Plan O Task O12, symbol `checkmark.shield`).

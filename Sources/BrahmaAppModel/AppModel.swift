@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import BrahmaCore
+import BrahmaEngineClient
 
 @MainActor @Observable
 public final class AppModel {
@@ -153,9 +154,8 @@ public final class AppModel {
     public var mapPoppedOut = false
     /// Optional people data for live maps (none in 4b).
     @ObservationIgnored public var mapPeopleProvider: (any MapPeopleProviding)? = nil
-    /// The vault a live map's poll reloads the redactor from (the engine reloads it only while it runs). Nil, as in the app,
-    /// means the vault the embedded engine was given: the app delegate's non-interactive vault, which `restartEngine` keeps
-    /// (`mapVault`). Tests set it, or give the engine a `MemoryVault`/`FileVault`; never a Keychain-backed one.
+    /// The vault a live map's poll reloads the redactor from. Nil means `secretVault`, the app's non-interactive vault
+    /// (`mapVault`). Tests set it, or give the model a `MemoryVault`/`FileVault`; never a Keychain-backed one.
     @ObservationIgnored public var mapSecretVault: (any SecretVault)? = nil
     /// Between `closeStore()` and a successful `reopenStore()`: `store` is closed, so no live map may be built over it.
     @ObservationIgnored private var storeClosed = false
@@ -198,11 +198,10 @@ public final class AppModel {
     /// live diff in the OPENED tab is visible (`updateChangesVisibility`).
     public internal(set) var changes: ChangesTabModel?
 
-    /// The embedded engine, when this app hosts one. Set by the app delegate.
-    public var engine: EngineHost?
-    /// What Retry re-runs instead of `engine.recheck()` (Plan P Task 2, pre-R seam; R's `EngineClient` replaces it). Nil: the
-    /// embedded engine's own check. Tests pass a fixed report, so Retry needs no engine process.
-    @ObservationIgnored var recheckOverride: (@MainActor () async -> DoctorReport?)?
+    /// The app's connection to the engine service (Plan R Task 19: the app runs no engine of its own). Set by the app delegate.
+    public var engine: EngineConnection?
+    /// Settings › Engine's log tail (raw: drawn through the app-wide gate, `engineSettings`).
+    var engineLogLines: [String] = []
     /// Runs after each tick that read the database without error.
     @ObservationIgnored public var afterTick: (@MainActor () async -> Void)?
     /// Posts owner banners. Nil in headless runs and before the app has set one up: nothing is delivered or marked then.
@@ -210,7 +209,6 @@ public final class AppModel {
     @ObservationIgnored var ticksSinceDelivery = 0
     @ObservationIgnored var delivering = false
 
-    @ObservationIgnored private var ticksSinceTakeoverCheck = 0
     @ObservationIgnored private var cursor: Int64 = 0
     @ObservationIgnored private var ticksSinceSnapshot = 0
     @ObservationIgnored private var ticksSinceBilling = 0
@@ -312,9 +310,6 @@ public final class AppModel {
 
     // MARK: Restore
 
-    /// Starts the engine again on a reopened store (the app delegate sets it: it owns the owner-key store and the tools).
-    @ObservationIgnored public var restartEngine: (@MainActor (Store) async -> EngineHost?)?
-
     /// Stops polling and closes this model's database connections, so a restore can replace the file. Any use of the old
     /// `store` fails until `reopenStore()`.
     public func closeStore() async {
@@ -333,11 +328,16 @@ public final class AppModel {
     /// Opens the database again (after a restore), starts from a clean snapshot and re-seeds the activity cursor from the
     /// current maximum, so no event of the restored database is replayed or skipped.
     public func reopenStore() async {
-        let (path, backupsDir, catalog) = (paths.database.path, paths.backupsDir, store.catalog)
+        let (path, backupsDir, catalog, paths) = (paths.database.path, paths.backupsDir, store.catalog, self.paths)
+        let build = engine?.build ?? BuildStamp(version: "", build: BuildStamp.devBuild)
         do {
             // Plan S step 0 fix round 1: a restored database is never reopened over a source tree.
             try SourceTreeGuard.check(paths: paths)
-            let reopened = try await Task.detached { try Store(path: path, catalog: catalog, backupsDir: backupsDir, migrations: .apply) }.value
+            // Plan R Task 19 (ruling 8): the service is the only migrator; a restored database it has not migrated yet is
+            // waited for, and migrated here only with the engine suspended (`ClientStore`).
+            let reopened = try await Task.detached {
+                try ClientStore.open(path: path, catalog: catalog, backupsDir: backupsDir, paths: paths, build: build)
+            }.value
             store = reopened
             // Anything built or installed over the closed store while it was away is dropped; the next ensure builds a
             // controller over `reopened`, its cursors at the restored database's maxima.
@@ -370,28 +370,46 @@ public final class AppModel {
         }
     }
 
-    /// Restores the database from `snapshot`: stops the engine, closes the store, restores, reopens the store and restarts
-    /// the engine. The store is reopened even when the restore fails. A restored database always carries the owner's stop
-    /// (`RestoreCarry`, final review I3), so the restarted engine runs nothing until the owner resumes it.
+    /// Restores the database from `snapshot` (Plan R Task 19, ruling 11): the model's store is closed, the engine service is
+    /// suspended around the restore (`EngineSuspension.withEngineSuspended`, async: its socket I/O on a thread of its own,
+    /// the restore itself off the main actor), and the store reopened once the service resumed on the restored database
+    /// (it migrates it, ruling 8). The store is reopened even when the restore fails. A restored database always carries the
+    /// owner's stop (`RestoreCarry`, final review I3), so the engine runs nothing until the owner resumes it.
     @discardableResult
     public func restore(from snapshot: URL) async throws -> RestoreOutcome {
-        await engine?.stop(timeout: .seconds(15))
         await closeStore()
-        let paths = self.paths, vault = self.secretVault
+        let paths = self.paths, vault = self.secretVault, restoring = self.restoring
         var failure: (any Error)?
         var outcome: RestoreOutcome?
         do {
-            outcome = try await Task.detached {
-                let service = BackupService(paths: paths)
-                // Ruling FW-29b follow-up (b): the app's vault lets the restore scrub purged names' redacted spellings too.
-                let redactor = BackupService.purgeRedactor(database: paths.database, vault: vault)
-                return try service.restore(try service.planRestore(snapshot: snapshot), redactor: redactor)
-            }.value
+            outcome = try await restoring(paths, snapshot, vault)
         } catch { failure = error }
         await reopenStore()
-        if let restartEngine, let started = await restartEngine(store) { engine = started }
         if let failure { throw failure }
         return outcome!
+    }
+
+    /// The restore itself (tests replace it): the service suspended around it, the work on a detached task.
+    @ObservationIgnored var restoring: @Sendable (BrahmaPaths, URL, any SecretVault) async throws -> RestoreOutcome = AppModel.restoreSuspended
+
+    nonisolated static func restoreSuspended(paths: BrahmaPaths, snapshot: URL, vault: any SecretVault) async throws -> RestoreOutcome {
+        let service = BackupService(paths: paths)
+        // Planned before the suspension: its probe is a probe (a lock this process holds would read as another engine's).
+        let plan = try await Task.detached { try service.planRestore(snapshot: snapshot) }.value
+        do {
+            return try await EngineSuspension.withEngineSuspended(paths: service.lockPaths, reason: "restore",
+                                                                  ownerKey: { try OwnerProofKey.fromFile(paths: paths) }) { lock in
+                try await Task.detached {
+                    // Ruling FW-29b follow-up (b): the app's vault lets the restore scrub purged names' redacted spellings too.
+                    let redactor = BackupService.purgeRedactor(database: paths.database, vault: vault)
+                    return try service.restore(plan, holding: lock, redactor: redactor)
+                }.value
+            }
+        } catch OrchestratorLockError.alreadyRunning {
+            throw RestoreError.engineRunning
+        } catch let error as OrchestratorLockError {
+            throw RestoreError.failed("cannot take the engine lock: \(error)")
+        }
     }
 
     // MARK: Loading and polling
@@ -422,13 +440,6 @@ public final class AppModel {
     }
 
     public func tick(forceSnapshot: Bool = false) async {
-        // Independent of the snapshot cadence: about every 5 s at the 500 ms poll, try to take over from a
-        // terminal `brahma run` that has stopped.
-        ticksSinceTakeoverCheck += 1
-        if ticksSinceTakeoverCheck >= 10 {
-            ticksSinceTakeoverCheck = 0
-            if let engine, engine.status == .external { await engine.retryTakeover() }
-        }
         refreshSecrets()
         await refreshPreventSleep()
         await refreshClaudeUpdates()
@@ -700,8 +711,8 @@ public final class AppModel {
         return controller
     }
 
-    /// The vault a live map reloads the redactor from: `mapSecretVault`, else the embedded engine's.
-    var mapVault: (any SecretVault)? { mapSecretVault ?? engine?.secretVault }
+    /// The vault a live map reloads the redactor from: `mapSecretVault`, else the app's own non-interactive vault.
+    var mapVault: (any SecretVault)? { mapSecretVault ?? secretVault }
 
     /// The pop-out map window closed: the map is no longer shown elsewhere, so the flag clears and the controller stops
     /// polling and drops its queue (it keeps its model current without queuing until it starts again, at the then-current

@@ -38,10 +38,10 @@ let package = Package(
         .target(name: "BrahmaService", dependencies: ["BrahmaCore", "BrahmaEngineClient"]),
         // Platform owner-key hash store (macOS Keychain); kept out of BrahmaCore so the core stays portable.
         .target(name: "BrahmaKeychain", dependencies: ["BrahmaCore"]),
-        .target(name: "BrahmaAppModel", dependencies: ["BrahmaCore", "BrahmaKeychain", "BrahmaService"]),
+        .target(name: "BrahmaAppModel", dependencies: ["BrahmaCore", "BrahmaKeychain", "BrahmaEngineClient", "BrahmaService"]),
         // SpriteKit/Metal rendering of the live map: the only place besides BrahmaApp that imports AppKit or SpriteKit.
         .target(name: "BrahmaMapKit", dependencies: ["BrahmaAppModel"]),
-        .executableTarget(name: "BrahmaApp", dependencies: ["BrahmaAppModel", "BrahmaKeychain", "BrahmaMapKit", "BrahmaService"]),
+        .executableTarget(name: "BrahmaApp", dependencies: ["BrahmaAppModel", "BrahmaKeychain", "BrahmaMapKit", "BrahmaEngineClient", "BrahmaService"]),
         .executableTarget(
             name: "brahma",
             dependencies: [
@@ -74,7 +74,7 @@ let package = Package(
                            "BrahmaSafety"],
             resources: [.copy("Fixtures")]
         ),
-        .testTarget(name: "BrahmaAppModelTests", dependencies: ["BrahmaAppModel", "BrahmaModel", "BrahmaFoundation", "BrahmaKeychain", "BrahmaService", "BrahmaTestSupport"]),
+        .testTarget(name: "BrahmaAppModelTests", dependencies: ["BrahmaAppModel", "BrahmaModel", "BrahmaFoundation", "BrahmaKeychain", "BrahmaEngineClient", "BrahmaService", "BrahmaTestSupport"]),
         .testTarget(name: "BrahmaMapKitTests", dependencies: ["BrahmaMapKit", "BrahmaModel", "BrahmaFoundation", "BrahmaKeychain"]),
     ]
 )

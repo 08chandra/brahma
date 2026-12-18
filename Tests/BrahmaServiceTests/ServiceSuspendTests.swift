@@ -125,13 +125,13 @@ struct ServiceSuspendTests {
         withExtendedLifetime(lock) {}
     }
 
-    /// Every place that takes `EngineLock` is the suspension, the lock itself, an engine (`brahma run`, the app's embedded
-    /// engine until Task 19) or the service.
+    /// Every place that takes `EngineLock` is the suspension, the lock itself, an engine (`brahma run`) or the service. The app
+    /// runs no engine (Plan R Task 19): it takes the lock only through the suspension (a restore, a migration).
     @Test func everyHoldingSiteWrapped() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let allowed = Set(MovedPaths.current([
             "Sources/BrahmaEngineClient/EngineSuspension.swift", "Sources/BrahmaFoundation/EngineLock.swift",
-            "Sources/brahma/RunCommand.swift", "Sources/BrahmaAppModel/Engine/EngineHost.swift",   // moved-paths: MovedPaths.current, above
+            "Sources/brahma/RunCommand.swift",   // moved-paths: MovedPaths.current, above
         ]))
         var found: [String] = []
         let sources = root.appending(path: "Sources")

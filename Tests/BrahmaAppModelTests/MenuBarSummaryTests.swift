@@ -42,13 +42,16 @@ import BrahmaCore
         #expect(rows.map(\.isRunning) == [true, false])
     }
 
-    @Test(arguments: [(EngineStatus?.some(.embedded), "Engine: running in Brahma"),
-                      (.some(.external), "Engine: running in terminal (brahma run)"),
+    @Test(arguments: [(EngineStatus?.some(.service), "Engine: running"),
+                      (.some(.waitingForLock(7)), "Engine: running in terminal (brahma run)"),
                       (.some(.starting), "Engine: starting…"),
+                      (.some(.suspended("restore")), "Engine: paused — restore"),
                       (.some(.stopped), "Engine: stopped"),
                       (.some(.stopping), "Engine: stopping…"),
+                      (.some(.updatePending), "Engine: updating to this version…"),
+                      (.some(.crashLoop), "Engine: stopped after repeated crashes"),
                       (.some(.failed("x")), "Engine: stopped — x"),
-                      (nil, "Engine: not started")])
+                      (nil, "Engine: not connected")])
     func engineLines(status: EngineStatus?, line: String) {
         #expect(MenuBarSummary.make(companies: [], engine: status).engine == line)
     }

@@ -40,6 +40,8 @@ struct DetailView: View {
                     GrantsView(model: model)
                 case .inboxDigest:
                     DigestView(model: model.digest, gate: model.companyGate)
+                case .settingsEngine:
+                    EngineSettingsPanel(model: model)
                 case .settingsBackups:
                     BackupsView(model: model.backups, gate: model.appWideGate)
                 case .releases:

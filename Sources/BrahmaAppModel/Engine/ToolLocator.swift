@@ -8,8 +8,8 @@ import BrahmaService
 public enum ToolLocator {
     /// Installs the engine's tools for this app process (B9, Ruling S-c1): resolved from `path` (this process's `PATH`) with
     /// the data home, the workspaces directory and every company's workspace as forbidden roots. The app calls it at launch
-    /// (before any app-side git), again once the login shell's `PATH` is set (that one replaces the first), and before an
-    /// engine restart, each time before `EngineSetup.resolveTools()`. A store that cannot list its companies installs nothing
+    /// (before any app-side git) and again once the login shell's `PATH` is set (that one replaces the first), before the
+    /// engine service is started. A store that cannot list its companies installs nothing
     /// (every tool then refuses with `notInstalled`, never a lookup without the workspaces).
     @discardableResult
     public static func installEngineTools(paths: BrahmaPaths, store: Store,

@@ -1,0 +1,542 @@
+import Testing
+import Foundation
+import BrahmaCore
+import BrahmaEngineClient
+@testable import BrahmaAppModel
+import BrahmaService
+
+/// The engine service as the app's tests see it: answers are scripted, every request recorded. No socket, no process.
+final class FakeEngineClient: EngineClientProtocol, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _reachable = true
+    private var _state: ServiceState = .running
+    private var _build = BuildStamp(version: "1", build: "dev")
+    private var _doctor: DoctorLine?
+    private var _secretsHeld: [String] = []
+    private var _requests: [String] = []
+    private var _connects = 0
+    /// A wedged service: requests that need an answer never get one.
+    var wedged: Bool { get { lock.withLock { _wedged } } set { lock.withLock { _wedged = newValue } } }
+    private var _wedged = false
+    /// What `Recheck` sets the doctor to.
+    var recheckGives: DoctorLine?
+    var loadSecretsError: (any Error)?
+
+    var reachable: Bool { get { lock.withLock { _reachable } } set { lock.withLock { _reachable = newValue } } }
+    var state: ServiceState { get { lock.withLock { _state } } set { lock.withLock { _state = newValue } } }
+    var build: BuildStamp { get { lock.withLock { _build } } set { lock.withLock { _build = newValue } } }
+    var doctor: DoctorLine? { get { lock.withLock { _doctor } } set { lock.withLock { _doctor = newValue } } }
+    var secretsHeld: [String] { get { lock.withLock { _secretsHeld } } set { lock.withLock { _secretsHeld = newValue } } }
+    var requests: [String] { lock.withLock { _requests } }
+    var connects: Int { lock.withLock { _connects } }
+
+    private func record(_ what: String) { lock.withLock { _requests.append(what) } }
+
+    private func hang() async {
+        while wedged { await Task.yield() }
+    }
+
+    func connect() async throws -> Welcome {
+        lock.withLock { _connects += 1 }
+        guard reachable else { throw EngineClientError.notListening(path: "/scratch/run/engine.sock") }
+        return Welcome(protocol: WireProtocol.version, build: build, schemaVersion: "x", engineId: "e", state: state, nonce: Data(count: 32))
+    }
+
+    func status(timeout: Duration) async throws -> EngineStatusReport {
+        guard reachable else { throw EngineClientError.notListening(path: "/scratch/run/engine.sock") }
+        return EngineStatusReport(state: state, pid: 4242, build: build, startedAt: Date(timeIntervalSince1970: 0),
+                                  secretsHeldNames: secretsHeld, doctor: doctor, installer: .unmanaged)
+    }
+
+    func recheck(ownerKey: Data) async throws {
+        record("Recheck")
+        if let recheckGives { doctor = recheckGives }
+    }
+
+    func loadSecrets(interactive: Bool, ownerKey: Data, timeout: Duration) async throws {
+        record("LoadSecrets(interactive: \(interactive))")
+        if let loadSecretsError { throw loadSecretsError }
+        secretsHeld = []
+    }
+
+    func shutdown(ownerKey: Data, timeout: Duration) async throws {
+        record("Shutdown(now)")
+        await hang()
+        state = .stopped
+    }
+
+    func restartForUpgrade(ownerKey: Data) async throws -> Accepted {
+        record("RestartForUpgrade")
+        return Accepted(deferredUntilResume: false)
+    }
+
+    func nudge() { record("Nudge") }
+
+    func close() async { record("close") }
+}
+
+/// A LaunchAgent the tests drive: no launchd, no process.
+final class FakeInstaller: ServiceInstalling, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _status: InstallerStatus
+    private var _calls: [String] = []
+    var ensure: EnsureOutcome = .current
+    var autostart: Bool { lock.withLock { _autostart } }
+    private var _autostart = true
+    /// Runs at each launch (a test makes the fake service reachable there).
+    var onLaunch: @Sendable () -> Void = {}
+
+    init(_ status: InstallerStatus = .notInstalled) { _status = status }
+
+    var calls: [String] { lock.withLock { _calls } }
+    private func record(_ what: String) { lock.withLock { _calls.append(what) } }
+
+    func status() -> InstallerStatus { lock.withLock { _status } }
+    func ensureCurrent(program: URL) throws -> EnsureOutcome { record("ensureCurrent"); return ensure }
+    func install(program: URL) throws -> InstallerStatus {
+        record("install \(program.lastPathComponent)")
+        lock.withLock { _status = .loaded }
+        return .loaded
+    }
+    func uninstall() throws {
+        record("uninstall")
+        lock.withLock { _status = .notInstalled }
+    }
+    func launch(program: URL) throws -> StartOutcome {
+        record("launch")
+        onLaunch()
+        return status() == .notInstalled ? .unmanaged(pid: 4242) : .launchd
+    }
+    func setAutostart(_ on: Bool) throws {
+        record("autostart \(on)")
+        lock.withLock { _autostart = on }
+    }
+}
+
+final class RanFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var v: Bool?
+    func set(_ value: Bool) { lock.withLock { v = value } }
+    var value: Bool? { lock.withLock { v } }
+}
+
+final class Launches: @unchecked Sendable {
+    private let lock = NSLock()
+    private var at: [Double] = []
+    func add(_ t: Double) { lock.withLock { at.append(t) } }
+    var values: [Double] { lock.withLock { at } }
+}
+
+/// A manual clock: every wait the connection asks for parks until the test advances it (`advance`), the clock moving by that
+/// wait. No test here waits on the wall clock, and nothing spins: the monitor runs one iteration per step.
+final class FakeTime: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _waits: [Duration] = []
+    private var _now: Double = 1000
+    private var sleeper: CheckedContinuation<Void, any Error>?
+    private var sleeping: Duration = .zero
+    private var parkWaiters: [CheckedContinuation<Void, Never>] = []
+    private var cancelled = false
+
+    var waits: [Duration] { lock.withLock { _waits } }
+    var now: Double { lock.withLock { _now } }
+
+    func sleep(_ d: Duration) async throws {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, any Error>) in
+                let (waiters, refuse): ([CheckedContinuation<Void, Never>], Bool) = lock.withLock {
+                    if cancelled { return ([], true) }
+                    _waits.append(d)
+                    sleeper = c
+                    sleeping = d
+                    defer { parkWaiters = [] }
+                    return (parkWaiters, false)
+                }
+                if refuse { c.resume(throwing: CancellationError()) }
+                waiters.forEach { $0.resume() }
+            }
+        } onCancel: {
+            let s: CheckedContinuation<Void, any Error>? = lock.withLock {
+                cancelled = true
+                defer { sleeper = nil }
+                return sleeper
+            }
+            s?.resume(throwing: CancellationError())
+        }
+    }
+
+    /// Returns once something sleeps on this clock.
+    func parked() async {
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            let now: Bool = lock.withLock {
+                if sleeper != nil { return true }
+                parkWaiters.append(c)
+                return false
+            }
+            if now { c.resume() }
+        }
+    }
+
+    /// Ends the pending wait, the clock moved on by it.
+    func advance() {
+        let s: CheckedContinuation<Void, any Error>? = lock.withLock {
+            guard let s = sleeper else { return nil }
+            sleeper = nil
+            _now += Double(sleeping.components.seconds) + Double(sleeping.components.attoseconds) / 1e18
+            return s
+        }
+        s?.resume()
+    }
+}
+
+@MainActor @Suite(.scratch) struct EngineConnectionTests {
+    /// This test's clock (a suite instance per test).
+    let time = FakeTime()
+    static let appBuild = BuildStamp(version: "1", build: "dev")
+    static let program = URL(fileURLWithPath: "/Applications/Brahma.app/Contents/Helpers/brahma")
+
+    func connection(_ paths: BrahmaPaths, client: FakeEngineClient, installer: FakeInstaller? = FakeInstaller(), time: FakeTime? = nil,
+                    key: Data? = Data("k".utf8), build: BuildStamp = appBuild) -> EngineConnection {
+        EngineConnection(paths: paths, client: client, installer: installer, program: Self.program, build: build,
+                         ownerKeyStore: nil, ownerKey: { key }, pollInterval: .seconds(1),
+                         sleep: { [clock = time ?? self.time] in try await clock.sleep($0) }, now: { [clock = time ?? self.time] in clock.now })
+    }
+
+    /// Steps the monitor (one iteration per wait, at most `max`) until `condition` holds.
+    func until(_ clock: FakeTime? = nil, max: Int = 200, _ condition: @MainActor () -> Bool) async -> Bool {
+        let clock = clock ?? time
+        for _ in 0..<max {
+            if condition() { return true }
+            await clock.parked()
+            if condition() { return true }
+            clock.advance()
+        }
+        return condition()
+    }
+
+    @Test func mapsEveryState() {
+        let table: [(ServiceState, EngineStatus)] = [
+            (.starting, .starting), (.doctoring, .starting), (.recovering, .starting), (.running, .service),
+            (.suspended(reason: "restore"), .suspended("restore")), (.waitingForLock(pid: 7), .waitingForLock(7)),
+            (.waitingForLock(pid: nil), .waitingForLock(nil)), (.draining, .updatePending), (.stopping, .stopping),
+            (.stopped, .stopped), (.failed("why"), .failed("why")), (.crashLoop, .crashLoop),
+        ]
+        for (state, status) in table { #expect(EngineStatus(state) == status, "\(state)") }
+    }
+
+    /// The reconnect backoff: 0.1 s doubling to 5 s while nothing answers, back to the 1 s poll once it does. A service the
+    /// app started is given `launchGrace` before it is started again.
+    @Test func reconnectsWithBackoff() async throws {
+        let (_, paths) = try makeHome()
+        let client = FakeEngineClient(), installer = FakeInstaller(.notInstalled)
+        let launches = Launches(), time = self.time
+        installer.onLaunch = { launches.add(time.now) }
+        client.reachable = false
+        let c = connection(paths, client: client, installer: installer)
+        c.start()
+        #expect(await until { time.waits.count >= 12 })
+        let first = Array(time.waits.prefix(9))
+        #expect(first == [.milliseconds(100), .milliseconds(200), .milliseconds(400), .milliseconds(800), .milliseconds(1600),
+                          .milliseconds(3200), .seconds(5), .seconds(5), .seconds(5)], "\(first)")
+        // Started at once, then not again inside the grace (a started service is given time to answer).
+        let at = launches.values
+        #expect(at.first == 1000, "\(at)")
+        #expect(zip(at, at.dropFirst()).allSatisfy { $1 - $0 >= 20 }, "\(at)")
+        #expect(c.status == .starting)
+        client.reachable = true
+        #expect(await until { c.status == .service })
+        let mark = time.waits.count
+        #expect(await until { time.waits.count > mark + 1 })
+        #expect(time.waits.dropFirst(mark).allSatisfy { $0 == .seconds(1) })
+        await c.close()
+    }
+
+    /// Connect first (ruling 8): a service that answers is never started again; the LaunchAgent is checked after. Closing the
+    /// connection (quit) sends nothing that stops the service (RQ1).
+    @Test func quitLeavesServiceRunning() async throws {
+        let (_, paths) = try makeHome()
+        let client = FakeEngineClient(), installer = FakeInstaller(.loaded)
+        let c = connection(paths, client: client, installer: installer)
+        c.start()
+        #expect(await until { c.status == .service && installer.calls.contains("ensureCurrent") })
+        #expect(!installer.calls.contains("launch"))
+        await c.close()
+        #expect(client.requests.last == "close")
+        #expect(!client.requests.contains("Shutdown(now)"), "quitting leaves the service running (RQ1)")
+    }
+
+    @Test func buildMismatchShowsUpdatePendingAndRequestsRestart() async throws {
+        let (_, paths) = try makeHome()
+        let client = FakeEngineClient()
+        client.build = BuildStamp(version: "1", build: "abc123")
+        let c = connection(paths, client: client, build: BuildStamp(version: "1", build: "def456"))
+        c.start()
+        #expect(await until { c.status == .updatePending })
+        #expect(await until { time.waits.count >= 3 })
+        #expect(client.requests.filter { $0 == "RestartForUpgrade" }.count == 1, "once per engine build: \(client.requests)")
+        // The new build answers: running again.
+        client.build = BuildStamp(version: "1", build: "def456")
+        #expect(await until { c.status == .service })
+        await c.close()
+    }
+
+    /// Ruling 9: a LaunchAgent naming another `brahma` that exists is the owner's call; the app asks, never rewrites it.
+    @Test func ensureCurrentAsksBeforeRepointing() async throws {
+        let (_, paths) = try makeHome()
+        let client = FakeEngineClient(), installer = FakeInstaller(.loaded)
+        let other = URL(fileURLWithPath: "/Users/x/old/Brahma.app/Contents/Helpers/brahma")
+        installer.ensure = .needsOwner(recorded: other)
+        let c = connection(paths, client: client, installer: installer)
+        c.start()
+        #expect(await until { c.repointCandidate == other })
+        #expect(!installer.calls.contains { $0.hasPrefix("install") })
+        await c.repoint()
+        #expect(installer.calls.contains("install brahma"))
+        #expect(c.repointCandidate == nil)
+        await c.close()
+    }
+
+    /// The owner stopped the service: it stays stopped (never started again by the app) until they start it.
+    @Test func ownerStopIsKept() async throws {
+        let (_, paths) = try makeHome()
+        let client = FakeEngineClient(), installer = FakeInstaller(.notInstalled)
+        let c = connection(paths, client: client, installer: installer)
+        c.start()
+        #expect(await until { c.status == .service })
+        await c.stopService()
+        #expect(client.requests.contains("Shutdown(now)"))
+        client.reachable = false
+        let mark = time.waits.count
+        #expect(await until { time.waits.count > mark + 5 })
+        #expect(c.status == .stopped)
+        #expect(!installer.calls.contains("launch"))
+        installer.onLaunch = { client.reachable = true; client.state = .running }
+        await c.startService()
+        #expect(installer.calls.contains("launch"))
+        #expect(await until { c.status == .service })
+        await c.close()
+    }
+
+    /// An unmanaged service that crashed (it did not stop cleanly) is started again; one launchd keeps alive is left to
+    /// launchd.
+    @Test func crashedUnmanagedServiceIsStartedAgain() async throws {
+        let (_, paths) = try makeHome()
+        let client = FakeEngineClient(), installer = FakeInstaller(.notInstalled)
+        let c = connection(paths, client: client, installer: installer)
+        c.start()
+        #expect(await until { c.status == .service })
+        client.reachable = false
+        #expect(await until { installer.calls.contains("launch") })
+
+        let managedClient = FakeEngineClient(), managed = FakeInstaller(.loaded), other = FakeTime()
+        let m = connection(paths, client: managedClient, installer: managed, time: other)
+        m.start()
+        #expect(await until(other) { m.status == .service })
+        managedClient.reachable = false
+        let mark = other.waits.count
+        #expect(await until(other) { other.waits.count > mark + 5 })
+        #expect(!managed.calls.contains("launch"))
+        await c.close()
+        await m.close()
+    }
+
+    @Test func recheckUsesService() async throws {
+        let (_, paths) = try makeHome()
+        let client = FakeEngineClient()
+        client.doctor = DoctorLine(passed: 3, warned: 0, failed: 1, at: Date(timeIntervalSince1970: 1))
+        client.recheckGives = DoctorLine(passed: 4, warned: 0, failed: 0, at: Date(timeIntervalSince1970: 2))
+        let c = connection(paths, client: client)
+        c.start()
+        #expect(await until { c.status == .service })
+        let line = await c.recheck()
+        #expect(line == client.recheckGives)
+        #expect(client.requests.contains("Recheck"))
+        await c.close()
+    }
+
+    /// ⌥ Quit against a wedged service: the reply is waited for at most the bound, then the app goes on.
+    @Test func optionQuitShutsDownBounded() async throws {
+        let (_, paths) = try makeHome()
+        let client = FakeEngineClient()
+        let c = connection(paths, client: client)
+        c.start()
+        #expect(await until { c.status == .service })
+        client.wedged = true
+        let started = ContinuousClock.now
+        let answered = await c.shutdown(timeout: .milliseconds(300))
+        #expect(!answered)
+        #expect(ContinuousClock.now - started < .seconds(5))
+        #expect(client.requests.contains("Shutdown(now)"))
+        client.wedged = false
+        await c.close()
+    }
+
+    @Test func noOwnerKeySendsNothing() async throws {
+        let (_, paths) = try makeHome()
+        let client = FakeEngineClient()
+        let c = connection(paths, client: client, key: nil)
+        c.start()
+        #expect(await until { c.status == .service })
+        #expect(await c.recheck() == nil)
+        await #expect(throws: EngineConnectionError.noOwnerKey) { try await c.loadSecrets() }
+        #expect(!client.requests.contains("Recheck"))
+        await c.close()
+    }
+
+    // MARK: The app over the service
+
+    /// Ruling 8: a database with a pending migration and an older service: the app opens `.refuseIfPending`, asks the service
+    /// once to restart on this build, waits, and never migrates under it; with no service (or this build's) it migrates with
+    /// the engine suspended.
+    @Test func appDoesNotMigrateUnderOlderService() throws {
+        let (store, _) = try makeHome()
+        let app = BuildStamp(version: "1", build: "new")
+        var policies: [MigrationPolicy] = [], asked = 0, migrated = 0, clock = 0.0
+        #expect(throws: ClientStoreError.updatePending) {
+            _ = try ClientStore.open(build: app, store: { policy in
+                policies.append(policy)
+                throw StoreError.migrationPending(count: 1)
+            }, service: { .build(BuildStamp(version: "1", build: "old")) }, askUpgrade: { asked += 1 },
+            migrate: { migrated += 1; return store }, wait: .seconds(30), pause: { clock += Double($0.components.seconds) + 0.5 },
+            now: { clock })
+        }
+        #expect(asked == 1)
+        #expect(migrated == 0)
+        #expect(!policies.isEmpty && policies.allSatisfy { $0 == .refuseIfPending })
+
+        // The new service took over and migrated: the next open needs nothing.
+        var opens = 0
+        let opened = try ClientStore.open(build: app, store: { _ in
+            opens += 1
+            if opens == 1 { throw StoreError.migrationPending(count: 1) }
+            return store
+        }, service: { opens == 1 ? .build(BuildStamp(version: "1", build: "old")) : .build(app) }, askUpgrade: {},
+        migrate: { Issue.record("migrated under the old service"); return store }, pause: { _ in }, now: { 0 })
+        #expect(opened === store)
+
+        // No service: migrated here, under the suspension.
+        migrated = 0
+        _ = try ClientStore.open(build: app, store: { policy in
+            if policy == .refuseIfPending { throw StoreError.migrationPending(count: 1) }
+            return store
+        }, service: { .none }, askUpgrade: { Issue.record("no service to ask") }, migrate: { migrated += 1; return store },
+        pause: { _ in }, now: { 0 })
+        #expect(migrated == 1)
+
+        // Another open error is thrown as it is.
+        #expect(throws: StoreError.newerSchema(unknown: ["x"])) {
+            _ = try ClientStore.open(build: app, store: { _ in throw StoreError.newerSchema(unknown: ["x"]) }, service: { .none },
+                                     askUpgrade: {}, migrate: { store }, pause: { _ in }, now: { 0 })
+        }
+    }
+
+    /// Ruling 11: the restore runs off the main actor (the suspension's socket I/O and the restore itself), and the model's
+    /// store is closed around it and reopened after.
+    @Test func restoreRunsOffMainActor() async throws {
+        let (store, paths) = try makeHome()
+        let model = AppModel(store: store, paths: paths)
+        await model.load()
+        let ran = RanFlag()
+        model.restoring = { _, _, _ in
+            ran.set(pthread_main_np() == 0)
+            throw RestoreError.failed("stub")
+        }
+        await #expect(throws: RestoreError.self) { try await model.restore(from: paths.home.appending(path: "x.sqlite")) }
+        #expect(ran.value == true, "off the main thread")
+        #expect(model.loaded, "the store was reopened after the failed restore")
+        model.stopPolling()
+    }
+
+    /// The secrets banner follows the service's held names (its redactor is the one agents run under); Load secrets asks
+    /// the service with the interactive store.
+    @Test func secretsBannerFromServiceStatus() async throws {
+        let (store, paths) = try makeHome()
+        let model = AppModel(store: store, paths: paths, secretVault: MemoryVault())
+        let client = FakeEngineClient()
+        client.secretsHeld = ["ANTHROPIC_API_KEY"]
+        let c = connection(paths, client: client)
+        model.engine = c
+        c.start()
+        #expect(await until { c.status == .service })
+        model.refreshSecrets()
+        #expect(model.secretsBanner?.contains("ANTHROPIC_API_KEY") == true)
+        await model.loadSecrets()
+        #expect(client.requests.contains("LoadSecrets(interactive: true)"))
+        model.refreshSecrets()
+        #expect(model.secretsBanner == nil)
+        await c.close()
+    }
+
+    /// A hostile `failed(…)` text from the service is drawn only through the app-wide gate: a stored value in it is withheld.
+    @Test func serviceTextIsGated() async throws {
+        let (store, paths) = try makeHome()
+        let value = "QzK7p2Lm9Xw4" + "Rt8Bvv"
+        let company = try store.createCompany(name: "Acme", goal: "Build", workspacesRoot: paths.workspaces)
+        let vault = MemoryVault()
+        try store.setSecret(companyId: company.id, name: "KEY_1", value: value, isTest: false, vault: vault)
+        let model = AppModel(store: store, paths: paths, secretVault: vault)
+        await model.load()
+        await model.refreshDisplayGates(force: true)
+        let client = FakeEngineClient()
+        client.state = .failed("the gateway refused \(value)")
+        let c = connection(paths, client: client)
+        model.engine = c
+        c.start()
+        #expect(await until { if case .failed = c.status { return true } else { return false } })
+        let shown = try #require(model.shownEngineFailure)
+        #expect(!shown.text.contains(value), "\(shown.text)")
+        let settings = try #require(model.engineSettings)
+        #expect(!settings.state.text.contains(value))
+        #expect(!model.menuBar.shownEngine.text.contains(value))
+        model.stopPolling()
+        await c.close()
+    }
+
+    // MARK: Owner key (moved from EngineHostTests)
+
+    @Test func appLaunchCreatesVerifiedOwnerKey() async throws {
+        let (_, paths) = try makeHome()
+        let keys = InMemoryOwnerKeyStore()
+        let client = FakeEngineClient()
+        let c = EngineConnection(paths: paths, client: client, installer: nil, program: nil, build: Self.appBuild, ownerKeyStore: keys,
+                                 ownerKey: { nil })
+        c.start()
+        #expect(OwnerKey.verify(paths: paths, store: keys))
+        let first = try String(contentsOf: OwnerKey.url(paths: paths), encoding: .utf8)
+        await c.close()
+        let again = EngineConnection(paths: paths, client: client, installer: nil, program: nil, build: Self.appBuild, ownerKeyStore: keys,
+                                     ownerKey: { nil })
+        again.start()   // a valid key is kept
+        #expect(try String(contentsOf: OwnerKey.url(paths: paths), encoding: .utf8) == first)
+        await again.close()
+    }
+
+    @Test func appLaunchNeverReplacesAnInvalidKey() async throws {
+        let (_, paths) = try makeHome()
+        let keys = InMemoryOwnerKeyStore()
+        try OwnerKey.create(paths: paths, store: keys)
+        keys.removeHash(for: paths)   // the key file exists but cannot be verified
+        let before = try String(contentsOf: OwnerKey.url(paths: paths), encoding: .utf8)
+        let c = EngineConnection(paths: paths, client: FakeEngineClient(), installer: nil, program: nil, build: Self.appBuild,
+                                 ownerKeyStore: keys, ownerKey: { nil })
+        c.start()
+        await c.close()
+        #expect(try String(contentsOf: OwnerKey.url(paths: paths), encoding: .utf8) == before)
+        #expect(!OwnerKey.verify(paths: paths, store: keys))
+    }
+
+    @Test func rotationNeedsUserPresence() async throws {
+        let (_, paths) = try makeHome()
+        let keys = InMemoryOwnerKeyStore()
+        try OwnerKey.create(paths: paths, store: keys)
+        keys.removeHash(for: paths)   // lost hash: only the app, with user presence, can recover
+        let before = try String(contentsOf: OwnerKey.url(paths: paths), encoding: .utf8)
+        await #expect(throws: OwnerKeyRotationError.notAuthorized) {
+            try await OwnerKeyRotation(authenticate: { _ in false }).rotate(paths: paths, store: keys)
+        }
+        #expect(try String(contentsOf: OwnerKey.url(paths: paths), encoding: .utf8) == before)
+        try await OwnerKeyRotation(authenticate: { _ in true }).rotate(paths: paths, store: keys)
+        #expect(OwnerKey.verify(paths: paths, store: keys))
+        #expect(try String(contentsOf: OwnerKey.url(paths: paths), encoding: .utf8) != before)
+    }
+}

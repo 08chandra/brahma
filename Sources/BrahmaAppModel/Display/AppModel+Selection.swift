@@ -109,10 +109,13 @@ extension EngineStatus {
     public var engineLabel: StaticString {
         switch self {
         case .starting: "starting"
-        case .embedded: "embedded"
-        case .external: "external"
+        case .service: "service"
+        case .suspended: "suspended"
+        case .waitingForLock: "waitingForLock"
         case .stopping: "stopping"
         case .stopped: "stopped"
+        case .updatePending: "updatePending"
+        case .crashLoop: "crashLoop"
         case .failed: "failed"
         }
     }

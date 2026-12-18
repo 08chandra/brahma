@@ -45,7 +45,12 @@ private struct Shell: View {
                 Sidebar(model: model).frame(width: sidebarWidth)
                 SplitDivider(width: $sidebarWidth, range: 180...320)
                 VStack(spacing: 0) {
-                    EngineBanner(engine: model.engine, engineFailure: model.shownEngineFailure, notice: model.shownStartupNotice,
+                    EngineBanner(engine: model.engine?.status, engineFailure: model.shownEngineFailure,
+                                 engineSuspension: model.shownEngineSuspension,
+                                 recheckEngine: { Task { await model.recheckEngine() } },
+                                 startEngine: { Task { await model.engine?.startService() } },
+                                 openEngineSettings: { model.select(.settingsEngine) },
+                                 notice: model.shownStartupNotice,
                                  hold: model.shownHoldBanner,
                                  canRetryHold: model.canRetryEngine, retryHold: { Task { await model.retryEngine() } },
                                  secrets: model.shownSecretsBanner, loadSecrets: { Task { await model.loadSecrets() } },

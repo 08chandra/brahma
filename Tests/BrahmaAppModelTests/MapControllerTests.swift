@@ -868,9 +868,9 @@ final class MapTestClock: @unchecked Sendable {
 
     // MARK: Final review fixes
 
-    /// I1: the app's map reloads the redactor from the vault the embedded engine was given, so a secret added after launch
-    /// is redacted on the map even while the engine is not running (or a terminal `brahma run` owns it).
-    @Test func mapReloadsSecretsFromTheEngineVault() async throws {
+    /// I1: the app's map reloads the redactor from the app's own vault (`AppModel.secretVault`; Plan R Task 19: the engine is
+    /// a service), so a secret added after launch is redacted on the map even while the engine is not running.
+    @Test func mapReloadsSecretsFromTheAppVault() async throws {
         let (store, paths) = try makeHome()
         let (acme, _, _, eng) = try seedAcme(store, paths)
         // The dev/demo file vault in the scratch home: never the Keychain.
@@ -879,8 +879,7 @@ final class MapTestClock: @unchecked Sendable {
         #expect(!store.secretsHeld)
         let value = "sk-after-launch-424242"
         try activeItem(store, acme.id, title: "Rotate \(value)", owner: eng.id)
-        let app = AppModel(store: store, paths: paths)
-        app.engine = EngineHost(paths: paths, store: store, ownerKeyStore: InMemoryOwnerKeyStore(), secretVault: vault, ownerPresence: .present)
+        let app = AppModel(store: store, paths: paths, secretVault: vault)
         await app.load()
         app.stopPolling()
         let c = try #require(app.ensureMapController())

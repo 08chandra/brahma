@@ -1,0 +1,502 @@
+import Foundation
+import Observation
+import BrahmaCore
+import BrahmaEngineClient
+import BrahmaService
+
+/// The engine as the app shows it (Plan R Task 19): the service's state (`init(_:)`, one case per `ServiceState`), and what
+/// only the app knows (no service answers; the service is another build).
+public enum EngineStatus: Equatable, Sendable {
+    /// Connecting, or the service is starting (its doctor, crash recovery).
+    case starting
+    /// The engine service runs the engine.
+    case service
+    /// An owner command holds the engine (a restore, `brahma workspaces …`); the service resumes on its own.
+    case suspended(String)
+    /// Another engine holds the engine lock (a terminal `brahma run`); the service takes over when it stops.
+    case waitingForLock(Int32?)
+    case stopping
+    /// No service answers and none is being started (the owner stopped it).
+    case stopped
+    /// The service is another build: it finishes its running work, then restarts on this one (`RestartForUpgrade`).
+    case updatePending
+    /// The service stopped after repeated crashes; a Recheck starts it again.
+    case crashLoop
+    case failed(String)
+
+    /// The table from the service's state.
+    public init(_ state: ServiceState) {
+        switch state {
+        case .starting, .doctoring, .recovering: self = .starting
+        case .running: self = .service
+        case .suspended(let reason): self = .suspended(reason)
+        case .waitingForLock(let pid): self = .waitingForLock(pid)
+        case .draining: self = .updatePending
+        case .stopping: self = .stopping
+        case .stopped: self = .stopped
+        case .failed(let why): self = .failed(why)
+        case .crashLoop: self = .crashLoop
+        }
+    }
+}
+
+/// What the app asks of the engine service: `LiveEngineClient` over the socket; tests pass a fake.
+public protocol EngineClientProtocol: Sendable {
+    func connect() async throws -> Welcome
+    func status(timeout: Duration) async throws -> EngineStatusReport
+    func recheck(ownerKey: Data) async throws
+    func loadSecrets(interactive: Bool, ownerKey: Data, timeout: Duration) async throws
+    func shutdown(ownerKey: Data, timeout: Duration) async throws
+    func restartForUpgrade(ownerKey: Data) async throws -> Accepted
+    /// Send-only and bounded (`EngineSuspension.nudge`, on a thread of its own): never waits on the service.
+    func nudge()
+    func close() async
+}
+
+/// The app's client of the engine service: `EngineClient` with the role `.app`.
+public final class LiveEngineClient: EngineClientProtocol {
+    let client: EngineClient
+    let paths: BrahmaPaths
+    let build: BuildStamp
+
+    public init(paths: BrahmaPaths, build: BuildStamp) {
+        self.paths = paths
+        self.build = build
+        client = EngineClient(paths: paths, role: .app, build: build)
+    }
+
+    public func connect() async throws -> Welcome { try await client.connect() }
+    public func status(timeout: Duration) async throws -> EngineStatusReport { try await client.status(timeout: timeout) }
+    public func recheck(ownerKey: Data) async throws { _ = try await client.send(Recheck(), ownerKey: ownerKey) }
+    public func loadSecrets(interactive: Bool, ownerKey: Data, timeout: Duration) async throws {
+        _ = try await client.send(LoadSecrets(interactive: interactive), ownerKey: ownerKey, timeout: timeout)
+    }
+    public func shutdown(ownerKey: Data, timeout: Duration) async throws {
+        _ = try await client.send(Shutdown(mode: .now), ownerKey: ownerKey, timeout: timeout)
+    }
+    public func restartForUpgrade(ownerKey: Data) async throws -> Accepted {
+        try await client.send(RestartForUpgrade(), ownerKey: ownerKey)
+    }
+    public func nudge() {
+        let paths = self.paths, build = self.build
+        Thread.detachNewThread { _ = EngineSuspension.nudge(paths: paths, build: build) }
+    }
+    public func close() async { await client.close() }
+}
+
+/// The installer the app drives (`ServiceInstaller`; tests pass a fake). Every call may block (launchctl, a wait for the
+/// service to stop): `EngineConnection` makes them off the main actor.
+public protocol ServiceInstalling: Sendable {
+    func status() -> InstallerStatus
+    var autostart: Bool { get }
+    func ensureCurrent(program: URL) throws -> EnsureOutcome
+    @discardableResult func install(program: URL) throws -> InstallerStatus
+    func uninstall() throws
+    /// Starts the service however this home runs it: launchd's job, or an unmanaged run when there is none.
+    func launch(program: URL) throws -> StartOutcome
+    func setAutostart(_ on: Bool) throws
+}
+
+extension ServiceInstaller: ServiceInstalling {}
+
+/// The app's side of the engine service (Plan R Task 19, spec §6.4): the app never runs an engine of its own. It connects
+/// first (ruling 8), checks the LaunchAgent names this app's `brahma` (`ensureCurrent`; a different program that exists is the
+/// owner's call, `repointCandidate`, ruling 9), and starts the service when none answers: launchd's job, or an unmanaged run
+/// when the LaunchAgent is not installed or the owner disabled it. Then it reads the service's status every `pollInterval`,
+/// reconnecting with the client backoff (0.1 s doubling to 5 s). A service of another build is asked once to restart on this
+/// one (`RestartForUpgrade`) and shown as `updatePending`. Quitting the app leaves the service running (`close`).
+@MainActor @Observable
+public final class EngineConnection {
+    public private(set) var status: EngineStatus = .starting
+    /// The service's last status report (every text in it is the service's: shown only through the gated paths).
+    public private(set) var report: EngineStatusReport?
+    /// The LaunchAgent as last read; nil before the first read or without an installer.
+    public private(set) var installerStatus: InstallerStatus?
+    public private(set) var autostart = true
+    /// The program the LaunchAgent names when it is not this app's and still exists (ruling 9: the owner chooses).
+    public private(set) var repointCandidate: URL?
+    /// An installer or service action is running (Settings › Engine's buttons wait).
+    public private(set) var working = false
+    /// The last action's failure (raw: drawn through the app-wide gate, `AppModel.shownEngineProblem`).
+    var problem: String?
+
+    @ObservationIgnored public let paths: BrahmaPaths
+    @ObservationIgnored let client: any EngineClientProtocol
+    @ObservationIgnored let installer: (any ServiceInstalling)?
+    /// The `brahma` this app starts the service with (the bundle's `Contents/Helpers/brahma`); nil: none found.
+    @ObservationIgnored let program: URL?
+    @ObservationIgnored let build: BuildStamp
+    @ObservationIgnored let ownerKey: @Sendable () -> Data?
+    /// Where the owner key's hash lives: `start` makes the owner key when there is none (only the app and `brahma owner init`
+    /// make it; owner commands are default-deny without one). Nil: nothing is made (tests).
+    @ObservationIgnored let ownerKeyStore: (any OwnerKeyStore)?
+    @ObservationIgnored let pollInterval: Duration
+    @ObservationIgnored let sleep: @Sendable (Duration) async throws -> Void
+    /// Awake seconds (`AwakeTime.uptime`); tests pass their own.
+    @ObservationIgnored let now: @Sendable () -> Double
+    @ObservationIgnored private var monitor: Task<Void, Never>?
+    @ObservationIgnored private var backoff = ReconnectBackoff()
+    /// The owner stopped the service from here: it is not started again until they start it.
+    @ObservationIgnored private(set) var ownerStopped = false
+    /// The engine build `RestartForUpgrade` was sent to (once per build).
+    @ObservationIgnored private(set) var upgradeAskedFor: BuildStamp?
+    /// The service's state when it last answered.
+    @ObservationIgnored private var lastState: ServiceState?
+    /// When this connection last started the service (awake seconds); no second start inside `launchGrace`.
+    @ObservationIgnored private var lastLaunch: Double?
+    @ObservationIgnored private var polls = 0
+
+    /// How long a started service is given to answer before it is started again.
+    static let launchGrace: Double = 20
+    /// How long `recheck` waits for the service's fresh doctor report.
+    static let recheckWait: Duration = .seconds(120)
+    /// How long a Load secrets may wait (a Keychain dialog waits on the owner).
+    static let loadSecretsWait: Duration = .seconds(300)
+    static let statusTimeout: Duration = .seconds(5)
+
+    public init(paths: BrahmaPaths, client: any EngineClientProtocol, installer: (any ServiceInstalling)?, program: URL?,
+                build: BuildStamp, ownerKeyStore: (any OwnerKeyStore)?, ownerKey: @escaping @Sendable () -> Data?,
+                pollInterval: Duration = .seconds(1),
+                sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+                now: @escaping @Sendable () -> Double = { AwakeTime.uptime() }) {
+        self.paths = paths
+        self.client = client
+        self.installer = installer
+        self.program = program
+        self.build = build
+        self.ownerKey = ownerKey
+        self.ownerKeyStore = ownerKeyStore
+        self.pollInterval = pollInterval
+        self.sleep = sleep
+        self.now = now
+    }
+
+    /// Whether the service answered at the last poll.
+    public var isConnected: Bool { report != nil && lastState != nil }
+
+    // MARK: Monitor
+
+    /// Starts watching the service (once): the first poll connects, then the LaunchAgent is checked, then the service is
+    /// started when it did not answer.
+    public func start() {
+        guard monitor == nil else { return }
+        // A missing key is made; an existing one is never replaced here (a lost hash is `OwnerKeyRotation`'s, with presence).
+        if let ownerKeyStore { try? OwnerKey.ensure(paths: paths, store: ownerKeyStore) }
+        status = .starting
+        monitor = Task { [weak self] in await self?.run() }
+    }
+
+    /// Stops watching and closes the connection. The service keeps running (RQ1).
+    public func close() async {
+        monitor?.cancel()
+        monitor = nil
+        await client.close()
+    }
+
+    private func run() async {
+        var first = true
+        while !Task.isCancelled {
+            let reached = await poll()
+            if first {
+                first = false
+                await checkInstaller()
+            }
+            if reached {
+                backoff.succeeded()
+                if polls % 30 == 1 { await readInstaller() }
+                do { try await sleep(pollInterval) } catch { return }
+            } else {
+                await unreachable()
+                backoff.failed()
+                do { try await sleep(backoff.pending ?? ReconnectBackoff.initial) } catch { return }
+            }
+        }
+    }
+
+    /// One status read; false when no service answered.
+    @discardableResult
+    func poll() async -> Bool {
+        polls += 1
+        let welcome: Welcome, read: EngineStatusReport
+        do {
+            welcome = try await client.connect()
+            read = try await client.status(timeout: Self.statusTimeout)
+        } catch {
+            report = nil
+            return false
+        }
+        report = read
+        lastState = read.state
+        lastLaunch = nil
+        if welcome.build.mismatches(build) {
+            status = .updatePending
+            await askForUpgrade(engineBuild: welcome.build)
+        } else {
+            status = EngineStatus(read.state)
+        }
+        return true
+    }
+
+    /// A service of another build is asked once to finish its work and restart on this build.
+    private func askForUpgrade(engineBuild: BuildStamp) async {
+        guard upgradeAskedFor != engineBuild else { return }
+        guard let key = ownerKey() else {
+            problem = "the engine service is another build and this app has no owner key to ask it to restart"
+            return
+        }
+        upgradeAskedFor = engineBuild
+        do { _ = try await client.restartForUpgrade(ownerKey: key) } catch {
+            problem = "the engine service did not accept the restart for this version: \(error)"
+        }
+    }
+
+    /// No service answered: started again unless the owner stopped it, or it stopped cleanly, or launchd keeps it.
+    private func unreachable() async {
+        if ownerStopped || lastState == .stopped || lastState == .stopping {
+            status = .stopped
+            return
+        }
+        if let lastLaunch, now() - lastLaunch < Self.launchGrace {
+            status = .starting
+            return
+        }
+        // A job launchd keeps alive (`KeepAlive`) that answered before: launchd starts it again, not the app.
+        if lastState != nil, installerStatus == .loaded {
+            status = .starting
+            return
+        }
+        await launch()
+    }
+
+    /// Starts the service (launchd's job, or an unmanaged run). Nothing to start it with: `stopped` and why.
+    private func launch() async {
+        guard let installer, let program else {
+            status = .stopped
+            problem = problem ?? "this app has no engine program to start (Contents/Helpers/brahma is missing)"
+            return
+        }
+        lastLaunch = now()
+        lastState = nil
+        status = .starting
+        do {
+            _ = try await Self.offMain { try installer.launch(program: program) }
+        } catch {
+            status = .failed("the engine service could not be started: \(error)")
+        }
+        await readInstaller()
+    }
+
+    /// Ruling 9: the plist is rewritten on its own only when the program it names is gone; a different one that exists is
+    /// the owner's choice (`repointCandidate`).
+    private func checkInstaller() async {
+        guard let installer, let program else { return }
+        do {
+            switch try await Self.offMain({ try installer.ensureCurrent(program: program) }) {
+            case .needsOwner(let recorded): repointCandidate = recorded
+            case .current, .rewrote, .notInstalled: repointCandidate = nil
+            }
+        } catch {
+            if case ServiceInstallerError.invalid = error {} else { problem = "the login service could not be checked: \(error)" }
+        }
+        await readInstaller()
+    }
+
+    private func readInstaller() async {
+        guard let installer else { return }
+        let (state, on) = await Self.offMain { (installer.status(), installer.autostart) }
+        installerStatus = state
+        autostart = on
+    }
+
+    // MARK: Requests
+
+    /// The owner's Retry: the service runs its doctor again (`Recheck`). When it runs, the fresh report's counts once it is
+    /// in (at most `recheckWait`); otherwise nil (a stopped or crash-looping service starts again from its doctor, which
+    /// the status shows).
+    public func recheck() async -> DoctorLine? {
+        guard let key = ownerKey() else {
+            problem = "this app has no owner key to ask the engine service"
+            return nil
+        }
+        let running = lastState == .running
+        let before = report?.doctor?.at
+        do { try await client.recheck(ownerKey: key) } catch {
+            problem = "the engine service did not run its check: \(error)"
+            return nil
+        }
+        guard running else { return nil }
+        let deadline = now() + Double(Self.recheckWait.components.seconds)
+        while now() < deadline {
+            if let read = try? await client.status(timeout: Self.statusTimeout) {
+                report = read
+                if let doctor = read.doctor, doctor.at != before { return doctor }
+            }
+            do { try await sleep(.milliseconds(500)) } catch { return nil }
+        }
+        problem = "the engine service's check did not finish in time"
+        return nil
+    }
+
+    /// The owner's Load secrets (spike 3): the service reads every secret with the interactive store, so macOS may ask the
+    /// owner to allow access to it. Throws what the service answered.
+    public func loadSecrets() async throws {
+        guard let key = ownerKey() else { throw EngineConnectionError.noOwnerKey }
+        try await client.loadSecrets(interactive: true, ownerKey: key, timeout: Self.loadSecretsWait)
+        await poll()
+    }
+
+    /// ⌥ Quit and Stop (ruling 18): `Shutdown(now)`, waiting at most `timeout` for the reply; then this returns whatever
+    /// happened (the service finishes on its own, or launchd handles it; the app never kills it). True when it answered.
+    @discardableResult
+    public func shutdown(timeout: Duration) async -> Bool {
+        ownerStopped = true
+        guard let key = ownerKey() else {
+            problem = "this app has no owner key to stop the engine service"
+            return false
+        }
+        status = .stopping
+        let client = self.client
+        let answered = Flag()
+        let once = ResumeOnce()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            once.install(continuation)
+            Task.detached {
+                do {
+                    try await client.shutdown(ownerKey: key, timeout: timeout)
+                    answered.set()
+                } catch {}
+                once.fire()
+            }
+            once.fire(afterAwake: timeout)
+        }
+        return answered.value
+    }
+
+    /// STOP EVERYTHING's nudge (ruling 18): send-only and bounded, so a wedged service never holds the stop up.
+    public func nudge() { client.nudge() }
+
+    // MARK: Settings › Engine
+
+    /// Starts the service after the owner stopped it (or it stopped).
+    public func startService() async {
+        ownerStopped = false
+        lastLaunch = nil
+        await act { await self.launch() }
+        await poll()
+    }
+
+    /// Stops the service (`Shutdown(now)`, 15 s for the reply); it stays stopped until the owner starts it.
+    public func stopService() async {
+        await act { _ = await self.shutdown(timeout: .seconds(15)) }
+    }
+
+    /// Stops the service, waits for it to go (at most 30 s), and starts it again.
+    public func restartService() async {
+        await act {
+            _ = await self.shutdown(timeout: .seconds(15))
+            let paths = self.paths
+            let deadline = self.now() + 30
+            while self.now() < deadline, ServiceLockRecord.live(paths) != nil {
+                do { try await self.sleep(.milliseconds(200)) } catch { return }
+            }
+            self.ownerStopped = false
+            self.lastLaunch = nil
+            await self.launch()
+        }
+        await poll()
+    }
+
+    /// Installs the LaunchAgent for this app's `brahma` (a running service is stopped and started again by launchd).
+    public func install() async {
+        guard let installer, let program else { return }
+        await act {
+            do { _ = try await Self.offMain { try installer.install(program: program) } } catch {
+                self.problem = "the login service was not installed: \(error)"
+            }
+            self.repointCandidate = nil
+            self.ownerStopped = false
+            self.lastLaunch = self.now()
+            await self.readInstaller()
+        }
+    }
+
+    /// Ruling 9: the owner chose this app's `brahma` over the one the LaunchAgent names.
+    public func repoint() async { await install() }
+
+    /// The owner keeps the LaunchAgent's program.
+    public func keepRecordedProgram() { repointCandidate = nil }
+
+    /// Removes the LaunchAgent (its service stops); the app then runs the service unmanaged.
+    public func uninstall() async {
+        guard let installer else { return }
+        await act {
+            do { try await Self.offMain { try installer.uninstall() } } catch {
+                self.problem = "the login service was not removed: \(error)"
+            }
+            await self.readInstaller()
+            self.lastState = nil
+            self.lastLaunch = nil
+            if !self.ownerStopped { await self.launch() }
+        }
+    }
+
+    /// Whether the service starts at login.
+    public func setAutostart(_ on: Bool) async {
+        guard let installer else { return }
+        await act {
+            do { try await Self.offMain { try installer.setAutostart(on) } } catch {
+                self.problem = "the login setting was not changed: \(error)"
+            }
+            await self.readInstaller()
+        }
+    }
+
+    private func act(_ body: @escaping @MainActor () async -> Void) async {
+        guard !working else { return }
+        working = true
+        problem = nil
+        await body()
+        working = false
+    }
+
+    /// `body` on a thread of the cooperative pool, never the main actor (launchctl and the installer's waits block).
+    nonisolated static func offMain<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
+        try await Task.detached { try body() }.value
+    }
+
+    nonisolated static func offMain<T: Sendable>(_ body: @escaping @Sendable () -> T) async -> T {
+        await Task.detached { body() }.value
+    }
+
+    private final class Flag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var flag = false
+        func set() { lock.withLock { flag = true } }
+        var value: Bool { lock.withLock { flag } }
+    }
+}
+
+package enum EngineConnectionError: Error, Equatable, CustomStringConvertible {
+    case noOwnerKey
+    package var description: String {
+        switch self {
+        case .noOwnerKey: "this app has no owner key to ask the engine service"
+        }
+    }
+}
+
+extension EngineConnection {
+    /// The last lines of the service's log (`<home>/logs/engine.log`, written through the secret gate), read without
+    /// following a link: at most `maxLines`, from at most the last 64 KB. Shown only through the app-wide gate.
+    nonisolated static func logTail(paths: BrahmaPaths, maxLines: Int = 200) -> [String] {
+        guard let fd = try? EngineFiles.openFileNoFollow(under: paths.home, "logs/\(ServiceLog.fileName)", flags: O_RDONLY) else { return [] }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        let size = (try? handle.seekToEnd()) ?? 0
+        let start = size > 65_536 ? size - 65_536 : 0
+        do { try handle.seek(toOffset: start) } catch { return [] }
+        guard let data = try? handle.readToEnd() else { return [] }
+        var lines = String(decoding: data, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
+        if start > 0, !lines.isEmpty { lines.removeFirst() }   // a partial first line
+        return Array(lines.suffix(maxLines))
+    }
+}

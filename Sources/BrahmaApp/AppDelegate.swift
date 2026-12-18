@@ -4,6 +4,7 @@ import os
 import BrahmaCore
 import BrahmaAppModel
 import BrahmaService
+import BrahmaEngineClient
 import BrahmaKeychain
 
 /// What a successful boot produced: the model and the owner-key store resolved for this data home (the Keychain,
@@ -15,15 +16,27 @@ struct Booted {
     let secretVault: any SecretVault
 }
 
-/// Resolves the helper binaries the embedded engine needs.
+/// Resolves the helper binaries: `Contents/Helpers/brahma` is the program the engine service runs (Plan R Task 19).
 enum EngineSetup {
-    /// Plan R Task 15: the resolution moved to `ToolEnvironment.resolveTools`; the app passes its own executability check.
+    /// The `brahma` the engine service runs: the bundle's helper (or, unbundled, the one beside this executable).
     @MainActor
-    static func resolveTools() -> Result<EngineTools, EngineSetupError> {
+    static func serviceProgram() -> URL? {
         let bundle = Bundle.main.bundleURL
-        return ToolEnvironment.resolveTools(environment: ProcessInfo.processInfo.environment, appBundle: bundle,
-                                            executable: Bundle.main.executableURL ?? bundle,
-                                            isExecutable: { FileManager.default.isExecutableFile(atPath: $0) })
+        return ToolEnvironment.mcpHelper(appBundle: bundle, executable: Bundle.main.executableURL ?? bundle,
+                                         isExecutable: { FileManager.default.isExecutableFile(atPath: $0) })
+            .map { URL(fileURLWithPath: $0) }
+    }
+
+    /// This app's build (`BuildInfo`), as it says it in `Hello`.
+    static var build: BuildStamp { BuildStamp(version: BuildInfo.version, build: BuildInfo.stamp) }
+
+    /// The LaunchAgent for this data home (Plan R Task 17). Under `BRAHMA_ENGINE_UNMANAGED=1` (scripts, smoke runs; refused for
+    /// the default home and workspaces, ruling 9, checked at boot) one that never reads `~/Library/LaunchAgents` nor runs
+    /// `launchctl`. Made after the login shell's `PATH` is in, so the plist pins the `claude` that `PATH` finds (ruling 23).
+    static func installer(paths: BrahmaPaths) -> ServiceInstaller {
+        let environment = ProcessInfo.processInfo.environment
+        if environment[UnmanagedLauncher.environmentSwitch] == "1" { return UnmanagedLauncher.noLaunchd(paths: paths, environment: environment) }
+        return ServiceInstaller(paths: paths, environment: environment)
     }
 }
 
@@ -42,10 +55,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var signalSources: [DispatchSourceSignal] = []
     /// Posts the Inbox banners; created at launch once the model exists.
     private var notifier: UNNotificationPoster?
-    /// Set once the bounded engine stop has begun; later quit requests wait on it instead of exiting early.
+    /// Set once a quit that stops the engine service has begun (⌥ Quit, Stop Engine and Quit); later quit requests wait on it.
     private(set) var quitting = false
-    /// SIGTERM and SIGINT received so far (coalesced deliveries counted each): the first quits, the second forces the exit.
+    /// SIGTERM and SIGINT received so far (coalesced deliveries counted each): the first quits, the second exits at once.
     private var quitSignals = 0
+    /// The next quit also stops the engine service (the menu's Stop Engine and Quit; ⌥ held while quitting).
+    var stopEngineOnQuit = false
 
     override init() {
         options = LaunchOptions.parse(CommandLine.arguments)
@@ -82,6 +97,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } catch {
             return .failure(BootError(path: paths.home.path, message: "\(error)"))
         }
+        // Ruling 9: the unmanaged switch never selects the default home's service (that is the owner's LaunchAgent).
+        if ProcessInfo.processInfo.environment[UnmanagedLauncher.environmentSwitch] == "1",
+           let why = UnmanagedLauncher.switchRefusal(paths: paths) {
+            return .failure(BootError(path: paths.home.path, message: why))
+        }
         // Plan S step 0: the data home is never a source tree; refused before anything is created.
         if let why = SourceTreeGuard.refusal(root: paths.home, what: "the data home", variable: "BRAHMA_HOME") {
             return .failure(BootError(path: paths.home.path, message: why))
@@ -99,7 +119,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let catalog = PackCatalog.loadOrBuiltin(directory: paths.packsDir) {
                 FileHandle.standardError.write(Data(($0 + "\n").utf8))
             }
-            let store = try Store(path: paths.database.path, catalog: catalog, backupsDir: paths.backupsDir, migrations: .apply)
+            // Plan R Task 19 (ruling 8): the engine service is the only migrator; the app opens `.refuseIfPending`, waits for a
+            // service of another build to restart on this one, and migrates only with the engine suspended (`ClientStore`).
+            let store = try ClientStore.open(path: paths.database.path, catalog: catalog, backupsDir: paths.backupsDir,
+                                             paths: paths, build: EngineSetup.build)
             // Plan S step 0: nor is the workspaces folder (the company workspaces the database lists are its only checkouts).
             do { try SourceTreeGuard.validate(paths: paths, workspacePaths: try store.companies().map(\.workspacePath)) } catch {
                 return .failure(BootError(path: paths.workspaces.path, message: "\(error)"))
@@ -122,6 +145,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             if !warnings.isEmpty { model.setStartupNotice(warnings.joined(separator: "; ")) }
             return .success(Booted(model: model, ownerKeyStore: selection.store, secretVault: secrets.vault))
+        } catch let error as ClientStoreError {
+            return .failure(BootError(path: paths.database.path, message: "\(error)", schemaMismatch: true))
         } catch let error as StoreError {
             var mismatch = false
             switch error {
@@ -140,8 +165,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for sig in [SIGINT, SIGTERM] {
             signal(sig, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
-            // The first signal quits (the bounded engine stop); a second one, during that stop or coalesced with the first,
-            // forces the exit (Task 9c). `source` is held for the app's life, so the capture is no leak.
+            // The first signal quits (the engine service keeps running, unless the quit stops it); a second one exits at once.
+            // `source` is held for the app's life, so the capture is no leak.
             source.setEventHandler { [weak self] in
                 MainActor.assumeIsolated {
                     guard let self else { return }
@@ -160,20 +185,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .success(let booted):
             let model = booted.model
             let options = self.options
-            // The live map reloads the redactor from this engine's vault too (`AppModel.mapVault`), so a secret set while the
-            // engine is not running here (a terminal `brahma run` owns it) is still redacted on the map.
-            let engine = EngineHost(paths: model.paths, store: model.store, ownerKeyStore: booted.ownerKeyStore,
-                                    secretVault: booted.secretVault)
-            model.engine = engine
-            // After a restore the model has a new store: the engine is rebuilt on it.
-            model.restartEngine = { [weak model, ownerKeyStore = booted.ownerKeyStore, secretVault = booted.secretVault] store in
-                guard let model else { return nil }
-                let engine = EngineHost.rebuilt(paths: model.paths, store: store, ownerKeyStore: ownerKeyStore, secretVault: secretVault)
-                // The restored store's companies are the forbidden roots now (B9, Ruling S-c1).
-                ToolLocator.installEngineTools(paths: model.paths, store: store)
-                await engine.start(tools: EngineSetup.resolveTools())
-                return engine
-            }
             let notifier = UNNotificationPoster(model: model)
             notifier.openMainWindow = { [weak self] in self?.openMainWindowFromMenu() }
             // Smoke and snapshot runs must never raise the system permission dialog.
@@ -195,7 +206,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // Re-installed from the merged PATH (it replaces the launch install, so a claude only the login shell finds is
                 // seen without a relaunch, N1), before the tools are resolved for the engine.
                 ToolLocator.installEngineTools(paths: model.paths, store: model.store)
-                await engine.start(tools: EngineSetup.resolveTools())
+                // Plan R Task 19: the app is a client of the engine service. It connects first, then checks the LaunchAgent and
+                // starts the service when none answers (ruling 8, 9).
+                let paths = model.paths, build = EngineSetup.build
+                let engine = EngineConnection(paths: paths, client: LiveEngineClient(paths: paths, build: build),
+                                              installer: EngineSetup.installer(paths: paths), program: EngineSetup.serviceProgram(),
+                                              build: build, ownerKeyStore: booted.ownerKeyStore,
+                                              ownerKey: { try? OwnerProofKey.fromFile(paths: paths) })
+                model.engine = engine
+                engine.start()
+                if options.smokeStopEngineOnQuit { self.stopEngineOnQuit = true }
                 Harness.runIfRequested(options: options, model: model)
             }
         case .failure(let error):
@@ -265,31 +285,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// A second SIGTERM or SIGINT (Task 9c): the owner wants the app gone now. When this app is the engine, every process group
-    /// it recorded is killed (turns, checks, merges, previews, its litestream), in-flight turns are recorded interrupted
-    /// (`EngineHost.forceStop`); when it is not (a terminal engine owns the processes, or none started), nothing is signalled.
-    /// Either way the process exits at once, without waiting out the bounded stop. Only engine-written text is logged.
+    /// A second SIGTERM or SIGINT: the owner wants the app gone now. The app runs no engine (the service's turns are the
+    /// service's, and `brahma stop` stops them), so nothing is signalled; the process exits at once.
     func forceQuit() -> Never {
-        let killed = model?.engine?.forceStop()
-        let what = killed.map { "\($0.groups.terminated.count) process group(s) signalled\($0.litestream.map { "; \($0)" } ?? "")" }
-            ?? "not the engine here, nothing signalled"
-        FileHandle.standardError.write(Data("brahma: second quit request: \(what); exiting now\n".utf8))
+        FileHandle.standardError.write(Data("brahma: second quit request; exiting now (the engine service is not stopped)\n".utf8))
         exit(0)
     }
 
-    /// Quit pauses the engine: in-flight turns are interrupted (their agents return to ready) and the
-    /// next launch resumes them. Company status is never written.
+    /// The menu's Stop Engine and Quit.
+    func stopEngineAndQuit() {
+        stopEngineOnQuit = true
+        AppDelegate.requestQuit()
+    }
+
+    /// Quit leaves the engine service running (RQ1): agents keep working, and the next launch connects to it. ⌥ Quit (or Stop
+    /// Engine and Quit) first asks it to stop (`Shutdown(now)`: its own bounded stop, turns recorded interrupted) and waits at
+    /// most 15 s for the reply; the app then quits anyway, leaving the service to finish or to launchd (ruling 18; it never
+    /// kills it: that is `brahma engine kill`).
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         // Re-entered (e.g. the app menu's ⌘Q) while the stop runs: the pending reply below completes the quit.
         if quitting { return .terminateLater }
         guard let model else { return .terminateNow }
         model.stopPolling()
-        guard let engine = model.engine, engine.status == .embedded || engine.status == .starting else {
-            return .terminateNow
-        }
+        guard let engine = model.engine else { return .terminateNow }
+        let stopEngine = stopEngineOnQuit || NSEvent.modifierFlags.contains(.option)
         quitting = true
         Task { @MainActor in
-            await engine.stop()
+            if stopEngine { await engine.shutdown(timeout: .seconds(15)) }
+            await engine.close()
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater

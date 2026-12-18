@@ -5,20 +5,38 @@ extension AppModel {
     /// The banner when the app has no secret store (an engine sentence: `EngineLabels.noSecretStoreBanner`).
     public nonisolated static let noSecretStoreBanner = "Brahma can't read its secrets: no secret store is available in this app."
 
-    /// Updates `secretsBanner` from the store's redactor (in-memory; counts the secrets only while held).
+    /// Updates `secretsBanner`: the engine service's held secrets (`EngineStatusReport.secretsHeldNames`: its redactor is the
+    /// one agents run under), then this app's own store's redactor (in-memory; counts the secrets only while held).
     public func refreshSecrets() {
-        secretsBanner = store.secretsHoldText() ?? (displayGatesUnread ? Self.displayGateUnreadBanner : nil)
+        secretsBanner = engineSecretsHoldText ?? store.secretsHoldText() ?? (displayGatesUnread ? Self.displayGateUnreadBanner : nil)
     }
 
-    /// The owner's explicit "Load secrets": reads every secret with the interactive store (macOS may ask to allow access),
-    /// off the main thread, and signals the engine and `brahma mcp` to retry at once.
+    /// The service's hold, in the store's words (the names, never a value).
+    var engineSecretsHoldText: String? {
+        guard let names = engine?.report?.secretsHeldNames, !names.isEmpty else { return nil }
+        return "Brahma's engine can't read: " + names.joined(separator: ", ") + ". Agents stay paused. Press Load secrets (macOS may ask you to allow it)."
+    }
+
+    /// The owner's explicit "Load secrets" (spike 3): the engine service reads every secret with the interactive store, so
+    /// macOS may ask to allow access to `brahma` (answer Allow); then this app's own store reloads, and only when it still
+    /// can't read them does the app read with its own interactive store (macOS may ask once more, for Brahma).
     public func loadSecrets() async {
-        guard let vault = ownerSecretVault else {
-            secretsBanner = Self.noSecretStoreBanner
-            return
+        if let engine, engine.isConnected {
+            do { try await engine.loadSecrets() } catch {
+                secretsBanner = "Brahma's engine still can't read its secrets: \(error)"
+                return
+            }
         }
-        let store = self.store
-        let result = await Task.detached { try? store.ownerLoadSecrets(vault: vault) }.value
+        let store = self.store, quiet = self.secretVault
+        _ = await Task.detached { try? store.reloadRedactorIfNeeded(vault: quiet, logFailures: false) }.value
+        var result: (loaded: Int, failed: [(name: String, reason: String)])?
+        if store.secretsHeld {
+            guard let vault = ownerSecretVault else {
+                secretsBanner = Self.noSecretStoreBanner
+                return
+            }
+            result = await Task.detached { try? store.ownerLoadSecrets(vault: vault) }.value
+        }
         await refreshDisplayGates(force: true)
         refreshSecrets()
         if let result, !result.failed.isEmpty {

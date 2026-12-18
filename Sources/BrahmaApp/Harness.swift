@@ -75,6 +75,9 @@ enum Harness {
             } else {
                 try? await AwakeTime.sleep(for: .seconds(options.smokeHold))
             }
+            // Plan R Task 19: the engine is a service the app starts and connects to; the line reports it once it settled
+            // (at most 30 s: the first start of a freshly built service runs its doctor).
+            await waitEngineSettled(model: model)
             let agents = model.snapshot.companies.reduce(0) { $0 + $1.counts.running + $1.counts.ready + $1.counts.blocked + $1.counts.sleeping + $1.counts.killed }
             var line = "SMOKE OK companies=\(model.snapshot.companies.count) agents=\(agents) engine=\(model.engine?.status.engineLabel.description ?? "none") windows=\(mainWindows().count)"
             if let released { line += " released=\(released ? "yes" : "no")" }
@@ -89,14 +92,23 @@ enum Harness {
         }
     }
 
-    /// Closes the main window, expects the menu-bar-only state with the engine still up, then reopens it.
+    /// Waits (at most 30 s) until the engine service is past starting.
+    private static func waitEngineSettled(model: AppModel) async {
+        let deadline = AwakeTime.deadline(after: .seconds(30))
+        while AwakeTime.now < deadline {
+            if let status = model.engine?.status, status != .starting { return }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
+    /// Closes the main window, expects the menu-bar-only state with the engine service still connected, then reopens it.
     private static func lifecycleCheck(model: AppModel) async -> String? {
         guard let delegate = AppDelegate.current else { return "no delegate" }
         mainWindows().first?.performClose(nil)
         try? await Task.sleep(for: .seconds(1))
         guard mainWindows().isEmpty else { return "window still visible after close (\(mainWindows().count))" }
         guard NSApp.activationPolicy() == .accessory else { return "policy \(NSApp.activationPolicy().rawValue) after close, expected accessory" }
-        guard model.engine?.status == .embedded else { return "engine \(model.engine?.status.engineLabel.description ?? "none") after close, expected embedded" }
+        guard model.engine?.status == .service else { return "engine \(model.engine?.status.engineLabel.description ?? "none") after close, expected service" }
         delegate.openMainWindowFromMenu()
         try? await Task.sleep(for: .seconds(1))
         guard mainWindows().count == 1 else { return "\(mainWindows().count) windows after reopen, expected 1" }
@@ -104,7 +116,8 @@ enum Harness {
         return nil
     }
 
-    /// Quit stops the engine first (up to 15 s); only exit once the delegate has had its chance to finish.
+    /// Quit (the engine service keeps running, unless `--smoke-stop-engine-on-quit` stops it, up to 15 s); only exit once the
+    /// delegate has had its chance to finish.
     private static func terminateAndExit() async -> Never {
         AppDelegate.requestQuit()
         try? await AwakeTime.sleep(for: .seconds(20))

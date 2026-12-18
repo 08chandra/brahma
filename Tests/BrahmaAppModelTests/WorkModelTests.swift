@@ -1,13 +1,10 @@
 import Testing
 import Foundation
 import BrahmaCore
+import BrahmaEngineClient
 @testable import BrahmaAppModel
 import BrahmaService
 
-private let passing = DoctorReport(cliVersion: "2.1.306", items: [DoctorItem(name: "probe", status: .pass, detail: "ok")],
-                                   checkedAt: Date())
-private let failing = DoctorReport(cliVersion: "2.1.306", items: [DoctorItem(name: "probe", status: .fail, detail: "not logged in")],
-                                   checkedAt: Date())
 
 @MainActor @Suite(.scratch) struct WorkModelTests {
     @Test func ownerCreatesAndEditsItem() async throws {
@@ -143,31 +140,61 @@ private let failing = DoctorReport(cliVersion: "2.1.306", items: [DoctorItem(nam
         #expect(w.model.ownerTimeZone == w.store.ownerTimeZone())
     }
 
-    /// Plan P Task 2: Retry against a fixed passing check (`recheckOverride`, standing in for R's `FakeEngineClient`), so
-    /// no engine process, lock or tick loop races the assertions.
+    /// Plan R Task 19: Retry is the service's `Recheck`; a fresh passing report clears the account hold (the app's owner write).
     @Test func retryEngineClearsAccountHold() async throws {
         let w = try await WorkWorld.make()
-        w.model.recheckOverride = { passing }
+        let client = FakeEngineClient()
+        client.doctor = DoctorLine(passed: 3, warned: 0, failed: 1, at: Date(timeIntervalSince1970: 1))
+        client.recheckGives = DoctorLine(passed: 4, warned: 0, failed: 0, at: Date(timeIntervalSince1970: 2))
+        let engine = try await Self.connected(w, client)
         try w.store.setHold(reason: .account, detail: "logged out", now: Date())
         await w.refresh()
         #expect(w.model.work.hold?.reason == .account)
         await w.model.retryEngine()
         #expect(w.model.errorMessage == nil)
+        #expect(client.requests.contains("Recheck"))
         #expect(try w.store.engineHold() == nil)
         #expect(w.model.work.hold == nil && w.model.holdBanner == nil)
         #expect(try w.store.events(afterId: 0).contains { $0.kind == .usage && $0.text == "engine resumed" })
+        await engine.close()
     }
 
     @Test func retryEngineKeepsHoldWhenDoctorFails() async throws {
         let w = try await WorkWorld.make()
-        let tools = Result<EngineTools, EngineSetupError>.success(EngineTools(claudePath: "claude", mcpExecutable: "/tmp/brahma"))
-        let host = EngineHost(paths: w.paths, store: w.store, makeRunner: { _ in StubRunner(mode: .hangUntilCancelled) },
-                              tickInterval: .milliseconds(50), probe: { _ in failing }, ownerKeyStore: InMemoryOwnerKeyStore(), ownerPresence: .present)
-        await host.start(tools: tools)   // the failed probe leaves it .failed but remembers where Claude is
-        w.model.engine = host
+        let client = FakeEngineClient()
+        client.doctor = DoctorLine(passed: 3, warned: 0, failed: 1, at: Date(timeIntervalSince1970: 1))
+        client.recheckGives = DoctorLine(passed: 3, warned: 0, failed: 1, at: Date(timeIntervalSince1970: 2))
+        let engine = try await Self.connected(w, client)
         try w.store.setHold(reason: .cli, detail: "2.1.306 → 2.1.307", now: Date())
         await w.model.retryEngine()
-        #expect(w.model.errorMessage?.hasPrefix("Claude Code check failed: not logged in") == true)
+        #expect(w.model.errorMessage?.hasPrefix("Claude Code check failed (1 failed)") == true)
         #expect(try w.store.engineHold()?.reason == .cli)
+        await engine.close()
+    }
+
+    /// STOP EVERYTHING with a wedged service: the row is written and the groups signalled from the app's own Store; the
+    /// service gets only the send-only nudge, so nothing waits on it.
+    @Test func stopEverythingWorksWithWedgedService() async throws {
+        let w = try await WorkWorld.make()
+        let client = FakeEngineClient()
+        let engine = try await Self.connected(w, client)
+        client.wedged = true
+        await w.model.stopEverything()
+        #expect(try w.store.engineStopped() != nil)
+        #expect(client.requests.contains("Nudge"))
+        client.wedged = false
+        await engine.close()
+    }
+
+    /// A connection to `client` that answered once.
+    static func connected(_ w: WorkWorld, _ client: FakeEngineClient) async throws -> EngineConnection {
+        let time = FakeTime()
+        let engine = EngineConnection(paths: w.paths, client: client, installer: nil, program: nil, build: BuildStamp(version: "1", build: "dev"),
+                                      ownerKeyStore: nil, ownerKey: { Data("k".utf8) }, sleep: { try await time.sleep($0) }, now: { time.now })
+        w.model.engine = engine
+        engine.start()
+        await time.parked()   // the first poll answered; the monitor waits on the manual clock from here
+        try #require(engine.status == .service)
+        return engine
     }
 }

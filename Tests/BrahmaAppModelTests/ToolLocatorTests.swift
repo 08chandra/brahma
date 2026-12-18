@@ -67,7 +67,7 @@ import Foundation
     /// N1 (Ruling S-c1): the app installs the engine's tools at launch (Finder's PATH), again once the login shell's PATH is
     /// set, and before an engine restart. A re-install replaces the first, so a claude only the login shell's PATH has is
     /// found without a relaunch; before any install nothing is found and app-side git refuses (with `notInstalled`'s text,
-    /// not a crash). The engine forgets a remembered "claude not found" when it is started again with the tools.
+    /// not a crash).
     @MainActor @Test func reinstallAfterTheLoginShellPathFindsClaude() async throws {
         let (store, paths) = try makeHome()
         let scratch = try tempDir()
@@ -90,12 +90,6 @@ import Foundation
         #expect(first == .failure(.claudeNotFound))
         #expect(second == .success("claude"))
         #expect(started == login.appending(path: "claude").path)
-        let failing = DoctorReport(cliVersion: nil, items: [DoctorItem(name: "version", status: .fail, detail: "stub")], checkedAt: .now)
-        let host = EngineHost(paths: paths, store: store, probe: { _ in failing }, ownerKeyStore: InMemoryOwnerKeyStore())
-        await host.start(tools: .failure(.claudeNotFound))
-        #expect(await host.recheck() == nil)
-        await host.start(tools: .success(EngineTools(claudePath: "claude", mcpExecutable: "/x/brahma")))
-        #expect(await host.recheck() != nil, "the remembered claudeNotFound was replaced")
     }
 
     @Test func loginPathParsedBetweenMarkers() {

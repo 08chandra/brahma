@@ -168,6 +168,9 @@ public struct LaunchOptions: Equatable, Sendable {
     public var smokeTest = false
     public var smokeHold: Double = 0
     public var smokeCloseWindow = false
+    /// `--smoke-stop-engine-on-quit`: the smoke run's quit is Stop Engine and Quit (the menu item; ⌥ Quit), as a script cannot
+    /// hold ⌥.
+    public var smokeStopEngineOnQuit = false
     /// `--smoke-release=<path>`: the smoke hold ends as soon as this file exists (the script creates it once it has seen
     /// what it waits for); `smokeHold` is then only the upper bound.
     public var smokeRelease: String? // not drawn: a launch flag (a file path the smoke script watches)
@@ -231,6 +234,7 @@ public struct LaunchOptions: Equatable, Sendable {
             switch args[i] {
             case "--smoke-test": o.smokeTest = true
             case "--smoke-close-window": o.smokeCloseWindow = true
+            case "--smoke-stop-engine-on-quit": o.smokeStopEngineOnQuit = true
             case "--map-demo": o.mapDemo = true
             case "--smoke-hold":
                 if i + 1 < args.count, let v = Double(args[i + 1]) { o.smokeHold = v; i += 1 }

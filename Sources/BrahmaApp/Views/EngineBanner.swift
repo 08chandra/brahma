@@ -1,11 +1,19 @@
 import SwiftUI
 import BrahmaAppModel
 
-/// Shown above the detail pane when the engine is not simply running in this app.
+/// Shown above the detail pane when the engine service is not simply running (Plan R Task 19).
 struct EngineBanner: View {
-    let engine: EngineHost?
+    let engine: EngineStatus?
     /// Plan G11: the engine's failure line, gated (`AppModel.shownEngineFailure`).
     var engineFailure: Shown?
+    /// The reason an owner command paused the engine, gated (`AppModel.shownEngineSuspension`).
+    var engineSuspension: Shown?
+    /// The service's Recheck (a failed or crash-looping service starts again from its doctor).
+    var recheckEngine: () -> Void = {}
+    /// Starts a stopped service.
+    var startEngine: () -> Void = {}
+    /// Opens Settings › Engine.
+    var openEngineSettings: () -> Void = {}
     var notice: Shown?
     /// The engine hold (offline, logged out, CLI changed, disk low), in `danger`.
     var hold: Shown?
@@ -61,26 +69,47 @@ struct EngineBanner: View {
 
     @ViewBuilder private var engineBar: some View {
         if let engine {
-            switch engine.status {
-            case .external:
+            switch engine {
+            case .waitingForLock:
                 bar(color: BrahmaTheme.ready, icon: "terminal") {
-                    Text(verbatim: "Engine running in terminal (brahma run). Brahma shows live state and your messages still go through; scheduling happens in the terminal. Brahma takes over when it stops.")
+                    Text(verbatim: "Engine running in terminal (brahma run). Brahma shows live state and your messages still go through; scheduling happens in the terminal. The engine service takes over when it stops.")
                 }
             case .failed:
                 bar(color: BrahmaTheme.warning, icon: "exclamationmark.triangle.fill") {
                     GatedText(engineFailure ?? .withheldLine)
                     Spacer(minLength: 12)
-                    Button("Retry") {
-                        Task { @MainActor in await engine.start(tools: EngineSetup.resolveTools()) }
-                    }
-                    .buttonStyle(.brahma)
+                    Button("Retry", action: recheckEngine).buttonStyle(.brahma)
+                    Button("Engine settings", action: openEngineSettings).buttonStyle(.brahma)
+                }
+            case .crashLoop:
+                bar(color: BrahmaTheme.danger, icon: "exclamationmark.octagon.fill") {
+                    Text(verbatim: "The engine stopped after repeated crashes. Recheck starts it again; its log is in Settings › Engine.")
+                    Spacer(minLength: 12)
+                    Button("Recheck", action: recheckEngine).buttonStyle(.brahma)
+                    Button("Engine settings", action: openEngineSettings).buttonStyle(.brahma)
+                }
+            case .updatePending:
+                bar(color: BrahmaTheme.ready, icon: "arrow.triangle.2.circlepath") {
+                    ProgressView().controlSize(.small)
+                    Text(verbatim: "Updating the engine: running work finishes first, then it restarts on this version of Brahma.")
+                }
+            case .suspended:
+                bar(color: BrahmaTheme.ready, icon: "pause.circle") {
+                    Text(verbatim: "Engine paused for an owner command:")
+                    GatedText(engineSuspension ?? .withheldLine)
+                }
+            case .stopped:
+                bar(color: BrahmaTheme.warning, icon: "stop.circle") {
+                    Text(verbatim: "The engine is stopped: agents don't run until it starts.")
+                    Spacer(minLength: 12)
+                    Button("Start engine", action: startEngine).buttonStyle(.brahma)
                 }
             case .stopping:
                 bar(color: BrahmaTheme.text1, icon: nil) {
                     ProgressView().controlSize(.small)
                     Text(verbatim: "Stopping agents…")
                 }
-            case .starting, .embedded, .stopped:
+            case .starting, .service:
                 EmptyView()
             }
         }

@@ -50,8 +50,11 @@ struct MenuBarContent: View {
         }
         Button("Open Brahma") { delegate.openMainWindowFromMenu() }
             .keyboardShortcut("o")
-        // Same safe path as the signal handlers: terminate from a run-loop source, never a main-queue block.
+        // Same safe path as the signal handlers: terminate from a run-loop source, never a main-queue block. Quit leaves the
+        // engine service running (Plan R Task 19, RQ1); Stop Engine and Quit (or ⌥ Quit) stops it first.
         Button("Quit Brahma") { AppDelegate.requestQuit() }
             .keyboardShortcut("q")
+        Button("Stop Engine and Quit") { delegate.stopEngineAndQuit() }
+            .keyboardShortcut("q", modifiers: [.command, .option])
     }
 }

@@ -280,29 +280,27 @@ extension AppModel {
         await ownerWrite("change the reporting line") { store in try store.setManager(agentId: agentId, managerId: managerId) }
     }
 
-    /// Runs the doctor again; a pass ends an account or CLI hold. A failure leaves the hold and says why.
+    /// Runs the doctor again in the engine service (`Recheck`, Plan R Task 19); a pass ends an account or CLI hold. A failure
+    /// leaves the hold and says why.
     public func retryEngine() async {
-        let checked: DoctorReport?
-        if let recheckOverride {
-            checked = await recheckOverride()
-        } else {
-            guard let engine else { errorMessage = "Brahma's engine isn't running in this window."; return }
-            checked = await engine.recheck()
-        }
-        guard let report = checked else {
-            errorMessage = "Brahma can't find Claude Code. Install it, then relaunch Brahma."
+        guard let engine else { errorMessage = "Brahma isn't connected to its engine. See Settings › Engine."; return }
+        guard let line = await engine.recheck() else {
+            errorMessage = "Brahma's engine did not finish its check. See Settings › Engine."
             return
         }
-        guard report.ok else {
-            let bad = report.items.first { $0.status == .fail }
-            errorMessage = "Claude Code check failed: \(bad?.detail ?? "unknown"). Run brahma doctor in Terminal for details."
+        guard line.failed == 0 else {
+            errorMessage = "Claude Code check failed (\(line.failed) failed). Run brahma doctor in Terminal for details."
             return
         }
-        let store = self.store, now = clock()
-        await ownerWrite("resume the engine") { _ in
-            try store.saveProbe(report)
-            try store.clearHoldAfterDoctor(now: now)
-        }
+        let now = clock()
+        await ownerWrite("resume the engine") { store in try store.clearHoldAfterDoctor(now: now) }
+    }
+
+    /// The engine's own Retry or Recheck (a failed or crash-looping service starts again from its doctor; a running one runs
+    /// it again).
+    public func recheckEngine() async {
+        guard let engine else { return }
+        _ = await engine.recheck()
     }
 
     /// STOP EVERYTHING (after the owner confirmed `EmergencyStop.confirmText`): the stop is recorded, then every process group
@@ -317,6 +315,9 @@ extension AppModel {
             try store.emergencyStop(note: nil, by: "app", now: Date())
             return EmergencyStop.signalEngineGroups(store: store, paths: paths)
         }
+        // Ruling 18: the service notices the stop at once rather than at its next tick. Send-only and bounded: a wedged
+        // service never holds this up (the row and the signals above already stopped everything).
+        engine?.nudge()
         if let problems = signalled?.problems, !problems.isEmpty {
             errorMessage = "Everything is stopped, but Brahma could not check everything it would have stopped: "
                 + problems.joined(separator: "; ")
