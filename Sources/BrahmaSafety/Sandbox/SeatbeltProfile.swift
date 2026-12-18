@@ -37,6 +37,8 @@ import Foundation
 /// (allow network-bind network-inbound (local ip "localhost:<each port>"))       ; .loopbackListen only
 /// (allow network-outbound (remote ip "localhost:<each port>"))                  ; .loopbackListen only
 /// (allow network-outbound (remote ip "localhost:<port>"))                       ; .loopbackConnect only (S8), no proxy
+/// (deny network-outbound (remote unix-socket (subpath "<each engine home>/run")) (subpath "<each engine home>/run"))  ; R-R1
+/// (deny file-write* (literal "<each engine home>/run") (literal "<each engine home>/run/engine.sock"))              ; R-R1
 /// ```
 ///
 /// Deltas from the brief, both stricter, both found by running Seatbelt:
@@ -341,7 +343,34 @@ public enum SeatbeltProfile {
         for port in policy.network.connectPorts {
             lines.append("(allow network-outbound (remote ip \(quote("localhost:\(port)"))))")
         }
+        // Plan R D-R12 (ruling R-R1): the engine's control socket. Last, so no allow above can reopen it (last match wins).
+        lines += engineSocketRules(engineHomes: baseline.engineHomes.map(\.path))
         return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// The engine's run directory in each data home (`BrahmaPaths.runDir`) and its control socket there
+    /// (`BrahmaPaths.serviceSocket`); `CanaryProbeTests.kernelNamesAreTheEnginePaths` pins both to the engine's paths.
+    static let engineRunDirectory = "run"
+    static let engineSocketName = "engine.sock"
+
+    /// Plan R Task 18 (SVC-8, ruling R-R1): the last rules of every open profile, for each engine home's run directory
+    /// `R` (resolved with the baseline, rendered as is, quoted):
+    /// - `(deny network-outbound (remote unix-socket (subpath R)) (subpath R))`: no connect to any Unix socket in `R`, the
+    ///   engine's `engine.sock` included. Both filter forms Seatbelt accepts for a socket's path are named (probed on macOS
+    ///   27.2: each alone refuses the connect). Seatbelt judges the socket's real path, so a relative path, a symbolic or hard
+    ///   link, or another case of the name are refused alike (`SeatbeltProfileProcessTests.everySpellingIsDenied`). A
+    ///   file-read or file-write deny does not stop a connect (probed), hence this rule.
+    /// - `(deny file-write* (literal R) (literal R/engine.sock))`: the socket cannot be removed, renamed, touched or made
+    ///   anew (a sandboxed listener bound to its name would answer the app), nor `R` moved or its mode changed. Only those
+    ///   two entries: a check's checkout and export live under `R` (`run/checkouts`, `run/exports`) and stay writable.
+    /// Defense in depth: `(deny network*)` above already refuses every Unix socket (no allowance names one), and the write
+    /// rule every write outside the policy's writable entries; these hold if a later allowance is ever broader.
+    static func engineSocketRules(engineHomes: [String]) -> [String] {
+        var seen = Set<String>()
+        let runs = engineHomes.filter { seen.insert($0).inserted }.map { $0 + "/" + engineRunDirectory }
+        guard !runs.isEmpty else { return [] }
+        return ["(deny network-outbound " + runs.map { "(remote unix-socket (subpath \(quote($0)))) (subpath \(quote($0)))" }.joined(separator: " ") + ")",
+                "(deny file-write* " + runs.map { "(literal \(quote($0))) (literal \(quote($0 + "/" + engineSocketName)))" }.joined(separator: " ") + ")"]
     }
 
     /// The system trees a confined run reads (the PDF reader, every `brahma-helper` call, Ruling S8-R1). Nothing else of

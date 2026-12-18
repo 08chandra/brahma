@@ -1344,7 +1344,9 @@ struct SeatbeltRunnerTests {
         // .none has no network allowance at all; .outbound only the proxy.
         let none = SeatbeltProfile.render(policy: SandboxPolicy(writable: p.writable, readable: [], network: .none, toolchain: false),
                                           baseline: b, proxyPort: nil)
-        #expect(none.contains("(deny network*)")); #expect(!none.contains("network-outbound")); #expect(!none.contains("windowserver"))
+        #expect(none.contains("(deny network*)")); #expect(!none.contains("(allow network")); #expect(!none.contains("windowserver"))
+        // Plan R Task 18 (R-R1): its one `network-outbound` line is the engine-socket deny, when the baseline has an engine home.
+        #expect(none.split(separator: "\n").filter { $0.contains("network-outbound") }.allSatisfy { $0.hasPrefix("(deny network-outbound (remote unix-socket ") })
         let out = SeatbeltProfile.render(policy: SandboxPolicy(writable: p.writable, readable: [], network: .outbound(allow: ["a.com"]),
                                                                toolchain: false), baseline: b, proxyPort: 7)
         #expect(out.contains("(allow network-outbound (remote ip \"localhost:7\"))")); #expect(!out.contains("network-bind"))
