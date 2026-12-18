@@ -96,17 +96,27 @@ import Testing
         #expect(lines.contains("app=\(out.path)/Brahma.app/Contents/MacOS/Brahma"), "\(text)")
     }
 
-    /// C6 M13: test suites are made only through `TestDefaults` (removed at exit), never as bare `UserDefaults(suiteName:)`.
-    @Test func testSuitesAreScratchDefaults() throws {
+    /// C6 M13, review C: tests keep defaults in memory only (`TestDefaults` hands out `MemoryDefaults`): no test makes a
+    /// `UserDefaults` (a suite, `.standard` or `UserDefaults()`), so no test run writes `~/Library/Preferences`.
+    @Test func testsNeverMakeUserDefaults() throws {
         let fm = FileManager.default
         let tests = Self.repo.appending(path: "Tests")
         guard let walker = fm.enumerator(atPath: tests.path) else { Issue.record("no Tests directory"); return }
         var offenders: [String] = []
-        for case let rel as String in walker where rel.hasSuffix(".swift") && !rel.hasSuffix("/TestDefaults.swift")
-            && !rel.hasSuffix("BrahmaAppModelTests/TestSupport.swift") && !rel.hasSuffix("AppDefaultsTests.swift") {
+        for case let rel as String in walker where rel.hasSuffix(".swift") && !rel.hasSuffix("AppDefaultsTests.swift") {
             let text = try String(contentsOf: tests.appending(path: rel), encoding: .utf8)
-            if text.contains("UserDefaults(suiteName:") { offenders.append(rel) }
+            let code = text.split(separator: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }.joined(separator: "\n")
+            for needle in ["UserDefaults(", "UserDefaults.standard", "removePersistentDomain"] where code.contains(needle) {
+                offenders.append("\(rel): \(needle)")
+            }
         }
         #expect(offenders.isEmpty, "\(offenders)")
+    }
+
+    /// Review C: the map bench (a harness run) keeps its defaults in memory too.
+    @Test func mapBenchMakesNoDefaultsDomain() throws {
+        let text = try String(contentsOf: Self.repo.appending(path: "Sources/BrahmaMapKit/MapBench.swift"), encoding: .utf8)
+        #expect(!text.contains("UserDefaults("))
+        #expect(text.contains("MemoryDefaults()"))
     }
 }

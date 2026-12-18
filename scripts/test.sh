@@ -110,12 +110,18 @@ fi
 awake() { perl -MTime::HiRes -e 'printf "%d", Time::HiRes::clock_gettime(Time::HiRes::CLOCK_UPTIME_RAW())' 2>/dev/null; }
 waketime() { sysctl -n kern.waketime 2>/dev/null | sed -E 's/^\{ sec = ([0-9]+),.*/\1/'; }
 wall0=$(date +%s) awake0=$(awake) woke0=$(waketime)
+# Review C: a test run makes no defaults domain. The names of the test-made plists in ~/Library/Preferences (`brahma.tests.*`,
+# `brahma.mapbench.*`) are listed before and after (read only: nothing there is removed, the owner decides about old ones).
+prefs_list() { ls -1 "$HOME/Library/Preferences" 2>/dev/null | grep -E '^brahma\.(tests|mapbench)\.' | LC_ALL=C sort; }
+prefs0="$(mktemp -t brahma-prefs)"
+prefs_list > "$prefs0"
 mkdir -p .build/test-logs
 log=".build/test-logs/$tier-$(date +%Y%m%d-%H%M%S).log"
 echo "scripts/test.sh: tier $tier, log $log"
 if [ "$dry" = 1 ]; then
   echo "BRAHMA_TEST_TIER=$tier caffeinate -i swift test ${filters[*]+"${filters[*]}"} ${extra[*]+"${extra[*]}"}"
   echo "sleep detector: awake ${awake0:-?}s, wall ${wall0}s, last wake ${woke0:-?}"
+  rm -f "$prefs0"
   exit 0
 fi
 caffeinate -i swift test ${filters[@]+"${filters[@]}"} ${extra[@]+"${extra[@]}"} 2>&1 | tee "$log"
@@ -129,6 +135,14 @@ if [ -n "$awake0" ] && [ -n "$awake1" ]; then
   fi
 elif [ -n "$woke0" ] && [ "$woke0" != "$woke1" ]; then
   echo "scripts/test.sh: machine slept during run: rerun (it woke at $woke1)" >&2
+fi
+
+new_prefs=$(prefs_list | LC_ALL=C comm -13 "$prefs0" -)
+rm -f "$prefs0"
+if [ -n "$new_prefs" ]; then
+  echo "scripts/test.sh: the run made $(printf '%s\n' "$new_prefs" | wc -l | tr -d ' ') new defaults plist(s) in ~/Library/Preferences (tests must use MemoryDefaults):" >&2
+  printf '%s\n' "$new_prefs" | head -5 >&2
+  [ "$status" -eq 0 ] && status=1
 fi
 
 if [ "$report" = 1 ]; then

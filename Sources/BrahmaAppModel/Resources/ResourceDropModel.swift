@@ -176,11 +176,11 @@ public final class ResourceDropModel {
     @ObservationIgnored var commitWillWrite: (@MainActor () async -> Void)?
 
     @ObservationIgnored weak var app: AppModel?
-    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let defaults: any DefaultsStore
     /// Pending drops that are a pasted image: the temporary PNG under `paths.tmpDir`, deleted once the drop is gone.
     @ObservationIgnored private var pasted: [UUID: URL] = [:]
 
-    public init(app: AppModel, context: DropContext, defaults: UserDefaults) {
+    public init(app: AppModel, context: DropContext, defaults: any DefaultsStore) {
         self.app = app
         self.context = context
         self.defaults = defaults

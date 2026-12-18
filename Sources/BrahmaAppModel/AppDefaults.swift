@@ -36,3 +36,27 @@ public enum AppDefaults {
         return .standard
     }
 }
+
+/// What the app keeps in defaults goes through this (review C): `UserDefaults` in the app, `MemoryDefaults` in tests and the
+/// map bench, so no test or bench run makes a defaults domain (no cfprefsd, no plist in `~/Library/Preferences`).
+public protocol DefaultsStore: AnyObject, Sendable {
+    func data(forKey key: String) -> Data?
+    func string(forKey key: String) -> String?
+    func bool(forKey key: String) -> Bool
+    func set(_ value: Any?, forKey key: String)
+}
+
+extension UserDefaults: DefaultsStore {}
+
+/// Defaults held in memory only, for one use (tests, the map bench): nothing is written anywhere.
+public final class MemoryDefaults: DefaultsStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [String: Any] = [:]
+
+    public init() {}
+
+    public func data(forKey key: String) -> Data? { lock.withLock { values[key] as? Data } }
+    public func string(forKey key: String) -> String? { lock.withLock { values[key] as? String } }
+    public func bool(forKey key: String) -> Bool { lock.withLock { values[key] as? Bool ?? false } }
+    public func set(_ value: Any?, forKey key: String) { lock.withLock { values[key] = value } }
+}

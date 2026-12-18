@@ -48,7 +48,7 @@ public struct DiffMarkerKey: Hashable, Sendable {
     /// Ruling C6-2(b) / M-1: nil in a process with no owner surface — the model then refuses every read.
     @ObservationIgnored let owner: OwnerPrincipal?
     @ObservationIgnored let knownValues: @Sendable () throws -> [(name: String, value: String)]
-    @ObservationIgnored let defaults: UserDefaults
+    @ObservationIgnored let defaults: any DefaultsStore
     @ObservationIgnored let clock: @Sendable () -> Date
     /// Final wave B5 (item 14, C6b-3): how the board loop and a retry wait (`Task.sleep` in the app; a test clock in tests), and the
     /// retry schedule (`backoff` in the app; tests shorten it). Nothing of the model's timing is on the wall clock otherwise.
@@ -118,7 +118,7 @@ public struct DiffMarkerKey: Hashable, Sendable {
 
     public init(store: Store, live: LiveChanges, companyId: String, owner: OwnerPrincipal?,
                 knownValues: @escaping @Sendable () throws -> [(name: String, value: String)],
-                defaults: UserDefaults = .standard, clock: @escaping @Sendable () -> Date = { Store.now() },
+                defaults: any DefaultsStore = UserDefaults.standard, clock: @escaping @Sendable () -> Date = { Store.now() },
                 sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
                 retryDelay: @escaping @Sendable (Int) -> Duration = { ChangesTabModel.backoff($0) }) {
         self.store = store; self.live = live; self.companyId = companyId; self.owner = owner; self.knownValues = knownValues
@@ -137,7 +137,7 @@ public struct DiffMarkerKey: Hashable, Sendable {
         }
     }
 
-    static func loadMode(companyId: String, defaults: UserDefaults) -> DiffViewMode {
+    static func loadMode(companyId: String, defaults: any DefaultsStore) -> DiffViewMode {
         guard let data = defaults.data(forKey: modeKeyPrefix + companyId), let mode = try? JSONDecoder().decode(DiffViewMode.self, from: data) else {
             return .unified
         }

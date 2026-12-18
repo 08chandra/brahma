@@ -9,7 +9,7 @@ import BrahmaCore
     /// Acme (Workspace profile): ceo, cto, eng (blocked on the owner); Globex empty. A fresh defaults suite (`TestDefaults`).
     final class W {
         let app: AppModel, store: Store, paths: BrahmaPaths, company: Company, eng: Agent, cto: Agent
-        let defaults: UserDefaults
+        let defaults: any DefaultsStore
         let drops: URL
 
         @MainActor init() async throws {

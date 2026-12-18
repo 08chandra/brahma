@@ -50,7 +50,7 @@ struct ChangesWorld {
     /// A tab model over the harness's engine (item 14: its board loop and retries sleep on `live.modelClock`; a retry waits
     /// `retryDelay`, by default nothing, so an ended stream runs through its retries without a clock), with a private defaults
     /// suite and this process's owner principal; `known` are the stored values the model gates with.
-    func model(defaults: UserDefaults? = nil, known: [(name: String, value: String)] = [], noOwner: Bool = false,
+    func model(defaults: (any DefaultsStore)? = nil, known: [(name: String, value: String)] = [], noOwner: Bool = false,
                retryDelay: @escaping @Sendable (Int) -> Duration = { _ in .zero }) throws -> (ChangesTabModel, LiveChanges) {
         let suite = defaults ?? TestDefaults.make("changes")
         let now = w.now

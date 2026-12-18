@@ -146,12 +146,12 @@ public struct PreviewNav: Equatable, Sendable, Codable {
 public enum PreviewNavStore {
     public static func key(_ companyId: String) -> String { "brahma.previewNav.\(companyId)" }
 
-    public static func load(companyId: String, defaults: UserDefaults = .standard) -> PreviewNav {
+    public static func load(companyId: String, defaults: any DefaultsStore = UserDefaults.standard) -> PreviewNav {
         guard let data = defaults.data(forKey: key(companyId)) else { return PreviewNav() }
         return (try? JSONDecoder().decode(PreviewNav.self, from: data)) ?? PreviewNav()
     }
 
-    public static func save(_ n: PreviewNav, companyId: String, defaults: UserDefaults = .standard) {
+    public static func save(_ n: PreviewNav, companyId: String, defaults: any DefaultsStore = UserDefaults.standard) {
         guard let data = try? JSONEncoder().encode(n) else { return }
         defaults.set(data, forKey: key(companyId))
     }

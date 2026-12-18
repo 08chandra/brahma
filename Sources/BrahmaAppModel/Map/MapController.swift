@@ -65,7 +65,7 @@ public final class MapController {
     @ObservationIgnored let source: MapSource
     @ObservationIgnored let people: (any MapPeopleProviding)?
     @ObservationIgnored let vault: (any SecretVault)?
-    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let defaults: any DefaultsStore
     @ObservationIgnored let clock: @Sendable () -> Date
     @ObservationIgnored private let createdAt: Date
     /// G7b (Ruling G-R7b): where the chart's gate comes from: `AppModel.displayGate(for: companyId)` for a live map (set by
@@ -150,7 +150,7 @@ public final class MapController {
     @ObservationIgnored public var syntheticBurst: (every: TimeInterval, size: Int)? = (10, 200)
 
     public init(source: MapSource, people: (any MapPeopleProviding)? = nil, vault: (any SecretVault)? = nil,
-                defaults: UserDefaults = .standard, clock: @escaping @Sendable () -> Date = { .now }) {
+                defaults: any DefaultsStore = UserDefaults.standard, clock: @escaping @Sendable () -> Date = { .now }) {
         self.source = source
         self.vault = vault
         self.defaults = defaults
