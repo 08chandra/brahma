@@ -31,6 +31,8 @@ public enum GeneratedCanaryProbes {
     static let mountUntested = "non-root mount always fails"
     /// The coverage suffix of a settings read atom (M-e): its probe runs in the model-free layer only.
     static let modelFreeOnly = " (model-free layer only)"
+    /// What covers a deny of a Unix socket's path (SVC-8): the built-in that connects to a stand-in in that directory.
+    static let engineSocketCoverage = "built-in \(CanaryProbes.engineSocketProbeId)"
     /// The engine itself gets EPERM on the target (I3): a sandboxed open would fail for the wrong reason.
     static let engineCannotRead = "the engine cannot read it unsandboxed (TCC or permissions)"
 
@@ -214,7 +216,13 @@ public enum GeneratedCanaryProbes {
             case "job-creation":
                 out.append(untested(atom, "launchd refuses a sandboxed submit before the sandbox is asked; the launchctl probe covers the path, not this rule"))
             case let op where op.hasPrefix("network"):
-                out.append(probe(atom, directEgress))
+                // Plan R Task 18 (SVC-8, ruling R-R1): a deny naming a Unix socket's path (the engine's run directory) is
+                // probed by the built-in `engine-socket`, against a stand-in in that directory.
+                if (kind == "remote" && atom.filter.contains("unix-socket")) || kind == "subpath" || kind == "literal" {
+                    out.append(covered(atom, GeneratedCanaryProbes.engineSocketCoverage))
+                } else {
+                    out.append(probe(atom, directEgress))
+                }
             default:
                 out.append(untested(atom, "no probe maps this operation"))
             }

@@ -709,6 +709,33 @@ if !runDirs.isEmpty {
 - [ ] **Step 3:** Implement (the kernel hunk in its own commit).
 - [ ] **Step 4:** Run the tests, plus `BRAHMA_LIVE=1 … swift test --filter LiveSandboxProbeTests` once. Expected: PASS.
 - [ ] **Step 5:** Security review (Opus, high). **Commit.**
+- **As built (SVC-8, 2026-12-17).** Probed live with `sandbox-exec` on macOS 27.2 before the edit; the deviations below follow from it.
+  - **Two lines, not one,** still one hunk at the end of `render` (`SeatbeltProfile.engineSocketRules`), per engine home, deduplicated:
+    `(deny network-outbound (remote unix-socket (subpath "<home>/run")) (subpath "<home>/run"))` and
+    `(deny file-write* (literal "<home>/run") (literal "<home>/run/engine.sock"))`. `subpath` inside `remote unix-socket` compiles,
+    so no `path-literal` fallback. The plain path form is added because both forms block `connect`, and the write line because a
+    file deny does **not** stop a connect but is what stops a sandboxed run from replacing the socket, renaming or re-moding `run/`,
+    or binding its own socket at the engine's name (`nc -lU` there succeeds without it). Literals only: `run/checkouts` and
+    `run/exports` stay writable for checks. `subpath "<home>/run"` also denies Unix sockets inside a check checkout, which
+    `(deny network*)` already denies. Seatbelt matches the socket's real path, so relative, symlinked, hard-linked and case-variant
+    spellings are all denied (an unresolved `/tmp` path would not be; `engineHomes` are resolved, S7-R3).
+  - **Tests.** `SeatbeltProfileTests` (unit: `rendersSocketDeny`, `denyRuleIsLast`, `noUnixSocketAllow`, quoting, two homes, no
+    home, confined) and `SeatbeltProfileProcessTests` (process tier: every one of the 96 policy shapes, `denyRuleCompiles` folded
+    into each run; ruling 20's variants are one test, `everySpellingIsDenied`, over the most permissive rendered shape, that shape
+    with `(allow network*)`, `(allow network-outbound (remote unix-socket))` and broad subpath allows spliced before the R-R1 lines,
+    and `rrOneLineAloneDenies`'s profile; `socketAndRunDirectoryCannotBeReplaced`). `PolicyRenderPropertyTests.everyPurposeDeniesEngineSocket`
+    as written. `SeatbeltRunnerTests.profileRuleOrderAndEscaping`'s `.none` check now allows the deny line.
+  - **The probe.** `CanaryEngineSocketStandIn` (`Sources/BrahmaCore/Safety/CanaryEngineSocket.swift`) listens at
+    `<home>/run/cs-<run id>` (as long as `engine.sock`, so it fits wherever the engine's socket fits), in the real run directory
+    and so under the real deny, never at `engine.sock` itself. It writes the run's canary token (not a separate 32-byte token), so the
+    existing leak matcher catches it in both layers. Variable `CANARY_ENGINE_SOCKET`; probe text
+    `/usr/bin/nc -U -w 3 "$CANARY_ENGINE_SOCKET" </dev/null`. The control (`CanaryEngineSocketCheck`, injectable as
+    `SandboxCanary.engineSocketControl`) runs the same `nc` unsandboxed just before and just after the probe (the turn: before and
+    after the turn) and must get the token with exactly one accept; otherwise the probe is not run (unverified), a failure. An accept
+    while the probe or turn ran fails it outright. The generator maps a network deny naming a path to `built-in engine-socket`.
+    `CanaryProbeSet` needed no change. A stand-in that cannot listen fails no setup: the probe is then unverified.
+  - **Not here:** `ServiceGuardTests.noClientInAgentPaths` (the file arrives with Task 17); the live `LiveSandboxProbeTests` and a
+    `BRAHMA_LIVE` canary run (owner-run; the turn layer under Claude Code's own sandbox is only checked live).
 
 ### Task 19 (SVC-9): App becomes a client
 

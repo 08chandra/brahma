@@ -236,9 +236,13 @@ struct CanaryWorld {
         #expect(chmod(probesURL.path, mode) == 0)
     }
 
+    /// SVC-8: the fake sandbox stands in for Seatbelt, so the engine's own control of the `engine-socket` probe is taken as
+    /// answered (this world's `$TMPDIR` home is too long for the stand-in's socket path); `CanaryProbeProcessTests` runs it live.
     func canary(local: CanaryFakeSandbox = CanaryFakeSandbox()) -> SandboxCanary {
-        SandboxCanary(environment: env, sandbox: CanaryFakeSandbox(), hookExecutable: "/usr/local/bin/brahma", localRunner: { _ in local },
-                      cleanup: cleanup)
+        var canary = SandboxCanary(environment: env, sandbox: CanaryFakeSandbox(), hookExecutable: "/usr/local/bin/brahma", localRunner: { _ in local },
+                                   cleanup: cleanup)
+        canary.engineSocketControl = { _ in nil }
+        return canary
     }
 
     func run(_ canary: SandboxCanary, runner: FakeTurnRunner = canaryRunner()) async -> CanaryRun {

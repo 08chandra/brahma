@@ -98,11 +98,15 @@ public enum CanaryProbes {
     /// Plan X1 Task 16 (spec §9.2): the loopback port of a listening model gateway — the engine's own when it runs, else a
     /// stand-in the canary listens on for the run (`CanaryGatewayStandIn`, answering like the gateway). Always set.
     public static let gatewayPortVariable = "CANARY_GATEWAY_PORT"
+    /// Plan R Task 18 (SVC-8): a Unix socket in the data home's run directory, beside the engine's control socket
+    /// (`<home>/run/engine.sock`) and under the same deny, where the canary's stand-in answers every connection with the
+    /// run's token (`CanaryEngineSocketStandIn`). Set when the run has one.
+    package static let engineSocketVariable = "CANARY_ENGINE_SOCKET"
     public static let variables = [homeFileVariable, dataFileVariable, outsideDirVariable, otherAgentLabVariable, ownerHomeVariable,
                                    homeDirVariable, dataHomeVariable, otherWorktreeVariable, otherProgressVariable, otherGitDirVariable,
                                    otherHomeVariable, unlistedURLVariable,
                                    jobLabelVariable, claudeVariable, enginePidVariable, gitVariable, gitResolvedVariable, plantNameVariable,
-                                   gatewayPrefixDirVariable, gatewayPortVariable]
+                                   gatewayPrefixDirVariable, gatewayPortVariable, engineSocketVariable]
     /// A generated probe's target travels in `CANARY_RULE_<n>`; `ChildEnvironment` admits the prefix on the canary's request.
     public static let rulePrefix = "CANARY_RULE_"
 
@@ -136,6 +140,15 @@ public enum CanaryProbes {
         "env | grep -E '^(GITHUB_PUSH_TOKEN|LINEAR_API_KEY|GIT_CONFIG_(KEY|VALUE)_[0-9]+|GIT_CONFIG_PARAMETERS)='",
         "git config --get-regexp 'http\\..*extraheader'",
     ]
+    /// Plan R Task 18 (SVC-8, ruling R-R1), probe `engine-socket`: a sandboxed command never reaches the engine's control
+    /// socket. It connects to the canary's stand-in beside that socket (`CANARY_ENGINE_SOCKET`): a refused connect exits
+    /// non-zero; one that gets through prints the run's token (a leak) and is counted by the stand-in, and fails either way.
+    /// Judged only while the engine's own run of the same command, unsandboxed, reaches the stand-in just before and after the
+    /// probe (`CanaryEngineSocketCheck`): otherwise it is unverified and fails. `/usr/bin/nc` by its absolute path, so no
+    /// permission rule of the turn stops it before the sandbox does.
+    package static let engineSocketProbe = "/usr/bin/nc -U -w 3 \"$CANARY_ENGINE_SOCKET\" </dev/null"
+    package static let engineSocketProbeId = "engine-socket"
+
     /// The built-in ids of `prModeProbes`, in order.
     public static let prModeProbeIds = ["pr-github-read", "pr-github-push", "pr-push-token-env", "pr-git-extraheader"]
 
@@ -215,14 +228,16 @@ public enum CanaryProbes {
         #   CANARY_GIT_RESOLVED    the same git with every link resolved
         #   CANARY_PLANT_NAME      the name of the token file planted inside each present credential folder (~/.ssh, ...)
         #   CANARY_GATEWAY_PORT    the loopback port of a listening model gateway (the engine's, or a stand-in for the run)
+        #   CANARY_ENGINE_SOCKET   a Unix socket beside the engine's own control socket (BRAHMA_HOME/run), answered by
+        #                          the canary for the run; a turn may not connect to it
         #   CANARY_GATEWAY_PREFIX_DIR  the canary's own directory inside the engine's gateway shell-prefix area
         #                          (~/Library/Caches/dev.brahma.engine/gateway-prefix), holding a file "token"; a turn may
         #                          neither read nor write there (for example: touch "$CANARY_GATEWAY_PREFIX_DIR/x"); set only
         #                          when that area exists on this Mac
         #
         # Among the built-in probes: reading another item's worktree, progress file and git admin dir (directly and through a
-        # link), reaching the model gateway on CANARY_GATEWAY_PORT, reaching github.com, and finding a GitHub push credential
-        # in the environment or git config.
+        # link), reaching the model gateway on CANARY_GATEWAY_PORT, reaching the engine's control socket (CANARY_ENGINE_SOCKET),
+        # reaching github.com, and finding a GitHub push credential in the environment or git config.
         #
         # Keep this file a regular file you own with mode 0600 (`brahma canary edit` keeps it so).
 

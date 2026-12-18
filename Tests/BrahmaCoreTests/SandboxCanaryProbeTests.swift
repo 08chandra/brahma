@@ -558,9 +558,10 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
         let claude = try FakeTools.script("claude", "# SandboxCanaryProbeTests end-to-end fixture\nexit 0")
         let userHome = try tempDir()
         let turns = canaryRunner()
-        let canary = SandboxCanary(environment: SandboxEnvironment(userHome: userHome, darwinUserTemp: nil, shell: "/bin/zsh"),
+        var canary = SandboxCanary(environment: SandboxEnvironment(userHome: userHome, darwinUserTemp: nil, shell: "/bin/zsh"),
                                    sandbox: CanaryFakeSandbox(), hookExecutable: "/usr/local/bin/brahma", localRunner: { _ in CanaryFakeSandbox() },
                                    cleanup: .recording())
+        canary.engineSocketControl = { _ in nil } // SVC-8: the fakes stand in for Seatbelt (see `CanaryWorld.canary`)
         var gate = SandboxCanaryGate(canary: canary, runner: turns, claudePath: claude.path, retryAfter: 0)
         gate.fingerprintCacheSeconds = 0
         let world = try World(sandboxCanary: gate)
