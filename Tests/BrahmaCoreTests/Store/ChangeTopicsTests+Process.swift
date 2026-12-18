@@ -11,7 +11,8 @@ import GRDB
 /// count): the throughput with them must be at least `gate` of the throughput without, or the table is not trigger-mapped. `activityEvent` failed it (0.67 on the first run), so it is
 /// `ChangeTopics.cursorPolled` ("cursor-polled (bench)"): its topic is read from its AUTOINCREMENT sequence and the app keeps
 /// its cursor for it (Task 7).
-@Suite(.scratch, .processTier, .timeLimit(.minutes(5))) struct ChangeTopicsBenchTests {
+@Suite(.scratch, .processTier, .timeLimit(.minutes(5)))
+struct ChangeTopicsBenchTests {
     static let gate = 0.80
     static let rows = 10_000
 

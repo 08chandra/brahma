@@ -244,10 +244,12 @@ import GRDB
         #expect(try changes() == before, "a read of an unfinished checklist writes nothing")
         try r.everythingDone()
         let done = try changes()
+        // One row written counts 2: the row and its change-topic counter (the `ct_setupDismissal_*` trigger, Plan P Task 5).
+        let oneRow = 2
         _ = try r.store.setupCard(companyId: r.c.id, now: r.now)
-        #expect(try changes() == done + 1, "the first complete read stamps once")
+        #expect(try changes() == done + oneRow, "the first complete read stamps once")
         _ = try r.store.setupCard(companyId: r.c.id, now: r.now)
-        #expect(try changes() == done + 1)
+        #expect(try changes() == done + oneRow)
         #expect(SetupChecklist.completeShownFor == 7 * 86_400)
     }
 

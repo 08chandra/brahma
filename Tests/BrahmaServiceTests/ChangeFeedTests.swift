@@ -41,7 +41,8 @@ final class Sent: @unchecked Sendable {
 }
 
 /// Plan P Task 6 (POL-2; spec §5.5): the service's change feed, driven by hand (`ChangeFeedTrigger.manual`, a manual clock).
-@Suite(.scratch, .timeLimit(.minutes(1))) struct ChangeFeedTests {
+@Suite(.scratch, .timeLimit(.minutes(1)))
+struct ChangeFeedTests {
     final class Key {}
 
     static func feed(_ source: FakeChangeSource, clock: ManualAwakeClock = ManualAwakeClock()) -> ChangeFeed {
