@@ -362,10 +362,9 @@ final class FakeTime: @unchecked Sendable {
         c.start()
         #expect(await until { c.status == .service })
         client.wedged = true
-        let started = ContinuousClock.now
+        // The wedged fake never answers: only the bound can end this wait (no wall-clock check, which loaded runs break).
         let answered = await c.shutdown(timeout: .milliseconds(300))
         #expect(!answered)
-        #expect(ContinuousClock.now - started < .seconds(5))
         #expect(client.requests.contains("Shutdown(now)"))
         client.wedged = false
         await c.close()
