@@ -31,6 +31,9 @@ public enum EngineSuspensionError: Error, Equatable, Sendable, CustomStringConve
     /// This process already holds the engine lock through an outer suspension: a nested one cannot take it again (the
     /// SVC-6 fix-check nit: it said to quit the app, which holds nothing here).
     case heldByThisProcess
+    /// `requireBuild` was given and the engine service is another build (review B1: a migration never runs under, or ahead
+    /// of, a service that would resume onto a schema it does not know).
+    case otherBuild(BuildStamp)
 
     public var description: String {
         switch self {
@@ -39,6 +42,7 @@ public enum EngineSuspensionError: Error, Equatable, Sendable, CustomStringConve
         case .noOwnerKey: "the engine service is running and pausing it needs the owner key (owner.key): run 'brahma owner init'"
         case .serviceRetookLock: "the engine service restarted before this command could start; try again"
         case .heldByThisProcess: "this process already holds the engine lock for an earlier pause of the engine; finish that first"
+        case .otherBuild(let engine): "the engine service is another build of Brahma (\(engine.version), \(engine.build)); nothing was changed"
         }
     }
 
@@ -82,14 +86,25 @@ public enum EngineSuspension {
     /// A `Resume` that fails after `body` succeeded does not turn the success into an error (SVC-6 review 1): the work is
     /// done and kept, `warn` is told, and the service resumes anyway when this suspend's connection closes (or this process
     /// exits).
+    /// `requireBuild` (review B1): with the lock held, before `body`, the service is checked to be that build: the one this
+    /// suspension paused (its `Welcome`), or one that started meanwhile and waits for the lock; another build (or a live one
+    /// that does not answer) ends the suspension with `otherBuild` (`serviceUnresponsive`) and `body` never runs.
     public static func withEngineSuspended<T>(paths: BrahmaPaths, reason: String, ownerKey: () throws -> Data,
                                               timeouts: SuspensionTimeouts = .standard, warn: (String) -> Void = EngineSuspension.stderrWarning,
+                                              requireBuild: BuildStamp? = nil,
                                               _ body: (EngineLock) throws -> T) throws -> T {
         let session = try Session.begin(paths: paths, reason: reason, ownerKey: ownerKey, timeouts: timeouts)
         var lock: EngineLock?
         do { lock = try EngineLock.acquire(paths: paths) } catch {
             session.endAfterFailure()
             throw session.lockError(error, paths: paths, heldHere: heldHere.any(paths))
+        }
+        if let requireBuild {
+            do { try session.requireBuild(requireBuild, paths: paths, timeout: timeouts.hello) } catch {
+                lock = nil
+                session.endAfterFailure()
+                throw error
+            }
         }
         heldHere.add(1, paths)
         let result: Result<T, any Error>
@@ -110,12 +125,21 @@ public enum EngineSuspension {
     public static func withEngineSuspended<T>(paths: BrahmaPaths, reason: String, ownerKey: @escaping @Sendable () throws -> Data,
                                               timeouts: SuspensionTimeouts = .standard,
                                               warn: (String) -> Void = EngineSuspension.stderrWarning,
+                                              requireBuild: BuildStamp? = nil,
                                               _ body: (EngineLock) async throws -> T) async throws -> T {
         let session = try await onOwnThread { try Session.begin(paths: paths, reason: reason, ownerKey: ownerKey, timeouts: timeouts) }
         var lock: EngineLock?
         do { lock = try EngineLock.acquire(paths: paths) } catch {
             await onThread { session.endAfterFailure() }
             throw session.lockError(error, paths: paths, heldHere: heldHere.any(paths))
+        }
+        if let requireBuild {
+            let hello = timeouts.hello
+            do { try await onOwnThread { try session.requireBuild(requireBuild, paths: paths, timeout: hello) } } catch {
+                lock = nil
+                await onThread { session.endAfterFailure() }
+                throw error
+            }
         }
         heldHere.add(1, paths)
         let result: Result<T, any Error>
@@ -255,6 +279,27 @@ public enum EngineSuspension {
                 throw Self.mapped(error, what: "the suspend", within: timeouts.suspend)
             }
             return Session(client: client, key: key, timeouts: timeouts)
+        }
+
+        /// The build of the service this session paused (its `Welcome`), or nil when none answered.
+        var serviceBuild: BuildStamp? { client?.welcome.build }
+
+        /// Review B1: the service is `build`: the one paused here, or (none was) one that started since and waits for the lock.
+        func requireBuild(_ build: BuildStamp, paths: BrahmaPaths, timeout: Duration) throws {
+            if let paused = serviceBuild {
+                if paused.mismatches(build) { throw EngineSuspensionError.otherBuild(paused) }
+                return
+            }
+            guard ServiceLockRecord.live(paths) != nil else { return }
+            let late: BuildStamp
+            do {
+                let probe = try SyncEngineClient(paths: paths, role: .suspender, build: nil, timeout: timeout)
+                defer { probe.close() }
+                late = probe.welcome.build
+            } catch {
+                throw EngineSuspensionError.serviceUnresponsive("a service started meanwhile and did not say its build (\(error))")
+            }
+            if late.mismatches(build) { throw EngineSuspensionError.otherBuild(late) }
         }
 
         /// `Resume`, acknowledged within `timeouts.resume`; the connection is closed either way.

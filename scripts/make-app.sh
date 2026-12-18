@@ -7,7 +7,8 @@ C="${1:-release}"
 
 # Plan R Task 14 (ruling 22): the build stamp. Written into gitignored `BuildInfo+Stamp.swift` files beside the tracked
 # `BuildInfo.swift` of the CLI and the app, and switched on with -DBRAHMA_STAMPED; a plain `swift build` keeps "dev".
-STAMP="$(git describe --always --dirty)"
+# Review B4: `<build number>.<describe>`, the build number the commit count, so two stamped builds order (`BuildStamp.order`).
+STAMP="$(git rev-list --count HEAD).$(git describe --always --dirty)"
 if ! [[ "$STAMP" =~ ^[A-Za-z0-9._+-]+$ ]]; then echo "make-app.sh: unexpected git describe output: $STAMP" >&2; exit 1; fi
 for dir in Sources/brahma Sources/BrahmaApp; do
   cat > "$dir/BuildInfo+Stamp.swift" <<STAMPFILE
