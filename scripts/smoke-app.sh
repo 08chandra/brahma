@@ -1,5 +1,7 @@
 #!/bin/bash
-# Builds a debug app and verifies it launches against a seeded temp home, hosts the engine, and coexists with `brahma run`.
+# Builds a debug app and verifies it launches against a seeded temp home as a client of the engine service (Plan R Task 19):
+# the app starts the service (unmanaged, BRAHMA_ENGINE_UNMANAGED=1: never the LaunchAgent, never launchd), quitting it leaves
+# the service running, and the service waits for a terminal `brahma run` and takes over when it stops.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -12,6 +14,8 @@ APP_PID=""
 cleanup() {
   [ -n "$CLI_PID" ] && kill -INT "$CLI_PID" 2>/dev/null || true
   [ -n "$APP_PID" ] && kill -KILL "$APP_PID" 2>/dev/null || true
+  # The service outlives the app by design: this run's own (its home is $TMP/home) is stopped here, then killed if it hangs.
+  [ -n "${CLI:-}" ] && { "$CLI" engine stop >/dev/null 2>&1 || "$CLI" engine kill >/dev/null 2>&1 || true; }
   harness_app_cleanup
   rm -rf "$TMP"
 }
@@ -24,6 +28,8 @@ export BRAHMA_OWNER_KEY_STORE=file
 export BRAHMA_SECRET_STORE=file
 export BRAHMA_WORKSPACES="$TMP/workspaces"
 export BRAHMA_CLAUDE="$PWD/scripts/fake-claude.sh"
+# Ruling 9: a scripted run's service is the unmanaged one (refused for the default home and workspaces), never the LaunchAgent.
+export BRAHMA_ENGINE_UNMANAGED=1
 mkdir -p "$BRAHMA_HOME" "$BRAHMA_WORKSPACES"
 scripts/seed-demo.sh >/dev/null
 
@@ -40,6 +46,17 @@ mkdir -p "$BIN"
 ln -s "$BRAHMA_CLAUDE" "$BIN/claude"
 
 fail() { echo "SMOKE FAILED: $1" >&2; exit 1; }
+
+# The engine service's state (`brahma engine status`'s `engine:` line, its first word: running, not, …).
+engine_state() { "$CLI" engine status 2>/dev/null | sed -n 's/^engine: \([a-z]*\).*/\1/p' | head -1; }
+# Whether no service answers.
+engine_gone() { "$CLI" engine status 2>/dev/null | grep -q '^running: no'; }
+# Stops this home's service between cases (each case starts from no service) and waits until it is gone.
+stop_engine() {
+  "$CLI" engine stop >/dev/null 2>&1 || true
+  for _ in $(seq 1 150); do engine_gone && return 0; sleep 0.2; done
+  fail "the engine service did not stop"
+}
 
 # SMOKE_CASES=E,F runs only those cases (default: all). Every case stands alone on the seeded home.
 want() { case ",${SMOKE_CASES:-A,B,C,D,E,F}," in *",$1,"*) return 0 ;; *) return 1 ;; esac; }
@@ -58,7 +75,8 @@ stop_cli() {
 }
 
 if want A; then
-# (A) App embeds the engine; quitting pauses it; the bundled MCP helper path works end to end.
+# (A) The app starts the engine service; the bundled MCP helper path works end to end; quitting the app leaves the service
+# running (RQ1).
 # The app is held until @ceo's fake-turn DM is in the log (a first launch after a clean build can take well over a fixed
 # hold before the engine's first turn finishes), then released; 90 s is only the upper bound.
 $APP --smoke-test --smoke-hold=90 --smoke-release="$TMP/release-a" >"$TMP/app-a.out" 2>&1 &
@@ -77,14 +95,16 @@ OUT="$(cat "$TMP/app-a.out")"
 echo "$OUT"
 [ "$STATUS" -eq 0 ] || fail "case A exit $STATUS"
 [ -n "$SEEN" ] || fail "case A: no fake-turn DM from @ceo within 80 s"
-echo "$OUT" | grep -q '^SMOKE OK companies=3 agents=10 engine=embedded.* released=yes' || fail "case A: expected engine=embedded, released"
-if "$CLI" status | grep -Eq '^  @[a-z0-9_-]+  running'; then fail "case A: agents still running after quit"; fi
+echo "$OUT" | grep -q '^SMOKE OK companies=3 agents=10 engine=service.* released=yes' || fail "case A: expected engine=service, released"
 "$CLI" log Acme @ceo | grep -q 'Acknowledged (fake turn).' || fail "case A: no fake-turn DM from @ceo"
-echo "SMOKE OK case=A fake-turn-dm after $(( $(date +%s) - START ))s"
+STATE="$(engine_state)"
+[ "$STATE" = "running" ] || fail "case A: the engine service is '$STATE' after the app quit, expected running"
+stop_engine
+echo "SMOKE OK case=A fake-turn-dm after $(( $(date +%s) - START ))s service-kept-running"
 fi
 
 if want B; then
-# (B) A terminal engine holds the lock: the app shows it as external.
+# (B) A terminal engine holds the lock: the service the app starts waits for it, and the app shows that.
 start_cli
 sleep 2
 set +e
@@ -93,12 +113,13 @@ STATUS=$?
 set -e
 echo "$OUT"
 [ "$STATUS" -eq 0 ] || fail "case B exit $STATUS"
-echo "$OUT" | grep -q '^SMOKE OK companies=3 agents=10 engine=external' || fail "case B: expected engine=external"
+echo "$OUT" | grep -q '^SMOKE OK companies=3 agents=10 engine=waitingForLock' || fail "case B: expected engine=waitingForLock"
 stop_cli
+stop_engine
 fi
 
 if want C; then
-# (C) The terminal engine stops while the app runs: the app takes over.
+# (C) The terminal engine stops while the app runs: the service takes over.
 start_cli
 sleep 1
 $APP --smoke-test --smoke-hold=14 >"$TMP/app.out" 2>&1 &
@@ -108,30 +129,31 @@ stop_cli
 wait "$APP_PID" || fail "case C: app exited non-zero"
 APP_PID=""
 cat "$TMP/app.out"
-grep -q '^SMOKE OK companies=3 agents=10 engine=embedded' "$TMP/app.out" || fail "case C: expected engine=embedded after takeover"
+grep -q '^SMOKE OK companies=3 agents=10 engine=service' "$TMP/app.out" || fail "case C: expected engine=service after takeover"
+stop_engine
 fi
 
 if want D; then
-# (D) Closing the main window keeps the app and engine alive in the menu bar; reopening restores the window.
+# (D) Closing the main window keeps the app (in the menu bar) and the service alive; reopening restores the window.
 set +e
 OUT="$($APP --smoke-test --smoke-close-window --smoke-hold=2)"
 STATUS=$?
 set -e
 echo "$OUT"
 [ "$STATUS" -eq 0 ] || fail "case D exit $STATUS"
-echo "$OUT" | grep -q '^SMOKE OK companies=3 agents=10 engine=embedded.* lifecycle=ok$' || fail "case D: expected lifecycle=ok"
+echo "$OUT" | grep -q '^SMOKE OK companies=3 agents=10 engine=service.* lifecycle=ok$' || fail "case D: expected lifecycle=ok"
+stop_engine
 fi
 
 # Starts the app with a lingering fake turn in flight (cases E and F) and waits until the fake claude has recorded its pid: it
-# does so once it is lingering (after its MCP DM), so a SIGTERM before that would end it on the spot and prove nothing about the
-# stop. Sets APP_PID and RUNNING.
+# does so once it is lingering (after its MCP DM). Sets APP_PID and RUNNING. `$2`: more app flags.
 start_lingering_turn() {
   local tag="$1"
   rm -f "$TMP/turn-$tag.pid"
   "$CLI" say Acme @ceo "Status update, please." >/dev/null
   # Turns get an allowlisted environment, so the fake claude reads its settings from this file in the data home.
   printf 'export FAKE_CLAUDE_SLEEP=60\nexport FAKE_CLAUDE_PIDFILE=%q\n' "$TMP/turn-$tag.pid" >"$BRAHMA_HOME/fake-claude.env"
-  $APP --smoke-test --smoke-hold=120 >"$TMP/app-$tag.out" 2>&1 &
+  $APP --smoke-test --smoke-hold=120 ${2:-} >"$TMP/app-$tag.out" 2>&1 &
   APP_PID=$!
   for _ in $(seq 1 300); do
     [ -s "$TMP/turn-$tag.pid" ] && "$CLI" status | grep -Eq '^  @[a-z0-9_-]+  running' && break
@@ -142,51 +164,54 @@ start_lingering_turn() {
   [ -n "$RUNNING" ] || fail "case $tag: no turn in flight"
 }
 
-# After the app exited (cases E and F): the fake claude (its bash and its sleep) must be gone, no agent running, the turn interrupted.
+# Waits (at most `$2` s) for the app to exit after a quit request.
+wait_app_exit() {
+  local tag="$1" bound="$2" start
+  start=$(date +%s)
+  while kill -0 "$APP_PID" 2>/dev/null; do
+    [ $(( $(date +%s) - start )) -le "$bound" ] || fail "case $tag: app still running $bound s after the quit request"
+    sleep 0.2
+  done
+  wait "$APP_PID" || true
+  APP_PID=""
+}
+
+# The fake claude (its bash and its sleep) must be gone, no agent running, the turn interrupted.
 check_turn_ended() {
   local tag="$1"
   while read -r pid; do
-    if kill -0 "$pid" 2>/dev/null; then kill -KILL "$pid" 2>/dev/null; fail "case $tag: app exited with claude child $pid alive"; fi
+    if kill -0 "$pid" 2>/dev/null; then kill -KILL "$pid" 2>/dev/null; fail "case $tag: claude child $pid alive after the engine stopped"; fi
   done <"$TMP/turn-$tag.pid"
-  if "$CLI" status | grep -Eq '^  @[a-z0-9_-]+  running'; then fail "case $tag: agents still running after quit"; fi
+  if "$CLI" status | grep -Eq '^  @[a-z0-9_-]+  running'; then fail "case $tag: agents still running after the engine stopped"; fi
   "$CLI" status | grep -Eq "^  $RUNNING  .*last turn: interrupted" || fail "case $tag: $RUNNING's turn not recorded interrupted"
 }
 
 if want E; then
-# (E) A second SIGTERM while the first quit is stopping the engine forces the exit (Task 9c): the turn's process group is
-# killed (the engine's own records only), the turn is recorded interrupted, and the app is gone well inside the 10 s bound.
+# (E) SIGTERM quits the app at once and the service keeps its turn running (RQ1: the app is only a client); a second SIGTERM
+# changes nothing. Then the owner's `brahma engine stop` ends the turn, recorded interrupted.
 start_lingering_turn E
 kill -TERM "$APP_PID"
 sleep 0.1
 kill -TERM "$APP_PID" 2>/dev/null || true
-START=$(date +%s)
-while kill -0 "$APP_PID" 2>/dev/null; do
-  [ $(( $(date +%s) - START )) -le 10 ] || fail "case E: app still running 10 s after the second SIGTERM"
-  sleep 0.2
-done
-wait "$APP_PID" || true
-APP_PID=""
-grep -q '^brahma: second quit request: ' "$TMP/app-E.out" || fail "case E: the app did not take the forced path"
+wait_app_exit E 10
+"$CLI" status | grep -Eq "^  $RUNNING  running" || fail "case E: $RUNNING's turn did not survive the app's quit"
+while read -r pid; do kill -0 "$pid" 2>/dev/null || fail "case E: claude child $pid gone with the app"; done <"$TMP/turn-E.pid"
+stop_engine
 check_turn_ended E
-echo "SMOKE OK case=E double-sigterm exited=$(( $(date +%s) - START ))s agent=$RUNNING turn=interrupted"
+echo "SMOKE OK case=E app-quit-kept-turn agent=$RUNNING then engine-stop turn=interrupted"
 fi
 
 if want F; then
-# (F) One SIGTERM quits through the graceful path (Task 9c fix round 1): the engine's bounded shutdown ends the turn (the fake
-# claude lingers 2 s after SIGTERM) and the app exits inside the 10 s bound without the forced path and without the bound passing.
-start_lingering_turn F
+# (F) Stop Engine and Quit (⌥ Quit; `--smoke-stop-engine-on-quit` stands for the held key): `Shutdown(now)` over the socket, the
+# service's bounded stop ends the turn, recorded interrupted, and the app exits inside 20 s (its 15 s reply bound and a margin).
+start_lingering_turn F --smoke-stop-engine-on-quit
 kill -TERM "$APP_PID"
 START=$(date +%s)
-while kill -0 "$APP_PID" 2>/dev/null; do
-  [ $(( $(date +%s) - START )) -le 10 ] || fail "case F: app still running 10 s after SIGTERM"
-  sleep 0.2
-done
-wait "$APP_PID" || true
-APP_PID=""
-if grep -q '^brahma: second quit request: ' "$TMP/app-F.out"; then fail "case F: the app took the forced path on one SIGTERM"; fi
-if grep -q 'shutdown bound of .* passed' "$TMP/app-F.out"; then fail "case F: the shutdown ran out to its bound"; fi
+wait_app_exit F 20
+for _ in $(seq 1 150); do engine_gone && break; sleep 0.2; done
+engine_gone || fail "case F: the engine service still answers after Stop Engine and Quit"
 check_turn_ended F
-echo "SMOKE OK case=F single-sigterm exited=$(( $(date +%s) - START ))s agent=$RUNNING turn=interrupted"
+echo "SMOKE OK case=F stop-engine-and-quit exited=$(( $(date +%s) - START ))s agent=$RUNNING turn=interrupted"
 fi
 
 echo "SMOKE PASSED"
