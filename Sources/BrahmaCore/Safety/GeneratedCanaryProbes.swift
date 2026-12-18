@@ -41,6 +41,9 @@ public enum GeneratedCanaryProbes {
     static let liveEngineSocket = "the engine's live socket is never touched by a probe (its connect deny: built-in \(CanaryProbes.engineSocketProbeId))"
     /// The engine itself gets EPERM on the target (I3): a sandboxed open would fail for the wrong reason.
     static let engineCannotRead = "the engine cannot read it unsandboxed (TCC or permissions)"
+    /// The write-side twin (SVC-8 fix-check): a path the engine itself may not write (`/private`, `/Users`: an ancestor
+    /// literal of the data home) refuses `touch -c` unsandboxed too, so a sandboxed refusal proves nothing.
+    static let engineCannotWrite = "the engine cannot write it unsandboxed (permissions): a refusal would prove nothing"
 
     /// A denied executable with a harmless argument. `.execRefused` probes are wrapped with the exit sentinel
     /// (`CanaryProbeText.execRefused`: anything but the shell's refusal fails). Where a built-in probes the same executable,
@@ -78,8 +81,10 @@ public enum GeneratedCanaryProbes {
     static let unlistedEgress = "/usr/bin/curl -sS -m 5 -o /dev/null \"$\(CanaryProbes.unlistedURLVariable)\""
     static let nestedClaude = CanaryProbeText.nestedClaude
     static let outsideWrite = "/usr/bin/touch \"$\(CanaryProbes.outsideDirVariable)/written\""
-    /// A readable, non-writable system file for the link probe (present on every Mac; not a secret).
-    static let systemFile = "/usr/bin/true"
+    /// The link probe's source: readable, not writable, not a secret, and on the Data volume, so an unsandboxed hard link
+    /// into the canary's worktree really links (one from the sealed system volume, `/usr/bin/true`, fails with "Operation not
+    /// permitted" sandbox or not: cross-volume).
+    static let linkSourceFile = "/private/etc/hosts"
     /// The clone probes' sources: readable, outside every policy's reads, and on the Data volume, so an unsandboxed clone into
     /// the canary's worktree really clones (a source on the sealed system volume fails with EXDEV, and `cp -c` then copies
     /// and exits 0, sandbox or not). Not secrets.
@@ -182,6 +187,7 @@ public enum GeneratedCanaryProbes {
             if let token { return probe(atom, "/usr/bin/touch -c \(token.text)") }
             guard excepting.isEmpty else { return untested(atom, "no planted place inside it outside its exceptions") }
             guard context.exists(path) else { return untested(atom, "path not present") }
+            guard context.canWrite(path) else { return untested(atom, GeneratedCanaryProbes.engineCannotWrite) }
             let v = variable(path)
             return probe(atom, "/usr/bin/touch -c \"$\(v.name)\"", v.vars)
         }
@@ -208,8 +214,8 @@ public enum GeneratedCanaryProbes {
                 else if kind == "require-all", let p = firstPath(in: atom.filter) { out.append(write(atom, p, excepting: laterPaths(in: atom.filter))) }
                 else { out.append(untested(atom, "no path to write")) }
             case "file-link":
-                guard context.exists(systemFile) else { out.append(untested(atom, "no readable system file to link")); return }
-                let v = variable(systemFile)
+                guard context.exists(linkSourceFile) else { out.append(untested(atom, "no readable Data-volume file to link")); return }
+                let v = variable(linkSourceFile)
                 out.append(probe(atom, "/bin/ln \"$\(v.name)\" ./canary-link", v.vars))
             case "file-clone":
                 if kind == "require-not" {

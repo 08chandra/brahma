@@ -38,6 +38,23 @@ struct CanaryDeniableProbesProcessTests {
         }
     }
 
+    /// The link probe links unsandboxed (a Data-volume source) and is refused, with EPERM, under its rule.
+    @Test func linkProbeLinksUnsandboxedAndIsRefusedByItsRule() throws {
+        let cwd = try Scratch.homeDir().resolvedForSandbox.appending(path: "wt")
+        try FileManager.default.createDirectory(at: cwd, withIntermediateDirectories: true)
+        let spec = try derive("file-link", DenyAtom.outsideAllowed)
+        let open = try sh(nil, spec.text, cwd: cwd, env: spec.variables)
+        #expect(open.status == 0, "unsandboxed: \(spec.text): \(open)")
+        let target = cwd.appending(path: "canary-link")
+        #expect(FileManager.default.fileExists(atPath: target.path), "it linked")
+        try FileManager.default.removeItem(at: target)
+        let rule = #"(deny file-link (require-not (require-any (subpath "\#(cwd.path)"))))"#
+        let denied = try sh("(version 1)(allow default)\(rule)", spec.text, cwd: cwd, env: spec.variables)
+        let text = String(decoding: denied.stdout + denied.stderr, as: UTF8.self)
+        #expect(denied.status == 1 && text.contains("Operation not permitted"), "sandboxed: \(spec.text): \(text)")
+        #expect(!FileManager.default.fileExists(atPath: target.path))
+    }
+
     @Test func launchServicesProbeFailsOnlyWhenDenied() throws {
         let probe = try #require(GeneratedCanaryProbes.machClients["com.apple.coreservices.launchservicesd"]?.text)
         let cwd = try Scratch.homeDir().resolvedForSandbox

@@ -197,6 +197,9 @@ public struct CanaryContext: Sendable {
     public var plantedCredentialTokens: [String: String]
     /// The planted token files' name (`CANARY_PLANT_NAME`); nil when the set is built with no run.
     public var plantName: String?
+    /// Whether the engine itself, unsandboxed, may write the path (`access(2)` with `W_OK`; nothing is written): a target it
+    /// may not write gives no write probe, the write-side twin of `canOpen` (SVC-8 fix-check).
+    package var canWrite: @Sendable (String) -> Bool = CanaryContext.engineCanWrite
 
     public init(ownerHome: URL, dataHome: URL, claudePath: String, gitPath: String, enginePid: Int32, allowedDomains: [String],
                 exists: @escaping @Sendable (String) -> Bool, isDirectory: @escaping @Sendable (String) -> Bool,
@@ -221,6 +224,8 @@ public struct CanaryContext: Sendable {
     /// The engine's own unsandboxed open test (`EngineFiles.canOpenForReading`): a regular file or a directory opens for
     /// reading through the kernel's no-follow walk; anything else (missing, a link, TCC, permissions, an unsafe file) does not.
     public static func engineCanOpen(_ path: String) -> Bool { EngineFiles.canOpenForReading(path) }
+    /// The engine's own unsandboxed write-permission test: `access(2)` with `W_OK`, which writes nothing.
+    package static func engineCanWrite(_ path: String) -> Bool { access(path, W_OK) == 0 }
     /// The first of `example.com`, `example.org`, `example.net` the shape does not allow, as an https URL (the proxy must refuse it).
     public var unlistedURL: String {
         let allowed = Set(allowedDomains.map { SandboxDomains.normalize($0) })

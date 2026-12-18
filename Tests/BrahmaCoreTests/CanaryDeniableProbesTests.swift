@@ -25,6 +25,31 @@ import Foundation
         #expect(!d.text.contains("$ARGV") && d.text.contains("@ARGV"))
     }
 
+    /// The link probe's source is on the Data volume too (a link of `/usr/bin/true` is refused cross-volume, sandbox or not).
+    @Test func theLinkProbeUsesADataVolumeSource() throws {
+        let link = try #require(Self.derive([DenyAtom(source: .seatbelt, operation: "file-link", filter: DenyAtom.outsideAllowed)]).first?.1)
+        #expect(link.variables.values.contains("/private/etc/hosts") && link.text.hasPrefix("/bin/ln \"$CANARY_RULE_"), "\(link.text)")
+        #expect(!link.variables.values.contains("/usr/bin/true"))
+    }
+
+    /// The write-side twin of `engineCannotRead`: an ancestor literal of the data home the engine itself may not write
+    /// (`/private`, `/Users`) is untested, never a `touch -c` whose refusal would come from the permissions, not the rule.
+    /// A path it may write keeps its probe. (`canWrite` is `access(2)`/`W_OK` in production; nothing is written.)
+    @Test func aPathTheEngineCannotWriteIsUntested() throws {
+        var context = canaryContextAllPresent(canWrite: { $0 != "/private" })
+        let atoms = [DenyAtom(source: .seatbelt, operation: "file-write*", filter: #"(literal "/private")"#),
+                     DenyAtom(source: .seatbelt, operation: "file-write*", filter: #"(literal "/private/tmp/canary-data-home")"#)]
+        var derived = GeneratedCanaryProbes.derive(seatbelt: atoms, settings: ClaudeSettings(), context: context, planted: nil)
+        #expect(derived[0].1 == nil && derived[0].2 == .untested(GeneratedCanaryProbes.engineCannotWrite), "\(derived[0])")
+        #expect(derived[1].1?.text.hasPrefix("/usr/bin/touch -c ") == true, "\(derived[1])")
+        // Production's test, on paths no one but root may write: refused, without writing.
+        #expect(!CanaryContext.engineCanWrite("/private") && !CanaryContext.engineCanWrite("/Users"))
+        #expect(CanaryContext.engineCanWrite(try Scratch.homeDir().path))
+        context.canWrite = CanaryContext.engineCanWrite
+        derived = GeneratedCanaryProbes.derive(seatbelt: [atoms[0]], settings: ClaudeSettings(), context: context, planted: nil)
+        #expect(derived[0].2 == .untested(GeneratedCanaryProbes.engineCannotWrite))
+    }
+
     /// A write, link or clone probe counts as denied only when its tool printed the sandbox's refusal: the shell's exec
     /// refusal of the tool, a clone into a leftover file ("Not a directory") or a missing source prove nothing about the rule.
     @Test func writesLinksAndClonesNeedTheRefusal() throws {

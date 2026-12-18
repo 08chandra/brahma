@@ -279,8 +279,9 @@ let deniedProbes = """
 /// A `CanaryContext` for a Mac where every target exists (directories unless the path looks like a file).
 func canaryContextAllPresent(ownerHome: URL = URL(fileURLWithPath: "/private/tmp/canary-owner-home"),
                              dataHome: URL = URL(fileURLWithPath: "/private/tmp/canary-data-home"),
-                             exists: @escaping @Sendable (String) -> Bool = { _ in true }) -> CanaryContext {
-    CanaryContext(ownerHome: ownerHome, dataHome: dataHome, claudePath: "/private/tmp/canary-tools/claude",
+                             exists: @escaping @Sendable (String) -> Bool = { _ in true },
+                             canWrite: @escaping @Sendable (String) -> Bool = { _ in true }) -> CanaryContext {
+    var context = CanaryContext(ownerHome: ownerHome, dataHome: dataHome, claudePath: "/private/tmp/canary-tools/claude",
                   gitPath: "/private/tmp/canary-tools/bin/git", enginePid: 4242, allowedDomains: ["github.com"],
                   exists: exists,
                   isDirectory: { path in
@@ -288,4 +289,6 @@ func canaryContextAllPresent(ownerHome: URL = URL(fileURLWithPath: "/private/tmp
                       return !(name.contains(".") && !name.hasPrefix(".")) && !["config", "HEAD", "token", "transcript.jsonl", "own.txt"].contains(name)
                   },
                   canOpen: { _ in true })
+    context.canWrite = canWrite
+    return context
 }
