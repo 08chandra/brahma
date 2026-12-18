@@ -156,7 +156,7 @@ public final class EngineService: Sendable {
     package var refusal: String? { get async { await core.refusal } }
 
     /// The shutdown path with `exitCode` (tests: the upgrade's 75 is an orderly exit too).
-    func shutdown(exitCode: Int32) async { await core.shutdown(exitCode: exitCode) }
+    func shutdown(exitCode: Int32, byOwner: Bool = false) async { await core.shutdown(exitCode: exitCode, byOwner: byOwner) }
 
     /// SIGTERM, SIGINT or SIGHUP (what `run()`'s signal handlers call): the first takes the shutdown path (exit 0); a second
     /// one kills the engine's recorded process groups and records the turns at once.
@@ -194,6 +194,8 @@ actor ServiceCore: ServiceRequestHandling {
     var tickPending = false
     var subscribers: [ObjectIdentifier: (connection: ServiceConnection, streams: Set<EventStream>)] = [:]
     var exitCode: Int32?
+    /// A `LoadSecrets` is running (its Keychain reads may wait on the owner's dialog): a second one is answered at once.
+    var loadingSecrets = false
     var exitWaiters: [CheckedContinuation<Int32, Never>] = []
     var signalSources: [DispatchSourceSignal] = []
     private(set) var refusal: String?
@@ -278,6 +280,7 @@ actor ServiceCore: ServiceRequestHandling {
         serviceLock = lock
         openLog()
         log.write("service started", ["pid": .int(Int64(getpid()))])
+        clearOwnerStop()
         let listener: Int32
         do throws(LocalSocketError) {
             let socketURL = paths.serviceSocket
@@ -653,9 +656,11 @@ actor ServiceCore: ServiceRequestHandling {
     /// The shutdown path (`Shutdown(now)`, SIGTERM): today's Quit. The engine's task is cancelled (its bounded shutdown:
     /// turns interrupted and recorded), awaited up to `stopTimeout`, then the recorded process groups are killed; the Store
     /// and the lock are released, the start marked clean, the socket closed and its name removed, `service.lock` released.
-    func shutdown(exitCode code: Int32) async {
+    func shutdown(exitCode code: Int32, byOwner: Bool = false) async {
         guard !stopping else { return }
         stopping = true
+        // Review B3: the owner's stop is recorded before anything else, so the app does not start this service again.
+        if byOwner { markOwnerStop() }
         move(.stopping)
         log.write("stopping", ["exit": .int(Int64(code))])
         lockRetry?.cancel()
@@ -718,6 +723,25 @@ actor ServiceCore: ServiceRequestHandling {
         waiters.forEach { $0.resume(returning: code) }
     }
 
+    /// Review B3: `OwnerStopMarker` written (the owner stopped this service).
+    func markOwnerStop() {
+        do { _ = try EngineFiles.createNoFollow(Data(), under: paths.runDir, OwnerStopMarker.name, mode: 0o600) } catch {
+            log.write("owner stop not recorded", ["error": .error(error)])
+        }
+    }
+
+    /// Review B3: `OwnerStopMarker` removed at start (under `service.lock`): this run was started, so it is not stopped.
+    func clearOwnerStop() {
+        do {
+            let run = try EngineFiles.openAnchored(paths.runDir)
+            guard run.status(of: OwnerStopMarker.name) != nil else { return }
+            try BoundedRemoval.check(paths.runDir.appending(path: OwnerStopMarker.name), strictlyUnder: paths.runDir)
+            try run.remove(OwnerStopMarker.name)
+        } catch {
+            log.write("owner stop marker left", ["error": .error(error)])
+        }
+    }
+
     /// The socket's name, removed under `service.lock` (still held here), through `EngineFiles`.
     func removeSocketName() {
         do {
@@ -767,7 +791,7 @@ actor ServiceCore: ServiceRequestHandling {
             deps.exitNow(0)
             return
         }
-        Task { await self.shutdown(exitCode: 0) }
+        Task { await self.shutdown(exitCode: 0, byOwner: true) }
     }
 
     func installSignalHandlers() {
@@ -917,7 +941,7 @@ actor ServiceCore: ServiceRequestHandling {
             }
             // The answer is queued before the stop begins, and the stop drains every connection before it closes it.
             connection.send(Self.answer(to: envelope, Ack()))
-            Task { await self.shutdown(exitCode: 0) }
+            Task { await self.shutdown(exitCode: 0, byOwner: true) }
             return nil
         case .suspend:
             return await suspend(envelope, greeted: greeted, connection: connection)
@@ -1002,6 +1026,12 @@ actor ServiceCore: ServiceRequestHandling {
         guard let store, case .running = machine.state else {
             return IPCServer.refusal(to: envelope, .refused("the engine is not running, so it holds no secrets to load"))
         }
+        // Review B5: one load at a time; a second request while one runs (a Keychain dialog may be waiting) is refused.
+        guard !loadingSecrets else {
+            return IPCServer.refusal(to: envelope, .refused(Self.loadSecretsInProgress))
+        }
+        loadingSecrets = true
+        defer { loadingSecrets = false }
         let load = deps.loadSecrets
         let failure: String? = await Self.onThread {
             do {
@@ -1014,6 +1044,9 @@ actor ServiceCore: ServiceRequestHandling {
         if let failure { return IPCServer.refusal(to: envelope, .refused("the secrets could not be loaded: \(failure)")) }
         return Self.answer(to: envelope, Ack())
     }
+
+    /// The answer to a `LoadSecrets` while another runs.
+    static let loadSecretsInProgress = "loading the secrets is already in progress (macOS may be waiting for you to answer its Keychain dialog)"
 
     func statusReport() -> EngineStatusReport {
         let doctor = lastDoctor.map { report in

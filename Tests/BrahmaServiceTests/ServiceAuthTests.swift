@@ -341,17 +341,21 @@ struct ServiceAuthTests {
     }
 
     /// SVC-5 review fix 4: at most `IPCServer.maxInFlight` requests are handled at once on a connection; one more is refused.
+    /// The requests are held in their owner check (the turn leaders' read, gated once the service runs): a second
+    /// `LoadSecrets` is answered at once (review B5), so they cannot be what is held.
     @Test func inFlightRequestsAreBounded() async throws {
         let h = try ServiceHarness()
-        let release = DispatchSemaphore(value: 0)
-        let entered = Counter()
+        let gate = HoldGate()
         var deps = h.deps()
-        deps.loadSecrets = { _, _ in
-            entered.next()
-            release.wait()
+        let leaders = deps.turnLeaders
+        deps.turnLeaders = { paths, store in
+            gate.pass()
+            return try leaders(paths, store)
         }
+        deps.loadSecrets = { _, _ in }
         h.start(deps)
         try await h.waitFor { $0 == .running }
+        gate.close()
         let wire = try WireConnection.connect(h.paths)
         defer { wire.close() }
         let key = h.ownerKey, build = h.build
@@ -366,8 +370,45 @@ struct ServiceAuthTests {
         let first = try #require(refusal)
         #expect(first.id == UInt64(IPCServer.maxInFlight + 2), "the request past the bound is answered first")
         #expect(throws: WireError.refused("too many requests at once on this connection")) { _ = try RequestCodec.response(first, to: LoadSecrets.self) }
-        for _ in 0..<IPCServer.maxInFlight { release.signal() }
+        gate.open()
         #expect(try await h.stop() == 0)
+    }
+
+    /// Review B5: one `LoadSecrets` at a time. A second one while the first waits (on a Keychain dialog) is answered at once
+    /// with "already in progress"; once the first is done, the next one loads again.
+    @Test func secondLoadSecretsWhileOneRunsIsRefused() async throws {
+        let h = try ServiceHarness()
+        let release = DispatchSemaphore(value: 0)
+        let loads = Counter()
+        var deps = h.deps()
+        deps.loadSecrets = { _, _ in
+            if loads.next() == 1 { release.wait() }
+        }
+        h.start(deps)
+        try await h.waitFor { $0 == .running }
+        let first = h.client(), second = h.client()
+        let key = h.ownerKey
+        let running = Task { try await first.send(LoadSecrets(interactive: true), ownerKey: key) }
+        let deadline = AwakeTime.deadline(after: .seconds(10))
+        while loads.value == 0, AwakeTime.now < deadline { await Task.yield() }
+        try #require(loads.value == 1)
+        await #expect(throws: WireError.refused(ServiceCore.loadSecretsInProgress)) {
+            try await second.send(LoadSecrets(interactive: true), ownerKey: key)
+        }
+        release.signal()
+        _ = try await running.value
+        _ = try await second.send(LoadSecrets(interactive: true), ownerKey: key)
+        #expect(loads.value == 2)
+        #expect(try await h.stop() == 0)
+    }
+
+    /// Lets every caller through until `close`, then holds them until `open`.
+    final class HoldGate: @unchecked Sendable {
+        private let condition = NSCondition()
+        private var closed = false
+        func close() { condition.withLock { closed = true } }
+        func open() { condition.withLock { closed = false; condition.broadcast() } }
+        func pass() { condition.withLock { while closed { condition.wait() } } }
     }
 
     /// SVC-5 fix-check: at most `maxUnprovedSubscribers` event subscriptions without the owner's proof; one more is refused.

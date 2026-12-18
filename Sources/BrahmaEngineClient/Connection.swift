@@ -326,3 +326,16 @@ func onOwnThread<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async 
         thread.start()
     }
 }
+
+/// Review B3: the owner stopped the engine service (`Shutdown`, a SIGTERM/SIGINT/SIGHUP: `brahma engine stop`, the app's
+/// Stop, ⌥ Quit, launchd's bootout): `<run>/service.owner-stopped`, written by the service as its stop begins and removed when
+/// it next starts. The app never starts again a service the owner stopped; one that went any other way (a crash, a `busy`
+/// exit, `brahma engine kill`) it starts again.
+public enum OwnerStopMarker {
+    public static let name = "service.owner-stopped"
+
+    /// Whether the marker is there (read without following a link; a run directory that cannot be read: not there).
+    public static func exists(_ paths: BrahmaPaths) -> Bool {
+        do { return try EngineFiles.openAnchored(paths.runDir).status(of: name) != nil } catch { return false }
+    }
+}
