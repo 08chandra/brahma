@@ -134,6 +134,10 @@ public final class StoreBoot {
 
 /// What the boot window asks the owner (review B1, B4).
 public enum BootChoice: Equatable, Sendable {
+    /// The question as drawn: engine words, a program path and a build stamp, read before any store opens, so no stored
+    /// value can be in it (the no-values gate, line-capped). Not `BootText`: that gate is the startup error path's only.
+    public var shown: Shown { DisplayGate.noStoredValues().line(question, max: 600) }
+
     /// The LaunchAgent runs another `brahma` (it exists) of an older build: this version's database update waits for the
     /// owner to point the login service at this app's engine.
     case repoint(recorded: URL)

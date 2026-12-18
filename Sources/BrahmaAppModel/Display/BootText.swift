@@ -31,9 +31,6 @@ public enum BootText {
     /// The integrity check's first row, else the error.
     public static func detail(_ error: BootError) -> Shown { line(error.integrityProblem ?? error.message) }
 
-    /// The boot window's question (review B1): engine words, a program path and a build stamp, no stored value.
-    public static func choice(_ choice: BootChoice) -> Shown { line(choice.question) }
-
     /// The restore's result as drawn.
     public enum Restore: Equatable, Sendable {
         case restored(Shown)

@@ -34,7 +34,7 @@ struct BootProgressView: View {
     }
 
     @ViewBuilder private func choiceView(_ choice: BootChoice) -> some View {
-        Text(shown: BootText.choice(choice))
+        Text(shown: choice.shown)
             .font(BrahmaTheme.body)
             .foregroundStyle(BrahmaTheme.text0)
             .fixedSize(horizontal: false, vertical: true)
