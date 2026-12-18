@@ -102,6 +102,10 @@ The consolidated plan (`plans/2026-12-15-consolidated-plan.md`, Phase 3) renames
 **Deviations from Tasks 5–6 as written** (POL-1, POL-2):
 - **Frozen list in the migration.** The migration holds its own frozen list of (table, topic) pairs and builds the triggers from it. `MigrationFreezeTests` forbids a migration from calling live code such as `ChangeTopics.map`. `ChangeTopicsTests` pins the live map, the frozen list and the schema to each other. A later lane that adds a table adds its triggers in its own migration (copied from `ChangeTopics.triggerSQL`).
 - **Trigger names.** Triggers are `ct_<table>_i|u|d`. The epoch is `lower(hex(randomblob(16)))` (literal SQL, no `UUID()`).
+- **`activityEvent` is cursor-polled (as implemented, POL-1).** `ChangeTopicsBenchTests` measured a trigger on `activityEvent` at 0.67 of the insert throughput without one (`message`: 0.86; gate 0.80; in memory, at a load average of ~150). Task 5's rule applies: the table has no trigger.
+  - Its topic (`events`) is read from its AUTOINCREMENT sequence (`sqlite_sequence`), which every insert already moves. That is the same newest-row cursor the app reads the feed by (`events(afterId:)`).
+  - The `events` topic still arrives through the same feed. `ChangeTopics.cursorPolled` lists such tables.
+  - The bench now fails only if a table under the gate is still trigger-mapped.
 - **Unobserved tables.**
   - `companyActivity` is written by `accrueActiveTime` on every tick, so as a topic it would move every second. Views read it on their part's reload and on the 60 s safety refresh.
   - The engine's internal queues and caches: `engineRequest`, `gateRequest`, `turnCredential`, `refCounter`, `taintOrder`, `memoryCursor`, and the `memoryShadow*` search shadow.

@@ -720,6 +720,9 @@ extension BackupService {
         let recorded = try db.columns(in: "company").contains { $0.name == "mainCommit" } ? "mainCommit" : "NULL"
         try db.execute(sql: "INSERT INTO restoreMain (nonce, companyId, mainCommit) SELECT ?, id, \(recorded) FROM company",
                        arguments: [nonce])
+        // Plan P (POL-1): the database was replaced, so its change counters may have gone back; a new epoch makes every reader
+        // (the service's change feed, the app) reload everything. The staged copy was migrated, so the table is there.
+        if try db.tableExists("changeEpoch") { try ChangeTopics.rotateEpoch(db) }
         return nonce
     }
 

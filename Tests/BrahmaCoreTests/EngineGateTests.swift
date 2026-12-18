@@ -477,12 +477,14 @@ import GRDB
     }
 
     /// Round 1 (A, DB1-R16): the gate proof's migration is registered after Plan X1's and Plan O's, append-only; later lanes
-    /// register after it (Plan X6a's `vX6a-measure`, then Plan S's three, `registerPlanS` after `registerPlanX6a`).
+    /// register after it (Plan X6a's `vX6a-measure`, then Plan S's three, `registerPlanS` after `registerPlanX6a`; then Plan P's
+    /// `vP-change-topics`).
     @Test func gateProofMigrationIsLast() throws {
         let names = Migrations.migrator().migrations
         let proof = try #require(names.firstIndex(of: "vG-gate-proof"))
         #expect(names[..<proof].contains("vO-outcomes") && names[..<proof].contains("vX1-doctor"))
-        #expect(Array(names[(proof + 1)...]) == ["vX6a-measure", "vS-canary-auto", "vS-engine-requests", "vS-ask-filed-taint"])
+        #expect(Array(names[(proof + 1)...]) == ["vX6a-measure", "vS-canary-auto", "vS-engine-requests", "vS-ask-filed-taint",
+                                                   "vP-change-topics"])
     }
 
     /// `brahma mcp` passes the engine gate, never a helper of its own.
