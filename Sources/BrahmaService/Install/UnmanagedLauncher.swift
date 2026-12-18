@@ -1,0 +1,67 @@
+import Foundation
+import BrahmaCore
+
+/// The service without launchd (Plan R Task 17, spec §6.4.2): `brahma engine serve --unmanaged`, started by the app (or
+/// `brahma engine start`) when launchd is unavailable or the owner disabled the job, and by scripts on a non-default home
+/// (ruling 9). The same process and the same lock as launchd's; only crash restart differs (the app relaunches it on its
+/// next failed connect).
+public enum UnmanagedLauncher {
+    /// The switch that selects an unmanaged service (scripts, smoke runs): refused for the default home and the default
+    /// workspaces root (`switchRefusal`).
+    public static let environmentSwitch = "BRAHMA_ENGINE_UNMANAGED"
+    /// The `PATH` launchd gives every job (no plist sets one): an unmanaged run gets the same, never a login `PATH`.
+    public static let launchdPath = "/usr/bin:/bin:/usr/sbin:/sbin"
+    /// The variables launchd itself sets for a job of the owner's GUI session and an unmanaged run carries over as they are.
+    public static let sessionVariables = ["HOME", "TMPDIR"]
+
+    /// The arguments after the program.
+    public static let arguments = LaunchAgentPlist.serveArguments + ["--unmanaged"]
+
+    /// The child's whole environment (ruling 6): the plist's allowlist (`LaunchAgentPlist.environment`), launchd's `PATH`,
+    /// and `HOME`/`TMPDIR` as set. Nothing else.
+    public static func environment(paths: BrahmaPaths, from environment: [String: String],
+                                   defaultHome: URL = LaunchAgentPlist.defaultHome) -> [String: String] {
+        var env = LaunchAgentPlist.environment(paths: paths, from: environment, defaultHome: defaultHome)
+        env["PATH"] = launchdPath
+        for key in sessionVariables { if let value = environment[key], !value.isEmpty { env[key] = value } }
+        return env
+    }
+
+    /// Starts `program engine serve --unmanaged` in a session of its own (the kernel's `Spawn`, `.session` leadership),
+    /// working in the data home, its stdout and stderr appended to `<home>/logs/engine.log`. Returns its pid; a thread of
+    /// this process reaps it when it exits, so no zombie is left behind.
+    public static func spawn(program: URL, paths: BrahmaPaths, environment: [String: String] = ProcessInfo.processInfo.environment,
+                             defaultHome: URL = LaunchAgentPlist.defaultHome) throws -> Int32 {
+        if let why = LaunchAgentPlist.programRefusal(program) { throw ServiceInstallerError.invalid(why) }
+        let log = try ServiceLog.fileForRun(paths: paths)
+        defer { do { try log.close() } catch { FileHandle.standardError.write(Data("brahma: the engine log did not close: \(error)\n".utf8)) } }
+        let child = try ProcessGroupChild.spawn(executable: program.path, arguments: [program.path] + arguments,
+                                                environment: Self.environment(paths: paths, from: environment, defaultHome: defaultHome),
+                                                workingDirectory: paths.home, output: log.fileDescriptor, newSession: true)
+        let reaper = Thread { _ = child.waitForExit() }
+        reaper.name = "brahma unmanaged engine reaper"
+        reaper.start()
+        return child.pid
+    }
+
+    /// The installer of a shell under the unmanaged switch: it never reads the owner's `~/Library/LaunchAgents` (its
+    /// directory is the data home's run dir, which holds no plist) and never runs `launchctl` (`NoLaunchctl`); its status is
+    /// `.unmanaged` and `start` spawns the unmanaged service.
+    public static func noLaunchd(paths: BrahmaPaths, environment: [String: String] = ProcessInfo.processInfo.environment) -> ServiceInstaller {
+        ServiceInstaller(paths: paths, launchAgents: paths.runDir, launchctl: NoLaunchctl(), environment: environment, managed: false)
+    }
+
+    /// Why the unmanaged switch may not be used with `paths` (ruling 9), or nil: never for the default home, and never while
+    /// the workspaces root is the default `~/Brahma` (compared canonically and case-insensitively: on this disk `~/brahma`,
+    /// the repo, is the same directory).
+    public static func switchRefusal(paths: BrahmaPaths, defaultPaths: BrahmaPaths = BrahmaPaths.from(environment: [:])) -> String? {
+        if LaunchAgentPlist.isDefault(home: LaunchAgentPlist.canonicalHome(paths.home), defaultHome: defaultPaths.home) {
+            return "\(environmentSwitch) is refused for the default data home: its service is the owner's LaunchAgent"
+        }
+        let workspaces = BrahmaPaths.ownerCanonical(paths.workspaces).path.lowercased()
+        if workspaces == BrahmaPaths.ownerCanonical(defaultPaths.workspaces).path.lowercased() {
+            return "\(environmentSwitch) is refused while the workspaces root is the default \(defaultPaths.workspaces.path): set BRAHMA_WORKSPACES"
+        }
+        return nil
+    }
+}

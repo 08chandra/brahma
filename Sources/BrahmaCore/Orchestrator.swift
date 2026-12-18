@@ -778,8 +778,10 @@ public actor Orchestrator {
     /// recorded (`EngineShutdown.killEngineProcesses`, fix round 1 M1) and returns anyway. Returns those names (tests read them).
     /// Plan R Task 9 (ruled fix): the gate pass and the taint retry are among the tasks awaited, so none of their Store work
     /// runs on after this returns and the host closes the Store.
+    /// Plan R Task 17: `package` so the service can stop an engine it built but never ran (crash recovery failed, or a stop
+    /// came during it): the gateway, the tasks `start` spawned and the sleep guard end before the Store closes.
     @discardableResult
-    func shutdown(bound: Duration = EngineShutdown.bound) async -> [String] {
+    package func shutdown(bound: Duration = EngineShutdown.bound) async -> [String] {
         let shipper = walShipper
         walShipper = nil
         var steps: [EngineShutdown.Step] = []

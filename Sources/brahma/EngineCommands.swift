@@ -1,0 +1,418 @@
+import ArgumentParser
+import Foundation
+import BrahmaCore
+import BrahmaEngineClient
+import BrahmaService
+
+/// `brahma engine …` (Plan R Task 17, spec §6.4.2 and §7): the engine service, its LaunchAgent, and the foreground engine
+/// (`run`, the same command as `brahma run`). Every subcommand but `status`, `logs` and `run` (which checks for itself) is
+/// the owner's (`requireOwnerShell`).
+struct EngineGroup: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "engine",
+        abstract: "The engine service: serve, status, start, stop, restart, kill, logs, install, uninstall, autostart, run.",
+        subcommands: [EngineServe.self, EngineStatusCommand.self, EngineStart.self, EngineStop.self, EngineRestart.self,
+                      EngineKill.self, EngineLogs.self, EngineInstall.self, EngineUninstall.self, EngineAutostart.self, Run.self])
+}
+
+/// What the engine commands share.
+enum EngineCLI {
+    static var build: BuildStamp { BuildStamp(version: BuildInfo.version, build: BuildInfo.stamp) }
+    static var environment: [String: String] { ProcessInfo.processInfo.environment }
+    static var paths: BrahmaPaths { BrahmaPaths.forOwnerCommand(environment: environment) }
+    /// This executable: the program the LaunchAgent and an unmanaged run start.
+    static var program: URL { URL(fileURLWithPath: Bundle.main.executablePath ?? CommandLine.arguments[0]) }
+
+    static func say(_ line: String) { print(safe(line)) }
+
+    /// The service's status, or why it could not be asked.
+    static func status(paths: BrahmaPaths, timeout: Duration = .seconds(3)) async -> Result<EngineStatusReport, any Error> {
+        let client = EngineClient(paths: paths, role: .cli, build: build)
+        defer { Task { await client.close() } }
+        do { return .success(try await client.status(timeout: timeout)) } catch { return .failure(error) }
+    }
+
+    /// Asks the live service to stop (`Shutdown(now)`, with the owner's proof: running turns are interrupted and recorded;
+    /// ruling 12 refuses `.graceful`, which waits for the upgrade drain); false when it could not be asked.
+    static func askToStop(paths: BrahmaPaths) async -> Bool {
+        let client = EngineClient(paths: paths, role: .cli, build: build)
+        defer { Task { await client.close() } }
+        do {
+            _ = try await client.send(Shutdown(mode: .now), ownerKey: try OwnerProofKey.fromFile(paths: paths), timeout: .seconds(5))
+            return true
+        } catch {
+            FileHandle.standardError.write(Data("brahma: the engine service did not take the stop: \(safe("\(error)"))\n".utf8))
+            return false
+        }
+    }
+
+    /// Waits (awake time, at most `limit`) until no live service holds `service.lock`; true when it is gone.
+    static func waitUntilGone(paths: BrahmaPaths, limit: Duration = .seconds(30)) async -> Bool {
+        let deadline = AwakeTime.uptime() + Double(limit.components.seconds)
+        while ServiceLockRecord.live(paths) != nil {
+            if AwakeTime.uptime() >= deadline { return false }
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return ServiceLockRecord.live(paths) == nil }
+        }
+        return true
+    }
+
+    /// `3h 12m`, `5m 2s`, `40s`.
+    static func uptime(since start: Date, now: Date = .now) -> String {
+        let seconds = max(0, Int(now.timeIntervalSince(start)))
+        let (h, m, s) = (seconds / 3600, (seconds % 3600) / 60, seconds % 60)
+        if h > 0 { return "\(h)h \(m)m" }
+        return m > 0 ? "\(m)m \(s)s" : "\(s)s"
+    }
+
+    /// Whether this shell runs the service without launchd (`BRAHMA_ENGINE_UNMANAGED=1`, ruling 9: scripts, smoke runs and
+    /// tests on a non-default home).
+    static var unmanagedSwitch: Bool { environment[UnmanagedLauncher.environmentSwitch] == "1" }
+
+    /// The installer every `engine` command uses. Under the unmanaged switch it never reaches launchd or the owner's
+    /// `~/Library/LaunchAgents` (`UnmanagedLauncher.noLaunchd`): status reads `unmanaged`, and install, uninstall and
+    /// autostart are refused (`refuseUnderSwitch`).
+    static func installer(paths: BrahmaPaths) -> ServiceInstaller {
+        unmanagedSwitch ? UnmanagedLauncher.noLaunchd(paths: paths) : ServiceInstaller(paths: paths)
+    }
+
+    /// The LaunchAgent commands are refused under the unmanaged switch (ruling 9: no script or test ever loads a LaunchAgent).
+    static func refuseUnderSwitch(_ command: String) throws {
+        guard unmanagedSwitch else { return }
+        throw fail(CLIMessage(fixed: "'brahma engine \(command)' is refused while \(UnmanagedLauncher.environmentSwitch)=1: "
+                              + "this shell runs the engine service without launchd"))
+    }
+
+    /// Starts the service the way this home runs it: the unmanaged switch (ruling 9), or launchd (falling back to an
+    /// unmanaged run when the owner disabled the job).
+    static func start(paths: BrahmaPaths, restart: Bool) throws {
+        if unmanagedSwitch {
+            if let why = UnmanagedLauncher.switchRefusal(paths: paths) { throw fail(CLIMessage(fixed: why)) }
+            let pid = try UnmanagedLauncher.spawn(program: program, paths: paths)
+            say("started the engine service without launchd (pid \(pid))")
+            return
+        }
+        let outcome: StartOutcome
+        do { outcome = try installer(paths: paths).start(program: program, restart: restart) } catch {
+            throw fail(CLIMessage(fixed: "\(error)"))
+        }
+        switch outcome {
+        case .launchd: say(restart ? "restarted the engine service" : "started the engine service")
+        case .unmanaged(let pid):
+            say("started the engine service without launchd (pid \(pid)): its login service is disabled in System Settings › Login Items")
+        }
+    }
+}
+
+/// The LaunchAgent's program: the service in the foreground, until it stops (spec §6.4).
+struct EngineServe: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "serve",
+        abstract: "Run the engine service in the foreground (what the login service starts).")
+
+    @Flag(help: "Run without launchd (what the app starts when the login service is unavailable or disabled).") var unmanaged = false
+    @Flag(name: .customLong("skip-doctor"), help: .hidden) var skipDoctor = false
+
+    func run() async throws {
+        // Ruling 7: a refusal before the service runs exits 0, so launchd does not start it again every few seconds; the
+        // reason is on stderr (the log, under launchd). A turn never gets a second engine this way.
+        do { try requireOwnerShell() } catch { Darwin.exit(0) }
+        signal(SIGPIPE, SIG_IGN)
+        let environment = EngineCLI.environment
+        let paths = EngineCLI.paths
+        let vault: any SecretVault, keys: any OwnerKeyStore
+        do {
+            vault = try cliSecretVault(interactive: false)
+            keys = try ownerKeyStore(for: paths)
+        } catch {
+            FileHandle.standardError.write(Data("brahma engine: the secret or owner-key store did not open (\(safe("\(error)"))); not serving\n".utf8))
+            Darwin.exit(0)
+        }
+        let executable = EngineCLI.program.path
+        let doctor: @Sendable (String) async -> DoctorReport
+        if skipDoctor {
+            doctor = { @Sendable _ in DoctorReport(cliVersion: nil, items: [], checkedAt: Date()) }
+        } else {
+            doctor = { @Sendable claude in await BrahmaCore.Doctor.run(claudePath: claude, runner: ClaudeProcessRunner(claudePath: claude)) }
+        }
+        let deps = EngineServiceDeps(
+            makeOrchestrator: { store, tools, hold in
+                EngineServe.orchestrator(store: store, tools: tools, hold: hold, paths: paths, vault: vault)
+            },
+            openStore: { paths in
+                let catalog = PackCatalog.loadOrBuiltin(directory: paths.packsDir) { FileHandle.standardError.write(Data(($0 + "\n").utf8)) }
+                return try Store(path: paths.database.path, catalog: catalog, backupsDir: paths.backupsDir, migrations: .apply)
+            },
+            doctor: doctor,
+            tools: {
+                ToolEnvironment.serviceTools(environment: environment, selfExecutable: executable,
+                                             forbiddenRoots: [paths.home, paths.workspaces])
+            },
+            vault: vault, ownerKeyStore: keys)
+        let config = EngineServiceConfig(installer: unmanaged ? .unmanaged : .loaded, installSignalHandlers: true)
+        let service = EngineService(paths: paths, config: config, deps: deps, build: EngineCLI.build)
+        let code = await service.run()
+        // SVC-5 fix-check: exit as soon as `run()` returns, never waiting on a detached task or a thread a start shutdown gave
+        // up on (a Store open still hung drops its lock itself).
+        Darwin.exit(code)
+    }
+
+    /// The engine the service runs: as `brahma run` builds it (the model gateway first; one that does not start leaves
+    /// gateway turns refused with the reason), with the service's tools and its standing hold.
+    static func orchestrator(store: Store, tools: EngineTools, hold: String?, paths: BrahmaPaths, vault: any SecretVault) -> Orchestrator {
+        let runner = ClaudeProcessRunner(claudePath: tools.claudePath)
+        let gateway: EngineGateway?
+        var gatewayProblem: String?
+        do {
+            gateway = try EngineGateway.start(try EngineGateway.makeGateway(store: store, vault: vault))
+        } catch {
+            FileHandle.standardError.write(Data((shownLine("brahma: the model gateway did not start (\(error)); gateway turns are refused") + "\n").utf8))
+            gateway = nil
+            gatewayProblem = ErrorText.shown(error)
+        }
+        return Orchestrator(store: store, runner: runner, paths: paths, mcpExecutable: tools.mcpExecutable, claudePath: tools.claudePath,
+                            vault: vault, transcripts: TranscriptCapture(paths: paths, source: .fromEnvironment()),
+                            sleepGuard: SleepGuard(launcher: CaffeinateProcess.launcher()),
+                            modelProbe: gateway?.probeGate(runner: runner, claudePath: tools.claudePath), gateway: gateway,
+                            gatewayProblem: gatewayProblem, ownerPresence: .system, initialServiceHold: hold)
+    }
+}
+
+/// The doctor's and status's service lines (spec §7), plus the hold lines (R-R2).
+struct EngineStatusCommand: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "status", abstract: "Show the engine service: installed, running, socket, lock, holds.")
+
+    func run() async throws {
+        try refuseInsideAgentTurn()
+        let paths = EngineCLI.paths
+        let installer = EngineCLI.installer(paths: paths)
+        EngineCLI.say("installed: \(installer.status().rawValue) (\(installer.label))")
+        switch await EngineCLI.status(paths: paths) {
+        case .success(let report):
+            EngineCLI.say("running: pid \(report.pid), build \(report.build.build) (\(report.installer.rawValue))")
+            EngineCLI.say("socket: reachable")
+            EngineCLI.say("engine: \(report.state.summary) (service, build \(report.build.build), up \(EngineCLI.uptime(since: report.startedAt)))")
+            for hold in report.holds {
+                EngineCLI.say("hold: \(hold.kind): \(hold.detail)" + (hold.since.map { " (since \(clock($0)))" } ?? ""))
+            }
+        case .failure(let error):
+            EngineCLI.say("running: no")
+            EngineCLI.say("socket: not reachable (\(error))")
+            EngineCLI.say("engine: not running")
+        }
+        EngineCLI.say("lock holder: " + (EngineLock.recordedHolder(paths: paths).map { "pid \($0)" } ?? "none"))
+    }
+}
+
+struct EngineStart: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "start", abstract: "Start the engine service (owner only).")
+
+    func run() async throws {
+        try requireOwnerShell()
+        let paths = EngineCLI.paths
+        if let live = ServiceLockRecord.live(paths) {
+            EngineCLI.say("the engine service is already running (pid \(live.pid))")
+            return
+        }
+        try EngineCLI.start(paths: paths, restart: false)
+    }
+}
+
+struct EngineStop: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "stop",
+        abstract: "Stop the engine service (owner only). To stop every agent at once, use 'brahma stop'.")
+
+    func run() async throws {
+        try requireOwnerShell()
+        let paths = EngineCLI.paths
+        guard let live = ServiceLockRecord.live(paths) else {
+            EngineCLI.say("the engine service is not running")
+            return
+        }
+        if !(await EngineCLI.askToStop(paths: paths)) {
+            // The service did not answer: launchd's SIGTERM, its graceful quit (a SIGTERMed service exits 0, not restarted).
+            let installer = EngineCLI.installer(paths: paths)
+            guard installer.status() == .loaded else { throw fail("the engine service (pid \(live.pid)) did not stop; try 'brahma engine kill'") }
+            do { try installer.terminate() } catch { throw fail(CLIMessage(fixed: "\(error)")) }
+        }
+        guard await EngineCLI.waitUntilGone(paths: paths) else {
+            throw fail("the engine service (pid \(live.pid)) is still stopping; 'brahma engine status' shows it")
+        }
+        EngineCLI.say("stopped the engine service (pid \(live.pid))")
+    }
+}
+
+struct EngineRestart: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "restart", abstract: "Restart the engine service (owner only).")
+
+    func run() async throws {
+        try requireOwnerShell()
+        let paths = EngineCLI.paths
+        if !EngineCLI.unmanagedSwitch, EngineCLI.installer(paths: paths).status() == .loaded {
+            try EngineCLI.start(paths: paths, restart: true)
+            return
+        }
+        if let live = ServiceLockRecord.live(paths) {
+            guard await EngineCLI.askToStop(paths: paths), await EngineCLI.waitUntilGone(paths: paths) else {
+                throw fail("the engine service (pid \(live.pid)) did not stop; try 'brahma engine kill'")
+            }
+        }
+        try EngineCLI.start(paths: paths, restart: false)
+    }
+}
+
+/// Ruling 16: SIGKILL, only for the verified service; then launchd's job unloaded and the engine's recorded groups signalled.
+struct EngineKill: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "kill",
+        abstract: "Kill a wedged engine service now and signal its recorded process groups (owner only).")
+
+    func run() async throws {
+        try requireOwnerShell()
+        let paths = EngineCLI.paths
+        switch EngineCLI.installer(paths: paths).kill() {
+        case .refused(let why): throw fail(CLIMessage(fixed: why))
+        case .killed(let pid):
+            EngineCLI.say("killed the engine service (pid \(pid))")
+            let children = ChildGroups.liveLeadersReporting(in: ChildGroups.directory(runDir: paths.runDir))
+            let signalled = EmergencyStop.signalGroups(Store.recordedTurnLeaders(paths: paths).union(children.leaders))
+            let killed = signalled.killed.isEmpty ? "" : " (\(signalled.killed.count) needed SIGKILL)"
+            EngineCLI.say("signalled \(signalled.terminated.count) turn, check or merge process group(s)\(killed)")
+            for problem in children.problems + signalled.problems {
+                FileHandle.standardError.write(Data("brahma engine kill: not checked: \(safe(problem))\n".utf8))
+            }
+        }
+    }
+}
+
+struct EngineLogs: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "logs", abstract: "Show the engine service's log.")
+
+    @Flag(name: .shortAndLong, help: "Keep printing new lines as they are written.") var follow = false
+    @Option(help: "How many lines from the end.") var lines: Int = 50
+
+    func validate() throws {
+        guard lines >= 0 else { throw ValidationError("--lines must be 0 or more") }
+    }
+
+    func run() async throws {
+        try refuseInsideAgentTurn()
+        let paths = EngineCLI.paths
+        var reader = EngineLogReader(paths: paths)
+        for line in reader.tail(lines) { print(safe(line)) }
+        fflush(stdout)
+        guard follow else { return }
+        while !Task.isCancelled {
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            for line in reader.more() { print(safe(line)) }
+            fflush(stdout)
+        }
+    }
+}
+
+/// Reads `<home>/logs/engine.log` without following a link: its last lines, then what is appended (a rotation starts over).
+struct EngineLogReader {
+    let paths: BrahmaPaths
+    private var offset: UInt64 = 0
+    private var partial = Data()
+    static let tailBytes: UInt64 = 1 << 20
+
+    init(paths: BrahmaPaths) { self.paths = paths }
+
+    private func opened() -> FileHandle? {
+        do {
+            guard let fd = try EngineFiles.openFileNoFollow(under: paths.home, "logs/\(ServiceLog.fileName)", flags: O_RDONLY) else { return nil }
+            return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        } catch {
+            FileHandle.standardError.write(Data("brahma: the engine log cannot be read: \(safe("\(error)"))\n".utf8))
+            return nil
+        }
+    }
+
+    mutating func tail(_ count: Int) -> [String] {
+        guard let handle = opened() else { return [] }
+        do {
+            let end = try handle.seekToEnd()
+            let start = end > Self.tailBytes ? end - Self.tailBytes : 0
+            try handle.seek(toOffset: start)
+            let data = try handle.readToEnd() ?? Data()
+            offset = start + UInt64(data.count)
+            var all = String(decoding: data, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+            if all.last == "" { all.removeLast() }
+            if start > 0, !all.isEmpty { all.removeFirst() }   // the first line was cut
+            return Array(all.suffix(count))
+        } catch {
+            return []
+        }
+    }
+
+    mutating func more() -> [String] {
+        guard let handle = opened() else { return [] }
+        do {
+            let end = try handle.seekToEnd()
+            if end < offset { offset = 0; partial = Data() }   // rotated
+            try handle.seek(toOffset: offset)
+            let data = try handle.readToEnd() ?? Data()
+            offset += UInt64(data.count)
+            partial.append(data)
+            guard let last = partial.lastIndex(of: UInt8(ascii: "\n")) else { return [] }
+            let complete = partial[partial.startIndex..<last]
+            partial = Data(partial[(last + 1)...])
+            return String(decoding: complete, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        } catch {
+            return []
+        }
+    }
+}
+
+struct EngineInstall: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "install",
+        abstract: "Install and load the engine's login service for this data home (owner only).")
+
+    func run() async throws {
+        try requireOwnerShell()
+        try EngineCLI.refuseUnderSwitch("install")
+        let installer = EngineCLI.installer(paths: EngineCLI.paths)
+        let status: InstallerStatus
+        do { status = try installer.install(program: EngineCLI.program) } catch { throw fail(CLIMessage(fixed: "\(error)")) }
+        switch status {
+        case .disabledByUser:
+            EngineCLI.say("installed \(installer.plist.path), but the login service is disabled in System Settings › Login Items; "
+                          + "'brahma engine start' runs the engine without it")
+        default:
+            EngineCLI.say("installed and loaded \(installer.label) (\(installer.plist.path))")
+        }
+    }
+}
+
+struct EngineUninstall: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "uninstall",
+        abstract: "Unload and remove the engine's login service for this data home (owner only).")
+
+    func run() async throws {
+        try requireOwnerShell()
+        try EngineCLI.refuseUnderSwitch("uninstall")
+        let installer = EngineCLI.installer(paths: EngineCLI.paths)
+        do { try installer.uninstall() } catch { throw fail(CLIMessage(fixed: "\(error)")) }
+        EngineCLI.say("uninstalled \(installer.label)")
+    }
+}
+
+struct EngineAutostart: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "autostart",
+        abstract: "Turn starting the engine service at login on or off (owner only).")
+
+    enum Switch: String, ExpressibleByArgument, CaseIterable { case on, off }
+    @Argument(help: "on or off") var value: Switch
+
+    func run() async throws {
+        try requireOwnerShell()
+        try EngineCLI.refuseUnderSwitch("autostart")
+        let installer = EngineCLI.installer(paths: EngineCLI.paths)
+        do { try installer.setAutostart(value == .on) } catch { throw fail(CLIMessage(fixed: "\(error)")) }
+        EngineCLI.say("the engine service \(value == .on ? "starts" : "does not start") at login")
+    }
+}

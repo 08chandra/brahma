@@ -442,12 +442,18 @@ actor ServiceCore: ServiceRequestHandling {
         let orchestrator = deps.makeOrchestrator(store, tools, holds.text)
         do { try await orchestrator.start() } catch {
             log.write("crash recovery failed", ["error": .error(error)])
+            // SVC-7: the engine never runs, but what its host and `start` began does (the model gateway's listener and its
+            // proxies, the tasks `start` spawned): its bounded shutdown ends them before the Store closes. Without it each
+            // failed start (and each `Recheck` retry) left a gateway serving in this process.
+            await abandon(orchestrator)
             closeEngine()
             enterFailed("Crash recovery failed: \(ErrorText.shown(error))")
             return
         }
-        // A stop during crash recovery: no engine task; the Store this start opened is closed here, the lock dropped.
+        // A stop during crash recovery: no engine task; the engine built is shut down (as above), the Store this start opened
+        // is closed here, the lock dropped.
         guard !stopping else {
+            await abandon(orchestrator)
             if self.store === store {
                 self.store = nil
                 log.setGate(nil)
@@ -465,6 +471,14 @@ actor ServiceCore: ServiceRequestHandling {
             restartDeferred = false
             beginDrain()
         }
+    }
+
+    /// An engine built but never run: its bounded shutdown (`Orchestrator.shutdown`), bounded below the service's stop bound
+    /// so a stop waiting on this start still sees it end.
+    func abandon(_ orchestrator: Orchestrator) async {
+        let bound = min(EngineShutdown.bound, config.stopTimeout / 2)
+        let left = await orchestrator.shutdown(bound: bound)
+        if !left.isEmpty { log.write("abandoned engine did not stop in time", ["left": .int(Int64(left.count))]) }
     }
 
     /// A start that found the service stopping after an await: the lock it took is dropped (whether or not shutdown already

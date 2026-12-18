@@ -26,6 +26,9 @@ BrahmaAppModelTests/TestScratch.swift	process	1
 BrahmaAppModelTests/TestScratch.swift	usleep	1
 BrahmaAppModelTests/TestSupport.swift	task_sleep	2
 BrahmaAppModelTests/ToolLocatorTests.swift	shell_sleep	1
+BrahmaCLITests/TestScratch.swift	date_deadline	1
+BrahmaCLITests/TestScratch.swift	process	1
+BrahmaCLITests/TestScratch.swift	usleep	1
 BrahmaCoreTests/AppleAdapterTests.swift	shell_sleep	2
 BrahmaCoreTests/ArtifactTests.swift	date_deadline	1
 BrahmaCoreTests/ArtifactTests.swift	process	1

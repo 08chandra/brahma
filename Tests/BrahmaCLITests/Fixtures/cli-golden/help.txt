@@ -130,6 +130,9 @@ SUBCOMMANDS:
   results                 Show what the company shipped this week, what is
                           live, the week's spend, approvals, and recent turning
                           points.
+  engine                  The engine service: serve, status, start, stop,
+                          restart, kill, logs, install, uninstall, autostart,
+                          run.
 
   See 'brahma help <subcommand>' for detailed help.
 [stderr]
@@ -4770,6 +4773,205 @@ OPTIONS:
 [stderr]
 [end]
 
+$ brahma engine --help
+[status 0]
+[stdout]
+OVERVIEW: The engine service: serve, status, start, stop, restart, kill, logs,
+install, uninstall, autostart, run.
+
+USAGE: brahma engine <subcommand>
+
+OPTIONS:
+  -h, --help              Show help information.
+
+SUBCOMMANDS:
+  serve                   Run the engine service in the foreground (what the
+                          login service starts).
+  status                  Show the engine service: installed, running, socket,
+                          lock, holds.
+  start                   Start the engine service (owner only).
+  stop                    Stop the engine service (owner only). To stop every
+                          agent at once, use 'brahma stop'.
+  restart                 Restart the engine service (owner only).
+  kill                    Kill a wedged engine service now and signal its
+                          recorded process groups (owner only).
+  logs                    Show the engine service's log.
+  install                 Install and load the engine's login service for this
+                          data home (owner only).
+  uninstall               Unload and remove the engine's login service for this
+                          data home (owner only).
+  autostart               Turn starting the engine service at login on or off
+                          (owner only).
+  run                     Run the orchestrator in the foreground until Ctrl-C.
+
+  See 'brahma help engine <subcommand>' for detailed help.
+[stderr]
+[end]
+
+$ brahma engine serve --help
+[status 0]
+[stdout]
+OVERVIEW: Run the engine service in the foreground (what the login service
+starts).
+
+USAGE: brahma engine serve [--unmanaged]
+
+OPTIONS:
+  --unmanaged             Run without launchd (what the app starts when the
+                          login service is unavailable or disabled).
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma engine status --help
+[status 0]
+[stdout]
+OVERVIEW: Show the engine service: installed, running, socket, lock, holds.
+
+USAGE: brahma engine status
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma engine start --help
+[status 0]
+[stdout]
+OVERVIEW: Start the engine service (owner only).
+
+USAGE: brahma engine start
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma engine stop --help
+[status 0]
+[stdout]
+OVERVIEW: Stop the engine service (owner only). To stop every agent at once,
+use 'brahma stop'.
+
+USAGE: brahma engine stop
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma engine restart --help
+[status 0]
+[stdout]
+OVERVIEW: Restart the engine service (owner only).
+
+USAGE: brahma engine restart
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma engine kill --help
+[status 0]
+[stdout]
+OVERVIEW: Kill a wedged engine service now and signal its recorded process
+groups (owner only).
+
+USAGE: brahma engine kill
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma engine logs --help
+[status 0]
+[stdout]
+OVERVIEW: Show the engine service's log.
+
+USAGE: brahma engine logs [--follow] [--lines <lines>]
+
+OPTIONS:
+  -f, --follow            Keep printing new lines as they are written.
+  --lines <lines>         How many lines from the end. (default: 50)
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma engine install --help
+[status 0]
+[stdout]
+OVERVIEW: Install and load the engine's login service for this data home (owner
+only).
+
+USAGE: brahma engine install
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma engine uninstall --help
+[status 0]
+[stdout]
+OVERVIEW: Unload and remove the engine's login service for this data home
+(owner only).
+
+USAGE: brahma engine uninstall
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma engine autostart --help
+[status 0]
+[stdout]
+OVERVIEW: Turn starting the engine service at login on or off (owner only).
+
+USAGE: brahma engine autostart <value>
+
+ARGUMENTS:
+  <value>                 on or off (values: on, off)
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma engine run --help
+[status 0]
+[stdout]
+OVERVIEW: Run the orchestrator in the foreground until Ctrl-C.
+
+Each turn runs under its company's profile for the agent's role ('brahma
+company profile'; sandboxed unless you changed it). --profile is a ceiling: it
+can narrow those profiles, never widen them.
+
+USAGE: brahma engine run [--hard-cap <hard-cap>] [--profile <profile>]
+
+OPTIONS:
+  --hard-cap <hard-cap>   Maximum concurrent turns across all companies.
+                          (default: 16)
+  --profile <profile>     A ceiling on every turn's profile: sandboxed,
+                          workspace or full (default: each company's own
+                          profile). (values: workspace, full, sandboxed)
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
 $ brahma help --help
 [status 0]
 [stdout]
@@ -4902,6 +5104,9 @@ SUBCOMMANDS:
   results                 Show what the company shipped this week, what is
                           live, the week's spend, approvals, and recent turning
                           points.
+  engine                  The engine service: serve, status, start, stop,
+                          restart, kill, logs, install, uninstall, autostart,
+                          run.
 
   See 'brahma help <subcommand>' for detailed help.
 [stderr]

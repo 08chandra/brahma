@@ -22,6 +22,8 @@ public enum MovedPaths {
         "Sources/BrahmaCore/TerminalText.swift": "Sources/BrahmaFoundation/TerminalText.swift",
         "Sources/BrahmaCore/OrchestratorLock.swift": "Sources/BrahmaFoundation/EngineLock.swift",
         "Sources/BrahmaCore/Model": "Sources/BrahmaModel",
+        // SVC-7, Task 17: the foreground engine becomes `brahma engine run` (`brahma run` stays its alias).
+        "Sources/brahma/RunCommand.swift": "Sources/brahma/EngineRunCommand.swift",
     ]
 
     /// Where `oldPath` lives now: the longest `table` key that is the path itself, or a directory above it, is replaced by its

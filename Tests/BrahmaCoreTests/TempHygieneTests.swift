@@ -104,7 +104,8 @@ import Foundation
         let mapKit = try Data(contentsOf: Self.tests.appending(path: "BrahmaMapKitTests/TestScratch.swift"))
         let safety = try Data(contentsOf: Self.tests.appending(path: "BrahmaSafetyTests/TestScratch.swift"))
         let service = try Data(contentsOf: Self.tests.appending(path: "BrahmaServiceTests/TestScratch.swift"))
-        #expect(core == app && core == mapKit && core == safety && core == service)
+        let cli = try Data(contentsOf: Self.tests.appending(path: "BrahmaCLITests/TestScratch.swift"))
+        #expect(core == app && core == mapKit && core == safety && core == service && core == cli)
     }
 
     private static func sources() throws -> [(String, String)] {

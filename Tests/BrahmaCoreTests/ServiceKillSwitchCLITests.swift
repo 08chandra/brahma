@@ -72,7 +72,7 @@ import Foundation
         }
         let run = try Self.brahma(["stop", "--note", "drill"], home: home)
         #expect(run.status == 0, "\(run.stderr)")
-        let golden = try String(contentsOf: CLIOutputFreezeTests.goldenDir.appending(path: "state.txt"), encoding: .utf8)
+        let golden = try String(contentsOf: PackageManifest.packageRoot.appending(path: "Tests/BrahmaCLITests/Fixtures/cli-golden/state.txt"), encoding: .utf8)
         let frozen = try #require(golden.components(separatedBy: "$ brahma stop --note drill\n[status 0]\n[stdout]\n").dropFirst().first?
             .components(separatedBy: "[stderr]\n").first)
         #expect(Self.scrubbed(run.stdout) == frozen, "the stop's stdout is the frozen one")

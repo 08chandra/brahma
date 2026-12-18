@@ -17,7 +17,8 @@ import Foundation
 /// default data home: every run sets `BRAHMA_HOME` and `BRAHMA_WORKSPACES`.
 /// Regenerate (only with a ruling that the output may change): `BRAHMA_REGEN_GOLDEN=1 swift test --filter CLIOutputFreezeTests`.
 @Suite(.scratch, .processTier, .serialized) struct CLIOutputFreezeTests {
-    static let goldenDir = PackageManifest.packageRoot.appending(path: "Tests/BrahmaCoreTests/Fixtures/cli-golden")
+    /// Plan R Task 17: moved with this suite from BrahmaCoreTests (`Tests/BrahmaCLITests/Fixtures/cli-golden/`).
+    static let goldenDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(path: "Fixtures/cli-golden")
     static let width = "80"
 
     struct Run { let status: Int32; let stdout: String; let stderr: String }

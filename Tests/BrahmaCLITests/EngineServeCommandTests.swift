@@ -1,0 +1,269 @@
+import Testing
+import Foundation
+@testable import BrahmaService
+@testable import BrahmaEngineClient
+import BrahmaCore
+
+/// Plan R Task 17: `brahma engine serve` and the commands around it, run as the built `brahma` on a scratch data home (owner
+/// key and secrets in the file stores). Nothing here touches launchd: every command runs under the unmanaged switch
+/// (`cliEnvironment`), whose installer never reads `~/Library/LaunchAgents` nor runs `launchctl`.
+@Suite(.scratch, .processTier, .serialized) struct EngineServeCommandTests {
+    /// `engine start` under the unmanaged switch spawns `engine serve --unmanaged` (the allowlisted environment, its own
+    /// session); the service says it runs unmanaged, `engine status` shows it, and `engine stop` stops it.
+    @Test func unmanagedRunsServiceAndReportsUnmanaged() async throws {
+        let owner = try OwnerTestHome(short: true)
+        let paths = ownerPaths(owner.url)
+        var env = cliEnvironment(home: owner.url)
+        env["BRAHMA_CLAUDE"] = try FakeTools.script("claude", "exit 1").path
+        let started = try runBrahma(["engine", "start"], env: env)
+        #expect(started.status == 0, "\(started.stderr)")
+        let pid = try #require(Int32(started.stdout.firstMatch(of: /\(pid (\d+)\)/).map { String($0.1) } ?? ""), "\(started.stdout)")
+        defer { if kill(pid, 0) == 0 { kill(pid, SIGKILL) } }
+        let report = try #require(await serviceStatus(paths, within: .seconds(30)), "the unmanaged service never answered")
+        #expect(report.pid == pid)
+        #expect(report.installer == .unmanaged)
+        #expect(ProcessTable.entry(pid)?.pgid == pid, "the unmanaged service leads a session (and group) of its own")
+        let status = try runBrahma(["engine", "status"], env: env)
+        #expect(status.status == 0, "\(status.stderr)")
+        #expect(status.stdout.contains("running: pid \(pid), build dev (unmanaged)"), "\(status.stdout)")
+        #expect(status.stdout.contains("installed: unmanaged"), "\(status.stdout)")
+        let stopped = try runBrahma(["engine", "stop"], env: env)
+        #expect(stopped.status == 0, "\(stopped.stderr)")
+        #expect(stopped.stdout.contains("stopped the engine service (pid \(pid))"))
+        #expect(ServiceLockRecord.live(paths) == nil)
+    }
+
+    /// A turn cannot start a second engine: `serve` refuses inside a turn before anything runs, and exits 0 (ruling 7: no
+    /// launchd restart churn).
+    @Test func serveRefusedInsideTurn() throws {
+        let owner = try OwnerTestHome(short: true)
+        let paths = ownerPaths(owner.url)
+        var env = cliEnvironment(home: owner.url)
+        env["BRAHMA_TURN_MARK"] = "a-turn"
+        let r = try runBrahma(["engine", "serve", "--unmanaged", "--skip-doctor"], env: env)
+        #expect(r.status == 0)
+        #expect(r.stderr.contains("owner commands can't run inside an agent turn (BRAHMA_TURN_MARK is set)"), "\(r.stderr)")
+        #expect(ServiceLockRecord.read(paths) == nil, "no service ran")
+        #expect(!FileManager.default.fileExists(atPath: paths.serviceSocket.path))
+    }
+
+    /// Ruling 16: a `service.lock` naming a live process that is not the service is never signalled: not when nothing holds
+    /// the lock, and not when the lock is held but the pid runs another program.
+    @Test func killVerifiesHolderBeforeSignal() throws {
+        let owner = try OwnerTestHome(short: true)
+        let paths = ownerPaths(owner.url)
+        let env = cliEnvironment(home: owner.url)
+        let sleeper = Process()
+        sleeper.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        sleeper.arguments = ["120"]
+        try sleeper.run()
+        defer { sleeper.terminate(); sleeper.waitUntilExit() }
+        let start = try #require(ProcessTable.entry(sleeper.processIdentifier)?.start)
+        try FileManager.default.createDirectory(at: paths.runDir, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])   // exec-bit fixture: the service's run dir is 0700
+        try ServiceLockRecord(pid: sleeper.processIdentifier, startTime: start).encoded().write(to: paths.serviceLock)
+
+        let stale = try runBrahma(["engine", "kill"], env: env)
+        #expect(stale.status == 1)
+        #expect(stale.stderr.contains("names pid \(sleeper.processIdentifier), which is not the running engine service"), "\(stale.stderr)")
+        #expect(sleeper.isRunning)
+
+        let fd = open(paths.serviceLock.path, O_RDWR)
+        try #require(fd >= 0)
+        defer { close(fd) }
+        try #require(flock(fd, LOCK_EX | LOCK_NB) == 0)
+        let other = try runBrahma(["engine", "kill"], env: env)
+        #expect(other.status == 1)
+        #expect(other.stderr.contains("pid \(sleeper.processIdentifier) is not a brahma engine service"), "\(other.stderr)")
+        #expect(sleeper.isRunning)
+    }
+
+    /// SVC-6 carry (ruling 17): `brahma stop` on a database it cannot open (a newer build's schema) SIGTERMs the real `engine
+    /// serve` that holds the engine lock (`EngineLock.holder`: pid, start time and a `brahma` executable), and the service
+    /// exits 0.
+    @Test func stopWithoutDatabaseSignalsServicePid() async throws {
+        let owner = try OwnerTestHome(short: true)
+        let paths = ownerPaths(owner.url)
+        var env = cliEnvironment(home: owner.url)
+        env["BRAHMA_CLAUDE"] = try FakeTools.script("claude", "exit 0").path
+        let serve = try ServeProcess(["engine", "serve", "--unmanaged", "--skip-doctor"], env: env, scratch: try tempDir())
+        defer { serve.kill() }
+        let running = await eventually(within: .seconds(60)) {
+            await serviceStatus(paths, within: .seconds(1))?.state == .running
+        }
+        try #require(running, "the service never ran: \(serve.output())")
+        #expect(EngineLock.holder(paths: paths) == serve.pid)
+        let sqlite = try run("/usr/bin/sqlite3", [paths.database.path,
+                                                 "INSERT INTO grdb_migrations (identifier) VALUES ('vZZ-from-a-newer-build')"])
+        try #require(sqlite.status == 0, "\(sqlite.stderr)")
+
+        let stop = try runBrahma(["stop"], env: env)
+        #expect(stop.status == 1)
+        #expect(stop.stdout.contains("asked the engine (pid \(serve.pid)) to quit"), "\(stop.stdout)")
+        let code = await serve.exitCode(within: .seconds(30))
+        #expect(code == 0, "\(serve.output())")
+    }
+
+    /// SVC-5 fix-check carry: `serve` exits as soon as `EngineService.run()` returns. With the Store's open hung (another
+    /// connection holds the database's exclusive lock, past the service's 15 s stop bound and short of SQLite's 30 s busy
+    /// timeout), a SIGTERM ends the process once the bounded stop gives up, never when the open returns.
+    @Test func serveExitsWhileStoreOpenHangs() async throws {
+        let owner = try OwnerTestHome(short: true)
+        let paths = ownerPaths(owner.url)
+        var env = cliEnvironment(home: owner.url)
+        env["BRAHMA_CLAUDE"] = try FakeTools.script("claude", "exit 0").path
+        let made = try run("/usr/bin/sqlite3", [paths.database.path, "PRAGMA journal_mode=DELETE; CREATE TABLE hold(x);"])
+        try #require(made.status == 0, "\(made.stderr)")
+        let holder = Process()
+        holder.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
+        holder.arguments = [paths.database.path]
+        let input = Pipe()
+        holder.standardInput = input
+        holder.standardOutput = FileHandle.nullDevice
+        holder.standardError = FileHandle.nullDevice
+        try holder.run()
+        defer { holder.terminate(); holder.waitUntilExit() }
+        input.fileHandleForWriting.write(Data("BEGIN EXCLUSIVE; INSERT INTO hold VALUES (1); SELECT 1;\n".utf8))
+
+        let serve = try ServeProcess(["engine", "serve", "--unmanaged", "--skip-doctor"], env: env, scratch: try tempDir())
+        defer { serve.kill() }
+        let opening = await eventually(within: .seconds(30)) {
+            await serviceStatus(paths, within: .seconds(1))?.state == .recovering
+        }
+        try #require(opening, "the service never reached its Store open: \(serve.output())")
+        let sent = AwakeTime.uptime()
+        kill(serve.pid, SIGTERM)
+        let code = await serve.exitCode(within: .seconds(29))
+        let took = AwakeTime.uptime() - sent
+        #expect(code == 0, "\(serve.output())")
+        #expect(took < 28, "serve waited for the hung open (\(took) s)")
+        try input.fileHandleForWriting.close()
+    }
+}
+
+// MARK: Launchers (process tier only)
+
+struct CLIRun { var status: Int32; var stdout: String; var stderr: String }
+
+/// Runs `executable` with `arguments` to its end, both outputs captured.
+func run(_ executable: String, _ arguments: [String], env: [String: String]? = nil) throws -> CLIRun {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: executable)
+    p.arguments = arguments
+    if let env { p.environment = env }
+    let out = Pipe(), err = Pipe()
+    p.standardOutput = out; p.standardError = err; p.standardInput = FileHandle.nullDevice
+    try p.run()
+    nonisolated(unsafe) var errData = Data()
+    let drained = DispatchSemaphore(value: 0)
+    DispatchQueue.global().async { errData = err.fileHandleForReading.readDataToEndOfFile(); drained.signal() }  // scope-escape: reads a pipe, makes no scratch dirs
+    let outData = out.fileHandleForReading.readDataToEndOfFile()
+    drained.wait()
+    p.waitUntilExit()
+    return CLIRun(status: p.terminationStatus, stdout: String(decoding: outData, as: UTF8.self), stderr: String(decoding: errData, as: UTF8.self))
+}
+
+/// Runs the built `brahma` with `env` (built by `cliEnvironment(home:)`: the file stores, never the Keychain).
+func runBrahma(_ args: [String], env: [String: String]) throws -> CLIRun {
+    precondition(env["BRAHMA_OWNER_KEY_STORE"] == "file" && env["BRAHMA_SECRET_STORE"] == "file", "built by cliEnvironment(home:)")
+    precondition(env[UnmanagedLauncher.environmentSwitch] == "1", "built by cliEnvironment(home:): no engine command reaches launchd")
+    return try run(brahmaExecutableURL().path, args, env: env)
+}
+
+/// Runs `brahma owner init` under a pseudo-terminal (`script`), the only way to satisfy its TTY check. Returns the exit status.
+@discardableResult
+func initOwnerKey(home: URL) throws -> Int32 {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/script")
+    p.arguments = ["-q", "/dev/null", brahmaExecutableURL().path, "owner", "init"]
+    p.environment = cliEnvironment(home: home)
+    p.standardInput = FileHandle.nullDevice
+    p.standardOutput = FileHandle.nullDevice
+    p.standardError = FileHandle.nullDevice
+    try p.run()
+    p.waitUntilExit()
+    return p.terminationStatus
+}
+
+/// A scratch data home whose owner key was made with `brahma owner init` (file store). `short`: under the scratch root in
+/// the owner's home, so `<home>/run/engine.sock` fits `sun_path`.
+final class OwnerTestHome: @unchecked Sendable {
+    let url: URL
+    init(initOwner: Bool = true, short: Bool = false) throws {
+        _ = toolPathsInstalled
+        url = short ? try Scratch.homeDir() : try tempDir()
+        if initOwner { try #require(try initOwnerKey(home: url) == 0, "brahma owner init failed under script") }
+    }
+}
+
+/// A `brahma engine serve` child, its output in a scratch file.
+final class ServeProcess: @unchecked Sendable {
+    let process = Process()
+    let log: URL
+
+    init(_ args: [String], env: [String: String], scratch: URL) throws {
+        precondition(env["BRAHMA_OWNER_KEY_STORE"] == "file" && env["BRAHMA_SECRET_STORE"] == "file", "built by cliEnvironment(home:)")
+        precondition(env[UnmanagedLauncher.environmentSwitch] == "1", "built by cliEnvironment(home:): no engine command reaches launchd")
+        log = scratch.appending(path: "serve.log")
+        try Data().write(to: log)
+        let handle = try FileHandle(forWritingTo: log)
+        process.executableURL = brahmaExecutableURL()
+        process.arguments = args
+        process.environment = env
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = handle
+        process.standardError = handle
+        try process.run()
+    }
+
+    var pid: Int32 { process.processIdentifier }
+
+    /// The exit status once it ended within `limit`, else nil.
+    func exitCode(within limit: Duration) async -> Int32? {
+        let ended = await eventually(within: limit) { !self.process.isRunning }
+        return ended ? process.terminationStatus : nil
+    }
+
+    func kill() {
+        if process.isRunning { Darwin.kill(process.processIdentifier, SIGKILL); process.waitUntilExit() }
+    }
+
+    func output() -> String {
+        (try? String(contentsOf: log, encoding: .utf8)).map { String($0.suffix(4000)) } ?? ""
+    }
+}
+
+/// The service's status over its socket, once it answers within `limit`; nil if it never does.
+func serviceStatus(_ paths: BrahmaPaths, within limit: Duration) async -> EngineStatusReport? {
+    let answered = Box<EngineStatusReport>()
+    _ = await eventually(within: limit) {
+        let client = EngineClient(paths: paths, role: .cli, build: nil)
+        defer { Task { await client.close() } }
+        do {
+            answered.value = try await client.status(timeout: .seconds(2))
+            return true
+        } catch {
+            return false
+        }
+    }
+    return answered.value
+}
+
+final class Box<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: T?
+    var value: T? {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
+    }
+}
+
+/// Polls `condition` every 100 ms of wall time until it holds or `limit` passed (awake time); whether it held.
+func eventually(within limit: Duration, _ condition: @Sendable () async -> Bool) async -> Bool {
+    let deadline = AwakeTime.uptime() + Double(limit.components.seconds) + Double(limit.components.attoseconds) / 1e18
+    while true {
+        if await condition() { return true }
+        if AwakeTime.uptime() >= deadline { return false }
+        do { try await Task.sleep(for: .milliseconds(100)) } catch { return await condition() }
+    }
+}

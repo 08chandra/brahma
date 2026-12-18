@@ -45,7 +45,7 @@ let package = Package(
         .executableTarget(
             name: "brahma",
             dependencies: [
-                "BrahmaCore", "BrahmaKeychain", "BrahmaEngineClient",
+                "BrahmaCore", "BrahmaKeychain", "BrahmaEngineClient", "BrahmaService",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
             ]
         ),
@@ -64,6 +64,14 @@ let package = Package(
         .testTarget(
             name: "BrahmaCoreTests",
             dependencies: ["BrahmaCore", "BrahmaModel", "BrahmaFoundation", "BrahmaSafety", "BrahmaKeychain", "BrahmaTestSupport"],
+            resources: [.copy("Fixtures")]
+        ),
+        // Plan R Task 17: the CLI's own tests (the `brahma engine` group, the frozen output); each test target keeps its own
+        // `TestScratch.swift` twin.
+        .testTarget(
+            name: "BrahmaCLITests",
+            dependencies: ["BrahmaTestSupport", "BrahmaCore", "BrahmaService", "BrahmaEngineClient", "BrahmaModel", "BrahmaFoundation",
+                           "BrahmaSafety"],
             resources: [.copy("Fixtures")]
         ),
         .testTarget(name: "BrahmaAppModelTests", dependencies: ["BrahmaAppModel", "BrahmaModel", "BrahmaFoundation", "BrahmaKeychain", "BrahmaService", "BrahmaTestSupport"]),

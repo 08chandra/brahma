@@ -3,6 +3,7 @@ import Dispatch
 import Foundation
 import BrahmaCore
 import BrahmaKeychain
+import BrahmaEngineClient
 
 extension PermissionProfile: ExpressibleByArgument {}
 
@@ -24,6 +25,12 @@ struct Run: AsyncParsableCommand {
 
     func run() async throws {
         try requireOwnerShell()
+        // Plan R Task 17: the foreground engine never runs beside this home's engine service (even a suspended one, which
+        // does not hold the engine lock while an owner command runs).
+        if let service = ServiceLockRecord.live(BrahmaPaths.forOwnerCommand(environment: ProcessInfo.processInfo.environment)) {
+            throw fail(CLIMessage(fixed: "the engine service (pid \(service.pid)) is running for this data home; "
+                                  + "stop it first with 'brahma engine stop'"))
+        }
         // A child or MCP pipe closing under us must surface as EPIPE, not kill the orchestrator.
         signal(SIGPIPE, SIG_IGN)
         // Before anything opens (and migrates) the database: a damaged one is restored from a snapshot, not run on.

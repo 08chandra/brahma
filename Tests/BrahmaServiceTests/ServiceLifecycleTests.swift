@@ -36,6 +36,34 @@ struct ServiceLifecycleTests {
         #expect(await h.service.state == .stopped)
     }
 
+    /// SVC-7: crash recovery that fails leaves no model gateway serving: the engine the service built (and never ran) is
+    /// shut down, its gateway with it, before the service settles in `failed` (each failed start, and each Recheck retry,
+    /// used to leave one listening in the process).
+    @Test func crashRecoveryFailureStopsTheGateway() async throws {
+        let h = try ServiceHarness()
+        let started = Recorder<EngineGateway>()
+        var deps = h.deps()
+        let paths = h.paths
+        deps.makeOrchestrator = { store, tools, hold in
+            let gateway = try! EngineGateway.start(try! EngineGateway.makeGateway(store: store, vault: MemoryVault(), log: { _ in }))
+            started.append(gateway)
+            try? store.close()   // crash recovery then fails on the closed database
+            return Orchestrator(store: store, runner: StubRunner(mode: .succeed), paths: paths, mcpExecutable: tools.mcpExecutable,
+                                claudePath: tools.claudePath, vault: MemoryVault(), gateway: gateway, ownerPresence: .present,
+                                initialServiceHold: hold)
+        }
+        h.start(deps)
+        try await h.waitFor { if case .failed = $0 { true } else { false } }
+        let gateway = try #require(started.values.first)
+        let restarted: UInt16?
+        do { restarted = try gateway.gateway.start() } catch { restarted = nil }
+        if restarted != nil { await gateway.stop() }
+        #expect(restarted == nil, "the gateway was stopped (a stopped gateway never serves again)")
+        guard case .failed(let why) = await h.service.state else { Issue.record("not failed"); return }
+        #expect(why.contains("Crash recovery failed"), "\(why)")
+        #expect(try await h.stop() == 0)
+    }
+
     /// No `claude` resolves at start (`ToolEnvironment.serviceTools`): the service stays up in `failed`, answering, with a
     /// message naming claude; never a crash loop.
     @Test func missingClaudeStaysUpFailed() async throws {

@@ -50,7 +50,9 @@ if [ "$changed" = 1 ]; then
   else
     while IFS= read -r path; do
       case "$path" in
-        Sources/brahma/*|Sources/brahma-helper/*|Sources/brahma-pdf/*|Sources/BrahmaKeychain/*) targets+=" BrahmaCoreTests" ;;
+        Sources/brahma-helper/*|Sources/brahma-pdf/*|Sources/BrahmaKeychain/*) targets+=" BrahmaCoreTests" ;;
+        # Plan R Task 17: the CLI's `engine` group and frozen output are tested in BrahmaCLITests.
+        Sources/brahma/*) targets+=" BrahmaCoreTests BrahmaCLITests" ;;
         Sources/BrahmaApp/*) targets+=" BrahmaAppModelTests" ;;
         Sources/BrahmaSafety/*|Sources/CSandboxCheck/*) targets+=" BrahmaSafetyTests BrahmaCoreTests BrahmaServiceTests" ;;
         Sources/BrahmaCore/*) targets+=" BrahmaCoreTests BrahmaAppModelTests BrahmaServiceTests" ;;
@@ -60,7 +62,7 @@ if [ "$changed" = 1 ]; then
         # The engine client: its own tests, and BrahmaCoreTests' source guards that scan it.
         Sources/BrahmaEngineClient/*) targets+=" BrahmaServiceTests BrahmaCoreTests" ;;
         # The engine service (Task 15): its own tests, the source guards that scan it, and the app model that hosts it.
-        Sources/BrahmaService/*) targets+=" BrahmaServiceTests BrahmaCoreTests BrahmaAppModelTests" ;;
+        Sources/BrahmaService/*) targets+=" BrahmaServiceTests BrahmaCoreTests BrahmaAppModelTests BrahmaCLITests" ;;
         Sources/BrahmaAppModel/*) targets+=" BrahmaAppModelTests BrahmaMapKitTests" ;;
         Sources/BrahmaMapKit/*) targets+=" BrahmaMapKitTests" ;;
         Tests/Fixtures/*) whole="shared test fixtures changed" ;;

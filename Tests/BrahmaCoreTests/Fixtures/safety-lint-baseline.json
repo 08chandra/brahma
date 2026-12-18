@@ -302,6 +302,7 @@
     "Sources/brahma/CanaryCommands.swift" : 1,
     "Sources/brahma/DevCommands.swift" : 3,
     "Sources/brahma/DoctorCommand.swift" : 5,
+    "Sources/brahma/EngineRunCommand.swift" : 7,
     "Sources/brahma/ExtCommands.swift" : 7,
     "Sources/brahma/InboxCommands.swift" : 2,
     "Sources/brahma/MCPCommand.swift" : 2,
@@ -309,7 +310,6 @@
     "Sources/brahma/OrgCommands.swift" : 1,
     "Sources/brahma/OwnerMCPCommand.swift" : 2,
     "Sources/brahma/ResourceCommands.swift" : 2,
-    "Sources/brahma/RunCommand.swift" : 7,
     "Sources/brahma/StatusCommand.swift" : 1
   },
   "fileAPI" : {
@@ -397,10 +397,10 @@
     "Sources/brahma/CLISupport.swift" : 1,
     "Sources/brahma/CompanyCommands.swift" : 1,
     "Sources/brahma/DevCommands.swift" : 3,
+    "Sources/brahma/EngineRunCommand.swift" : 1,
     "Sources/brahma/ExtCommands.swift" : 9,
     "Sources/brahma/MeasureCommand.swift" : 2,
-    "Sources/brahma/OwnerMCPCommand.swift" : 2,
-    "Sources/brahma/RunCommand.swift" : 1
+    "Sources/brahma/OwnerMCPCommand.swift" : 2
   },
   "idSubject" : {
 

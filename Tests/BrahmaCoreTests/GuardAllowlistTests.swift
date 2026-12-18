@@ -18,6 +18,8 @@ import BrahmaTestSupport
         #expect(MainGuardTests.toolPrefixes.first?.hasSuffix("/MCP/") == true, "the main guard's tool prefix is the MCP directory")
         #expect(EmergencyStopTests.declaredToolDirs.count == 1)
         #expect(NoKeychainTests.declaredRoots.count == 4)
+        // Plan R Task 17: launchd is mentioned outside `Sources/BrahmaService/Install/` only by these, each with its reason.
+        #expect(ServiceGuardTests.launchdMentions.count == 7, "\(ServiceGuardTests.launchdMentions.keys.sorted())")
         #expect(SecretTests.cliSources.count == 2)
         #expect(AwakeTimeTests.roots == ["Sources", "Tests"], "whole trees")
         // One importer source, read by two tests (Task 0's "2 reads").

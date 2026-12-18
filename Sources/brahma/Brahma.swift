@@ -19,6 +19,7 @@ struct Brahma: AsyncParsableCommand {
             NextCommand.self,
             SetupCommand.self,
             ResultsCommand.self,
+            EngineGroup.self,  // Plan R Task 17
         ]
     )
 

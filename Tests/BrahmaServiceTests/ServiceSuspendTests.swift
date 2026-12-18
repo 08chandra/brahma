@@ -1,4 +1,5 @@
 import Testing
+import BrahmaTestSupport
 import Foundation
 import BrahmaModel
 @testable import BrahmaService
@@ -128,10 +129,10 @@ struct ServiceSuspendTests {
     /// engine until Task 19) or the service.
     @Test func everyHoldingSiteWrapped() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let allowed: Set<String> = [
+        let allowed = Set(MovedPaths.current([
             "Sources/BrahmaEngineClient/EngineSuspension.swift", "Sources/BrahmaFoundation/EngineLock.swift",
-            "Sources/brahma/RunCommand.swift", "Sources/BrahmaAppModel/Engine/EngineHost.swift",
-        ]
+            "Sources/brahma/RunCommand.swift", "Sources/BrahmaAppModel/Engine/EngineHost.swift",   // moved-paths: MovedPaths.current, above
+        ]))
         var found: [String] = []
         let sources = root.appending(path: "Sources")
         let e = try #require(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))

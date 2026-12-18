@@ -87,6 +87,31 @@ import BrahmaTestSupport
         #expect(selection.kind == .file); #expect(selection.vault is FileVault)
     }
 
+    /// Plan R Task 17: the CLI test target (`BrahmaCLITests`, which never links BrahmaKeychain) launches `brahma` only through
+    /// helpers that use its own `cliEnvironment`, which selects the file stores.
+    @Test func everyCLITargetSubprocessHelperUsesTheFileStore() throws {
+        let tests = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appending(path: "BrahmaCLITests")
+        var checked = 0
+        for case let file as URL in try #require(FileManager.default.enumerator(at: tests, includingPropertiesForKeys: nil)) {
+            guard file.pathExtension == "swift" else { continue }
+            let text = try String(contentsOf: file, encoding: .utf8)
+            for helper in Self.topLevelDeclarations(text) where helper.contains("brahmaExecutableURL()") {
+                if helper.contains("func brahmaExecutableURL()") { continue }
+                checked += 1
+                #expect(helper.contains("cliEnvironment(home:"),
+                        "a helper in \(file.lastPathComponent) launches brahma without BRAHMA_OWNER_KEY_STORE=file:\n\(helper.prefix(120))")
+            }
+        }
+        #expect(checked >= 3)
+        let support = try String(contentsOf: tests.appending(path: "CLITestSupport.swift"), encoding: .utf8)
+        #expect(support.contains("\"BRAHMA_OWNER_KEY_STORE\": \"file\""))
+        #expect(support.contains("\"BRAHMA_SECRET_STORE\": \"file\""))
+        let manifest = try String(contentsOf: tests.deletingLastPathComponent().deletingLastPathComponent().appending(path: "Package.swift"),
+                                  encoding: .utf8)
+        let target = try #require(manifest.components(separatedBy: "name: \"BrahmaCLITests\"").dropFirst().first?.components(separatedBy: ")").first)
+        #expect(!target.contains("BrahmaKeychain"), "BrahmaCLITests never links the Keychain")
+    }
+
     /// The portable roots scanned for Keychain code, as written (`GuardAllowlistTests` pins the count): BrahmaCore (with every
     /// target split out of it, `MovedPaths.targetRoots`, Plan R), the kernel and the engine client (Plan R Task 14).
     static let declaredRoots = ["Sources/BrahmaCore", "Sources/BrahmaSafety", "Sources/BrahmaEngineClient", "Sources/BrahmaService"]   // moved-paths: read through MovedPaths.targetRoots (`roots`)
