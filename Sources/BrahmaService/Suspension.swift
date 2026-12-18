@@ -135,10 +135,14 @@ struct ServiceHolds: Sendable, Equatable {
     }
 }
 
-/// One process that holds a suspend (keyed by its pid, ruling 13), and the watch on its exit.
+/// One process that holds a suspend (keyed by its pid, ruling 13), and the watch on its exit. A process may hold several
+/// (nested suspensions, SVC-6 review 6): one entry in `connections` per suspend, naming the connection it came on; each
+/// `Resume` ends one, and the process's suspend ends with the last. A suspend also ends when its connection closes (SVC-6
+/// review 2: the client finished, gave up after a timeout, or is gone); the exit watch is the backstop.
 struct Suspender: Sendable {
     var reason: String
     var watch: ProcessExitWatch?
+    var connections: [ObjectIdentifier]
 }
 
 // MARK: - Requests (Task 16)
@@ -169,43 +173,64 @@ extension ServiceCore {
     }
 
     /// `Suspend` (ruling 13): from the connecting process only (`holderPid` is the peer read at `Hello`); stacked, one entry per
-    /// holder. The first one quits the engine as Quit does, closes the Store and releases `EngineLock`.
-    func suspend(_ envelope: Envelope, greeted: ServiceConnection.Greeted) async -> Envelope {
+    /// holder. The first one quits the engine as Quit does, closes the Store and releases `EngineLock`. The connection then
+    /// stays open however long the holder's work takes (SVC-6 review 1), and its close ends the suspend (review 2).
+    func suspend(_ envelope: Envelope, greeted: ServiceConnection.Greeted, connection: ServiceConnection) async -> Envelope {
         let request: Suspend
         do { request = try envelope.decodeStrict(Suspend.self) } catch { return IPCServer.refusal(to: envelope, .refused("malformed request")) }
         guard request.holderPid == greeted.peer.pid else {
             return IPCServer.refusal(to: envelope, .refused("a suspend names the process that sends it"))
         }
+        let id = ObjectIdentifier(connection)
+        connection.keepOpenWhileIdle()
         let refusal: WireError? = await serialized {
-            await self.enterSuspend(pid: request.holderPid, start: greeted.start, reason: request.reason)
+            await self.enterSuspend(pid: request.holderPid, start: greeted.start, reason: request.reason, connection: id)
         }
         if let refusal { return IPCServer.refusal(to: envelope, refusal) }
+        // The holder gave up (a `Suspend` timeout) and closed before this landed: the suspend ends now, not never.
+        if connection.isClosed { await connectionClosed(id) }
         return Self.answer(to: envelope, Ack())
     }
 
-    func enterSuspend(pid: Int32, start: Double, reason: String) async -> WireError? {
-        switch machine.state {
-        case .starting, .doctoring, .recovering:
-            // A start in progress settles first (running, or a state with no engine).
-            _ = await awaitState { state in
-                switch state {
-                case .starting, .doctoring, .recovering: false
-                default: true
+    func enterSuspend(pid: Int32, start: Double, reason: String, connection: ObjectIdentifier) async -> WireError? {
+        while true {
+            switch machine.state {
+            case .starting, .doctoring, .recovering:
+                // A start in progress settles first (running, or a state with no engine).
+                _ = await awaitState { state in
+                    switch state {
+                    case .starting, .doctoring, .recovering: false
+                    default: true
+                    }
                 }
+            default:
+                break
             }
-        default:
+            // SVC-6 review 7: the last suspend just ended and its resume is under way: it finishes first, then whatever it
+            // brought back is suspended properly (never a suspend acknowledged while the engine is coming back).
+            if case .suspended = machine.state, suspenders.isEmpty, let resuming = startTask {
+                await resuming.value
+                continue
+            }
             break
         }
         switch machine.state {
         case .suspended:
-            addSuspender(pid: pid, start: start, reason: reason)
+            addSuspender(pid: pid, start: start, reason: reason, connection: connection)
             return nil
         case .running:
-            addSuspender(pid: pid, start: start, reason: reason)
             holds.set(.suspended, Self.suspendText(reason: reason, pid: pid))
             await applyHold()
-            await quitEngine()
+            // SVC-6 review 5: an engine that did not stop, or a Store that did not close, keeps the lock: the suspend is
+            // refused and the service restarts (exit 1, respawned), so nothing else opens the data home beside it.
+            guard await quitEngine() else {
+                holds.clear(.suspended)
+                log.write("suspend refused: the engine did not stop")
+                Task { await self.shutdown(exitCode: 1) }
+                return .refused("the engine did not stop in time; the engine service restarts, try again in a moment")
+            }
             guard !stopping else { return .refused("the engine is stopping") }
+            addSuspender(pid: pid, start: start, reason: reason, connection: connection)
             move(.suspended(reason: reason))
             log.write("suspended", ["pid": .int(Int64(pid))])
             return nil
@@ -222,52 +247,97 @@ extension ServiceCore {
 
     static func suspendText(reason: String, pid: Int32) -> String { "suspended for \(reason) (pid \(pid))" }
 
-    /// The suspend entry for `pid`, with the watch on its exit: `kqueue NOTE_EXIT` armed first, then the pid's start time
-    /// compared with the `Hello`'s (`ESRCH`, or another start: the holder is gone).
-    func addSuspender(pid: Int32, start: Double, reason: String) {
-        guard suspenders[pid] == nil else { return }
+    /// The suspend entry for `pid` (one more suspend on `connection` when it has one), with the watch on its exit: `kqueue
+    /// NOTE_EXIT` armed first, then the pid's start time compared with the `Hello`'s (`ESRCH`, or another start: the holder
+    /// is gone).
+    func addSuspender(pid: Int32, start: Double, reason: String, connection: ObjectIdentifier) {
+        if suspenders[pid] != nil {
+            suspenders[pid]?.connections.append(connection)
+            return
+        }
         let watch = ProcessExitWatch(pid: pid, start: start) { [weak self] in
             guard let self else { return }
             Task { await self.holderExited(pid) }
         }
-        suspenders[pid] = Suspender(reason: reason, watch: watch)
+        suspenders[pid] = Suspender(reason: reason, watch: watch, connections: [connection])
         suspendOrder.append(pid)
     }
 
-    /// The engine's bounded quit (today's Quit), then the Store closed and `EngineLock` released.
-    func quitEngine() async {
+    /// The engine's bounded quit (today's Quit), then the Store closed (off the actor) and `EngineLock` released. False, with
+    /// the lock and the Store kept, when the engine's task did not end within `stopTimeout` (its recorded groups are killed)
+    /// or the Store did not close (SVC-6 review 5).
+    func quitEngine() async -> Bool {
         if let task = engineTask {
             task.cancel()
             let returned = await Self.waitBounded(task, timeout: config.stopTimeout, awake: deps.awake)
-            if !returned, let store {
-                let killed = EngineShutdown.killEngineProcesses(store: store, paths: paths)
-                log.write("stop bound passed", ["groups": .int(Int64(killed.groups.terminated.count))])
+            if !returned {
+                if let store {
+                    let killed = EngineShutdown.killEngineProcesses(store: store, paths: paths)
+                    log.write("stop bound passed", ["groups": .int(Int64(killed.groups.terminated.count))])
+                }
+                return false
             }
         }
         engineTask = nil
         if let store {
-            do { try store.close() } catch { log.write("store close failed", ["error": .error(error)]) }
+            let closed: Result<Void, any Error> = await Self.onThread { Result { try store.close() } }
+            if case .failure(let error) = closed {
+                log.write("store close failed", ["error": .error(error)])
+                return false
+            }
         }
         closeEngine()
+        return true
     }
 
-    /// `Resume`: only a process that holds a suspend may end it (its own). With no suspend standing and the engine not
-    /// suspended, there is nothing to end: acknowledged.
-    func resume(_ envelope: Envelope, peer: PeerIdentity) async -> Envelope {
+    /// `Resume`: only a process that holds a suspend may end it (one of its own). With no suspend standing and the engine
+    /// not suspended, there is nothing to end: acknowledged.
+    func resume(_ envelope: Envelope, peer: PeerIdentity, connection: ServiceConnection) async -> Envelope {
+        let id = ObjectIdentifier(connection)
         let refusal: WireError? = await serialized {
-            await self.endSuspend(pid: peer.pid, why: "resumed")
+            await self.endSuspend(pid: peer.pid, connection: id, why: "resumed")
         }
         if let refusal { return IPCServer.refusal(to: envelope, refusal) }
         return Self.answer(to: envelope, Ack())
     }
 
-    func endSuspend(pid: Int32, why: StaticString) async -> WireError? {
-        guard let entry = suspenders.removeValue(forKey: pid) else {
+    /// A connection closed: each suspend it carried ends (SVC-6 review 2).
+    func connectionClosed(_ connection: ObjectIdentifier) async {
+        await serialized { await self.endSuspends(on: connection) }
+    }
+
+    func endSuspends(on connection: ObjectIdentifier) async {
+        for pid in suspenders.filter({ $0.value.connections.contains(connection) }).map(\.key) {
+            while suspenders[pid]?.connections.contains(connection) == true {
+                _ = await endSuspend(pid: pid, connection: connection, why: "suspender disconnected")
+            }
+        }
+    }
+
+    /// Ends one of `pid`'s suspends (the one on `connection`, else its latest; all of them when `connection` is nil: the
+    /// process exited). The process's suspend ends with its last one.
+    func endSuspend(pid: Int32, connection: ObjectIdentifier?, why: StaticString) async -> WireError? {
+        guard var entry = suspenders[pid] else {
             if case .suspended = machine.state {
                 return .refused("only the process that suspended the engine can resume it")
             }
             return nil
         }
+        if let connection {
+            if let at = entry.connections.lastIndex(of: connection) {
+                entry.connections.remove(at: at)
+            } else if !entry.connections.isEmpty {
+                entry.connections.removeLast()
+            }
+        } else {
+            entry.connections = []
+        }
+        guard entry.connections.isEmpty else {
+            suspenders[pid] = entry
+            log.write("nested suspend ended", ["pid": .int(Int64(pid))])
+            return nil
+        }
+        suspenders[pid] = nil
         entry.watch?.cancel()
         suspendOrder.removeAll { $0 == pid }
         log.write(why, ["pid": .int(Int64(pid))])
@@ -284,7 +354,7 @@ extension ServiceCore {
 
     /// A holder's exit (`ProcessExitWatch`): its suspend ends as a `Resume` would.
     func holderExited(_ pid: Int32) async {
-        _ = await serialized { await self.endSuspend(pid: pid, why: "suspender exited") }
+        _ = await serialized { await self.endSuspend(pid: pid, connection: nil, why: "suspender exited") }
     }
 
     /// After the last suspend: the lock re-taken (or `waitingForLock`, retried on the backoff and on the holder's exit), then

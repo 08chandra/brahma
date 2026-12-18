@@ -9,7 +9,8 @@ import BrahmaSafety
 /// The service's tools (Plan R Task 15, spike 2, ruling 23): `claude` resolved to an absolute path at each start through
 /// `ToolPaths`, the pinned `BRAHMA_CLAUDE` first, and no `claude` a doctor failure (the service stays up in `failed`), never
 /// a crash loop.
-@Suite(.scratch) struct ToolEnvironmentTests {
+@Suite(.scratch, .timeLimit(.minutes(1)))
+struct ToolEnvironmentTests {
     static let me = "/opt/brahma/bin/brahma"
 
     /// A directory (0755) holding an executable `claude` (0755).

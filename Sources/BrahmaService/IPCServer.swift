@@ -36,6 +36,7 @@ final class ServiceConnection: @unchecked Sendable {
     /// is idle (an event subscription): the idle close (`IPCServer.idleTimeout`).
     private var lastActive = DispatchTime.now().uptimeNanoseconds
     private var keptOpen = false
+    private var closed = false
     private let outbound = DispatchQueue(label: "brahma.engine.connection")
 
     init(wire: WireConnection) { self.wire = wire }
@@ -73,6 +74,10 @@ final class ServiceConnection: @unchecked Sendable {
 
     /// Exempts the connection from the idle close (an event subscription, a suspend's holder).
     func keepOpenWhileIdle() { lock.withLock { keptOpen = true } }
+
+    /// Whether the connection ended (`markClosed`, as the service learns of it): a suspend that lands after it ends at once.
+    var isClosed: Bool { lock.withLock { closed } }
+    func markClosed() { lock.withLock { closed = true } }
 
     /// Whether nothing happened here for `timeout` (nothing in flight, not kept open).
     func isIdle(for timeout: Duration) -> Bool {

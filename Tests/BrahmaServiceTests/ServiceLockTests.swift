@@ -20,6 +20,39 @@ struct ServiceLockTests {
         #expect(try await h.stop() == 0)
     }
 
+    /// SVC-6 review 3: a client's shared lock (its "does a service run?" check) is not a service: a starting service waits it
+    /// out, and if it stays, exits non-zero (launchd starts it again) instead of 0 "already running".
+    @Test func sharedHolderIsNotAService() async throws {
+        let h = try ServiceHarness()
+        let fd = try Self.sharedLock(h.paths)
+        defer { close(fd) }
+        let service = EngineService(paths: h.paths, config: ServiceHarness.fast, deps: h.deps(), build: h.build)
+        #expect(await service.run() == ServiceCore.lockContendedExitCode)
+        #expect(await service.state == .starting, "nothing was started")
+    }
+
+    @Test func briefSharedHolderIsWaitedOut() async throws {
+        let h = try ServiceHarness()
+        let fd = try Self.sharedLock(h.paths)
+        let release = Thread {
+            Thread.sleep(forTimeInterval: 0.15)
+            close(fd)
+        }
+        release.start()
+        h.start()
+        try await h.waitFor { $0 == .running }
+        #expect(try await h.stop() == 0)
+    }
+
+    /// `service.lock` made as the service makes it, held shared as a client's check holds it.
+    static func sharedLock(_ paths: BrahmaPaths) throws -> Int32 {
+        _ = try ServiceLock.runDirectory(paths)
+        let fd = open(paths.serviceLock.path, O_RDWR | O_CREAT, 0o600)
+        try #require(fd >= 0)
+        try #require(flock(fd, LOCK_SH | LOCK_NB) == 0)
+        return fd
+    }
+
     @Test func staleSocketReplacedOnlyUnderLock() async throws {
         let h = try ServiceHarness()
         // A stale socket left by a dead service: bound, then nobody listens.

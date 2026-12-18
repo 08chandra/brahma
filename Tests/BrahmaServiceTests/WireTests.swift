@@ -7,7 +7,8 @@ import BrahmaFoundation
 /// The engine socket's wire (Plan R Task 14): every message survives a frame, frames are bounded and partial frames wait,
 /// the owner proof is HMAC-SHA256 bound to the nonce, the type, the id and the body, and every request has its ruling-12
 /// policy row.
-@Suite(.scratch) struct WireTests {
+@Suite(.scratch, .timeLimit(.minutes(1)))
+struct WireTests {
     static let stamp = BuildStamp(version: "0.2.0", build: "v0.2.0-3-gabc1234")
     static let nonce = Data((0..<32).map { UInt8($0) })
 

@@ -86,6 +86,8 @@ final class ServiceHarness: @unchecked Sendable {
     let build = BuildStamp(version: "0.2.0", build: "dev")
     private(set) var service: EngineService!
     private var running: Task<Int32, Never>?
+    /// Holds a value once `run()` returned.
+    private let ended = Recorder<Void>()
 
     init() throws {
         let home = try Scratch.homeDir()
@@ -120,15 +122,37 @@ final class ServiceHarness: @unchecked Sendable {
     func start(_ deps: EngineServiceDeps? = nil, config: EngineServiceConfig = ServiceHarness.fast) -> EngineService {
         let service = EngineService(paths: paths, config: config, deps: deps ?? self.deps(), build: build)
         self.service = service
-        running = Task { await service.run() }
+        let ended = self.ended
+        running = Task {
+            let code = await service.run()
+            ended.append(())
+            return code
+        }
         return service
     }
 
     var exitCode: Int32 { get async { await running?.value ?? -1 } }
 
-    /// Waits for a state `predicate` accepts (event-driven: `EngineService.awaitState`; the suite's time limit bounds it).
+    struct StateWaitEnded: Error, CustomStringConvertible {
+        let state: ServiceState
+        var description: String { "the wait ended (the test's time limit, or run() returned) with the service \(state)" }
+    }
+
+    /// Waits for a state `predicate` accepts (event-driven: `EngineService.awaitState`). A wait for a state that never comes
+    /// ends at the suite's time limit (or when `run()` returns): the service is then shut down (no engine left ticking) and
+    /// the wait throws.
     func waitFor(_ predicate: @escaping @Sendable (ServiceState) -> Bool) async throws {
-        _ = await service.awaitState(where: predicate)
+        let state = await service.awaitState(where: predicate)
+        guard predicate(state) else {
+            await service.shutdown(exitCode: 1)
+            throw StateWaitEnded(state: state)
+        }
+    }
+
+    /// A test that ends without `stop()` (a failed expectation, a throw) leaves no engine running behind it.
+    deinit {
+        guard let service, ended.values.isEmpty else { return }
+        Task { await service.shutdown(exitCode: 0) }
     }
 
     func client(role: ClientRole = .app, build: BuildStamp? = nil) -> EngineClient {

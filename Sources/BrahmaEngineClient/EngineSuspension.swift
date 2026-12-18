@@ -26,12 +26,15 @@ public enum EngineSuspensionError: Error, Equatable, Sendable, CustomStringConve
     case refused(String)
     /// A service runs and no owner key could be read to ask it.
     case noOwnerKey
+    /// The service stepped aside, then took the engine lock back before this command could (SVC-6 review 8).
+    case serviceRetookLock
 
     public var description: String {
         switch self {
         case .serviceUnresponsive(let what): "the engine service did not answer: \(what); nothing was changed by this command if it had not started"
         case .refused(let why): "the engine service refused to pause the engine: \(why)"
         case .noOwnerKey: "the engine service is running and pausing it needs the owner key (owner.key): run 'brahma owner init'"
+        case .serviceRetookLock: "the engine service restarted before this command could start; try again"
         }
     }
 
@@ -61,20 +64,24 @@ public enum EngineSuspension {
     /// does, so every caller keeps its own words for it. A `Suspend` the service does not acknowledge in time is
     /// `serviceUnresponsive` and `body` does not run; a `Resume` it does not acknowledge in time is `serviceUnresponsive` too
     /// (after `body` ran: the service resumes on its own once this process exits, `holderPid`).
+    /// A `Resume` that fails after `body` succeeded does not turn the success into an error (SVC-6 review 1): the work is
+    /// done and kept, `warn` is told, and the service resumes anyway when this suspend's connection closes (or this process
+    /// exits).
     public static func withEngineSuspended<T>(paths: BrahmaPaths, reason: String, ownerKey: () throws -> Data,
-                                              timeouts: SuspensionTimeouts = .standard, _ body: (EngineLock) throws -> T) throws -> T {
+                                              timeouts: SuspensionTimeouts = .standard, warn: (String) -> Void = EngineSuspension.stderrWarning,
+                                              _ body: (EngineLock) throws -> T) throws -> T {
         let session = try Session.begin(paths: paths, reason: reason, ownerKey: ownerKey, timeouts: timeouts)
         var lock: EngineLock?
         do { lock = try EngineLock.acquire(paths: paths) } catch {
             session.endAfterFailure()
-            throw error
+            throw session.lockError(error, paths: paths)
         }
         let result: Result<T, any Error>
         do { result = .success(try body(lock!)) } catch { result = .failure(error) }
         lock = nil   // released before the Resume: the service re-takes it
         switch result {
         case .success(let value):
-            try session.end()
+            do { try session.end() } catch { warn(Self.resumeWarning(error)) }
             return value
         case .failure(let error):
             session.endAfterFailure()
@@ -85,24 +92,35 @@ public enum EngineSuspension {
     /// The same for async work (ruling 11): the blocking socket I/O runs on a thread of its own, never on a cooperative one.
     public static func withEngineSuspended<T>(paths: BrahmaPaths, reason: String, ownerKey: @escaping @Sendable () throws -> Data,
                                               timeouts: SuspensionTimeouts = .standard,
+                                              warn: (String) -> Void = EngineSuspension.stderrWarning,
                                               _ body: (EngineLock) async throws -> T) async throws -> T {
         let session = try await onOwnThread { try Session.begin(paths: paths, reason: reason, ownerKey: ownerKey, timeouts: timeouts) }
         var lock: EngineLock?
         do { lock = try EngineLock.acquire(paths: paths) } catch {
             await onThread { session.endAfterFailure() }
-            throw error
+            throw session.lockError(error, paths: paths)
         }
         let result: Result<T, any Error>
         do { result = .success(try await body(lock!)) } catch { result = .failure(error) }
         lock = nil
         switch result {
         case .success(let value):
-            try await onOwnThread { try session.end() }
+            do { try await onOwnThread { try session.end() } } catch { warn(Self.resumeWarning(error)) }
             return value
         case .failure(let error):
             await onThread { session.endAfterFailure() }
             throw error
         }
+    }
+
+    /// What a `Resume` that failed after the work succeeded says (the work is kept).
+    static func resumeWarning(_ error: any Error) -> String {
+        "the work is done, but the engine service did not confirm it resumed (\(error)); it resumes on its own"
+    }
+
+    /// The default `warn`: a line on stderr, flattened for the terminal.
+    public static let stderrWarning: @Sendable (String) -> Void = { line in
+        FileHandle.standardError.write(Data("brahma: \(TerminalText.sanitize(line))\n".utf8))
     }
 
     /// Whether an engine holds the data home (`probe` is not `free`). Never suspends anything.
@@ -229,6 +247,15 @@ public enum EngineSuspension {
             } catch {
                 throw Self.mapped(error, what: "the resume", within: timeouts.resume)
             }
+        }
+
+        /// The error for an engine lock this suspension could not take: when the service was asked and then holds the lock
+        /// itself again (its pid is the lock's recorded holder), `serviceRetookLock` (SVC-6 review 8); otherwise `error`
+        /// as it was (another engine, `brahma run`, holds it).
+        func lockError(_ error: any Error, paths: BrahmaPaths) -> any Error {
+            guard client != nil, case OrchestratorLockError.alreadyRunning = error,
+                  let service = ServiceLockRecord.read(paths)?.pid, EngineLock.recordedHolder(paths: paths) == service else { return error }
+            return EngineSuspensionError.serviceRetookLock
         }
 
         /// `Resume` after the work failed (or the lock was busy): the work's own error is what the caller throws, so a

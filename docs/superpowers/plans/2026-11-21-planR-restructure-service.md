@@ -642,6 +642,21 @@ Tick participants 1–28, `TurnLauncher`, the test-target split and the optional
   - **Kill-switch tests:** the library-level ones are in `ServiceKillSwitchTests`; the CLI-level wedged-socket and golden-output ones are in `BrahmaCoreTests/ServiceKillSwitchCLITests`. `stopWithoutDatabaseSignalsServicePid` moves to Task 17 (it needs `engine serve`).
   - **Pre-DB-1 fixture:** built in the test (`ServiceUpgradeTests.olderDatabase`, migrated up to the migration before `vDB1-hot-indexes`) rather than committed as a binary.
   - **`planRestore`** takes its probe through a package overload, so a service in the test's own process is asked as another process would ask it.
+  - **SVC-6 review fix-ups (the "SVC-6 fix-ups" commit).**
+    - A served `Suspend` keeps its connection open however long the holder's work takes (`keepOpenWhileIdle`, also when acknowledged at once). A suspend is tied to the connection it came on: the connection's close ends it (the holder finished, gave up after a timeout, or is gone); the pid's exit stays the backstop. A `Resume` that fails after the body succeeded is a warning (`warn:`), never an error over the body's result.
+    - Suspends count per pid (one per connection), so a nested command's `Resume` does not end the outer suspend. A `Suspend` that arrives while the last `Resume`'s resume is under way waits for it, then quits the engine again.
+    - An engine task that does not stop within `stopTimeout`, or a Store that does not close (now off the actor), keeps `EngineLock`: the `Suspend` is refused and the service exits 1 (respawned). Shutdown also keeps the lock to the end of the process when the engine task did not stop.
+    - A restart deferred until resume that ends in `failed` or `waitingForLock` exits 75 there.
+    - `service.lock` busy: retried 5 × 100 ms; then exit 0 "already running (pid N)" only for a live service holding it exclusively; a shared (client) holder or a record that does not check out exits 1, so launchd starts it again.
+    - A suspension whose lock the service took back first fails with "the engine service restarted before this command could start; try again" (`EngineSuspensionError.serviceRetookLock`).
+    - `everyHoldingSiteWrapped` also catches a call split over lines, a typealias, an extension or the metatype of the lock type, and the lock file's name (a raw `flock`).
+    - **No test waits for ever.**
+      - Service state waits end when the test is cancelled (its suite's time limit) and when `run()` returns. `ServiceCore.awaitState` is cancellable, and `runToEnd` answers every waiter.
+      - `ServiceHarness.waitFor` then throws with the stuck state and shuts the service down.
+      - The harness's `deinit` shuts down a service whose `run()` has not returned, so no engine keeps ticking after a failed test.
+      - Every service suite has a `.timeLimit`.
+      - The cause: a focused run hung for 12 h in `CrashLoopServiceTests.recheckResetsCrashLoop` and `ServiceSuspendTests.resumeThatCannotReacquireWaitsForLock`, each with its engine still ticking. Their waits ignored cancellation, so the time limit could not end them.
+    - **The upgrade drain waits on `drainableWork()` only** (turns, checks, merges, releases, concierge runs, main smokes, model probes); timer jobs do not start under the hold. Engine git and push tasks that are not counted are cut at the drain's shutdown, as at Quit. This is intended: they are retried by the next engine.
 - [ ] **Step 5: Commit** (the `EngineLock` rides in their own commit).
 
 ### Task 17 (SVC-7): Installer and the `brahma engine` CLI group
@@ -711,6 +726,8 @@ if !runDirs.isEmpty {
 - [ ] **Step 5:** Security review (Opus, high). **Commit.**
 
 ### Task 19 (SVC-9): App becomes a client
+
+- **Carried from the SVC-6 review (pre-existing).** The CLI's `openStore` can apply migrations before any lock is taken (`MigrationPolicy.forCLI`). In service mode the service is the only migrator (ruling 8): Task 19 makes the CLI refuse pending migrations while a service runs (or migrate only under `withEngineSuspended`).
 
 **Gate:** spike 3 done (interactive `LoadSecrets` kept). **OWN-1** at the end.
 

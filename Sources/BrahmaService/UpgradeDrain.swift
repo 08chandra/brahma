@@ -59,5 +59,16 @@ extension ServiceCore {
         await shutdown(exitCode: EngineServiceConfig.upgradeExitCode)
     }
 
+    /// SVC-6 review 4: a restart deferred until the engine runs again, when the start (or the resume) ends without an engine
+    /// instead (`failed`, `waitingForLock`): the restart happens now (exit 75), never lost. True when it began.
+    @discardableResult
+    func restartIfDeferred() -> Bool {
+        guard restartDeferred, !stopping else { return false }
+        restartDeferred = false
+        log.write("upgrade restart")
+        Task { await self.shutdown(exitCode: EngineServiceConfig.upgradeExitCode) }
+        return true
+    }
+
     static let drainPoll: Duration = .milliseconds(100)
 }

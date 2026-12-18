@@ -12,15 +12,25 @@ import BrahmaEngineClient
 final class ServiceLock: @unchecked Sendable {
     enum Acquired {
         case held(ServiceLock)
-        /// Another service holds it: the pid its record names, when the record reads.
-        case busy(pid: Int32?)
+        /// A live service holds it (exclusively, and its record names a process that started when it says): that pid.
+        case busy(pid: Int32)
+        /// Held, but not by a live service: only shared holders (a client checking whether a service runs) kept it past the
+        /// retries, or an exclusive holder whose record does not check out. Not "already running": the caller exits non-zero
+        /// so launchd starts it again (SVC-6 review 3).
+        case contended
     }
+
+    /// SVC-6 review 3: a client's brief `LOCK_SH` (`ServiceLockRecord.lockIsHeld`) is waited out: this many more tries,
+    /// `retryPause` apart.
+    static let retries = 5
+    static let retryPause: useconds_t = 100_000
 
     private let fd: Int32
 
     private init(fd: Int32) { self.fd = fd }
 
-    static func acquire(paths: BrahmaPaths) throws -> Acquired {
+    static func acquire(paths: BrahmaPaths, retries: Int = ServiceLock.retries,
+                        pause: () -> Void = { usleep(ServiceLock.retryPause) }) throws -> Acquired {
         let run = try runDirectory(paths)
         let name = paths.serviceLock.lastPathComponent
         if run.status(of: name) == nil {
@@ -29,13 +39,23 @@ final class ServiceLock: @unchecked Sendable {
         guard let opened = try EngineFiles.openFile(in: run, relative: name, flags: O_RDWR) else {
             throw UnsafeEngineFile(path: paths.serviceLock.path, problem: "vanished while it was opened")
         }
-        guard flock(opened.fd, LOCK_EX | LOCK_NB) == 0 else {
+        var attempt = 0
+        while flock(opened.fd, LOCK_EX | LOCK_NB) != 0 {
             let code = errno
-            close(opened.fd)
             guard code == EWOULDBLOCK else {
+                close(opened.fd)
                 throw UnsafeEngineFile(path: paths.serviceLock.path, problem: "cannot be locked (\(String(cString: strerror(code))))")
             }
-            return .busy(pid: ServiceLockRecord.read(paths)?.pid)
+            guard attempt < retries else {
+                // A shared lock still to be had: nobody holds it exclusively, so no service does (clients only).
+                let sharedOnly = flock(opened.fd, LOCK_SH | LOCK_NB) == 0
+                if sharedOnly { flock(opened.fd, LOCK_UN) }
+                close(opened.fd)
+                if !sharedOnly, let live = ServiceLockRecord.live(paths) { return .busy(pid: live.pid) }
+                return .contended
+            }
+            attempt += 1
+            pause()
         }
         let lock = ServiceLock(fd: opened.fd)
         try lock.writeRecord(paths)

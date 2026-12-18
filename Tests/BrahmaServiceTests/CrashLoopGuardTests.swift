@@ -5,7 +5,7 @@ import Foundation
 import BrahmaCore
 
 /// The crash-loop guard (spec §6.4.8): five unclean starts within ten minutes keep the next start in `crashLoop`.
-@Suite(.scratch)
+@Suite(.scratch, .timeLimit(.minutes(1)))
 struct CrashLoopGuardTests {
     func startsFile() throws -> URL { try tempDir().appending(path: "service-starts") }
 

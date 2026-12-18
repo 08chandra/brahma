@@ -8,7 +8,8 @@ import BrahmaSafety
 
 /// The service's log (Plan R Task 15): rotated at start past 20 MiB, three kept, the oldest removed; and what a line may
 /// hold (coordinator ruling, SVC-5): engine-written text and ids only, every line through the secret gate, fail closed.
-@Suite(.scratch) struct ServiceLogTests {
+@Suite(.scratch, .timeLimit(.minutes(1)))
+struct ServiceLogTests {
     static func paths() throws -> BrahmaPaths {
         // The data home and the workspaces apart, as the data-home guard requires.
         BrahmaPaths(home: try tempDir(), workspaces: try tempDir().appending(path: "workspaces", directoryHint: .isDirectory))

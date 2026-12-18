@@ -125,18 +125,35 @@ enum Scratch {
     static let checkout: String = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().path
 
-    /// The roots under `base` the startup sweep removes: their process is dead, and their `.owner` marker names `checkout`
-    /// (a root of another checkout is left to that checkout's sweep). A root with no marker predates the marker: it goes once
-    /// it is a day old.
+    /// The roots under `base` the startup sweep removes (never this process's):
+    /// - its `.owner` marker names `checkout` and its process is dead;
+    /// - its marker names a checkout that no longer exists (no `Package.swift`: a removed worktree), and its pid is not a
+    ///   running test process;
+    /// - it has no marker (it predates the marker) and its pid is not a running test process (SVC-6 review: such roots were
+    ///   left in the home for good).
+    /// A root of another checkout that still exists is left to that checkout's sweep. Only `mayRemove` paths are ever removed.
     static func deadRoots(in base: URL, prefix: String, checkout: String = Scratch.checkout, now: Date = Date()) -> [URL] {
-        ((try? FileManager.default.contentsOfDirectory(atPath: base.path)) ?? []).compactMap { name in
-            guard name.hasPrefix(prefix), let other = pidNumber(name.dropFirst(prefix.count)), other != pid, isDead(other) else { return nil }
+        _ = now
+        return ((try? FileManager.default.contentsOfDirectory(atPath: base.path)) ?? []).compactMap { name in
+            guard name.hasPrefix(prefix), let other = pidNumber(name.dropFirst(prefix.count)), other != pid else { return nil }
             let url = base.appending(path: name, directoryHint: .isDirectory)
-            if let owner = try? String(contentsOf: url.appending(path: ownerMarker), encoding: .utf8) { return owner == checkout ? url : nil }
-            guard let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
-                  modified < now.addingTimeInterval(-86_400) else { return nil }
-            return url
+            guard let owner = try? String(contentsOf: url.appending(path: ownerMarker), encoding: .utf8) else {
+                return isTestProcess(other) ? nil : url
+            }
+            if owner == checkout { return isDead(other) ? url : nil }
+            let gone = !FileManager.default.fileExists(atPath: URL(fileURLWithPath: owner).appending(path: "Package.swift").path)
+            return gone && !isTestProcess(other) ? url : nil
         }
+    }
+
+    /// Whether `other` is a running test process (`swift test`'s runner: `swiftpm-testing-helper`, `xctest`, a
+    /// `…PackageTests` bundle). One whose executable cannot be read counts as one (its root is kept).
+    static func isTestProcess(_ other: Int32) -> Bool {
+        guard !isDead(other) else { return false }
+        var buffer = [CChar](repeating: 0, count: 4096)
+        guard proc_pidpath(other, &buffer, UInt32(buffer.count)) > 0 else { return true }
+        let path = String(cString: buffer).lowercased()
+        return ["swiftpm-testing-helper", "xctest", "packagetests"].contains { path.contains($0) }
     }
 
     /// Digits only (I8): `kill` of 0 or a negative number means a process group, never "this root's process".

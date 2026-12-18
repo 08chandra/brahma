@@ -139,7 +139,7 @@ public final class EngineService: Sendable {
         core = ServiceCore(paths: paths, config: config, deps: deps, build: build)
     }
 
-    public func run() async -> Int32 { await core.run() }
+    public func run() async -> Int32 { await core.runToEnd() }
 
     public var state: ServiceState { get async { await core.state } }
 
@@ -172,7 +172,10 @@ actor ServiceCore: ServiceRequestHandling {
     let startedAt: Date
 
     var machine = ServiceStateMachine()
-    var stateWaiters: [(accepts: @Sendable (ServiceState) -> Bool, done: CheckedContinuation<ServiceState, Never>)] = []
+    var stateWaiters: [(id: UInt64, accepts: @Sendable (ServiceState) -> Bool, done: CheckedContinuation<ServiceState, Never>)] = []
+    var nextStateWaiter: UInt64 = 0
+    /// `run()` returned: no state comes after it.
+    var runEnded = false
     var log = ServiceLog.detached()
     var serviceLock: ServiceLock?
     var server: IPCServer?
@@ -261,11 +264,16 @@ actor ServiceCore: ServiceRequestHandling {
         do { acquired = try ServiceLock.acquire(paths: paths) } catch {
             return refuseBeforeStart("the engine service lock is refused: \(error)")
         }
-        guard case .held(let lock) = acquired else {
-            if case .busy(let pid) = acquired {
-                say("the engine service is already running for \(paths.home.path)\(pid.map { " (pid \($0))" } ?? "")")
-            }
+        let lock: ServiceLock
+        switch acquired {
+        case .held(let held): lock = held
+        case .busy(let pid):
+            say("the engine service is already running for \(paths.home.path) (pid \(pid))")
             return 0
+        case .contended:
+            // SVC-6 review 3: not a live service: a non-zero exit, so launchd starts this one again shortly.
+            say("the engine service lock for \(paths.home.path) is held, but not by a running service; exiting to be restarted")
+            return Self.lockContendedExitCode
         }
         serviceLock = lock
         openLog()
@@ -483,6 +491,7 @@ actor ServiceCore: ServiceRequestHandling {
                 }
                 move(.waitingForLock(pid: holder))
                 uncountStart()
+                if restartIfDeferred() { return false }
                 await waitForLockRetry(delay)
                 delay = min(delay * 2, config.lockRetryMax)
             } catch {
@@ -532,6 +541,7 @@ actor ServiceCore: ServiceRequestHandling {
         guard !stopping else { return }
         move(.failed(why))
         uncountStart()
+        restartIfDeferred()
     }
 
     func closeEngine() {
@@ -578,9 +588,38 @@ actor ServiceCore: ServiceRequestHandling {
         for waiter in ready { waiter.done.resume(returning: next) }
     }
 
+    /// `run()`, then every state waiter is answered (no state comes after the end).
+    func runToEnd() async -> Int32 {
+        let code = await run()
+        runEnded = true
+        let waiters = stateWaiters
+        stateWaiters = []
+        waiters.forEach { $0.done.resume(returning: machine.state) }
+        return code
+    }
+
+    /// The first state `predicate` accepts. Cancelling the caller, or the end of `run()`, ends the wait with the state then
+    /// (which `predicate` may not accept), so a test waiting for a state that never comes fails instead of hanging.
     func awaitState(where predicate: @escaping @Sendable (ServiceState) -> Bool) async -> ServiceState {
-        if predicate(machine.state) { return machine.state }
-        return await withCheckedContinuation { stateWaiters.append((predicate, $0)) }
+        if predicate(machine.state) || runEnded { return machine.state }
+        nextStateWaiter += 1
+        let id = nextStateWaiter
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled {
+                    continuation.resume(returning: machine.state)
+                } else {
+                    stateWaiters.append((id, predicate, continuation))
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelStateWaiter(id) }
+        }
+    }
+
+    private func cancelStateWaiter(_ id: UInt64) {
+        guard let index = stateWaiters.firstIndex(where: { $0.id == id }) else { return }
+        stateWaiters.remove(at: index).done.resume(returning: machine.state)
     }
 
     func publish(_ event: ServiceEvent) {
@@ -621,6 +660,7 @@ actor ServiceCore: ServiceRequestHandling {
                 startAbandoned = true
             }
         }
+        var engineStopped = true
         if let task = engineTask {
             task.cancel()
             let returned = await Self.waitBounded(task, timeout: config.stopTimeout, awake: deps.awake)
@@ -628,9 +668,17 @@ actor ServiceCore: ServiceRequestHandling {
                 let killed = EngineShutdown.killEngineProcesses(store: store, paths: paths)
                 log.write("stop bound passed", ["groups": .int(Int64(killed.groups.terminated.count))])
             }
+            engineStopped = returned
         }
         engineTask = nil
-        if startAbandoned {
+        if !engineStopped {
+            // SVC-6 review 5: an engine task still running keeps `EngineLock` to the end of the process, so nothing else
+            // opens the data home beside it.
+            orchestrator = nil
+            log.setGate(nil)
+            store = nil
+            log.write("engine lock kept: the engine did not stop")
+        } else if startAbandoned {
             // The start still in its Store open holds the lock (it drops it when the open returns); no engine was built.
             orchestrator = nil
             log.setGate(nil)
@@ -666,6 +714,10 @@ actor ServiceCore: ServiceRequestHandling {
             log.write("socket name left", ["error": .error(error)])
         }
     }
+
+    /// The exit when `service.lock` is held by something other than a live service (`ServiceLock.Acquired.contended`):
+    /// non-zero, so launchd's `KeepAlive {SuccessfulExit false}` restarts the service.
+    static let lockContendedExitCode: Int32 = 1
 
     /// Whether `task` returned within `timeout` of awake time.
     static func waitBounded(_ task: Task<Void, Never>, timeout: Duration, awake: any AwakeClock) async -> Bool {
@@ -757,9 +809,12 @@ actor ServiceCore: ServiceRequestHandling {
         return (Self.answer(to: envelope, welcome), true)
     }
 
-    func closed(_ connection: ServiceConnection) {
+    func closed(_ connection: ServiceConnection) async {
+        connection.markClosed()
         subscribers[ObjectIdentifier(connection)] = nil
         unprovedSubscribers.remove(ObjectIdentifier(connection))
+        // SVC-6 review 2: the suspends this connection carried end with it.
+        await connectionClosed(ObjectIdentifier(connection))
     }
 
     func handle(_ envelope: Envelope, connection: ServiceConnection) async -> Envelope? {
@@ -797,6 +852,9 @@ actor ServiceCore: ServiceRequestHandling {
         case .ignore:
             return nil
         case .acknowledgeAtOnce:
+            // A suspend acknowledged at once (no engine holds the lock) still keeps its holder's connection open for the
+            // holder's work (SVC-6 review 1): its `Resume` comes on it.
+            if row.key == .suspend { connection.keepOpenWhileIdle() }
             return Self.answer(to: envelope, Ack())
         case .serve:
             return await serve(row.key, envelope, connection, greeted: greeted, under: nil)
@@ -848,9 +906,9 @@ actor ServiceCore: ServiceRequestHandling {
             Task { await self.shutdown(exitCode: 0) }
             return nil
         case .suspend:
-            return await suspend(envelope, greeted: greeted)
+            return await suspend(envelope, greeted: greeted, connection: connection)
         case .resume:
-            return await resume(envelope, peer: greeted.peer)
+            return await resume(envelope, peer: greeted.peer, connection: connection)
         case .restartForUpgrade:
             return await restartForUpgrade(envelope, connection, under: allowance)
         case .holdForUpgrade:
