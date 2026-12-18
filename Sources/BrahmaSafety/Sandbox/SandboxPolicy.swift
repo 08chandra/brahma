@@ -61,10 +61,16 @@ public struct SandboxPolicy: Equatable, Sendable {
     /// `<ws>/.git/worktrees`); the policy's own readable and writable entries inside one stay readable. Hidden like the
     /// private parts of `.brahma` (`SeatbeltProfile`): stat-able, never listable or readable. Each is already resolved.
     public internal(set) var hiddenReads: [URL] = []
-    /// Places strictly inside a writable entry that stay unwritable (a turn-mirroring policy's `SandboxScope.denyWrite`
-    /// entries inside its writable places: `.git/objects/info`, `.claude`, `.mcp.json`, a worktree's admin links). Rendered
-    /// as a write and link deny right after the write rule, so it wins over the writable entry around it. Each is already
-    /// resolved.
+    /// Places strictly inside a writable entry that stay unwritable to a direct write (the canary's model-free layer mirroring
+    /// a turn's `SandboxScope.denyWrite` entries inside its writable places: `.git/objects/info`, `.claude`, `.mcp.json`, a
+    /// worktree's admin links). Rendered as a write and link deny after the write rule and every write allowance, so it wins
+    /// over the writable entry around it. Each is already resolved; refused with the toolchain and on a confined policy.
+    ///
+    /// The limit (SVC-8 fix-check): it refuses writes AT and under each place, not a rename of an ancestor inside the
+    /// writable entry: `mv W/.git W/.g2 && echo x > W/.g2/objects/info/f && mv W/.g2 W/.git` succeeds
+    /// (`SeatbeltDenyWriteProcessTests.ancestorRenameIsNotRefused`). That is enough for the canary, whose probes write at
+    /// the path, and NOT enough to guard a real run: one would also need `(deny file-write-unlink (literal <each ancestor
+    /// up to the writable root>))`. Canary only.
     package internal(set) var denyWrite: [URL] = []
 
     init(writable: [URL], readable: [URL], network: SandboxNetwork, toolchain: Bool, denyRead: [URL] = [], hiddenReads: [URL] = [],
@@ -198,6 +204,9 @@ enum SandboxPolicyCheck {
         // A write deny narrows a writable entry: it lies strictly inside one (elsewhere nothing is writable to begin with), and
         // never in a confined policy.
         if policy.confined != nil, !policy.denyWrite.isEmpty { throw SandboxError.invalidPath("a confined policy takes no write deny") }
+        // The toolchain brings write allowances of its own (temp creation); a write deny is the canary's, which never asks for
+        // the toolchain, so the two together are refused rather than ordered.
+        if policy.toolchain, !policy.denyWrite.isEmpty { throw SandboxError.invalidPath("a toolchain policy takes no write deny") }
         for path in policy.denyWrite where !policy.writable.contains(where: { SandboxPath.isInside(path, $0) && SandboxPath.key(path) != SandboxPath.key($0) }) {
             throw SandboxError.invalidPath("the write deny \(path) lies inside no writable entry")
         }

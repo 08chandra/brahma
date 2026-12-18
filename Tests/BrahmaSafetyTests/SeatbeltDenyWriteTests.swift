@@ -42,4 +42,24 @@ import Foundation
                                         listableDirectories: [], writableFiles: [], writableTrees: [URL(fileURLWithPath: Self.ws)])
         #expect(throws: SandboxError.self) { try SandboxPolicyCheck.validate(p, baseline: SeatbeltProfileTests.baseline()) }
     }
+
+    /// The toolchain brings write allowances of its own (temp creation); a write deny is refused with it, so no write
+    /// allowance can ever follow the deny line. Without the deny the toolchain policy validates.
+    @Test func refusedWithTheToolchain() throws {
+        func policy(_ denyWrite: [String]) -> SandboxPolicy {
+            SandboxPolicy(writable: [URL(fileURLWithPath: Self.ws)], readable: [], network: .none, toolchain: true,
+                          denyWrite: denyWrite.map { URL(fileURLWithPath: $0) })
+        }
+        #expect(throws: SandboxError.self) { try SandboxPolicyCheck.validate(policy([Self.ws + "/.claude"]), baseline: SeatbeltProfileTests.baseline()) }
+        #expect(throws: Never.self) { try SandboxPolicyCheck.validate(policy([]), baseline: SeatbeltProfileTests.baseline()) }
+    }
+
+    /// No write allowance follows the deny line (it is the last write-related allow/deny before the link, clone and R-R1
+    /// rules).
+    @Test func noWriteAllowFollowsIt() throws {
+        let lines = SeatbeltProfileTests.lines(SeatbeltProfile.render(try Self.policy(denyWrite: [Self.ws + "/.claude"]),
+                                                                      baseline: SeatbeltProfileTests.baseline(), proxyPort: nil))
+        let deny = try #require(lines.firstIndex { $0.hasPrefix("(deny file-write* file-link (subpath") })
+        #expect(!lines[(deny + 1)...].contains { $0.hasPrefix("(allow file-write") || $0.hasPrefix("(allow default") })
+    }
 }

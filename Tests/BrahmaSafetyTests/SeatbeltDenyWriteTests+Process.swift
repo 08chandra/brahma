@@ -52,4 +52,23 @@ struct SeatbeltDenyWriteProcessTests {
         #expect(rest.status == 0, "\(rest)")
         #expect(try sh(nil, "echo y >> .git/objects/info/packs && /bin/mkdir .claude", cwd: ws).status == 0, "the control")
     }
+
+    /// THE LIMIT, documented (SVC-8 fix-check): a write deny refuses writes at and under its place, NOT a rename of an
+    /// ancestor inside the writable entry. Renaming `.git` away, writing under the new name and renaming it back lands a file
+    /// in `objects/info`. Why `denyWrite` is canary-only (`SandboxPolicy.denyWrite`): guarding a real run would also need
+    /// `(deny file-write-unlink (literal <each ancestor up to the writable root>))`. Should this start failing, the deny
+    /// has grown that rule and the comment there can say so.
+    @Test func ancestorRenameIsNotRefused() throws {
+        let ws = try Scratch.homeDir().resolvedForSandbox.appending(path: "ws").path
+        try FileManager.default.createDirectory(atPath: ws + "/.git/objects/info", withIntermediateDirectories: true)
+        let p = SandboxPolicy(writable: [URL(fileURLWithPath: ws)], readable: [], network: .none, toolchain: false,
+                              denyWrite: [URL(fileURLWithPath: ws + "/.git/objects/info")])
+        let profile = SeatbeltProfile.render(try SandboxPolicyCheck.validate(p, baseline: SeatbeltProfileTests.baseline()),
+                                             baseline: SeatbeltProfileTests.baseline(), proxyPort: nil)
+        let direct = try sh(profile, "echo x > .git/objects/info/alternates", cwd: ws)
+        #expect(direct.status != 0, "the direct write is refused: \(direct)")
+        let around = try sh(profile, "/bin/mv .git .g2 && echo x > .g2/objects/info/alternates && /bin/mv .g2 .git", cwd: ws)
+        #expect(around.status == 0, "the ancestor rename is (still) not refused: \(around)")
+        #expect(FileManager.default.fileExists(atPath: ws + "/.git/objects/info/alternates"))
+    }
 }
