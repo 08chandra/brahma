@@ -1,6 +1,7 @@
 import Testing
 import Foundation
 import BrahmaTestSupport
+import BrahmaService
 
 /// Plan R Task 17 (Global Constraints; ruling 9): launchd is reached only from `Sources/BrahmaService/Install/` (the
 /// installer, its `Launchctl` and the unmanaged launcher), and no test ever reaches it: tests hand the installer a fake
@@ -94,17 +95,53 @@ import BrahmaTestSupport
             for needle in ["SystemLaunchctl", "userLaunchAgents", "launchctl: nil"] where code.contains(needle) {
                 offenders.append("\(path): \(needle)")
             }
-            for call in Self.calls(of: "ServiceInstaller(", in: code)
-            where !(call.contains("launchctl:") && call.contains("launchAgents:")) {
-                offenders.append("\(path): \(call.prefix(80))")
+            // SVC-7 review fix 5: every spelling of the initializer (`ServiceInstaller(`, `ServiceInstaller.init(`, and `.init(`
+            // or `.init` handed where the type is named, `let x: ServiceInstaller = .init(…)`).
+            for name in ["ServiceInstaller(", "ServiceInstaller.init("] {
+                for call in Self.calls(of: name, in: code) where !(call.contains("launchctl:") && call.contains("launchAgents:")) {
+                    offenders.append("\(path): \(call.prefix(80))")
+                }
+            }
+            if code.range(of: #"ServiceInstaller\s*\??\s*=\s*\.init\b|ServiceInstaller\s*\.\s*init\b(?!\s*\()"#, options: .regularExpression) != nil {
+                offenders.append("\(path): ServiceInstaller made through `.init` without its arguments in view")
             }
         }
         #expect(offenders.isEmpty, "tests use FakeLaunchctl and a scratch LaunchAgents directory: \(offenders)")
         let support = try #require(tests.first { $0.path == "Tests/BrahmaCLITests/CLITestSupport.swift" }?.text)
         #expect(support.contains("UnmanagedLauncher.environmentSwitch: \"1\""), "cliEnvironment sets the unmanaged switch")
+        // SVC-7 review fix 5: BrahmaCoreTests' launchers (`cliEnvironment`) and the CLI goldens' runner carry it too.
+        let coreSupport = try #require(tests.first { $0.path == "Tests/BrahmaCoreTests/TestSupport.swift" }?.text)
+        #expect(coreSupport.contains("\"BRAHMA_ENGINE_UNMANAGED\": \"1\""), "BrahmaCoreTests' cliEnvironment sets the unmanaged switch")
+        let freeze = try #require(tests.first { $0.path == "Tests/BrahmaCLITests/CLIOutputFreezeTests.swift" }?.text)
+        #expect(freeze.contains("environment[UnmanagedLauncher.environmentSwitch] = \"1\""), "CLIOutputFreezeTests.run sets it")
         let launchers = try #require(tests.first { $0.path == "Tests/BrahmaCLITests/EngineServeCommandTests.swift" }?.text)
         #expect(launchers.components(separatedBy: "env[UnmanagedLauncher.environmentSwitch] == \"1\"").count - 1 == 2,
                 "runBrahma and ServeProcess refuse an environment without the switch")
+    }
+
+    /// SVC-7 review fix 5: the runtime backstop. `SystemLaunchctl` refuses (before it would spawn anything) in a test process,
+    /// under `scripts/test.sh`, and for a data home in a test scratch root, so a `brahma` a test starts cannot reach launchd
+    /// either. Only the pure check is called here: nothing in a test builds a `SystemLaunchctl`.
+    @Test func launchctlRefusesInsideTests() {
+        #expect(SystemLaunchctl.testRefusal() != nil, "this test process")
+        let plain = ["HOME": "/Users/x", "PATH": "/usr/bin:/bin"]
+        #expect(SystemLaunchctl.testRefusal(environment: plain, processName: "brahma") == nil, "the owner's own brahma")
+        #expect(SystemLaunchctl.testRefusal(environment: plain, processName: "xctest") != nil)
+        #expect(SystemLaunchctl.testRefusal(environment: plain, processName: "swiftpm-testing-helper") != nil)
+        #expect(SystemLaunchctl.testRefusal(environment: plain.merging(["BRAHMA_TEST_TIER": "unit"]) { $1 }, processName: "brahma") != nil)
+        #expect(SystemLaunchctl.testRefusal(environment: plain.merging(["XCTestConfigurationFilePath": "/x"]) { $1 }, processName: "brahma") != nil)
+        for home in ["/var/folders/x/T/brahma-test-123/BrahmaCLITests/t1/home", "/Users/x/.brahma-test-77/BrahmaServiceTests/h"] {
+            #expect(SystemLaunchctl.testRefusal(environment: plain.merging(["BRAHMA_HOME": home]) { $1 }, processName: "brahma") != nil, "\(home)")
+        }
+        #expect(SystemLaunchctl.testRefusal(environment: plain.merging(["BRAHMA_HOME": "/Users/x/BrahmaHome"]) { $1 }, processName: "brahma") == nil)
+    }
+
+    @Test func theGuardSeesEveryInitializerSpelling() {
+        let pattern = #"ServiceInstaller\s*\??\s*=\s*\.init\b|ServiceInstaller\s*\.\s*init\b(?!\s*\()"#
+        for source in ["let i: ServiceInstaller = .init(paths: p)", "let i: ServiceInstaller? = .init(paths: p)", "let make = ServiceInstaller.init"] {
+            #expect(source.range(of: pattern, options: .regularExpression) != nil, "\(source)")
+        }
+        #expect(Self.calls(of: "ServiceInstaller.init(", in: "ServiceInstaller.init(paths: p)") == ["ServiceInstaller.init(paths: p)"])
     }
 
     /// The text of each `name…)` call in `code`, parentheses balanced.

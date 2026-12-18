@@ -62,7 +62,7 @@ import BrahmaCore
                      "BRAHMA_SECRET_STORE": "file", "BRAHMA_CLAUDE": "/opt/claude/bin/claude", "PATH": "/Users/x/.cargo/bin:/usr/bin",
                      "ANTHROPIC_API_KEY": "sk-not-in-any-plist", "SSH_AUTH_SOCK": "/tmp/agent", "HOME": "/Users/x", "TMPDIR": "/tmp/x",
                      "BRAHMA_ENGINE_UNMANAGED": "1", "BRAHMA_TURN_MARK": "t"]
-        let data = try LaunchAgentPlist.render(program: program, paths: paths, autostart: true, environment: given, defaultHome: fallback)
+        let data = try LaunchAgentPlist.render(program: program, paths: paths, environment: given, defaultHome: fallback)
         let plist = try #require(LaunchAgentPlist.decode(data))
         #expect(Set(plist.keys) == LaunchAgentPlist.keys)
         let env = try #require(plist["EnvironmentVariables"] as? [String: String])
@@ -71,18 +71,20 @@ import BrahmaCore
         #expect(env["BRAHMA_CLAUDE"] == "/opt/claude/bin/claude")
         #expect(!String(decoding: data, as: UTF8.self).contains("sk-not-in-any-plist"))
         #expect(plist["ProgramArguments"] as? [String] == [program.path, "engine", "serve"])
+        #expect(env["BRAHMA_WORKSPACES"] == BrahmaPaths.ownerCanonical(paths.workspaces).path, "canonical, as BRAHMA_HOME (review nit)")
         #expect(plist["RunAtLoad"] as? Bool == true)
         #expect((plist["KeepAlive"] as? [String: Bool]) == ["SuccessfulExit": false])
-        let log = BrahmaPaths.ownerCanonical(home).appending(path: "logs/engine.log").path
+        // SVC-7 review fix 4: the process's output goes to its own file, never the one `ServiceLog` rotates.
+        let log = BrahmaPaths.ownerCanonical(home).appending(path: "logs/engine.stderr.log").path
         #expect(plist["StandardOutPath"] as? String == log && plist["StandardErrorPath"] as? String == log)
+        #expect(ServiceLog.captureFileName != ServiceLog.fileName)
         #expect(plist["Label"] as? String == LaunchAgentPlist.label(paths: paths, defaultHome: fallback))
 
         // The default home's plist names no BRAHMA_HOME; unset optional keys are left out, never written empty.
-        let bare = try LaunchAgentPlist.render(program: program, paths: try Self.paths(fallback), autostart: false,
+        let bare = try LaunchAgentPlist.render(program: program, paths: try Self.paths(fallback),
                                                environment: ["BRAHMA_OWNER_KEY_STORE": ""], defaultHome: fallback)
         let bareEnv = try #require(LaunchAgentPlist.decode(bare)?["EnvironmentVariables"] as? [String: String])
         #expect(bareEnv.isEmpty, "\(bareEnv)")
-        #expect(LaunchAgentPlist.decode(bare)?["RunAtLoad"] as? Bool == false)
     }
 
     /// Ruling 23: the plist pins claude's absolute path; a relative one is never written, and the installer resolves
@@ -92,7 +94,7 @@ import BrahmaCore
         let home = try Self.dir("home")
         let paths = try Self.paths(home)
         let program = try FakeTools.script("brahma", "exit 0")
-        let relative = try LaunchAgentPlist.render(program: program, paths: paths, autostart: true,
+        let relative = try LaunchAgentPlist.render(program: program, paths: paths,
                                                    environment: ["BRAHMA_CLAUDE": "bin/claude"], defaultHome: fallback)
         #expect((LaunchAgentPlist.decode(relative)?["EnvironmentVariables"] as? [String: String])?["BRAHMA_CLAUDE"] == nil)
 
@@ -107,7 +109,7 @@ import BrahmaCore
         // A program that is not an absolute path is refused before anything is rendered.
         let bareName = try #require(URL(string: "brahma"))
         #expect(throws: ServiceInstallerError.self) {
-            _ = try LaunchAgentPlist.render(program: bareName, paths: paths, autostart: true,
+            _ = try LaunchAgentPlist.render(program: bareName, paths: paths,
                                             environment: [:], defaultHome: fallback)
         }
     }

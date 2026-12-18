@@ -63,7 +63,7 @@ let package = Package(
         .testTarget(name: "BrahmaServiceTests", dependencies: ["BrahmaService", "BrahmaEngineClient", "BrahmaCore", "BrahmaModel", "BrahmaFoundation", "BrahmaSafety", "BrahmaTestSupport"]),
         .testTarget(
             name: "BrahmaCoreTests",
-            dependencies: ["BrahmaCore", "BrahmaModel", "BrahmaFoundation", "BrahmaSafety", "BrahmaKeychain", "BrahmaTestSupport"],
+            dependencies: ["BrahmaCore", "BrahmaModel", "BrahmaFoundation", "BrahmaSafety", "BrahmaKeychain", "BrahmaService", "BrahmaTestSupport"],
             resources: [.copy("Fixtures")]
         ),
         // Plan R Task 17: the CLI's own tests (the `brahma engine` group, the frozen output); each test target keeps its own

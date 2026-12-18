@@ -13,8 +13,16 @@ final class FakeLaunchctl: Launchctl, @unchecked Sendable {
     private var recorded: [Call] = []
     private var loaded: Set<String> = []
     private var isOff: Bool
+    private var paths: [URL] = []
+    /// SVC-7 review fix 2: the next bootouts answer launchd's "36: Operation now in progress" (the job is unloaded anyway).
+    var bootoutsInProgress = 0
+    /// The next bootstraps fail (not as a disabled job: launchd refused the plist).
+    var bootstrapFailures = 0
 
     init(disabled: Bool = false) { isOff = disabled }
+
+    /// The full path of every bootstrapped plist, in order.
+    var bootstrapped: [URL] { lock.withLock { paths } }
 
     /// The calls that would change launchd (the read-only `isLoaded`/`isDisabled` are not recorded).
     var calls: [Call] { lock.withLock { recorded } }
@@ -26,6 +34,11 @@ final class FakeLaunchctl: Launchctl, @unchecked Sendable {
     func bootstrap(plist: URL) throws {
         try lock.withLock {
             recorded.append(.bootstrap(plist.lastPathComponent))
+            paths.append(plist)
+            if bootstrapFailures > 0 {
+                bootstrapFailures -= 1
+                throw LaunchctlError(command: "bootstrap", status: 5, detail: "Bootstrap failed: 5: Input/output error")
+            }
             if isOff { throw LaunchctlError(command: "bootstrap", status: 5, detail: "Bootstrap failed: 5: Input/output error") }
             loaded.insert(plist.deletingPathExtension().lastPathComponent)
         }
@@ -34,6 +47,11 @@ final class FakeLaunchctl: Launchctl, @unchecked Sendable {
     func bootout(label: String) throws {
         try lock.withLock {
             recorded.append(.bootout(label))
+            if bootoutsInProgress > 0 {
+                bootoutsInProgress -= 1
+                loaded.remove(label)
+                throw LaunchctlError(command: "bootout", status: 36, detail: "Boot-out failed: 36: Operation now in progress")
+            }
             guard loaded.remove(label) != nil else { throw LaunchctlError(command: "bootout", status: 3, detail: "No such process") }
         }
     }

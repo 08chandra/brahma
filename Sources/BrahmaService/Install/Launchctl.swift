@@ -72,7 +72,8 @@ public struct SystemLaunchctl: Launchctl {
     func target(_ label: String) -> String { "\(domain)/\(label)" }
 
     func run(_ arguments: [String]) throws -> Spawn.Output {
-        try Spawn.run(ToolPaths.fixedLaunchctl, arguments, cwd: URL(fileURLWithPath: "/", isDirectory: true),
+        if let why = Self.testRefusal() { throw LaunchctlError(command: arguments.first ?? "", status: -1, detail: why) }
+        return try Spawn.run(ToolPaths.fixedLaunchctl, arguments, cwd: URL(fileURLWithPath: "/", isDirectory: true),
                       env: ["PATH": UnmanagedLauncher.launchdPath], timeout: Self.timeout, outputCap: 256 * 1024)
     }
 
@@ -95,6 +96,7 @@ public struct SystemLaunchctl: Launchctl {
     }
 
     public func isDisabled(label: String, plist: URL) -> Bool {
+        if Self.testRefusal() != nil { return false }
         #if canImport(ServiceManagement)
         // macOS 13+: a job the owner switched off in Login Items needs their approval again.
         if SMAppService.statusForLegacyPlist(at: plist) == .requiresApproval { return true }
@@ -103,6 +105,26 @@ public struct SystemLaunchctl: Launchctl {
         do { out = try run(["print-disabled", domain]) } catch { return false }
         guard out.status == 0 else { return false }
         return Self.disabled(label: label, in: String(decoding: out.stdout, as: UTF8.self))
+    }
+
+    /// The runtime backstop behind `ServiceGuardTests` (SVC-7 review fix 5): why launchd may not be reached from this process,
+    /// or nil. A test process (the XCTest or swift-testing runner, by its name or XCTest's variables), anything run under
+    /// `scripts/test.sh` (`BRAHMA_TEST_TIER`), and any process whose data home is a test scratch root (`brahma-test-<pid>` in
+    /// `$TMPDIR`, `.brahma-test-<pid>` in the home: every `brahma` a test starts) never runs `launchctl`.
+    public static func testRefusal(environment: [String: String] = ProcessInfo.processInfo.environment,
+                                   processName: String = ProcessInfo.processInfo.processName) -> String? {
+        let refusal = "launchctl is never run by a test or a process a test started"
+        if ["xctest", "swiftpm-testing-helper"].contains(processName.lowercased()) { return refusal }
+        for key in ["XCTestConfigurationFilePath", "XCTestBundlePath", "XCTestSessionIdentifier", "BRAHMA_TEST_TIER"]
+        where environment[key] != nil {
+            return refusal
+        }
+        if let home = environment["BRAHMA_HOME"] {
+            for part in URL(fileURLWithPath: home).pathComponents where part.hasPrefix("brahma-test-") || part.hasPrefix(".brahma-test-") {
+                return refusal
+            }
+        }
+        return nil
     }
 
     /// Whether `print-disabled` output lists `label` as disabled (`"label" => disabled`, or `=> true` on older systems).

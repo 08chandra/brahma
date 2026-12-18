@@ -43,7 +43,7 @@ public enum LaunchAgentPlist {
 
     /// The `EnvironmentVariables` the job gets (ruling 6), from `environment` (the installer's own) and `paths`:
     /// - `BRAHMA_HOME`: the canonical home, only for a home that is not the default;
-    /// - `BRAHMA_WORKSPACES`: the workspaces root of `paths`, only when `environment` sets one;
+    /// - `BRAHMA_WORKSPACES`: the workspaces root of `paths`, canonical, only when `environment` sets one;
     /// - `BRAHMA_OWNER_KEY_STORE`, `BRAHMA_SECRET_STORE`: as set (non-empty);
     /// - `BRAHMA_CLAUDE`: as set, only when it is an absolute path (the path pinned at install, ruling 23).
     /// Every other variable is dropped.
@@ -52,7 +52,8 @@ public enum LaunchAgentPlist {
         var out: [String: String] = [:]
         let home = canonicalHome(paths.home)
         if !isDefault(home: home, defaultHome: defaultHome) { out["BRAHMA_HOME"] = home }
-        if let set = environment["BRAHMA_WORKSPACES"], !set.isEmpty { out["BRAHMA_WORKSPACES"] = paths.workspaces.path }
+        // SVC-7 review nit: canonical, as `BRAHMA_HOME` is (`BrahmaPaths.ownerCanonical`).
+        if let set = environment["BRAHMA_WORKSPACES"], !set.isEmpty { out["BRAHMA_WORKSPACES"] = BrahmaPaths.ownerCanonical(paths.workspaces).path }
         for key in ["BRAHMA_OWNER_KEY_STORE", "BRAHMA_SECRET_STORE"] {
             if let value = environment[key], !value.isEmpty { out[key] = value }
         }
@@ -66,19 +67,21 @@ public enum LaunchAgentPlist {
     }
 
     /// The plist (XML): `ProgramArguments` = `[program, engine, serve]`; `EnvironmentVariables` = `environment(paths:from:)`
-    /// of what it is given, so a variable outside the allowlist never reaches the file; `RunAtLoad` = `autostart`;
-    /// `KeepAlive.SuccessfulExit = false` (restarted after a crash or the upgrade exit 75, never after a clean stop);
-    /// stdout and stderr appended to `<home>/logs/engine.log`; the home as the working directory.
-    public static func render(program: URL, paths: BrahmaPaths, autostart: Bool, environment: [String: String],
+    /// of what it is given, so a variable outside the allowlist never reaches the file; `RunAtLoad` true and
+    /// `KeepAlive.SuccessfulExit = false` (restarted after a crash or the upgrade exit 75, never after a clean stop; it implies
+    /// `RunAtLoad` anyway, launchd.plist(5), so whether the job starts at login is where the plist lives, `ServiceInstaller`);
+    /// stdout and stderr appended to `<home>/logs/engine.stderr.log` (`ServiceLog.captureFileName`: launchd's descriptor,
+    /// never the file `ServiceLog` rotates); the home as the working directory.
+    public static func render(program: URL, paths: BrahmaPaths, environment: [String: String],
                               defaultHome: URL = LaunchAgentPlist.defaultHome) throws -> Data {
         if let why = programRefusal(program) { throw ServiceInstallerError.invalid(why) }
         let home = canonicalHome(paths.home)
-        let log = URL(fileURLWithPath: home, isDirectory: true).appending(path: "logs").appending(path: ServiceLog.fileName).path
+        let log = URL(fileURLWithPath: home, isDirectory: true).appending(path: "logs").appending(path: ServiceLog.captureFileName).path
         let plist: [String: Any] = [
             "Label": label(paths: paths, defaultHome: defaultHome),
             "ProgramArguments": [program.path] + serveArguments,
             "EnvironmentVariables": Self.environment(paths: paths, from: environment, defaultHome: defaultHome),
-            "RunAtLoad": autostart,
+            "RunAtLoad": true,
             "KeepAlive": ["SuccessfulExit": false],
             "ThrottleInterval": throttleInterval,
             "ExitTimeOut": exitTimeOut,

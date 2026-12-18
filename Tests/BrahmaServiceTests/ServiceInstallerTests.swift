@@ -15,13 +15,14 @@ import BrahmaCore
         let launchctl: FakeLaunchctl
         let spawned: Recorder<URL>
 
-        func installer(environment: [String: String] = ["BRAHMA_CLAUDE": "/opt/claude/bin/claude"], managed: Bool = true) -> ServiceInstaller {
+        func installer(environment: [String: String] = ["BRAHMA_CLAUDE": "/opt/claude/bin/claude"], managed: Bool = true,
+                       waitUntilGone: @escaping @Sendable (BrahmaPaths, Duration) -> Bool = { _, _ in true }) -> ServiceInstaller {
             let spawned = self.spawned
             return ServiceInstaller(paths: paths, launchAgents: agents, launchctl: launchctl, environment: environment, managed: managed,
                                     defaultHome: fallback, launchUnmanaged: { program, _, _ in
                                         spawned.append(program)
                                         return 4242
-                                    })
+                                    }, waitUntilGone: waitUntilGone)
         }
     }
 
@@ -117,10 +118,11 @@ import BrahmaCore
         #expect(s.spawned.values == [program])
         #expect(!s.launchctl.calls.contains { if case .kickstart = $0 { true } else { false } })
 
-        // Enabled again: a loaded job is kickstarted by launchd, never spawned here.
+        // Enabled again: the installed job is bootstrapped and kickstarted (SVC-7 review fix 1: a bootstrap alone may leave
+        // nothing running), never spawned here; a loaded one is kickstarted.
         s.launchctl.disabled = false
         #expect(try installer.start(program: program) == .launchd)
-        #expect(s.launchctl.calls.last == .bootstrap("\(installer.label).plist"))
+        #expect(s.launchctl.calls.suffix(2) == [.bootstrap("\(installer.label).plist"), .kickstart(installer.label, kill: false)])
         #expect(try installer.start(program: program, restart: true) == .launchd)
         #expect(s.launchctl.calls.last == .kickstart(installer.label, kill: true))
         #expect(s.spawned.values.count == 1)
@@ -182,8 +184,10 @@ import BrahmaCore
         #expect(s.launchctl.calls == calls)
     }
 
-    /// RQ2: autostart off is recorded in the data home and rewrites `RunAtLoad`, loading or starting nothing.
-    @Test func autostartRewritesRunAtLoadOnly() throws {
+    /// RQ2 (SVC-7 review fix 1): `KeepAlive {SuccessfulExit false}` implies `RunAtLoad`, so autostart off moves the plist out
+    /// of `LaunchAgents` (launchd loads nothing at login) into Brahma's parked directory; `start` bootstraps it from there and
+    /// kickstarts it. Turning autostart on moves it back. Nothing reaches launchd while it moves.
+    @Test func autostartOffParksThePlistOutsideLaunchAgents() throws {
         let s = try Self.setup()
         let (program, _) = try Self.programs()
         let installer = s.installer()
@@ -191,10 +195,95 @@ import BrahmaCore
         let calls = s.launchctl.calls
         try installer.setAutostart(false)
         #expect(!installer.autostart)
-        #expect(LaunchAgentPlist.decode(try Data(contentsOf: installer.plist))?["RunAtLoad"] as? Bool == false)
+        #expect(!FileManager.default.fileExists(atPath: installer.plist.path), "no plist launchd would load at login")
+        #expect(FileManager.default.fileExists(atPath: installer.parkedPlist.path))
+        #expect(installer.parkedPlist.path.hasPrefix(s.agents.deletingLastPathComponent().path), "beside the scratch LaunchAgents")
         #expect(installer.recordedProgram()?.path == program.path)
+        #expect(installer.status() == .loaded, "the loaded job stays loaded until logout")
         #expect(s.launchctl.calls == calls)
-        try installer.setAutostart(true)
+        var st = stat()
+        #expect(lstat(installer.parkedPlist.path, &st) == 0 && st.st_mode & 0o7777 == 0o644)
+
+        // The next login: launchd loaded nothing. `start` loads the parked plist and starts it.
+        let afterLogin = FakeLaunchctl()
+        let next = ServiceInstaller(paths: s.paths, launchAgents: s.agents, launchctl: afterLogin, environment: [:], defaultHome: s.fallback,
+                                    waitUntilGone: { _, _ in true })
+        #expect(next.status() == .installed)
+        #expect(try next.start(program: program) == .launchd)
+        #expect(afterLogin.calls == [.bootstrap("\(installer.label).plist"), .kickstart(installer.label, kill: false)])
+        #expect(afterLogin.bootstrapped == [installer.parkedPlist])
+
+        // A reinstall while off keeps it parked; on again moves it back into LaunchAgents.
+        try next.install(program: program)
+        #expect(afterLogin.bootstrapped.last == installer.parkedPlist)
+        #expect(!FileManager.default.fileExists(atPath: installer.plist.path))
+        try next.setAutostart(true)
+        #expect(FileManager.default.fileExists(atPath: installer.plist.path))
+        #expect(!FileManager.default.fileExists(atPath: installer.parkedPlist.path))
         #expect(LaunchAgentPlist.decode(try Data(contentsOf: installer.plist))?["RunAtLoad"] as? Bool == true)
+        try next.uninstall()
+        #expect(next.status() == .notInstalled)
+    }
+
+    /// SVC-7 review fix 2: an install over a loaded job unloads it, waits until the service is gone, and only then writes and
+    /// loads the new plist; a service that does not go leaves the plist as it was.
+    @Test func installOverARunningServiceWaitsForItToStop() throws {
+        let s = try Self.setup()
+        let (program, other) = try Self.programs()
+        try s.installer().install(program: other)
+        let waited = Recorder<Duration>()
+        let stuck = s.installer(waitUntilGone: { _, limit in waited.append(limit); return false })
+        let before = try Data(contentsOf: stuck.plist)
+        let calls = s.launchctl.calls.count
+        #expect(throws: ServiceInstallerError.self) { try stuck.install(program: program) }
+        #expect(waited.values == [ServiceInstaller.settleBound])
+        #expect(try Data(contentsOf: stuck.plist) == before, "nothing written while the old service runs")
+        #expect(Array(s.launchctl.calls.dropFirst(calls)) == [.bootout(stuck.label)])
+
+        // The service goes: bootout, the wait (the job already unloaded, the old plist still in place), then write and load.
+        let seen = Recorder<String>()
+        let launchctl = s.launchctl, label = stuck.label, plistURL = stuck.plist, oldPath = other.path
+        let fine = s.installer(waitUntilGone: { _, _ in
+            let recorded = (try? Data(contentsOf: plistURL)).flatMap(LaunchAgentPlist.decode).flatMap(LaunchAgentPlist.program(of:))
+            seen.append("loaded=\(launchctl.isLoaded(label: label)) program=\(recorded?.path == oldPath ? "old" : "new")")
+            return true
+        })
+        try fine.install(program: other)   // loaded again (nothing was loaded: no wait)
+        #expect(seen.values.isEmpty)
+        let mark = s.launchctl.calls.count
+        try fine.install(program: program)
+        #expect(Array(s.launchctl.calls.dropFirst(mark)) == [.bootout(fine.label), .bootstrap("\(fine.label).plist")])
+        #expect(seen.values == ["loaded=false program=old"])
+        #expect(fine.recordedProgram()?.path == program.path)
+    }
+
+    /// SVC-7 review fix 2: launchd's "36: Operation now in progress" from `bootout` is a job still being stopped: waited for,
+    /// then the install goes on.
+    @Test func bootoutInProgressIsWaitedFor() throws {
+        let s = try Self.setup()
+        let (program, other) = try Self.programs()
+        let installer = s.installer()
+        try installer.install(program: other)
+        s.launchctl.bootoutsInProgress = 1
+        #expect(try installer.install(program: program) == .loaded)
+        #expect(s.launchctl.calls.suffix(2) == [.bootout(installer.label), .bootstrap("\(installer.label).plist")])
+        #expect(installer.recordedProgram()?.path == program.path)
+    }
+
+    /// SVC-7 review fix 2: a bootstrap that fails after the old job was unloaded puts the old plist back and loads it again,
+    /// so no error leaves a rewritten plist with the job unloaded (`ensureCurrent`'s rewrite goes the same way).
+    @Test func failedLoadPutsTheOldPlistBack() throws {
+        let s = try Self.setup()
+        let (program, other) = try Self.programs()
+        let installer = s.installer()
+        try installer.install(program: other)
+        let before = try Data(contentsOf: installer.plist)
+        s.launchctl.bootstrapFailures = 1
+        #expect(throws: LaunchctlError.self) { try installer.install(program: program) }
+        #expect(try Data(contentsOf: installer.plist) == before)
+        #expect(installer.recordedProgram()?.path == other.path)
+        #expect(installer.status() == .loaded, "the old job is loaded again")
+        #expect(s.launchctl.calls.suffix(3) == [.bootout(installer.label), .bootstrap("\(installer.label).plist"),
+                                                 .bootstrap("\(installer.label).plist")])
     }
 }

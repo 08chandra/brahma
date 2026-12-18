@@ -30,7 +30,7 @@ import BrahmaCore
             if parts.count == 2 { env[String(parts[0])] = String(parts[1]) }
         }
         for shell in ["PWD", "SHLVL", "_", "OLDPWD"] { env[shell] = nil }
-        #expect(env == ["BRAHMA_HOME": BrahmaPaths.ownerCanonical(s.paths.home).path, "BRAHMA_WORKSPACES": s.paths.workspaces.path,
+        #expect(env == ["BRAHMA_HOME": BrahmaPaths.ownerCanonical(s.paths.home).path, "BRAHMA_WORKSPACES": BrahmaPaths.ownerCanonical(s.paths.workspaces).path,
                         "BRAHMA_OWNER_KEY_STORE": "file", "BRAHMA_SECRET_STORE": "file", "BRAHMA_CLAUDE": "/opt/claude/bin/claude",
                         "PATH": UnmanagedLauncher.launchdPath, "HOME": "/Users/x", "TMPDIR": "/tmp/x/"], "\(env)")
         #expect(ProcessTable.entry(pid).map { $0.pgid == pid } ?? true, "the child leads a session of its own")

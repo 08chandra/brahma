@@ -74,11 +74,12 @@ func ownerPaths(_ home: URL) -> BrahmaPaths {
 }
 
 /// The environment every `brahma` subprocess test uses: a throwaway data home and the file owner-key store, so the
-/// CLI never touches the login Keychain.
+/// CLI never touches the login Keychain; and the unmanaged switch (`UnmanagedLauncher.environmentSwitch`, SVC-7 review fix
+/// 5), so no `brahma engine` command a test runs reads `~/Library/LaunchAgents` or runs `launchctl`.
 func cliEnvironment(home: URL) -> [String: String] {
     let paths = ownerPaths(home)
     return ["BRAHMA_HOME": paths.home.path, "BRAHMA_WORKSPACES": paths.workspaces.path, "PATH": "/usr/bin:/bin",
-            "BRAHMA_OWNER_KEY_STORE": "file", "BRAHMA_SECRET_STORE": "file"]
+            "BRAHMA_OWNER_KEY_STORE": "file", "BRAHMA_SECRET_STORE": "file", "BRAHMA_ENGINE_UNMANAGED": "1"]
 }
 
 /// Runs `brahma owner init` under a pseudo-terminal (`script`), the only way to satisfy its TTY check.

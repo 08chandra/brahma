@@ -245,19 +245,34 @@ struct EngineStop: AsyncParsableCommand {
 struct EngineRestart: AsyncParsableCommand {
     static let configuration = CommandConfiguration(commandName: "restart", abstract: "Restart the engine service (owner only).")
 
+    /// SVC-7 review fix 3: the running service is asked to stop over its socket (`Shutdown(now)`: the engine's own bounded
+    /// stop, running turns recorded interrupted) and waited for, then started again the way this home runs it (launchd's
+    /// `kickstart`, or an unmanaged run). Never a `kickstart -k` (a SIGTERM from launchd) under a pause the owner is waiting
+    /// on: refused while the engine is suspended for an owner command or draining for an upgrade.
     func run() async throws {
         try requireOwnerShell()
         let paths = EngineCLI.paths
-        if !EngineCLI.unmanagedSwitch, EngineCLI.installer(paths: paths).status() == .loaded {
-            try EngineCLI.start(paths: paths, restart: true)
-            return
-        }
         if let live = ServiceLockRecord.live(paths) {
+            if case .success(let report) = await EngineCLI.status(paths: paths), let why = Self.refusal(report.state) {
+                throw fail(CLIMessage(fixed: why))
+            }
             guard await EngineCLI.askToStop(paths: paths), await EngineCLI.waitUntilGone(paths: paths) else {
                 throw fail("the engine service (pid \(live.pid)) did not stop; try 'brahma engine kill'")
             }
         }
         try EngineCLI.start(paths: paths, restart: false)
+    }
+
+    /// Why a restart now would cut short something the owner waits on, or nil.
+    static func refusal(_ state: ServiceState) -> String? {
+        switch state {
+        case .suspended(let reason):
+            "the engine is paused for an owner command (\(reason)); restart it when that command has finished"
+        case .draining:
+            "the engine is finishing its running work before it restarts on the new build; it restarts on its own"
+        case .starting, .doctoring, .recovering, .running, .waitingForLock, .stopping, .stopped, .failed, .crashLoop:
+            nil
+        }
     }
 }
 
@@ -290,6 +305,8 @@ struct EngineLogs: AsyncParsableCommand {
 
     @Flag(name: .shortAndLong, help: "Keep printing new lines as they are written.") var follow = false
     @Option(help: "How many lines from the end.") var lines: Int = 50
+    @Flag(help: "Show what the service process printed (its stdout and stderr) instead of its log, stored values withheld.")
+    var stderr = false
 
     func validate() throws {
         guard lines >= 0 else { throw ValidationError("--lines must be 0 or more") }
@@ -298,30 +315,66 @@ struct EngineLogs: AsyncParsableCommand {
     func run() async throws {
         try refuseInsideAgentTurn()
         let paths = EngineCLI.paths
-        var reader = EngineLogReader(paths: paths)
-        for line in reader.tail(lines) { print(safe(line)) }
+        var reader = EngineLogReader(paths: paths, file: stderr ? ServiceLog.captureFileName : ServiceLog.fileName)
+        // The service's log is written through the secret gate (`ServiceLog`); the process's own output is not, so its lines
+        // go through it here (SVC-7 review fix 4): every company's stored values, and all of it held while one can't be read.
+        let shown: (String) -> String = stderr ? Self.captureGate() : { safe($0) }
+        for line in reader.tail(lines) { print(shown(line)) }
         fflush(stdout)
         guard follow else { return }
         while !Task.isCancelled {
             do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
-            for line in reader.more() { print(safe(line)) }
+            for line in reader.more() { print(shown(line)) }
             fflush(stdout)
         }
     }
 }
 
-/// Reads `<home>/logs/engine.log` without following a link: its last lines, then what is appended (a rotation starts over).
+extension EngineLogs {
+    /// The gate for the process's own output: the data home's Store opened read-only (it never migrates here) and its
+    /// stored values withheld line by line (`CLITextGate`); no Store, or a stored value that can't be read: every line held.
+    static func captureGate() -> (String) -> String {
+        let paths = EngineCLI.paths
+        // No database yet: no stored value exists to withhold.
+        let database = paths.database, present: Bool
+        do {
+            let dir = try EngineFiles.openAnchored(database.deletingLastPathComponent())
+            present = EngineFiles.exists(in: dir, relative: database.lastPathComponent)
+        } catch {
+            return { _ in CLITextGate.held }   // the data home does not open: nothing is shown
+        }
+        guard present else { return { safe($0) } }
+        do {
+            let store = try Store(path: paths.database.path, migrations: .refuseIfPending)
+            CLITextGate.opened = store
+            return { line in
+                let gate = CLITextGate.of(store)
+                return gate.isHeld ? CLITextGate.held : gate.line(line)
+            }
+        } catch {
+            FileHandle.standardError.write(Data("brahma: the database did not open, so the service's output is held: \(safe("\(error)"))\n".utf8))
+            return { _ in CLITextGate.held }
+        }
+    }
+}
+
+/// Reads one of `<home>/logs/` (`engine.log`, or the process's output) without following a link: its last lines, then what
+/// is appended (a rotation or an emptying starts over).
 struct EngineLogReader {
     let paths: BrahmaPaths
+    let file: String
     private var offset: UInt64 = 0
     private var partial = Data()
     static let tailBytes: UInt64 = 1 << 20
 
-    init(paths: BrahmaPaths) { self.paths = paths }
+    init(paths: BrahmaPaths, file: String = ServiceLog.fileName) {
+        self.paths = paths
+        self.file = file
+    }
 
     private func opened() -> FileHandle? {
         do {
-            guard let fd = try EngineFiles.openFileNoFollow(under: paths.home, "logs/\(ServiceLog.fileName)", flags: O_RDONLY) else { return nil }
+            guard let fd = try EngineFiles.openFileNoFollow(under: paths.home, "logs/\(file)", flags: O_RDONLY) else { return nil }
             return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         } catch {
             FileHandle.standardError.write(Data("brahma: the engine log cannot be read: \(safe("\(error)"))\n".utf8))

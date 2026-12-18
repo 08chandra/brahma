@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import BrahmaService
 
 /// Plan R Task 1 (SVC-1): the CLI's output, frozen before any move. Plan R moves the code behind every command (and SVC-7
 /// renames `RunCommand.swift`) without changing a byte a user sees, so the built `brahma`'s output is compared byte for byte
@@ -29,7 +30,10 @@ import Foundation
         let p = Process()
         p.executableURL = url
         p.arguments = args
-        p.environment = env
+        // SVC-7 review fix 5: no command here reaches launchd (`UnmanagedLauncher.noLaunchd`).
+        var environment = env
+        environment[UnmanagedLauncher.environmentSwitch] = "1"
+        p.environment = environment
         let out = Pipe(), err = Pipe()
         p.standardOutput = out; p.standardError = err; p.standardInput = FileHandle.nullDevice
         try p.run()

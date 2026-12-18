@@ -60,6 +60,11 @@ public enum LogField: Sendable {
 /// open) or the gate cannot run (the secrets are not loaded), the line's free text (its ids) is withheld: fail closed.
 public final class ServiceLog: @unchecked Sendable {
     public static let fileName = "engine.log"
+    /// What the service process itself prints (stdout and stderr: launchd's `StandardOutPath`/`StandardErrorPath`, an
+    /// unmanaged run's output). Kept apart from `fileName` (SVC-7 review fix 4): launchd holds its own descriptor on it, so it
+    /// is never renamed; past `rotateBytes` at a start it is emptied in place (writers append, so they go on at its new end).
+    /// Its lines are the process's raw output: `brahma engine logs --stderr` shows them through the secret gate.
+    public static let captureFileName = "engine.stderr.log"
     public static let rotateBytes: Int64 = 20 * 1024 * 1024
     public static let keep = 3
     public static let capBytes: Int64 = 100 * 1024 * 1024
@@ -163,15 +168,8 @@ public final class ServiceLog: @unchecked Sendable {
     /// The `logs` directory (made 0700 when missing, opened without following a link), the rotation, and the file opened for
     /// appending with what is left of the cap.
     static func openRotated(paths: BrahmaPaths) throws -> (handle: FileHandle, budget: Int64) {
-        let home = try EngineFiles.openAnchored(paths.home)
-        let logsName = paths.logsDir.lastPathComponent
-        let logs: EngineFiles.OpenDirectory
-        switch home.kind(of: logsName) {
-        case .missing: logs = try home.makeDirectory(logsName, mode: 0o700)
-        case .directory: logs = try home.child(logsName)
-        case .link, .other:
-            throw UnsafeEngineFile(path: paths.logsDir.path, problem: "is not a real directory", kind: .notRegular)
-        }
+        let logs = try logsDirectory(paths)
+        try trimCapture(logs, under: paths.logsDir)
         if let current = logs.status(of: fileName), Int64(current.st_size) > rotateBytes {
             try rotate(logs, under: paths.logsDir)
         }
@@ -184,6 +182,42 @@ public final class ServiceLog: @unchecked Sendable {
         }
         let used = rotatedNames.reduce(Int64(opened.st.st_size)) { $0 + Int64(logs.status(of: $1)?.st_size ?? 0) }
         return (FileHandle(fileDescriptor: opened.fd, closeOnDealloc: true), max(0, capBytes - used))
+    }
+
+    /// The `logs` directory (made 0700 when missing), opened without following a link.
+    static func logsDirectory(_ paths: BrahmaPaths) throws -> EngineFiles.OpenDirectory {
+        let home = try EngineFiles.openAnchored(paths.home)
+        let logsName = paths.logsDir.lastPathComponent
+        switch home.kind(of: logsName) {
+        case .missing: return try home.makeDirectory(logsName, mode: 0o700)
+        case .directory: return try home.child(logsName)
+        case .link, .other:
+            throw UnsafeEngineFile(path: paths.logsDir.path, problem: "is not a real directory", kind: .notRegular)
+        }
+    }
+
+    /// The process-output file for an unmanaged run (`UnmanagedLauncher`), opened for appending (made 0600 when missing),
+    /// emptied first when it is over `rotateBytes`.
+    public static func captureFileForRun(paths: BrahmaPaths) throws -> FileHandle {
+        let logs = try logsDirectory(paths)
+        try trimCapture(logs, under: paths.logsDir)
+        if logs.status(of: captureFileName) == nil {
+            try EngineFiles.replaceFile(in: logs, relative: captureFileName, data: Data(), mode: 0o600)
+        }
+        guard let opened = try EngineFiles.openFile(in: logs, relative: captureFileName, flags: O_WRONLY | O_APPEND) else {
+            throw UnsafeEngineFile(path: paths.logsDir.appending(path: captureFileName).path, problem: "vanished while it was opened")
+        }
+        return FileHandle(fileDescriptor: opened.fd, closeOnDealloc: true)
+    }
+
+    /// The process-output file emptied in place when it is over `rotateBytes` (never renamed: launchd's descriptor stays on it).
+    static func trimCapture(_ logs: EngineFiles.OpenDirectory, under dir: URL) throws {
+        guard let current = logs.status(of: captureFileName), Int64(current.st_size) > rotateBytes,
+              let opened = try EngineFiles.openFile(in: logs, relative: captureFileName, flags: O_WRONLY) else { return }
+        defer { close(opened.fd) }
+        guard ftruncate(opened.fd, 0) == 0 else {
+            throw UnsafeEngineFile(path: dir.appending(path: captureFileName).path, problem: "cannot be emptied (\(String(cString: strerror(errno))))")
+        }
     }
 
     static var rotatedNames: [String] { (1...keep).map { "\(fileName).\($0)" } }

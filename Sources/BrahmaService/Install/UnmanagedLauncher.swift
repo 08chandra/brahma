@@ -28,12 +28,13 @@ public enum UnmanagedLauncher {
     }
 
     /// Starts `program engine serve --unmanaged` in a session of its own (the kernel's `Spawn`, `.session` leadership),
-    /// working in the data home, its stdout and stderr appended to `<home>/logs/engine.log`. Returns its pid; a thread of
+    /// working in the data home, its stdout and stderr appended to `<home>/logs/engine.stderr.log` (as launchd's job's, never the
+    /// file `ServiceLog` writes and rotates). Returns its pid; a thread of
     /// this process reaps it when it exits, so no zombie is left behind.
     public static func spawn(program: URL, paths: BrahmaPaths, environment: [String: String] = ProcessInfo.processInfo.environment,
                              defaultHome: URL = LaunchAgentPlist.defaultHome) throws -> Int32 {
         if let why = LaunchAgentPlist.programRefusal(program) { throw ServiceInstallerError.invalid(why) }
-        let log = try ServiceLog.fileForRun(paths: paths)
+        let log = try ServiceLog.captureFileForRun(paths: paths)
         defer { do { try log.close() } catch { FileHandle.standardError.write(Data("brahma: the engine log did not close: \(error)\n".utf8)) } }
         let child = try ProcessGroupChild.spawn(executable: program.path, arguments: [program.path] + arguments,
                                                 environment: Self.environment(paths: paths, from: environment, defaultHome: defaultHome),

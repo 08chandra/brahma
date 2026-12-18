@@ -4896,11 +4896,13 @@ $ brahma engine logs --help
 [stdout]
 OVERVIEW: Show the engine service's log.
 
-USAGE: brahma engine logs [--follow] [--lines <lines>]
+USAGE: brahma engine logs [--follow] [--lines <lines>] [--stderr]
 
 OPTIONS:
   -f, --follow            Keep printing new lines as they are written.
   --lines <lines>         How many lines from the end. (default: 50)
+  --stderr                Show what the service process printed (its stdout and
+                          stderr) instead of its log, stored values withheld.
   -h, --help              Show help information.
 
 [stderr]

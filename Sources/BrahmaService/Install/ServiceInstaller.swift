@@ -46,12 +46,21 @@ public enum KillOutcome: Equatable, Sendable {
     case killed(pid: Int32)
 }
 
-/// The engine service's LaunchAgent for one data home (Plan R Task 17, spec §6.4.2): the plist under the owner's
-/// `LaunchAgents` directory (0644, written by atomic rename relative to that directory's descriptor), and launchd through
-/// `Launchctl`. Tests give it a scratch `launchAgents` directory and a fake `Launchctl`, so no test touches launchd.
+/// The engine service's LaunchAgent for one data home (Plan R Task 17, spec §6.4.2): the plist (0644, written by atomic
+/// rename relative to its directory's descriptor), and launchd through `Launchctl`. Tests give it a scratch `launchAgents`
+/// directory and a fake `Launchctl`, so no test touches launchd.
+///
+/// **Where the plist lives is the autostart switch (RQ2; SVC-7 review fix 1).** `KeepAlive {SuccessfulExit false}` implies
+/// `RunAtLoad` (launchd.plist(5): the job must run once before an exit status exists), so `RunAtLoad false` cannot keep the
+/// job from starting at login. With autostart on the plist is in the owner's `LaunchAgents` (launchd loads it at every login);
+/// with autostart off it is parked in `parkedAgents` (Brahma's own directory beside it, which launchd never reads at login)
+/// and bootstrapped from there only when the service is started (`start`, the app). Exactly one of the two exists.
 public struct ServiceInstaller: Sendable {
     public let paths: BrahmaPaths
     public let launchAgents: URL
+    /// Where the plist is kept while autostart is off: `~/Library/Application Support/Brahma/LaunchAgents` beside the owner's
+    /// `LaunchAgents` (derived from `launchAgents`, so a test's scratch directory gives a scratch one).
+    public let parkedAgents: URL
     public let launchctl: any Launchctl
     /// The installer's environment: what the plist's allowlist is taken from (ruling 6).
     public let environment: [String: String]
@@ -61,16 +70,25 @@ public struct ServiceInstaller: Sendable {
     let defaultHome: URL
     let isExecutable: @Sendable (String) -> Bool
     let launchUnmanaged: @Sendable (URL, BrahmaPaths, [String: String]) throws -> Int32
+    /// Waits (at most the given time) until no live service holds `service.lock`; true when it is gone (SVC-7 review fix 2).
+    let waitUntilGone: @Sendable (BrahmaPaths, Duration) -> Bool
+    /// How long an unload waits for launchd to let the job go and for the service to exit: launchd's `ExitTimeOut` (30 s,
+    /// past the service's 15 s stop bound) and a margin.
+    public static let settleBound: Duration = .seconds(LaunchAgentPlist.exitTimeOut + 15)
 
-    public init(paths: BrahmaPaths, launchAgents: URL = ServiceInstaller.userLaunchAgents, launchctl: any Launchctl = SystemLaunchctl(),
+    public init(paths: BrahmaPaths, launchAgents: URL = ServiceInstaller.userLaunchAgents, parkedAgents: URL? = nil,
+                launchctl: any Launchctl = SystemLaunchctl(),
                 environment: [String: String] = ProcessInfo.processInfo.environment, managed: Bool = true,
                 defaultHome: URL = LaunchAgentPlist.defaultHome,
                 isExecutable: @escaping @Sendable (String) -> Bool = { access($0, X_OK) == 0 },
                 launchUnmanaged: @escaping @Sendable (URL, BrahmaPaths, [String: String]) throws -> Int32 = {
                     try UnmanagedLauncher.spawn(program: $0, paths: $1, environment: $2)
-                }) {
+                },
+                waitUntilGone: @escaping @Sendable (BrahmaPaths, Duration) -> Bool = ServiceInstaller.waitUntilGone) {
         self.paths = paths
         self.launchAgents = launchAgents
+        self.parkedAgents = parkedAgents ?? Self.parked(beside: launchAgents)
+        self.waitUntilGone = waitUntilGone
         self.launchctl = launchctl
         self.environment = environment
         self.managed = managed
@@ -86,37 +104,54 @@ public struct ServiceInstaller: Sendable {
         return URL(fileURLWithPath: home, isDirectory: true).appending(path: "Library/LaunchAgents", directoryHint: .isDirectory)
     }
 
+    /// `<Library>/Application Support/Brahma/LaunchAgents` for `<Library>/LaunchAgents`.
+    static func parked(beside launchAgents: URL) -> URL {
+        launchAgents.deletingLastPathComponent().appending(path: "Application Support/Brahma/LaunchAgents", directoryHint: .isDirectory)
+    }
+
     public var label: String { LaunchAgentPlist.label(paths: paths, defaultHome: defaultHome) }
     public var plistName: String { "\(label).plist" }
+    /// The plist in the owner's `LaunchAgents` (autostart on).
     public var plist: URL { launchAgents.appending(path: plistName) }
+    /// The plist parked in Brahma's own directory (autostart off).
+    public var parkedPlist: URL { parkedAgents.appending(path: plistName) }
+    /// Where the plist belongs under the owner's autostart choice.
+    public var activePlist: URL { autostart ? plist : parkedPlist }
+    /// The plist that exists (the active location first), or nil.
+    public var installedPlist: URL? {
+        guard managed else { return nil }
+        let other = autostart ? parkedPlist : plist
+        return [activePlist, other].first { Self.exists($0) }
+    }
 
     /// The `<home>/engine-autostart` file: `off` turns RQ2's start at login off; anything else (or none) is on.
     static let autostartName = "engine-autostart"
 
     // MARK: Install
 
-    /// Writes the plist for `program` (pinning claude's absolute path, ruling 23) and loads it. A loaded job is unloaded
-    /// first (an install replaces it). A bootstrap the owner's Login Items setting refuses is `.disabledByUser`.
+    /// Writes the plist for `program` (pinning claude's absolute path, ruling 23) and loads it (a loaded job runs at once:
+    /// `KeepAlive` implies `RunAtLoad`). A loaded job is unloaded first and the service waited for (`replace`). A bootstrap
+    /// the owner's Login Items setting refuses is `.disabledByUser`.
     @discardableResult
     public func install(program: URL) throws -> InstallerStatus {
         try requireManaged()
-        try write(program: program)
-        if launchctl.isLoaded(label: label) { try launchctl.bootout(label: label) }
-        return try load()
+        return try replace(program: program)
     }
 
-    /// Unloads the job (when loaded) and removes the plist.
+    /// Unloads the job (when loaded; the service waited for) and removes the plist, wherever it is.
     public func uninstall() throws {
         try requireManaged()
-        if launchctl.isLoaded(label: label) { try launchctl.bootout(label: label) }
-        try EngineFiles.removeNoFollow(plist, under: launchAgents)
+        if launchctl.isLoaded(label: label) { try unload() }
+        for url in [plist, parkedPlist] where Self.exists(url) {
+            try EngineFiles.removeNoFollow(url, under: url.deletingLastPathComponent())
+        }
     }
 
     /// Not installed (no plist), disabled by the owner, loaded, or installed but not loaded.
     public func status() -> InstallerStatus {
         guard managed else { return .unmanaged }
-        guard hasPlist else { return .notInstalled }
-        if launchctl.isDisabled(label: label, plist: plist) { return .disabledByUser }
+        guard let installed = installedPlist else { return .notInstalled }
+        if launchctl.isDisabled(label: label, plist: installed) { return .disabledByUser }
         return launchctl.isLoaded(label: label) ? .loaded : .installed
     }
 
@@ -124,33 +159,108 @@ public struct ServiceInstaller: Sendable {
     /// exists is the owner's call.
     public func ensureCurrent(program: URL) throws -> EnsureOutcome {
         try requireManaged()
-        guard let recorded = recordedProgram() else { return hasPlist ? try rewrite(program) : .notInstalled }
+        guard let recorded = recordedProgram() else {
+            guard installedPlist != nil else { return .notInstalled }
+            _ = try replace(program: program)
+            return .rewrote
+        }
         if PathBytes.equal(recorded.standardizedFileURL.path.lowercased(), program.standardizedFileURL.path.lowercased()) {
             return .current
         }
-        return isExecutable(recorded.path) ? .needsOwner(recorded: recorded) : try rewrite(program)
+        guard !isExecutable(recorded.path) else { return .needsOwner(recorded: recorded) }
+        _ = try replace(program: program)
+        return .rewrote
     }
 
-    private func rewrite(_ program: URL) throws -> EnsureOutcome {
-        try write(program: program)
-        if launchctl.isLoaded(label: label) { try launchctl.bootout(label: label) }
-        _ = try load()
-        return .rewrote
+    /// The plist replaced by one for `program`, over a running service (SVC-7 review fix 2):
+    /// 1. a loaded job is unloaded and the service waited for (`unload`); a failure here throws with nothing written;
+    /// 2. the new plist is written to the active location (the other one removed);
+    /// 3. it is loaded.
+    /// A failure at 2 or 3 puts the old plist back where it was and loads it again (when it was loaded), so no error leaves a
+    /// rewritten plist with the job unloaded.
+    func replace(program: URL) throws -> InstallerStatus {
+        let previous = installedPlist.flatMap { url in
+            EngineFiles.readNoFollow(url, under: url.deletingLastPathComponent(), limit: 256 * 1024).map { (url: url, data: $0) }
+        }
+        let wasLoaded = launchctl.isLoaded(label: label)
+        if wasLoaded { try unload() }
+        do {
+            try write(program: program)
+            return try load()
+        } catch {
+            restore(previous, load: wasLoaded)
+            throw error
+        }
+    }
+
+    /// The old plist back in its place (the new one removed), loaded again when it was loaded. Best effort: the error being
+    /// thrown is the caller's.
+    func restore(_ previous: (url: URL, data: Data)?, load: Bool) {
+        do {
+            if launchctl.isLoaded(label: label) { try launchctl.bootout(label: label) }
+            for url in [plist, parkedPlist] where Self.exists(url) && url != previous?.url {
+                try EngineFiles.removeNoFollow(url, under: url.deletingLastPathComponent())
+            }
+            guard let previous else { return }
+            let dir = try EngineFiles.openAnchored(previous.url.deletingLastPathComponent())
+            try EngineFiles.replaceFile(in: dir, relative: plistName, data: previous.data, mode: 0o644)
+            if load { try launchctl.bootstrap(plist: previous.url) }
+        } catch {
+            FileHandle.standardError.write(Data("brahma: the engine's login service could not be put back: \(TerminalText.sanitize("\(error)"))\n".utf8))
+        }
+    }
+
+    /// The job unloaded and the service gone (SVC-7 review fix 2): `bootout` (its "Operation now in progress", status 36, is
+    /// launchd still stopping the job: waited for like a success), then until launchd no longer lists the job and no live
+    /// service holds `service.lock`, each at most `settleBound`. Throws when either does not happen in time.
+    func unload() throws {
+        do { try launchctl.bootout(label: label) } catch let error as LaunchctlError {
+            guard error.status == Self.bootoutInProgress else { throw error }   // still stopping: waited for below
+        }
+        guard Self.poll(limit: Self.settleBound, { !launchctl.isLoaded(label: label) }) else {
+            throw ServiceInstallerError.invalid("launchd did not unload \(label) within \(Self.settleBound.components.seconds) s; nothing was changed")
+        }
+        guard waitUntilGone(paths, Self.settleBound) else {
+            let pid = ServiceLockRecord.read(paths).map { " (pid \($0.pid))" } ?? ""
+            throw ServiceInstallerError.invalid("the engine service\(pid) did not stop within \(Self.settleBound.components.seconds) s "
+                                                + "after its login service was unloaded; nothing was changed")
+        }
+    }
+
+    /// `launchctl bootout`'s "36: Operation now in progress": the job is still being stopped.
+    static let bootoutInProgress: Int32 = 36
+
+    /// Polls `done` every 100 ms of awake time until it holds or `limit` passes.
+    static func poll(limit: Duration, _ done: () -> Bool) -> Bool {
+        let deadline = AwakeTime.uptime() + Double(limit.components.seconds) + Double(limit.components.attoseconds) / 1e18
+        while !done() {
+            if AwakeTime.uptime() >= deadline { return false }
+            usleep(100_000)
+        }
+        return true
+    }
+
+    /// The default `waitUntilGone`: no live service in `service.lock` (`ServiceLockRecord.live`), polled.
+    public static let waitUntilGone: @Sendable (BrahmaPaths, Duration) -> Bool = { paths, limit in
+        poll(limit: limit) { ServiceLockRecord.live(paths) == nil }
     }
 
     // MARK: Start, stop
 
-    /// Starts the service: launchd's job when it is loaded (`kickstart`, `-k` when `restart`) or installed (`bootstrap`);
-    /// when the owner disabled it, an unmanaged run of `program` (`UnmanagedLauncher`). Not installed: refused.
+    /// Starts the service: launchd's job when it is loaded (`kickstart`, `-k` when `restart`) or installed (`bootstrap`, then
+    /// `kickstart`: SVC-7 review fix 1, so a job launchd loaded but did not run is started too); when the owner disabled it,
+    /// an unmanaged run of `program` (`UnmanagedLauncher`). Not installed: refused.
     public func start(program: URL, restart: Bool = false) throws -> StartOutcome {
         switch status() {
         case .notInstalled: throw ServiceInstallerError.notInstalled(label: label)
-        case .disabledByUser, .unmanaged: return .unmanaged(pid: try launchUnmanaged(program, paths, environment))
+        case .disabledByUser, .unmanaged: return .unmanaged(pid: try launchUnmanaged(program, paths, pinnedEnvironment()))
         case .loaded:
             try launchctl.kickstart(label: label, kill: restart)
             return .launchd
         case .installed:
-            return try load() == .disabledByUser ? .unmanaged(pid: try launchUnmanaged(program, paths, environment)) : .launchd
+            guard try load() != .disabledByUser else { return .unmanaged(pid: try launchUnmanaged(program, paths, pinnedEnvironment())) }
+            try launchctl.kickstart(label: label, kill: false)
+            return .launchd
         }
     }
 
@@ -172,13 +282,15 @@ public struct ServiceInstaller: Sendable {
         return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) != "off"
     }
 
-    /// Records the owner's choice and, when the plist is there, rewrites its `RunAtLoad` (same program; launchd reads it at
-    /// the next login, so nothing is loaded or started now).
+    /// Records the owner's choice and moves the plist to where it belongs (SVC-7 review fix 1): into the owner's
+    /// `LaunchAgents` (on: launchd loads it at the next login) or out of it into `parkedAgents` (off: launchd never loads it
+    /// at login; `start` bootstraps it from there). Nothing is loaded, unloaded or started now.
     public func setAutostart(_ on: Bool) throws {
         try requireManaged()
+        let recorded = recordedProgram()
         let home = try EngineFiles.openAnchored(paths.home)
         try EngineFiles.replaceFile(in: home, relative: Self.autostartName, data: Data((on ? "on\n" : "off\n").utf8), mode: 0o600)
-        if let recorded = recordedProgram() { try write(program: recorded) }
+        if let recorded { try write(program: recorded) }
     }
 
     // MARK: Kill (ruling 16)
@@ -236,11 +348,13 @@ public struct ServiceInstaller: Sendable {
         }
     }
 
-    var hasPlist: Bool {
-        guard managed else { return false }
+    var hasPlist: Bool { installedPlist != nil }
+
+    /// Whether a regular file (or anything) is at `url`, its directory opened without following a link.
+    static func exists(_ url: URL) -> Bool {
         do {
-            let dir = try EngineFiles.openAnchored(launchAgents)
-            return EngineFiles.exists(in: dir, relative: plistName)
+            let dir = try EngineFiles.openAnchored(url.deletingLastPathComponent())
+            return EngineFiles.exists(in: dir, relative: url.lastPathComponent)
         } catch {
             return false
         }
@@ -248,38 +362,42 @@ public struct ServiceInstaller: Sendable {
 
     /// The program the plist records, or nil (no plist, or one that does not read).
     public func recordedProgram() -> URL? {
-        guard managed, let data = EngineFiles.readNoFollow(plist, under: launchAgents, limit: 256 * 1024),
+        guard let url = installedPlist, let data = EngineFiles.readNoFollow(url, under: url.deletingLastPathComponent(), limit: 256 * 1024),
               let dictionary = LaunchAgentPlist.decode(data) else { return nil }
         return LaunchAgentPlist.program(of: dictionary)
     }
 
-    /// The environment the plist is rendered from: the installer's, with `BRAHMA_CLAUDE` pinned to an absolute path when
-    /// one is found (ruling 23: `BRAHMA_CLAUDE` as set when absolute, else `claude` on the installer's `PATH` through
-    /// `ToolPaths`' rules, outside the data home and the workspaces root). None found: unset, and the service's doctor says so.
-    func pinnedEnvironment() -> [String: String] {
+    /// The environment the plist (and an unmanaged run) is given: the installer's, with `BRAHMA_CLAUDE` pinned to an absolute
+    /// path when one is found (ruling 23: `BRAHMA_CLAUDE` as set when absolute, else `claude` on the installer's `PATH`
+    /// through `ToolPaths`' rules, outside the data home and the workspaces root). None found: unset, and the service's doctor
+    /// says so.
+    public func pinnedEnvironment() -> [String: String] {
         var env = environment
         if let set = env["BRAHMA_CLAUDE"], PathBytes.isAbsolute(set) { return env }
         env["BRAHMA_CLAUDE"] = ToolPaths.lookup("claude", path: environment["PATH"] ?? "", forbiddenRoots: [paths.home, paths.workspaces])
         return env
     }
 
-    /// Writes the plist for `program` (0644, atomic) into `launchAgents`, made when missing.
+    /// Writes the plist for `program` (0644, atomic) to the active location (made when missing) and removes it from the other.
     func write(program: URL) throws {
         guard isExecutable(program.path) else { throw ServiceInstallerError.invalid("the engine program \(program.path) is not an executable file") }
-        let data = try LaunchAgentPlist.render(program: program, paths: paths, autostart: autostart, environment: pinnedEnvironment(),
-                                               defaultHome: defaultHome)
-        try EngineFiles.directory(workspace: launchAgents.deletingLastPathComponent(), launchAgents.lastPathComponent)
-        let dir = try EngineFiles.openAnchored(launchAgents)
+        let data = try LaunchAgentPlist.render(program: program, paths: paths, environment: pinnedEnvironment(), defaultHome: defaultHome)
+        let target = activePlist, other = autostart ? parkedPlist : plist
+        let dirURL = target.deletingLastPathComponent()
+        try EngineFiles.directory(workspace: dirURL.deletingLastPathComponent(), dirURL.lastPathComponent)
+        let dir = try EngineFiles.openAnchored(dirURL)
         try EngineFiles.replaceFile(in: dir, relative: plistName, data: data, mode: 0o644)
+        if Self.exists(other) { try EngineFiles.removeNoFollow(other, under: other.deletingLastPathComponent()) }
     }
 
     /// Bootstraps the plist: `.loaded`, or `.disabledByUser` when the bootstrap failed because the owner disabled the job.
     func load() throws -> InstallerStatus {
+        let url = installedPlist ?? activePlist
         do {
-            try launchctl.bootstrap(plist: plist)
+            try launchctl.bootstrap(plist: url)
             return .loaded
         } catch {
-            if launchctl.isDisabled(label: label, plist: plist) { return .disabledByUser }
+            if launchctl.isDisabled(label: label, plist: url) { return .disabledByUser }
             throw error
         }
     }
