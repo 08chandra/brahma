@@ -57,6 +57,7 @@ import Testing
         let fm = FileManager.default
         let dir = try tempDir()
         ScratchScope.current?.allowExecutable(named: "Brahma")   // the stand-in bundle's executable (and its copy), never run
+        ScratchScope.current?.allowExecutable(named: "brahma-harness-launch")   // the helper's launcher for the copy, never run
         let bundle = dir.appending(path: ".build/Brahma.app/Contents")
         try fm.createDirectory(at: bundle.appending(path: "MacOS"), withIntermediateDirectories: true)
         try fm.copyItem(atPath: "/usr/bin/true", toPath: bundle.appending(path: "MacOS/Brahma").path)
@@ -87,13 +88,31 @@ import Testing
         p.standardOutput = pipe; p.standardError = pipe
         try p.run()
         let text = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        p.waitUntilExit()
+        TestReap.wait(p, limit: TestReap.runLimit)
         #expect(p.terminationStatus == 0, "\(text)")
         let lines = text.split(separator: "\n").map(String.init)
         let copied = try #require(lines.first)
         #expect(copied.hasPrefix(AppDefaults.harnessPrefix) && copied.count > AppDefaults.harnessPrefix.count + 8, "\(text)")
         #expect(lines.dropFirst().first == AppDefaults.ownerDomain, "the owner's bundle was changed: \(text)")
         #expect(lines.contains("app=\(out.path)/Brahma.app/Contents/MacOS/Brahma"), "\(text)")
+        // Under BRAHMA_HARNESS_SCRATCH_HOME=1, a launcher execs the copy with a scratch user home and no saved window state.
+        let flagged = dir.appending(path: "flagged")
+        try fm.createDirectory(at: flagged, withIntermediateDirectories: true)
+        let q = Process()
+        q.executableURL = URL(fileURLWithPath: "/bin/bash")
+        q.arguments = ["-c", script.replacingOccurrences(of: out.path, with: flagged.path)]
+        q.environment = ProcessInfo.processInfo.environment.merging(["BRAHMA_HARNESS_SCRATCH_HOME": "1"]) { $1 }
+        q.currentDirectoryURL = dir
+        let qpipe = Pipe()
+        q.standardOutput = qpipe; q.standardError = qpipe
+        try q.run()
+        let qtext = String(decoding: qpipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        TestReap.wait(q, limit: TestReap.runLimit)
+        #expect(q.terminationStatus == 0, "\(qtext)")
+        #expect(qtext.contains("app=\(flagged.path)/brahma-harness-launch"), "\(qtext)")
+        let launcher = try String(contentsOf: flagged.appending(path: "brahma-harness-launch"), encoding: .utf8)
+        #expect(launcher.contains("export CFFIXED_USER_HOME=\"\(flagged.path)/harness-user-home\""), "\(launcher)")
+        #expect(launcher.contains("exec \"\(flagged.path)/Brahma.app/Contents/MacOS/Brahma\" \"$@\" -ApplePersistenceIgnoreState YES"), "\(launcher)")
     }
 
     /// C6 M13, review C: tests keep defaults in memory only (`TestDefaults` hands out `MemoryDefaults`): no test makes a
@@ -118,5 +137,38 @@ import Testing
         let text = try String(contentsOf: Self.repo.appending(path: "Sources/BrahmaMapKit/MapBench.swift"), encoding: .utf8)
         #expect(!text.contains("UserDefaults("))
         #expect(text.contains("MemoryDefaults()"))
+    }
+
+    /// Fix-check: `MemoryDefaults` reads a bool as `UserDefaults` coerces one (a number non-zero; "YES"/"true", any case, or
+    /// a non-zero number's text), so code that stores a string or a number reads the same under test as in the app.
+    @Test func memoryDefaultsCoercesBoolsLikeUserDefaults() {
+        let d = MemoryDefaults()
+        let cases: [(Any?, Bool)] = [(true, true), (false, false), (1, true), (0, false), (2, true), (1.5, true), (0.0, false),
+                                     ("YES", true), ("yes", true), ("true", true), ("TRUE", true), ("1", true), ("7", true),
+                                     ("NO", false), ("false", false), ("0", false), ("", false), ("maybe", false), (nil, false),
+                                     (Data([1]), false)]
+        for (i, (value, expected)) in cases.enumerated() {
+            d.set(value, forKey: "k\(i)")
+            #expect(d.bool(forKey: "k\(i)") == expected, "\(String(describing: value))")
+        }
+        d.set(3, forKey: "n")
+        #expect(d.string(forKey: "n") == "3")
+        #expect(!d.bool(forKey: "missing"))
+    }
+
+    /// Fix-check: WebKit's compiled content rule lists go to the data home's cache (`RuleListStore`), never the default store
+    /// (`~/Library/WebKit/<bundle id>/ContentRuleLists`, one folder per harness copy).
+    @Test func ruleListsNeverInLibrary() throws {
+        let fm = FileManager.default
+        let app = Self.repo.appending(path: "Sources/BrahmaApp")
+        guard let walker = fm.enumerator(atPath: app.path) else { Issue.record("no Sources/BrahmaApp"); return }
+        var offenders: [String] = []
+        for case let rel as String in walker where rel.hasSuffix(".swift") {
+            let text = try String(contentsOf: app.appending(path: rel), encoding: .utf8)
+            if text.contains("WKContentRuleListStore.default(") { offenders.append(rel) }
+        }
+        #expect(offenders.isEmpty, "\(offenders)")
+        let store = try String(contentsOf: app.appending(path: "Views/Preview/RuleListStore.swift"), encoding: .utf8)
+        #expect(store.contains("WKContentRuleListStore(url: directory)"))
     }
 }

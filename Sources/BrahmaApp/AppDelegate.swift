@@ -99,6 +99,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             FileHandle.standardError.write(Data("brahma: \(why)\n".utf8))
             exit(2)
         }
+        // A harness launch keeps the app's own keys in memory (the scripts also give it a scratch home for AppKit's).
+        if AppDefaults.isHarness(options) { AppDefaults.store = MemoryDefaults() }
         prep = AppDelegate.prepare()
         super.init()
         AppDelegate.current = self
@@ -137,6 +139,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         do { try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true) } catch {
             return .failure(BootError(path: paths.home.path, message: "\(error)"))
         }
+        RuleListStore.directory = RuleListStore.directory(for: paths)
         return .success(BootPrep(paths: paths, selection: selection, secrets: secrets, ownerSecrets: ownerSecrets))
     }
 

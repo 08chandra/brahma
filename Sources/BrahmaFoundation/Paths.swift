@@ -52,6 +52,8 @@ public struct BrahmaPaths: Sendable, Equatable {
     /// `<home>/tmp`: where the engine stages temporary files (snapshot, export and restore staging). 0700 directory, 0600 files;
     /// never the system temp directory. Created on demand by `ensureTmpDir()`.
     public var tmpDir: URL { home.appending(path: "tmp", directoryHint: .isDirectory) }
+    /// `<home>/cache`: what the app may rebuild at will (WebKit's compiled content rule lists), never under `~/Library`.
+    package var cacheDir: URL { home.appending(path: "cache", directoryHint: .isDirectory) }
     /// `<home>/backups`: every backup the engine makes (DB snapshots, repo bundles; later the data-home snapshots).
     public var backupsDir: URL { home.appending(path: "backups", directoryHint: .isDirectory) }
     /// Verified DB snapshots (`BackupService.snapshot`).

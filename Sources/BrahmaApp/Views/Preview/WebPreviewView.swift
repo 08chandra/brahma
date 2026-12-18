@@ -135,7 +135,7 @@ struct WebPreviewView: View {
     }
 
     @MainActor private static func compile(_ id: String, _ json: String) async throws -> WKContentRuleList {
-        guard let store = WKContentRuleListStore.default() else { throw WorkError.invalid("no content rule list store") }
+        let store = try RuleListStore.store()
         guard let list = try await store.compileContentRuleList(forIdentifier: id, encodedContentRuleList: json) else {
             throw WorkError.invalid("no content rule list")
         }

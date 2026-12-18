@@ -18,6 +18,11 @@ public enum AppDefaults {
         options.smokeTest || options.snapshotPath != nil || options.mapDemo || options.mapBench != nil
     }
 
+    /// What the app's own keys are kept in: `UserDefaults.standard` for the owner's app; a harness launch sets a
+    /// `MemoryDefaults` (fix-check after the SVC-9 review) before any window, store or model exists, so its keys are never
+    /// written anywhere. Set once, at launch, on the main thread (`AppDelegate.init`); read by every default argument below.
+    nonisolated(unsafe) public static var store: any DefaultsStore = UserDefaults.standard
+
     public enum Decision: Equatable, Sendable {
         /// Use the standard defaults (the owner's app, or a harness copy whose domain is its own).
         case standard
@@ -56,7 +61,30 @@ public final class MemoryDefaults: DefaultsStore, @unchecked Sendable {
     public init() {}
 
     public func data(forKey key: String) -> Data? { lock.withLock { values[key] as? Data } }
-    public func string(forKey key: String) -> String? { lock.withLock { values[key] as? String } }
-    public func bool(forKey key: String) -> Bool { lock.withLock { values[key] as? Bool ?? false } }
+    /// A string, or a number's text (as `UserDefaults` answers).
+    public func string(forKey key: String) -> String? {
+        lock.withLock {
+            switch values[key] {
+            case let s as String: s
+            case let n as NSNumber: n.stringValue
+            default: nil
+            }
+        }
+    }
+    /// Coerced as `UserDefaults.bool(forKey:)` does: a number is true when non-zero; a string is true for "YES" or "true"
+    /// (any case) or a non-zero number; anything else (or nothing) is false.
+    public func bool(forKey key: String) -> Bool { lock.withLock { Self.coerceBool(values[key]) } }
     public func set(_ value: Any?, forKey key: String) { lock.withLock { values[key] = value } }
+
+    static func coerceBool(_ value: Any?) -> Bool {
+        switch value {
+        case let b as Bool: return b
+        case let n as NSNumber: return n.boolValue
+        case let s as String:
+            let t = s.trimmingCharacters(in: .whitespaces).lowercased()
+            if t == "yes" || t == "true" { return true }
+            return (Double(t) ?? 0) != 0
+        default: return false
+        }
+    }
 }

@@ -118,7 +118,7 @@ public struct DiffMarkerKey: Hashable, Sendable {
 
     public init(store: Store, live: LiveChanges, companyId: String, owner: OwnerPrincipal?,
                 knownValues: @escaping @Sendable () throws -> [(name: String, value: String)],
-                defaults: any DefaultsStore = UserDefaults.standard, clock: @escaping @Sendable () -> Date = { Store.now() },
+                defaults: any DefaultsStore = AppDefaults.store, clock: @escaping @Sendable () -> Date = { Store.now() },
                 sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
                 retryDelay: @escaping @Sendable (Int) -> Duration = { ChangesTabModel.backoff($0) }) {
         self.store = store; self.live = live; self.companyId = companyId; self.owner = owner; self.knownValues = knownValues

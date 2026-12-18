@@ -150,7 +150,7 @@ public final class MapController {
     @ObservationIgnored public var syntheticBurst: (every: TimeInterval, size: Int)? = (10, 200)
 
     public init(source: MapSource, people: (any MapPeopleProviding)? = nil, vault: (any SecretVault)? = nil,
-                defaults: any DefaultsStore = UserDefaults.standard, clock: @escaping @Sendable () -> Date = { .now }) {
+                defaults: any DefaultsStore = AppDefaults.store, clock: @escaping @Sendable () -> Date = { .now }) {
         self.source = source
         self.vault = vault
         self.defaults = defaults

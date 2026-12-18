@@ -124,7 +124,7 @@ struct ReplayExportSheet: View {
     static let blockAllRules = #"[{"trigger":{"url-filter":".*","resource-type":["image","style-sheet","script","font","raw","svg-document","media","popup","ping","fetch","websocket","other"]},"action":{"type":"block"}},{"trigger":{"url-filter":".*","load-type":["third-party"]},"action":{"type":"block"}}]"#
 
     @MainActor private static func compile() async throws -> WKContentRuleList {
-        guard let store = WKContentRuleListStore.default() else { throw WorkError.invalid("no content rule list store") }
+        let store = try RuleListStore.store()
         guard let list = try await store.compileContentRuleList(forIdentifier: "brahma.replay-export.block-loads.v2",
                                                                  encodedContentRuleList: blockAllRules) else {
             throw WorkError.invalid("no content rule list")

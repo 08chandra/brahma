@@ -133,7 +133,7 @@ public final class AppModel {
     /// its values (`Store.knownSecretValues`) and store a dropped file as a secret through it.
     public let secretVault: any SecretVault
     /// Where the resource drops keep the owner's advisory acknowledgments (`advisoryAck.<companyId>`): `.standard` in the app.
-    @ObservationIgnored public var dropDefaults: any DefaultsStore = UserDefaults.standard
+    @ObservationIgnored public var dropDefaults: any DefaultsStore = AppDefaults.store
     /// The resource the owner confirmed purging in the library's dialog (`purge(resource:)` refuses any other).
     var confirmPurge: String?
     /// Work › Handbook of the selected company (`ensureHandbook()` makes it; dropped when the company or store changes).
@@ -191,7 +191,7 @@ public final class AppModel {
         didSet { access.owner = owner; settings.owner = owner; billing.owner = owner }   // X1-49: the submodels' writes follow it
     }
     /// Where `PreviewNav` is kept (`.standard` in the app; tests give a suite of their own).
-    @ObservationIgnored public var navDefaults: any DefaultsStore = UserDefaults.standard
+    @ObservationIgnored public var navDefaults: any DefaultsStore = AppDefaults.store
     /// Plan C C6b: the live changes engine over `store` (one loop per observed item and compare; rebuilt with the store).
     @ObservationIgnored public private(set) var liveChanges: LiveChanges
     /// Plan C C6b: the CHANGES tab's model for the selected company (nil with none selected). It streams only while the tab or a

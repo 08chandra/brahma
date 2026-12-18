@@ -20,7 +20,24 @@ harness_app_prepare() {
   codesign --force --sign - --identifier "$HARNESS_BUNDLE_ID" "$HARNESS_BUNDLE" >/dev/null 2>&1
   codesign --verify --strict "$HARNESS_BUNDLE"
   HARNESS_APP="$HARNESS_BUNDLE/Contents/MacOS/Brahma"
-  export HARNESS_BUNDLE_ID HARNESS_APP
+  # Fix-check after the SVC-9 review, behind a flag (BRAHMA_HARNESS_SCRATCH_HOME=1): the copy runs with a scratch user home
+  # (CFFIXED_USER_HOME) and without saved window state (-ApplePersistenceIgnoreState), through a launcher that execs it (same
+  # pid). Not the default: a smoke run under it still made ~/Library/Preferences/<copy id>.plist (AppKit's own keys go
+  # through cfprefsd, which keeps the real home), so it does not yet keep a run out of ~/Library; the copy's domain is
+  # removed by harness_app_cleanup as before. The app's own keys are in memory either way (`AppDefaults.store`).
+  HARNESS_USER_HOME=""
+  if [ "${BRAHMA_HARNESS_SCRATCH_HOME:-}" = 1 ]; then
+    HARNESS_USER_HOME="$dir/harness-user-home"
+    mkdir -p "$HARNESS_USER_HOME"
+    HARNESS_APP="$dir/brahma-harness-launch"
+    cat > "$HARNESS_APP" <<LAUNCH
+#!/bin/bash
+export CFFIXED_USER_HOME="$HARNESS_USER_HOME"
+exec "$HARNESS_BUNDLE/Contents/MacOS/Brahma" "\$@" -ApplePersistenceIgnoreState YES
+LAUNCH
+    chmod 700 "$HARNESS_APP"
+  fi
+  export HARNESS_BUNDLE_ID HARNESS_APP HARNESS_USER_HOME
 }
 
 # Removes the copy's defaults domain (and its saved window state); never touches dev.brahma.app.

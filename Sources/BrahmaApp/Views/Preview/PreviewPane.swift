@@ -342,13 +342,13 @@ private struct PreviewBodyView: View {
 enum PreviewViewportStore {
     static func key(_ tabId: String?) -> String { "brahma.preview.viewport." + (tabId ?? "default") }
 
-    static func load(tabId: String?, defaults: any DefaultsStore = UserDefaults.standard) -> PreviewViewport {
+    static func load(tabId: String?, defaults: any DefaultsStore = AppDefaults.store) -> PreviewViewport {
         guard let data = defaults.data(forKey: key(tabId)),
               let v = try? JSONDecoder().decode(PreviewViewport.self, from: data) else { return .desktop }
         return v
     }
 
-    static func save(_ v: PreviewViewport, tabId: String?, defaults: any DefaultsStore = UserDefaults.standard) {
+    static func save(_ v: PreviewViewport, tabId: String?, defaults: any DefaultsStore = AppDefaults.store) {
         guard let data = try? JSONEncoder().encode(v) else { return }
         defaults.set(data, forKey: key(tabId))
     }
