@@ -249,7 +249,8 @@ extension BackupService {
     public static func restoreMarker(paths: BrahmaPaths) -> URL { paths.runDir.appending(path: "restored-at") }
     static func restoreMarker(home: URL) -> URL { home.appending(path: "run/restored-at") }
 
-    private var lockPaths: BrahmaPaths { BrahmaPaths(home: home, workspaces: home) }
+    /// The paths the engine lock and the service are found by (the data home's).
+    package var lockPaths: BrahmaPaths { BrahmaPaths(home: home, workspaces: home) }
 
     // MARK: Validation and plan
 
@@ -461,6 +462,13 @@ extension BackupService {
         } catch let error as OrchestratorLockError {
             throw RestoreError.failed("cannot take the engine lock: \(error)")
         }
+    }
+
+    /// The restore for a caller that already holds the engine lock under `EngineSuspension.withEngineSuspended` (the app's
+    /// async suspension, Plan R Task 19, ruling 11): `lock` is that suspension's.
+    package func restore(_ plan: RestorePlan, holding lock: EngineLock, withFiles: Bool = false,
+                         redactor: PurgeRedactor? = nil) throws -> RestoreOutcome {
+        try withExtendedLifetime(lock) { try restoreHoldingLock(plan, withFiles: withFiles, redactor: redactor) }
     }
 
     private func restoreHoldingLock(_ plan: RestorePlan, withFiles: Bool, redactor: PurgeRedactor?) throws -> RestoreOutcome {

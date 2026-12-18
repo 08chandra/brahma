@@ -104,6 +104,15 @@ enum EngineCLI {
 }
 
 /// The LaunchAgent's program: the service in the foreground, until it stops (spec §6.4).
+enum EngineServeError: Error, CustomStringConvertible {
+    case secretsHeld([String])
+    var description: String {
+        switch self {
+        case .secretsHeld(let names): "it still can't read " + names.joined(separator: ", ")
+        }
+    }
+}
+
 struct EngineServe: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "serve",
@@ -147,6 +156,7 @@ struct EngineServe: AsyncParsableCommand {
                 ToolEnvironment.serviceTools(environment: environment, selfExecutable: executable,
                                              forbiddenRoots: [paths.home, paths.workspaces])
             },
+            loadSecrets: { store, interactive in try EngineServe.loadSecrets(store: store, interactive: interactive, background: vault) },
             vault: vault, ownerKeyStore: keys)
         let config = EngineServiceConfig(installer: unmanaged ? .unmanaged : .loaded, installSignalHandlers: true)
         let service = EngineService(paths: paths, config: config, deps: deps, build: EngineCLI.build)
@@ -154,6 +164,17 @@ struct EngineServe: AsyncParsableCommand {
         // SVC-5 fix-check: exit as soon as `run()` returns, never waiting on a detached task or a thread a start shutdown gave
         // up on (a Store open still hung drops its lock itself).
         Darwin.exit(code)
+    }
+
+    /// The app's Load secrets (`LoadSecrets(interactive: true)`, spike 3): the interactive store, so macOS may ask the owner to
+    /// allow `brahma` to read each item (Allow, never Always Allow); otherwise the background store. Throws naming what it
+    /// still can't read (the names only), so the app says so.
+    static func loadSecrets(store: Store, interactive: Bool, background: any SecretVault) throws {
+        let vault = interactive ? try resolvedSecretVault(interactive: true) : background
+        let result = try store.ownerLoadSecrets(vault: vault)
+        guard result.failed.isEmpty else {
+            throw EngineServeError.secretsHeld(result.failed.map(\.name))
+        }
     }
 
     /// The engine the service runs: as `brahma run` builds it (the model gateway first; one that does not start leaves

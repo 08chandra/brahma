@@ -974,17 +974,26 @@ actor ServiceCore: ServiceRequestHandling {
             lockRetry?.cancel()
         case .running:
             guard let tools else { return }
-            let doctor = deps.doctor
+            let doctor = deps.doctor, store = self.store
             Task.detached {
                 let report = await doctor(tools.claudePath)
-                await self.setDoctor(report)
+                // Plan R Task 19: the app's Retry reads this report's counts; it is saved as the engine's last probe too, as
+                // the app's own Retry saved it before (the hold it clears is the app's owner write).
+                var unsaved: (any Error)?
+                if let store {
+                    do { try store.saveProbe(report) } catch { unsaved = error }
+                }
+                await self.setDoctor(report, unsaved: unsaved)
             }
         case .starting, .doctoring, .recovering, .suspended, .draining, .stopping, .stopped:
             break
         }
     }
 
-    func setDoctor(_ report: DoctorReport) { lastDoctor = report }
+    func setDoctor(_ report: DoctorReport, unsaved: (any Error)? = nil) {
+        lastDoctor = report
+        if let unsaved { log.write("doctor report not saved", ["error": .error(unsaved)]) }
+    }
 
     /// `LoadSecrets` (ruling 14): on a thread of its own, so the actor keeps answering `status` while a Keychain dialog is up.
     func loadSecrets(_ envelope: Envelope) async -> Envelope {

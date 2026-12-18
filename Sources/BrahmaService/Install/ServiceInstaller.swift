@@ -247,6 +247,13 @@ public struct ServiceInstaller: Sendable {
 
     // MARK: Start, stop
 
+    /// The app's start (Plan R Task 19, ruling 9): as `start`, and when no LaunchAgent is installed, an unmanaged run of
+    /// `program` (the app never installs one on its own; Settings › Engine does, when the owner asks).
+    public func launch(program: URL) throws -> StartOutcome {
+        guard status() == .notInstalled else { return try start(program: program) }
+        return .unmanaged(pid: try launchUnmanaged(program, paths, pinnedEnvironment()))
+    }
+
     /// Starts the service: launchd's job when it is loaded (`kickstart`, `-k` when `restart`) or installed (`bootstrap`, then
     /// `kickstart`: SVC-7 review fix 1, so a job launchd loaded but did not run is started too); when the owner disabled it,
     /// an unmanaged run of `program` (`UnmanagedLauncher`). Not installed: refused.

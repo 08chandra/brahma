@@ -114,17 +114,19 @@ extension EngineClientError {
 }
 
 /// The client's reconnect backoff: 0.1 s doubling to 5 s, reset on success (Global Constraints).
-struct ReconnectBackoff {
-    static let initial: Duration = .milliseconds(100)
-    static let maximum: Duration = .seconds(5)
+package struct ReconnectBackoff: Sendable {
+    package static let initial: Duration = .milliseconds(100)
+    package static let maximum: Duration = .seconds(5)
     /// The wait before the next attempt; nil after a success.
-    private(set) var pending: Duration?
+    package private(set) var pending: Duration?
 
-    mutating func failed() {
+    package init() {}
+
+    package mutating func failed() {
         pending = pending.map { min($0 * 2, Self.maximum) } ?? Self.initial
     }
 
-    mutating func succeeded() { pending = nil }
+    package mutating func succeeded() { pending = nil }
 }
 
 /// Requests in and responses out, shared by both clients.

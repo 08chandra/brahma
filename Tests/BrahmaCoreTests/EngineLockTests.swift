@@ -41,14 +41,14 @@ import Foundation
         withExtendedLifetime(lock) {}
     }
 
-    /// While the app still embeds the engine (until Task 19) its executable names a holder too, compared case-insensitively;
-    /// any other program does not.
-    @Test func holderAcceptsAppExecutableWhileEmbedded() throws {
-        for path in ["/usr/local/bin/brahma", "/Applications/Brahma.app/Contents/MacOS/Brahma", "/x/.build/debug/BrahmaApp",
-                     "/x/BRAHMA"] {
+    /// Only `brahma` names a holder (compared case-insensitively); the app runs no engine since Task 19, so neither its bundled
+    /// executable nor its unbundled one does, nor any other program.
+    @Test func holderIsOnlyTheBrahmaExecutable() throws {
+        for path in ["/usr/local/bin/brahma", "/Applications/Brahma.app/Contents/Helpers/brahma", "/x/BRAHMA"] {
             #expect(EngineLock.isEngineExecutable(path), "\(path)")
         }
-        for path in ["/usr/bin/lockf", "/x/brahma-helper", "/x/brahma-pdf", "/bin/sleep", "/x/brahma.sh", ""] {
+        for path in ["/Applications/Brahma.app/Contents/MacOS/Brahma", "/x/.build/debug/BrahmaApp", "/usr/bin/lockf", "/x/brahma-helper",
+                     "/x/brahma-pdf", "/bin/sleep", "/x/brahma.sh", ""] {
             #expect(!EngineLock.isEngineExecutable(path), "\(path)")
         }
         // This test runner is no Brahma executable: an engine lock it holds names no holder to signal.

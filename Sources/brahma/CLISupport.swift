@@ -1,6 +1,7 @@
 import ArgumentParser
 import Foundation
 import BrahmaCore
+import BrahmaEngineClient
 import BrahmaKeychain
 
 /// Agent-controlled text must never reach the terminal raw.
@@ -34,10 +35,19 @@ func openStore(lazySecrets: Bool = true) throws -> (Store, BrahmaPaths) {
     if let why = SourceTreeGuard.refusal(root: paths.home, what: "the data home", variable: "BRAHMA_HOME") { throw fail(text: why) }
     try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
     let catalog = PackCatalog.loadOrBuiltin(directory: paths.packsDir) { FileHandle.standardError.write(Data(($0 + "\n").utf8)) }
-    let store = try Store(path: paths.database.path, catalog: catalog, backupsDir: paths.backupsDir,
-                          migrations: MigrationPolicy.forCLI(environment: ProcessInfo.processInfo.environment,
-                                                             ancestors: ProcessAncestry.chain(of: getpid()),
-                                                             runningTurnPids: Store.recordedTurnLeaders(paths: paths)))
+    // Plan R Task 19 (ruling 8, carried from the SVC-6 review): while an engine service runs, it is the only migrator; this
+    // command never migrates under it (the service migrates when it restarts on this build).
+    let service = ServiceLockRecord.live(paths)
+    let policy = service != nil ? .refuseIfPending
+        : MigrationPolicy.forCLI(environment: ProcessInfo.processInfo.environment, ancestors: ProcessAncestry.chain(of: getpid()),
+                                 runningTurnPids: Store.recordedTurnLeaders(paths: paths))
+    let store: Store
+    do {
+        store = try Store(path: paths.database.path, catalog: catalog, backupsDir: paths.backupsDir, migrations: policy)
+    } catch StoreError.migrationPending(let count) where service != nil {
+        throw fail("the database needs \(count) migration(s) and the engine service (pid \(service?.pid ?? 0)) is running another "
+                   + "version: it updates the database when it restarts on this one (brahma engine restart)")
+    }
     CLITextGate.opened = store
     cliTimeZone = store.ownerTimeZone()
     // The data home must lie outside every workspace, its private directories 0700 (Task 3).

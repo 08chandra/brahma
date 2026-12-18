@@ -84,12 +84,13 @@ public final class EngineLock: @unchecked Sendable {
     /// the engine service reports in `waitingForLock(pid:)` and watches for its exit. Never a pid to signal (`holder`).
     package static func recordedHolder(paths: BrahmaPaths) -> Int32? { holderEntry(paths: paths)?.pid }
 
-    /// Whether `executablePath` is a Brahma engine's: `brahma` (the CLI, `brahma run` and `brahma engine serve`) or, while the
-    /// app still embeds the engine (until Plan R Task 19), the app's main executable (`Brahma` in the bundle, `BrahmaApp`
-    /// unbundled). Compared case-insensitively: the disk is.
+    /// Whether `executablePath` is a Brahma engine's: `brahma` (the CLI, `brahma run` and `brahma engine serve`). The app runs
+    /// no engine since Plan R Task 19 (it holds the lock only inside a suspension, never as an engine), so its executable is
+    /// not one: `BrahmaApp` unbundled, and `Brahma` in the bundle's `Contents/MacOS` (the CLI there is `Contents/Helpers/brahma`).
+    /// Compared case-insensitively: the disk is.
     package static func isEngineExecutable(_ executablePath: String) -> Bool {
-        let name = URL(fileURLWithPath: executablePath).lastPathComponent.lowercased()
-        return name == "brahma" || name == "brahmaapp"
+        let url = URL(fileURLWithPath: executablePath)
+        return url.lastPathComponent.lowercased() == "brahma" && url.deletingLastPathComponent().lastPathComponent != "MacOS"
     }
 
     #if canImport(Darwin)
