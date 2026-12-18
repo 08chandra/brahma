@@ -6,9 +6,10 @@ public enum ClientRole: String, Codable, Sendable, CaseIterable {
     case app, cli, suspender
 }
 
-/// What `Subscribe` streams: the service's state, or its log (owner proof required).
+/// What `Subscribe` streams: the service's state, its log (owner proof required), or the database's change counters
+/// (`changes`, Plan P Task 6: topic ids and counters only, no data; no proof).
 public enum EventStream: String, Codable, Sendable, CaseIterable {
-    case state, log
+    case state, log, changes
 }
 
 /// How `Shutdown` stops the engine: within the shutdown bound, or at once.
@@ -82,7 +83,8 @@ public struct StatusRequest: WireRequest, Equatable {
 }
 
 /// Opens the event streams on this connection (`ServiceEvent`). A log subscription needs an owner proof
-/// (`RequestPolicy`); a state subscription does not.
+/// (`RequestPolicy`); a state or changes subscription does not. A later `Subscribe` on the same connection replaces the
+/// streams it asked for.
 public struct Subscribe: WireRequest, Equatable {
     public typealias Response = Ack
     public static let type = "Subscribe"
@@ -189,11 +191,13 @@ public enum WireError: Error, Codable, Equatable, Sendable, CustomStringConverti
     }
 }
 
-/// What a subscription streams.
+/// What a subscription streams. `changed` (Plan P Task 6) carries the change counters (`ChangedEvent`); a client of an older
+/// build never subscribes to it, and drops an event it cannot read.
 public enum ServiceEvent: Codable, Equatable, Sendable {
     public static let type = "Event"
     case state(ServiceState)
     case log(String)
+    case changed(ChangedEvent)
 }
 
 /// Every request type on the wire (`WireTests.everyRequestHasPolicyRow`).

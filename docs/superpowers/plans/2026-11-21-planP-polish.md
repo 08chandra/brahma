@@ -102,7 +102,7 @@ The consolidated plan (`plans/2026-12-15-consolidated-plan.md`, Phase 3) renames
 **Deviations from Tasks 5–6 as written** (POL-1, POL-2):
 - **Frozen list in the migration.** The migration holds its own frozen list of (table, topic) pairs and builds the triggers from it. `MigrationFreezeTests` forbids a migration from calling live code such as `ChangeTopics.map`. `ChangeTopicsTests` pins the live map, the frozen list and the schema to each other. A later lane that adds a table adds its triggers in its own migration (copied from `ChangeTopics.triggerSQL`).
 - **Trigger names.** Triggers are `ct_<table>_i|u|d`. The epoch is `lower(hex(randomblob(16)))` (literal SQL, no `UUID()`).
-- **`activityEvent` is cursor-polled (as implemented, POL-1).** `ChangeTopicsBenchTests` measured a trigger on `activityEvent` at 0.67 of the insert throughput without one (`message`: 0.86; gate 0.80; in memory, at a load average of ~150). Task 5's rule applies: the table has no trigger.
+- **`activityEvent` is cursor-polled (as implemented, POL-1).** `ChangeTopicsBenchTests` measured a trigger on `activityEvent` at 0.67 of the insert throughput without one (`message`: 0.86; gate 0.80; in memory, wall time, at a load average of ~150). Wall time proved too noisy under that load (`message` 0.77 to 1.14), so the bench now times the writing thread's CPU: `activityEvent` 0.72, `message` 0.83. Task 5's rule applies: the table has no trigger.
   - Its topic (`events`) is read from its AUTOINCREMENT sequence (`sqlite_sequence`), which every insert already moves. That is the same newest-row cursor the app reads the feed by (`events(afterId:)`).
   - The `events` topic still arrives through the same feed. `ChangeTopics.cursorPolled` lists such tables.
   - The bench now fails only if a table under the gate is still trigger-mapped.
@@ -116,6 +116,12 @@ The consolidated plan (`plans/2026-12-15-consolidated-plan.md`, Phase 3) renames
   - A Store reopened after a resume is read in full, and the new epoch or seqs are pushed.
 - **No tick hook.** The feed checks every 100 ms of awake time while at least one connection subscribes to `changes`. It does not also check on the engine tick: with no subscriber there is no one to push to, and while subscribed the 100 ms check already runs more often than the 1 s tick. `Orchestrator` is not touched.
 - **Coalescing.** It is per subscriber, leading edge plus trailing edge. A change goes out at once, and the changes inside the next 100 ms go out as one event with the final seqs.
+- **`ChangeFeed`'s API (as implemented, POL-2).**
+  - `ChangeFeed(clock:trigger:coalesce:)`. The Store comes in through `follow(_ store:)` / `setSource(_:)`, not `init(store:)`, because the service's Store comes and goes.
+  - `subscribe(_ id: ObjectIdentifier, send:)` and `unsubscribe(_:)` are keyed by the connection, in place of a returned token.
+  - `check() -> ChangedEvent?` returns the counters when this check read new ones.
+  - `stop()` ends it at the service's stop.
+  - `ServiceCore.store`'s `didSet` calls `follow`. The client side is `EngineClient.changes() -> AsyncStream<ChangedEvent>`.
 - **Wire and policy.**
   - `subscribeChanges` needs no proof (topic ids and counters only, no data; DB decision 3).
   - It is for the `app` and `cli` roles, and is served under a build mismatch, when unhealthy and while suspended, like the state stream. This matters because a combined `[.state, .changes]` subscription falls under the changes row, and refusing it would cost the app its state stream during an upgrade.

@@ -180,7 +180,13 @@ actor ServiceCore: ServiceRequestHandling {
     var serviceLock: ServiceLock?
     var server: IPCServer?
     var engineLock: EngineLock?
-    var store: Store?
+    var store: Store? {
+        // Plan P Task 6 (POL-2): the change feed reads this Store's file through a connection of its own, closed with it (a
+        // suspend, a restore, a stop) and reopened for the next.
+        didSet { if store !== oldValue { changeFeed.follow(store) } }
+    }
+    /// Plan P Task 6 (POL-2): pushes the change counters to the connections subscribed to `changes`.
+    let changeFeed: ChangeFeed
     var orchestrator: Orchestrator?
     var engineTask: Task<Void, Never>?
     var startTask: Task<Void, Never>?
@@ -232,6 +238,7 @@ actor ServiceCore: ServiceRequestHandling {
         self.deps = deps
         self.build = build
         self.startedAt = deps.clock()
+        self.changeFeed = ChangeFeed(clock: deps.awake)
     }
 
     var state: ServiceState { machine.state }
@@ -627,6 +634,7 @@ actor ServiceCore: ServiceRequestHandling {
         switch event {
         case .state: stream = .state
         case .log: stream = .log
+        case .changed: stream = .changes   // the change feed sends these itself, coalesced per connection
         }
         let body: JSONValue
         do { body = try Envelope.bodyOf(event) } catch { return }
@@ -687,6 +695,7 @@ actor ServiceCore: ServiceRequestHandling {
             closeEngine()
         }
         uncountStart()
+        changeFeed.stop()
         move(.stopped)
         let server = self.server
         self.server = nil
@@ -813,6 +822,7 @@ actor ServiceCore: ServiceRequestHandling {
         connection.markClosed()
         subscribers[ObjectIdentifier(connection)] = nil
         unprovedSubscribers.remove(ObjectIdentifier(connection))
+        changeFeed.unsubscribe(ObjectIdentifier(connection))
         // SVC-6 review 2: the suspends this connection carried end with it.
         await connectionClosed(ObjectIdentifier(connection))
     }
@@ -870,7 +880,7 @@ actor ServiceCore: ServiceRequestHandling {
             return IPCServer.refusal(to: envelope, .refused("this connection already said hello"))
         case .status:
             return Self.answer(to: envelope, statusReport())
-        case .subscribeState, .subscribeLog:
+        case .subscribeState, .subscribeLog, .subscribeChanges:
             let request: Subscribe
             do { request = try envelope.decodeStrict(Subscribe.self) } catch { return IPCServer.refusal(to: envelope, .refused("malformed request")) }
             // SVC-5 fix-check: subscriptions with no owner proof (the state stream) are capped, so they cannot hold the slots.
@@ -882,6 +892,14 @@ actor ServiceCore: ServiceRequestHandling {
             if envelope.proof != nil { unprovedSubscribers.remove(id) }
             subscribers[id] = (connection, request.streams)
             connection.keepOpenWhileIdle()   // a subscription is idle by design
+            // Plan P Task 6 (POL-2): the change feed sends the counters (the current ones first) while the stream is asked for.
+            if request.streams.contains(.changes) {
+                changeFeed.subscribe(id) { event in
+                    if let envelope = ChangeFeed.envelope(event) { connection.send(envelope) }
+                }
+            } else {
+                changeFeed.unsubscribe(id)
+            }
             return Self.answer(to: envelope, Ack())
         case .nudge:
             // A hint: nothing answers it (`EngineClient.nudge` writes and waits for nothing); past the rate it is dropped.

@@ -166,9 +166,10 @@ struct WireTests {
         for key in RequestPolicy.Key.allCases {
             #expect(RequestPolicy.table.filter { $0.key == key }.count == 1, "\(key)")
         }
-        // Every request that drives the engine needs the proof; only Hello, status, the state stream and the nudge do not.
+        // Every request that drives the engine needs the proof; only Hello, status, the state and changes streams and the nudge
+        // do not.
         let open = Set(RequestPolicy.table.filter { $0.proof != .required }.map(\.key))
-        #expect(open == [.hello, .status, .subscribeState, .nudge])
+        #expect(open == [.hello, .status, .subscribeState, .subscribeChanges, .nudge])
         // `OwnerRequest` (what `send(_:ownerKey:)` is meant to sign) is exactly the types every row of which needs the proof.
         let ownerTypes = Set(WireMessages.requestTypes.filter { $0 is any OwnerRequest.Type }.map { $0.type })
         let provedTypes = Set(WireMessages.requestTypes.map { $0.type }.filter { type in
