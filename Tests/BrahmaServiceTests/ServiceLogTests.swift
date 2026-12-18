@@ -64,6 +64,26 @@ struct ServiceLogTests {
         #expect(names == ["engine.log", "engine.log.1", "engine.log.2", "engine.log.3"])
     }
 
+    /// SVC-7 review m4: the process-output file (launchd appends to it all run long) is emptied in place during a run too,
+    /// once it is over `rotateBytes`, never renamed.
+    @Test func captureFileTrimmedDuringTheRun() throws {
+        let paths = try Self.paths()
+        let log = try ServiceLog(paths: paths, captureCheckEvery: 2)
+        let capture = paths.logsDir.appending(path: ServiceLog.captureFileName)
+        try Self.write("output", bytes: Int(ServiceLog.rotateBytes) + 1, to: capture)
+        let inode = try #require(try FileManager.default.attributesOfItem(atPath: capture.path)[.systemFileNumber] as? NSNumber)
+        log.write("one")
+        #expect(try Data(contentsOf: capture).count > Int(ServiceLog.rotateBytes), "checked every 2 lines")
+        log.write("two")
+        #expect(try Data(contentsOf: capture).isEmpty)
+        #expect(try FileManager.default.attributesOfItem(atPath: capture.path)[.systemFileNumber] as? NSNumber == inode, "never renamed")
+        // At the threshold it is kept.
+        try Self.write("output", bytes: Int(ServiceLog.rotateBytes), to: capture)
+        log.write("three")
+        log.write("four")
+        #expect(try Self.head(capture, 6) == "output")
+    }
+
     /// A linked `logs` directory is refused, never followed.
     @Test func linkedLogsDirectoryRefused() throws {
         let paths = try Self.paths()

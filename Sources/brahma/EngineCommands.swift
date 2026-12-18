@@ -274,8 +274,13 @@ struct EngineRestart: AsyncParsableCommand {
         try requireOwnerShell()
         let paths = EngineCLI.paths
         if let live = ServiceLockRecord.live(paths) {
-            if case .success(let report) = await EngineCLI.status(paths: paths), let why = Self.refusal(report.state) {
-                throw fail(CLIMessage(fixed: why))
+            // SVC-7 review m2: a status that cannot be read is no reason to go ahead (it may be suspended or draining).
+            switch await EngineCLI.status(paths: paths) {
+            case .success(let report):
+                if let why = Self.refusal(report.state) { throw fail(CLIMessage(fixed: why)) }
+            case .failure(let error):
+                throw fail(CLIMessage(fixed: "the engine service (pid \(live.pid)) did not answer its status (\(safe("\(error)"))), "
+                    + "so it was not restarted; try again, or 'brahma engine stop' / 'brahma engine kill'"))
             }
             guard await EngineCLI.askToStop(paths: paths), await EngineCLI.waitUntilGone(paths: paths) else {
                 throw fail("the engine service (pid \(live.pid)) did not stop; try 'brahma engine kill'")

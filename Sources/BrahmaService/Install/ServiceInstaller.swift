@@ -58,8 +58,9 @@ public enum KillOutcome: Equatable, Sendable {
 public struct ServiceInstaller: Sendable {
     public let paths: BrahmaPaths
     public let launchAgents: URL
-    /// Where the plist is kept while autostart is off: `~/Library/Application Support/Brahma/LaunchAgents` beside the owner's
-    /// `LaunchAgents` (derived from `launchAgents`, so a test's scratch directory gives a scratch one).
+    /// Where the plist is kept while autostart is off. For the default data home `~/Library/Application Support/Brahma/
+    /// LaunchAgents` beside the owner's `LaunchAgents` (derived from `launchAgents`); for any other home its own
+    /// `<home>/LaunchAgents-parked` (SVC-7 review m3: a scratch or second home never writes into the owner's Library).
     public let parkedAgents: URL
     public let launchctl: any Launchctl
     /// The installer's environment: what the plist's allowlist is taken from (ruling 6).
@@ -72,6 +73,10 @@ public struct ServiceInstaller: Sendable {
     let launchUnmanaged: @Sendable (URL, BrahmaPaths, [String: String]) throws -> Int32
     /// Waits (at most the given time) until no live service holds `service.lock`; true when it is gone (SVC-7 review fix 2).
     let waitUntilGone: @Sendable (BrahmaPaths, Duration) -> Bool
+    /// The pid of the live engine service for the home, or nil (`ServiceLockRecord.live`).
+    let liveService: @Sendable (BrahmaPaths) -> Int32?
+    /// Asks the live service to stop (`Shutdown(now)` with the owner key); SVC-7 review m1.
+    let stopService: @Sendable (BrahmaPaths) throws -> Void
     /// How long an unload waits for launchd to let the job go and for the service to exit: launchd's `ExitTimeOut` (30 s,
     /// past the service's 15 s stop bound) and a margin.
     public static let settleBound: Duration = .seconds(LaunchAgentPlist.exitTimeOut + 15)
@@ -84,10 +89,15 @@ public struct ServiceInstaller: Sendable {
                 launchUnmanaged: @escaping @Sendable (URL, BrahmaPaths, [String: String]) throws -> Int32 = {
                     try UnmanagedLauncher.spawn(program: $0, paths: $1, environment: $2)
                 },
-                waitUntilGone: @escaping @Sendable (BrahmaPaths, Duration) -> Bool = ServiceInstaller.waitUntilGone) {
+                waitUntilGone: @escaping @Sendable (BrahmaPaths, Duration) -> Bool = ServiceInstaller.waitUntilGone,
+                liveService: @escaping @Sendable (BrahmaPaths) -> Int32? = ServiceInstaller.livePid,
+                stopService: @escaping @Sendable (BrahmaPaths) throws -> Void = ServiceInstaller.askToStop) {
         self.paths = paths
         self.launchAgents = launchAgents
-        self.parkedAgents = parkedAgents ?? Self.parked(beside: launchAgents)
+        self.parkedAgents = parkedAgents ?? (LaunchAgentPlist.isDefault(home: LaunchAgentPlist.canonicalHome(paths.home), defaultHome: defaultHome)
+            ? Self.parked(beside: launchAgents) : Self.parked(home: paths.home))
+        self.liveService = liveService
+        self.stopService = stopService
         self.waitUntilGone = waitUntilGone
         self.launchctl = launchctl
         self.environment = environment
@@ -107,6 +117,19 @@ public struct ServiceInstaller: Sendable {
     /// `<Library>/Application Support/Brahma/LaunchAgents` for `<Library>/LaunchAgents`.
     static func parked(beside launchAgents: URL) -> URL {
         launchAgents.deletingLastPathComponent().appending(path: "Application Support/Brahma/LaunchAgents", directoryHint: .isDirectory)
+    }
+
+    /// The pid of the home's live engine service (`ServiceLockRecord.live`), or nil.
+    @Sendable public static func livePid(paths: BrahmaPaths) -> Int32? { ServiceLockRecord.live(paths)?.pid }
+
+    /// `<home>/LaunchAgents-parked`: a non-default home's own parking place.
+    static func parked(home: URL) -> URL { home.appending(path: "LaunchAgents-parked", directoryHint: .isDirectory) }
+
+    /// `Shutdown(now)` to the home's live service, proven with `<home>/owner.key`.
+    @Sendable public static func askToStop(paths: BrahmaPaths) throws {
+        let client = try SyncEngineClient(paths: paths, role: .cli, build: nil, timeout: .seconds(2))
+        defer { client.close() }
+        _ = try client.send(Shutdown(mode: .now), ownerKey: try OwnerProofKey.fromFile(paths: paths), timeout: .seconds(5))
     }
 
     public var label: String { LaunchAgentPlist.label(paths: paths, defaultHome: defaultHome) }
@@ -183,13 +206,25 @@ public struct ServiceInstaller: Sendable {
             EngineFiles.readNoFollow(url, under: url.deletingLastPathComponent(), limit: 256 * 1024).map { (url: url, data: $0) }
         }
         let wasLoaded = launchctl.isLoaded(label: label)
-        if wasLoaded { try unload() }
+        if wasLoaded { try unload() } else { try stopUnmanaged() }
         do {
             try write(program: program)
             return try load()
         } catch {
             restore(previous, load: wasLoaded)
             throw error
+        }
+    }
+
+    /// SVC-7 review m1: no job is loaded but a service runs (an unmanaged one, the app's or `brahma engine start`'s): it is
+    /// asked to stop and waited for (`service.lock` free), so the job launchd starts next does not exit `busy` beside it.
+    func stopUnmanaged() throws {
+        guard let pid = liveService(paths) else { return }
+        do { try stopService(paths) } catch {
+            throw ServiceInstallerError.invalid("the running engine service (pid \(pid)) did not take the stop: \(error); stop it ('brahma engine stop') and try again")
+        }
+        guard waitUntilGone(paths, Self.settleBound) else {
+            throw ServiceInstallerError.invalid("the running engine service (pid \(pid)) did not stop in time; try again, or 'brahma engine kill'")
         }
     }
 

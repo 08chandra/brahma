@@ -16,13 +16,15 @@ import BrahmaCore
         let spawned: Recorder<URL>
 
         func installer(environment: [String: String] = ["BRAHMA_CLAUDE": "/opt/claude/bin/claude"], managed: Bool = true,
-                       waitUntilGone: @escaping @Sendable (BrahmaPaths, Duration) -> Bool = { _, _ in true }) -> ServiceInstaller {
+                       waitUntilGone: @escaping @Sendable (BrahmaPaths, Duration) -> Bool = { _, _ in true },
+                       liveService: @escaping @Sendable (BrahmaPaths) -> Int32? = { _ in nil },
+                       stopService: @escaping @Sendable (BrahmaPaths) throws -> Void = { _ in Issue.record("no service to stop") }) -> ServiceInstaller {
             let spawned = self.spawned
             return ServiceInstaller(paths: paths, launchAgents: agents, launchctl: launchctl, environment: environment, managed: managed,
                                     defaultHome: fallback, launchUnmanaged: { program, _, _ in
                                         spawned.append(program)
                                         return 4242
-                                    }, waitUntilGone: waitUntilGone)
+                                    }, waitUntilGone: waitUntilGone, liveService: liveService, stopService: stopService)
         }
     }
 
@@ -197,7 +199,8 @@ import BrahmaCore
         #expect(!installer.autostart)
         #expect(!FileManager.default.fileExists(atPath: installer.plist.path), "no plist launchd would load at login")
         #expect(FileManager.default.fileExists(atPath: installer.parkedPlist.path))
-        #expect(installer.parkedPlist.path.hasPrefix(s.agents.deletingLastPathComponent().path), "beside the scratch LaunchAgents")
+        #expect(installer.parkedAgents == s.paths.home.appending(path: "LaunchAgents-parked", directoryHint: .isDirectory),
+                "a non-default home parks in itself (review m3)")
         #expect(installer.recordedProgram()?.path == program.path)
         #expect(installer.status() == .loaded, "the loaded job stays loaded until logout")
         #expect(s.launchctl.calls == calls)
@@ -207,7 +210,7 @@ import BrahmaCore
         // The next login: launchd loaded nothing. `start` loads the parked plist and starts it.
         let afterLogin = FakeLaunchctl()
         let next = ServiceInstaller(paths: s.paths, launchAgents: s.agents, launchctl: afterLogin, environment: [:], defaultHome: s.fallback,
-                                    waitUntilGone: { _, _ in true })
+                                    waitUntilGone: { _, _ in true }, liveService: { _ in nil })
         #expect(next.status() == .installed)
         #expect(try next.start(program: program) == .launchd)
         #expect(afterLogin.calls == [.bootstrap("\(installer.label).plist"), .kickstart(installer.label, kill: false)])
@@ -223,6 +226,39 @@ import BrahmaCore
         #expect(LaunchAgentPlist.decode(try Data(contentsOf: installer.plist))?["RunAtLoad"] as? Bool == true)
         try next.uninstall()
         #expect(next.status() == .notInstalled)
+    }
+
+    /// SVC-7 review m3: only the default data home parks beside the owner's `LaunchAgents` (in `Application Support/Brahma`).
+    @Test func defaultHomeParksBesideLaunchAgents() throws {
+        let s = try Self.setup()
+        let installer = ServiceInstaller(paths: BrahmaPaths(home: s.fallback, workspaces: s.paths.workspaces), launchAgents: s.agents,
+                                         launchctl: s.launchctl, environment: [:], defaultHome: s.fallback, liveService: { _ in nil })
+        #expect(installer.parkedAgents == ServiceInstaller.parked(beside: s.agents))
+        #expect(s.installer().parkedAgents.path.hasPrefix(s.paths.home.path))
+    }
+
+    /// SVC-7 review m1: installing while an unmanaged service runs (no job loaded) asks it to stop and waits for
+    /// `service.lock` to be free before the job is bootstrapped; one that does not go leaves nothing written.
+    @Test func installStopsAnUnmanagedServiceFirst() throws {
+        let s = try Self.setup()
+        let (program, _) = try Self.programs()
+        let order = Recorder<String>()
+        let launchctl = s.launchctl
+        let stuck = s.installer(waitUntilGone: { _, _ in false }, liveService: { _ in 77 }, stopService: { _ in order.append("stop") })
+        #expect(throws: ServiceInstallerError.self) { try stuck.install(program: program) }
+        #expect(order.values == ["stop"])
+        #expect(launchctl.calls.isEmpty, "nothing bootstrapped beside the running service")
+        #expect(!FileManager.default.fileExists(atPath: stuck.plist.path))
+
+        let refused = s.installer(liveService: { _ in 77 }, stopService: { _ in throw ServiceInstallerError.invalid("no answer") })
+        #expect(throws: ServiceInstallerError.self) { try refused.install(program: program) }
+        #expect(launchctl.calls.isEmpty)
+
+        let fine = s.installer(waitUntilGone: { _, _ in order.append("gone=\(launchctl.calls.isEmpty)"); return true },
+                               liveService: { _ in 77 }, stopService: { _ in order.append("stop") })
+        try fine.install(program: program)
+        #expect(order.values == ["stop", "stop", "gone=true"])
+        #expect(launchctl.calls == [.bootstrap("\(fine.label).plist")])
     }
 
     /// SVC-7 review fix 2: an install over a loaded job unloads it, waits until the service is gone, and only then writes and

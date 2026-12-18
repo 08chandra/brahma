@@ -62,7 +62,9 @@ public final class ServiceLog: @unchecked Sendable {
     public static let fileName = "engine.log"
     /// What the service process itself prints (stdout and stderr: launchd's `StandardOutPath`/`StandardErrorPath`, an
     /// unmanaged run's output). Kept apart from `fileName` (SVC-7 review fix 4): launchd holds its own descriptor on it, so it
-    /// is never renamed; past `rotateBytes` at a start it is emptied in place (writers append, so they go on at its new end).
+    /// is never renamed; past `rotateBytes` it is emptied in place (writers append, so they go on at its new end): at a start,
+    /// and during a run every `captureCheckEvery` log lines (SVC-7 review m4: launchd keeps appending to it while the log
+    /// rotates and caps).
     /// Its lines are the process's raw output: `brahma engine logs --stderr` shows them through the secret gate.
     public static let captureFileName = "engine.stderr.log"
     public static let rotateBytes: Int64 = 20 * 1024 * 1024
@@ -77,11 +79,15 @@ public final class ServiceLog: @unchecked Sendable {
     private var gate: (@Sendable (String) -> String?)?
     private var listener: (@Sendable (String) -> Void)?
     private let clock: @Sendable () -> Date
+    /// The data home whose process-output file is trimmed during the run (nil: a detached log).
+    private let paths: BrahmaPaths?
+    private let captureCheckEvery: Int
+    private var writesSinceCaptureCheck = 0
 
     /// The log at `paths`, opened (and rotated) for this run.
-    public convenience init(paths: BrahmaPaths, clock: @escaping @Sendable () -> Date = { .now }) throws {
+    public convenience init(paths: BrahmaPaths, clock: @escaping @Sendable () -> Date = { .now }, captureCheckEvery: Int = 256) throws {
         let opened = try Self.openRotated(paths: paths)
-        self.init(handle: opened.handle, budget: opened.budget, clock: clock)
+        self.init(handle: opened.handle, budget: opened.budget, clock: clock, paths: paths, captureCheckEvery: captureCheckEvery)
     }
 
     /// A log with no file (the service could not open one): lines still reach the `log` stream's subscribers.
@@ -89,10 +95,13 @@ public final class ServiceLog: @unchecked Sendable {
         ServiceLog(handle: nil, budget: 0, clock: clock)
     }
 
-    private init(handle: FileHandle?, budget: Int64, clock: @escaping @Sendable () -> Date) {
+    private init(handle: FileHandle?, budget: Int64, clock: @escaping @Sendable () -> Date, paths: BrahmaPaths? = nil,
+                 captureCheckEvery: Int = 256) {
         self.handle = handle
         self.budget = budget
         self.clock = clock
+        self.paths = paths
+        self.captureCheckEvery = max(1, captureCheckEvery)
     }
 
     /// The secret gate: set when the Store opens, cleared when it closes.
@@ -116,17 +125,14 @@ public final class ServiceLog: @unchecked Sendable {
     /// Writes `event` with `fields`, as `<ISO time> <event> key=value …`.
     public func write(_ event: StaticString, _ fields: KeyValuePairs<StaticString, LogField> = [:]) {
         let line = Self.line(time: clock(), event: event, fields: fields, gate: lock.withLock { gate })
-        let (out, notify): (Data?, (@Sendable (String) -> Void)?) = lock.withLock {
-            let bytes = Data((line + "\n").utf8)
-            guard handle != nil else { return (nil, listener) }
-            if Int64(bytes.count) <= budget {
-                budget -= Int64(bytes.count)
-                return (bytes, listener)
-            }
-            guard !capped else { return (nil, nil) }
-            capped = true
-            return (Data("\(Self.stamp(clock())) log cap reached; further lines dropped until the engine restarts\n".utf8), nil)
+        let (out, notify, checkCapture): (Data?, (@Sendable (String) -> Void)?, Bool) = lock.withLock {
+            writesSinceCaptureCheck += 1
+            let check = paths != nil && writesSinceCaptureCheck >= captureCheckEvery
+            if check { writesSinceCaptureCheck = 0 }
+            let (out, notify) = take(line)
+            return (out, notify, check)
         }
+        if checkCapture, let paths { trimCaptureNow(paths) }
         if let out, let handle {
             do { try handle.write(contentsOf: out) } catch {
                 // The disk refused the line: the log is best effort, the stream below still gets it.
@@ -134,6 +140,26 @@ public final class ServiceLog: @unchecked Sendable {
             }
         }
         notify?(line)
+    }
+
+    /// What `write` writes for `line` under the cap (and to whom it is streamed). Called with `lock` held.
+    private func take(_ line: String) -> (Data?, (@Sendable (String) -> Void)?) {
+        let bytes = Data((line + "\n").utf8)
+        guard handle != nil else { return (nil, listener) }
+        if Int64(bytes.count) <= budget {
+            budget -= Int64(bytes.count)
+            return (bytes, listener)
+        }
+        guard !capped else { return (nil, nil) }
+        capped = true
+        return (Data("\(Self.stamp(clock())) log cap reached; further lines dropped until the engine restarts\n".utf8), nil)
+    }
+
+    /// The process-output file emptied when it is over `rotateBytes` (best effort: a failure is the next check's).
+    private func trimCaptureNow(_ paths: BrahmaPaths) {
+        do { try Self.trimCapture(try Self.logsDirectory(paths), under: paths.logsDir) } catch {
+            FileHandle.standardError.write(Data("brahma engine: the process output file could not be trimmed\n".utf8))
+        }
     }
 
     /// The line `write` writes (the gate applied, or the free text withheld).

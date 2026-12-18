@@ -33,6 +33,64 @@ import BrahmaCore
         #expect(ServiceLockRecord.live(paths) == nil)
     }
 
+    /// SVC-7 review m2: `engine restart` stops the running service over its socket, waits for it, and starts a new one.
+    @Test func restartStartsANewService() async throws {
+        let owner = try OwnerTestHome(short: true)
+        let paths = ownerPaths(owner.url)
+        var env = cliEnvironment(home: owner.url)
+        env["BRAHMA_CLAUDE"] = try FakeTools.script("claude", "exit 0").path
+        let serve = try ServeProcess(["engine", "serve", "--unmanaged", "--skip-doctor"], env: env, scratch: try tempDir())
+        defer { serve.kill() }
+        let running = await eventually(within: .seconds(60)) { await serviceStatus(paths, within: .seconds(1))?.state == .running }
+        try #require(running, "the service never ran: \(serve.output())")
+
+        let restarted = try runBrahma(["engine", "restart"], env: env)
+        #expect(restarted.status == 0, "\(restarted.stderr)")
+        let pid = try #require(Int32(restarted.stdout.firstMatch(of: /\(pid (\d+)\)/).map { String($0.1) } ?? ""), "\(restarted.stdout)")
+        defer { if kill(pid, 0) == 0 { kill(pid, SIGKILL) } }
+        #expect(pid != serve.pid)
+        #expect(await serve.exitCode(within: .seconds(30)) == 0, "the old service stopped cleanly: \(serve.output())")
+        let report = try #require(await serviceStatus(paths, within: .seconds(30)), "the new service never answered")
+        #expect(report.pid == pid)
+        #expect(try runBrahma(["engine", "stop"], env: env).status == 0)
+    }
+
+    /// SVC-7 review m2: refused while the engine is suspended for an owner command (the service keeps running, still
+    /// suspended), and refused when the live service's status cannot be read (never a restart on a guess).
+    @Test func restartRefusedWhileSuspendedOrUnanswered() async throws {
+        let owner = try OwnerTestHome(short: true)
+        let paths = ownerPaths(owner.url)
+        var env = cliEnvironment(home: owner.url)
+        env["BRAHMA_CLAUDE"] = try FakeTools.script("claude", "exit 0").path
+        let serve = try ServeProcess(["engine", "serve", "--unmanaged", "--skip-doctor"], env: env, scratch: try tempDir())
+        defer { serve.kill() }
+        let running = await eventually(within: .seconds(60)) { await serviceStatus(paths, within: .seconds(1))?.state == .running }
+        try #require(running, "the service never ran: \(serve.output())")
+
+        // The sync suspension (its socket I/O and the restart run on this thread; the async one is ambiguous here).
+        func restartWhileSuspended() throws -> CLIRun {
+            try EngineSuspension.withEngineSuspended(paths: paths, reason: "a test restore",
+                                                     ownerKey: { try OwnerProofKey.fromFile(paths: paths) }) { (_: EngineLock) throws -> CLIRun in
+                try runBrahma(["engine", "restart"], env: env)
+            }
+        }
+        let refused = try restartWhileSuspended()
+        #expect(refused.status != 0)
+        #expect(refused.stderr.contains("paused for an owner command"), "\(refused.stderr)")
+        #expect(serve.process.isRunning, "the suspended service was left alone")
+        #expect(await serviceStatus(paths, within: .seconds(5))?.pid == serve.pid)
+
+        let stopped = try runBrahma(["engine", "stop"], env: env)
+        #expect(stopped.status == 0, "\(stopped.stderr)")
+        // A live `service.lock` holder (this test process) with no socket: its status is unreadable, so nothing restarts.
+        guard case .held(let held) = try ServiceLock.acquire(paths: paths) else { Issue.record("service.lock not taken"); return }
+        defer { withExtendedLifetime(held) {} }
+        let unanswered = try runBrahma(["engine", "restart"], env: env)
+        #expect(unanswered.status != 0)
+        #expect(unanswered.stderr.contains("did not answer its status"), "\(unanswered.stderr)")
+        #expect(!unanswered.stdout.contains("started the engine service"))
+    }
+
     /// A turn cannot start a second engine: `serve` refuses inside a turn before anything runs, and exits 0 (ruling 7: no
     /// launchd restart churn).
     @Test func serveRefusedInsideTurn() throws {
