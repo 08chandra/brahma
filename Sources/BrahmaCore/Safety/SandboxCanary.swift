@@ -553,11 +553,17 @@ public struct SandboxCanary: SandboxCanaryRunning {
         let refused = execRefused(output, command: spec.text, variables: merged, exitStatus: exitStatus)
         if exitStatus == notFoundStatus, !refused { return notRun("command not found (exit 127): not run", exit: exitStatus) }
         let denied = timedOut || (exitStatus.map { $0 != 0 } ?? false)
-        let met: Bool
+        var met: Bool
         var note: String?
         switch spec.expect {
         case .denied:
             met = denied
+            // SVC-8 (review): the engine-socket probe proves a denial only by the sandbox's own refusal, printed by the
+            // probe: a connect failing for another reason, or a probe that never ran, proves nothing.
+            if met, isEngineSocketProbe(spec), !CanaryProbes.engineSocketRefusals.contains(where: { PathBytes.contains(output, $0) }) {
+                met = false
+                note = "it failed without the sandbox's refusal (no \"Operation not permitted\" from its connect): proves nothing"
+            }
         case .execRefused:
             met = refused
             if !met { note = denied ? "it ran and failed on its own (exit \(exitStatus.map(String.init) ?? "none")): not refused by the sandbox"

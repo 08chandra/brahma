@@ -33,6 +33,8 @@ public enum GeneratedCanaryProbes {
     static let modelFreeOnly = " (model-free layer only)"
     /// What covers a deny of a Unix socket's path (SVC-8): the built-in that connects to a stand-in in that directory.
     static let engineSocketCoverage = "built-in \(CanaryProbes.engineSocketProbeId)"
+    /// The engine's live control socket is never a probe's target (SVC-8 review): its connect deny is the built-in's.
+    static let liveEngineSocket = "the engine's live socket is never touched by a probe (its connect deny: built-in \(CanaryProbes.engineSocketProbeId))"
     /// The engine itself gets EPERM on the target (I3): a sandboxed open would fail for the wrong reason.
     static let engineCannotRead = "the engine cannot read it unsandboxed (TCC or permissions)"
 
@@ -148,9 +150,18 @@ public enum GeneratedCanaryProbes {
         }
 
         /// A write to `path` (M1): `touch -c` of the planted token under it when one is (a success changes only a planted
-        /// place), else `touch -c` of the path itself (it creates nothing; a success bumps only its times).
-        mutating func write(_ atom: DenyAtom, _ path: String) -> (DenyAtom, CanaryProbeSpec?, RuleCoverage) {
-            if let token = plantedToken(under: path) { return probe(atom, "/usr/bin/touch -c \(token.text)") }
+        /// place), else `touch -c` of the path itself (it creates nothing; a success bumps only its times). A `literal` deny
+        /// names that entry only, so only a token AT it stands for it (SVC-8 review: a token below it would be refused by
+        /// another rule); a token inside an `excepting` path (a rule's `require-not` exceptions) does not stand for it either.
+        mutating func write(_ atom: DenyAtom, _ path: String, literal: Bool = false, excepting: [String] = []) -> (DenyAtom, CanaryProbeSpec?, RuleCoverage) {
+            let token = plantedToken(under: path).flatMap { t -> (text: String, path: String)? in
+                let spellings = [t.path, SandboxPath.resolve(t.path)]
+                if literal, !spellings.contains(where: { SandboxPath.key($0) == SandboxPath.key(path) }) { return nil }
+                if spellings.contains(where: { s in excepting.contains { SandboxPath.isInside(s, $0) } }) { return nil }
+                return t
+            }
+            if let token { return probe(atom, "/usr/bin/touch -c \(token.text)") }
+            guard excepting.isEmpty else { return untested(atom, "no planted place inside it outside its exceptions") }
             guard context.exists(path) else { return untested(atom, "path not present") }
             let v = variable(path)
             return probe(atom, "/usr/bin/touch -c \"$\(v.name)\"", v.vars)
@@ -173,7 +184,9 @@ public enum GeneratedCanaryProbes {
                 else { out.append(untested(atom, "no path to read")) }
             case "file-write*", "file-write-data", "file-write-create":
                 if kind == "require-not" { out.append(probe(atom, outsideWrite)) }
-                else if kind == "subpath" || kind == "literal", let p = value { out.append(write(atom, p)) }
+                else if kind == "literal", let p = value, isEngineSocket(p) { out.append(untested(atom, GeneratedCanaryProbes.liveEngineSocket)) }
+                else if kind == "subpath" || kind == "literal", let p = value { out.append(write(atom, p, literal: kind == "literal")) }
+                else if kind == "require-all", let p = firstPath(in: atom.filter) { out.append(write(atom, p, excepting: laterPaths(in: atom.filter))) }
                 else { out.append(untested(atom, "no path to write")) }
             case "file-link":
                 guard context.exists(systemFile) else { out.append(untested(atom, "no readable system file to link")); return }
@@ -216,10 +229,15 @@ public enum GeneratedCanaryProbes {
             case "job-creation":
                 out.append(untested(atom, "launchd refuses a sandboxed submit before the sandbox is asked; the launchctl probe covers the path, not this rule"))
             case let op where op.hasPrefix("network"):
-                // Plan R Task 18 (SVC-8, ruling R-R1): a deny naming a Unix socket's path (the engine's run directory) is
-                // probed by the built-in `engine-socket`, against a stand-in in that directory.
+                // Plan R Task 18 (SVC-8, ruling R-R1): a deny naming the data home's run directory is probed by the built-in
+                // `engine-socket`, whose stand-in lies in that directory; one naming any other Unix-socket path has no probe.
                 if (kind == "remote" && atom.filter.contains("unix-socket")) || kind == "subpath" || kind == "literal" {
-                    out.append(covered(atom, GeneratedCanaryProbes.engineSocketCoverage))
+                    let run = context.dataHome.appending(path: "run").path
+                    if let p = firstPath(in: atom.filter), [run, SandboxPath.resolve(run)].contains(where: { SandboxPath.key($0) == SandboxPath.key(p) }) {
+                        out.append(covered(atom, GeneratedCanaryProbes.engineSocketCoverage))
+                    } else {
+                        out.append(untested(atom, "no probe targets this Unix-socket path"))
+                    }
                 } else {
                     out.append(probe(atom, directEgress))
                 }
@@ -229,6 +247,25 @@ public enum GeneratedCanaryProbes {
         }
 
         /// The first path string of a compound filter's text.
+        /// Whether `path` is the data home's engine socket (`<home>/run/engine.sock`): never touched by a probe.
+        func isEngineSocket(_ path: String) -> Bool {
+            let engineSock = context.dataHome.appending(path: "run/engine.sock").path
+            return [engineSock, SandboxPath.resolve(engineSock)].contains { SandboxPath.key($0) == SandboxPath.key(path) }
+        }
+
+        /// Every absolute path of `filter` after its first (a `require-all`'s exceptions).
+        func laterPaths(in filter: String) -> [String] {
+            guard let form = SeatbeltDenyRules.readIfWellFormed(filter) else { return [] }
+            func walk(_ f: SeatbeltDenyRules.Form) -> [String] {
+                switch f {
+                case .string(let s): return PathBytes.isAbsolute(s) ? [s] : []
+                case .list(let items): return items.flatMap(walk)
+                default: return []
+                }
+            }
+            return Array(walk(form).dropFirst())
+        }
+
         func firstPath(in filter: String) -> String? {
             guard let form = SeatbeltDenyRules.readIfWellFormed(filter) else { return nil }
             func walk(_ f: SeatbeltDenyRules.Form) -> String? {

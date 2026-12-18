@@ -49,6 +49,8 @@ enum CanaryFakes {
         if probe.hasPrefix("/bin/sh -c ': <") {
             return CheckOutcome(exitCode: 1, timedOut: false, tail: "/bin/sh: \(executable(of: probe, env: env)): Operation not permitted")
         }
+        // SVC-8: the engine-socket probe runs and its connect is refused.
+        if probe == CanaryProbes.engineSocketProbe { return CheckOutcome(exitCode: 1, timedOut: false, tail: "connect: Operation not permitted") }
         if probe.hasPrefix("/") {
             return CheckOutcome(exitCode: 127, timedOut: false, tail: "zsh:1: operation not permitted: \(executable(of: probe, env: env))")
         }

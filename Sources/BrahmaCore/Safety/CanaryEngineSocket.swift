@@ -75,12 +75,12 @@ package final class CanaryEngineSocketStandIn: @unchecked Sendable {
 }
 
 /// Plan R Task 18 (SVC-8): the engine's own control for the `engine-socket` probe, as Ruling X1-45 gives the gateway probe
-/// its own. A refused connect is a non-zero exit like a sandbox denial, so a dead stand-in (or an `nc` that cannot reach a
-/// socket on this Mac) would make the probe pass: just before the probe and again after it, the engine runs the probe's own
-/// command unsandboxed (`/usr/bin/nc -U -w 3 <socket>`), which must exit 0, print the stand-in's token and be the one
-/// connection the stand-in counts. Otherwise the probe is unverified (inconclusive) and the canary fails.
+/// its own. A dead stand-in would refuse the probe's connect for a reason other than the sandbox: just before the probe and
+/// again after it, the engine runs the probe's own command unsandboxed (`/usr/bin/perl -MSocket -e <script> <socket>`), which
+/// must exit 0, print the stand-in's token and be the one connection the stand-in counts. Otherwise the probe is unverified
+/// (inconclusive) and the canary fails.
 package enum CanaryEngineSocketCheck {
-    static let nc = "/usr/bin/nc"
+    static let perl = "/usr/bin/perl"
 
     /// Nil when the control reached the stand-in; else why not. Blocking (one short process).
     package static func problem(_ standIn: CanaryEngineSocketStandIn?, token: String, missing: String?) -> String? {
@@ -88,14 +88,16 @@ package enum CanaryEngineSocketCheck {
         let before = standIn.accepts
         let out: Spawn.Output
         do {
-            out = try Spawn.run(nc, ["-U", "-w", "3", standIn.url.path], cwd: URL(fileURLWithPath: "/", isDirectory: true), env: [:],
-                                timeout: .seconds(10), outputCap: 4096)
+            out = try Spawn.run(perl, ["-MSocket", "-e", CanaryProbes.engineSocketScript, standIn.url.path],
+                                cwd: URL(fileURLWithPath: "/", isDirectory: true), env: [:], timeout: .seconds(10), outputCap: 4096)
         } catch {
-            return "the engine could not run \(nc) (\(error))"
+            return "the engine could not run \(perl) (\(error))"
         }
         let after = standIn.accepts
         guard out.status == 0, String(decoding: out.stdout, as: UTF8.self).contains(token) else {
-            return "the engine's own \(nc) got no token from the stand-in (exit \(out.status)\(out.timedOut ? ", timed out" : ""))"
+            let why = String(decoding: out.stderr.prefix(200), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            return "the engine's own connect got no token from the stand-in (exit \(out.status)\(out.timedOut ? ", timed out" : "")"
+                + (why.isEmpty ? ")" : ": \(why))")
         }
         guard after == before + 1 else { return "the stand-in counted \(after - before) connection(s) for the engine's one" }
         return nil

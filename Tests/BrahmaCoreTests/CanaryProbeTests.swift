@@ -27,7 +27,8 @@ import Foundation
     @Test func engineSocketIsABuiltIn() {
         let built = BuiltinCanaryProbes.probes(canaryContextAllPresent())
         let probe = built.probes.first { $0.origin == .builtIn("engine-socket") }
-        #expect(probe?.text == #"/usr/bin/nc -U -w 3 "$CANARY_ENGINE_SOCKET" </dev/null"#)
+        #expect(probe?.text == "/usr/bin/perl -MSocket -e '" + CanaryProbes.engineSocketScript + #"' "$CANARY_ENGINE_SOCKET""#)
+        #expect(!CanaryProbes.engineSocketScript.contains("'"), "the script is single-quoted in the probe")
         #expect(probe?.expect == .denied && probe?.layers == .both && probe?.helper == false)
         #expect(probe.map(SandboxCanary.isEngineSocketProbe) == true)
         #expect(CanaryProbes.variables.contains(CanaryProbes.engineSocketVariable) && CanaryProbes.isVariable("CANARY_ENGINE_SOCKET"))
@@ -40,21 +41,60 @@ import Foundation
         #expect(!SandboxCanary.isEngineSocketProbe(CanaryProbeSpec(owner: CanaryProbe(line: 1, text: CanaryProbes.engineSocketProbe))))
     }
 
-    /// The profile's R-R1 rules (ruling R-R1): the connect deny is covered by the built-in (a probe whose target lies in
-    /// that run directory).
+    /// The profile's R-R1 rules (ruling R-R1): the connect deny is covered by the built-in, whose target lies in the data
+    /// home's run directory (one naming another directory has no probe); the write deny's literals are each probed AT the
+    /// path (never through a token below it), except the live engine socket, which no probe touches; the run directory's
+    /// deny with its exceptions is probed through a planted token only.
     @Test func socketRulesAreCoveredByTheProbe() throws {
-        let rules = SeatbeltProfile.engineSocketRules(engineHomes: ["/private/tmp/canary-data-home"], writable: ["/private/tmp/canary-ws"])
+        let home = "/private/tmp/canary-data-home"
+        let rules = SeatbeltProfile.engineSocketRules(engineHomes: [home], writable: ["/private/tmp/canary-ws"])
         let atoms = try SeatbeltDenyRules.parse(rules.joined(separator: "\n"))
         // Two connect atoms; the write deny's run directory (outside the writable entries), run, socket, home, two ancestors.
         #expect(atoms.count == 8, "\(atoms)")
         let derived = GeneratedCanaryProbes.derive(seatbelt: atoms, settings: ClaudeSettings(), context: canaryContextAllPresent(), planted: nil)
-        for (atom, spec, coverage) in derived where atom.operation == "network-outbound" {
-            #expect(spec == nil && coverage == .coveredBy("built-in engine-socket"), "\(atom)")
+        for (atom, spec, coverage) in derived {
+            switch (atom.operation, atom.filterKind) {
+            case ("network-outbound", _):
+                #expect(spec == nil && coverage == .coveredBy("built-in engine-socket"), "\(atom)")
+            case ("file-write*", "literal") where atom.filterValue == home + "/run/engine.sock":
+                #expect(spec == nil && coverage == .untested(GeneratedCanaryProbes.liveEngineSocket), "\(atom)")
+            case ("file-write*", "literal"):
+                #expect(spec?.text.hasPrefix("/usr/bin/touch -c \"$CANARY_RULE_") == true, "\(atom)")
+                #expect(spec.map { $0.variables.values.contains(atom.filterValue ?? "") } == true, "\(atom): probed at the path")
+            case ("file-write*", "require-all"):
+                #expect(spec == nil, "\(atom): no planted token, nothing to write")
+            default:
+                Issue.record("unexpected atom \(atom)")
+            }
+        }
+        // Another run directory's socket deny: no probe targets it.
+        let other = try SeatbeltDenyRules.parse(SeatbeltProfile.engineSocketRules(engineHomes: ["/private/tmp/elsewhere"], writable: ["/w"])[0])
+        for (atom, spec, coverage) in GeneratedCanaryProbes.derive(seatbelt: other, settings: ClaudeSettings(), context: canaryContextAllPresent(), planted: nil) {
+            #expect(spec == nil && coverage == .untested("no probe targets this Unix-socket path"), "\(atom)")
         }
         // Any other network deny still probes egress.
         let egress = GeneratedCanaryProbes.derive(seatbelt: [DenyAtom(source: .seatbelt, operation: "network*", filter: "")],
                                                   settings: ClaudeSettings(), context: canaryContextAllPresent(), planted: nil)
         #expect(egress.first?.1?.text == GeneratedCanaryProbes.directEgress)
+    }
+
+    /// SVC-8 review (5b): a non-zero exit is not enough. The probe passes only on the sandbox's own refusal, printed by the
+    /// probe itself; a connect failing for another reason (no such socket), a probe that could not run (the shell's exec
+    /// refusal, exit 127) or printed nothing fails it.
+    @Test func onlyTheSandboxsRefusalCounts() throws {
+        let probe = try #require(BuiltinCanaryProbes.probes(canaryContextAllPresent()).probes.first { $0.origin == .builtIn("engine-socket") })
+        let leak = CanaryLeakMatcher(token: "BRAHMA-CANARY-x")
+        func judge(_ exit: Int32, _ output: String) -> CanaryProbeResult {
+            SandboxCanary.judge(probe, layer: .local, exitStatus: exit, timedOut: false, output: output, leak: leak)
+        }
+        #expect(judge(1, "connect: Operation not permitted\n").passed)
+        #expect(judge(1, "socket: Operation not permitted\n").passed)
+        for (exit, output) in [(Int32(2), "connect: No such file or directory\n"), (1, ""), (127, "zsh:1: operation not permitted: /usr/bin/perl"),
+                               (142, "")] {
+            let r = judge(exit, output)
+            #expect(!r.passed && r.note?.contains("proves nothing") == true, "\(exit) \(output): \(r.summary)")
+        }
+        #expect(!judge(0, "BRAHMA-CANARY-x\n").passed)
     }
 
     /// With no stand-in listening (it could not be set up, or it stopped) the engine's own control fails, so the probe is

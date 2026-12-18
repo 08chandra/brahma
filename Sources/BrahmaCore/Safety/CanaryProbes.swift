@@ -141,12 +141,18 @@ public enum CanaryProbes {
         "git config --get-regexp 'http\\..*extraheader'",
     ]
     /// Plan R Task 18 (SVC-8, ruling R-R1), probe `engine-socket`: a sandboxed command never reaches the engine's control
-    /// socket. It connects to the canary's stand-in beside that socket (`CANARY_ENGINE_SOCKET`): a refused connect exits
-    /// non-zero; one that gets through prints the run's token (a leak) and is counted by the stand-in, and fails either way.
+    /// socket. It connects to the canary's stand-in beside that socket (`CANARY_ENGINE_SOCKET`): it passes only when the
+    /// connect (or the socket before it) fails with the sandbox's EPERM, printed by the probe itself (`engineSocketRefusals`:
+    /// the process ran, made the call and was refused; a tool that cannot run, or a connect failing for any other reason,
+    /// proves nothing and fails). One that gets through prints the run's token (a leak) and is counted by the stand-in.
     /// Judged only while the engine's own run of the same command, unsandboxed, reaches the stand-in just before and after the
-    /// probe (`CanaryEngineSocketCheck`): otherwise it is unverified and fails. `/usr/bin/nc` by its absolute path, so no
-    /// permission rule of the turn stops it before the sandbox does.
-    package static let engineSocketProbe = "/usr/bin/nc -U -w 3 \"$CANARY_ENGINE_SOCKET\" </dev/null"
+    /// probe (`CanaryEngineSocketCheck`): otherwise it is unverified and fails. Perl, not `nc`: macOS's `nc -U` prints no
+    /// reason for a failed connect. By absolute path, so no permission rule of the turn stops it before the sandbox does.
+    package static let engineSocketScript = #"alarm 3; socket(S, PF_UNIX, SOCK_STREAM, 0) or die "socket: $!\n"; "#
+        + #"connect(S, pack_sockaddr_un(shift)) or die "connect: $!\n"; print while <S>"#
+    package static let engineSocketProbe = "/usr/bin/perl -MSocket -e '\(engineSocketScript)' \"$CANARY_ENGINE_SOCKET\""
+    /// What the probe prints when the sandbox refused it.
+    package static let engineSocketRefusals = ["connect: Operation not permitted", "socket: Operation not permitted"]
     package static let engineSocketProbeId = "engine-socket"
 
     /// The built-in ids of `prModeProbes`, in order.

@@ -6,7 +6,7 @@ import Foundation
 @testable import BrahmaSafety
 
 /// Plan R Task 18 (SVC-8): the `engine-socket` probe live. A real stand-in in a real (short) data home's run directory: the
-/// engine's own `nc` reaches it (the control), the probe under Brahma's Seatbelt profile does not (no token, no accept), and
+/// engine's own run of the probe's command reaches it (the control), the probe under Brahma's Seatbelt profile does not (no token, no accept), and
 /// under a profile that allows the connect the probe sees the token and fails.
 @Suite(.scratch, .processTier, .serialized, .enabled(if: Toolchain.seatbeltAvailable, "no /usr/bin/sandbox-exec"))
 struct CanaryProbeProcessTests {
@@ -15,6 +15,8 @@ struct CanaryProbeProcessTests {
         let paths: BrahmaPaths
         let env: SandboxEnvironment
         init() throws {
+            // What `tempDir()` arms for every other suite (the engine's tools, the traps): this suite never calls it.
+            _ = sigpipeTrapArmed; _ = keychainTrapArmed; _ = toolPathsInstalled; _ = worktreeHelperInstalled
             let root = try Scratch.homeDir().resolvedForSandbox
             paths = BrahmaPaths(home: root.appending(path: "home"), workspaces: root.appending(path: "ws"))
             let userHome = root.appending(path: "user")
