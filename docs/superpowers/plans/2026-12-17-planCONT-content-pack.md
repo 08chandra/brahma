@@ -2,16 +2,23 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 >
-> **Execution:** subagent-driven, as **lane B beside CHAN** (consolidated plan §3.2, §10 Q3; the code-lane cap is 4 since the controller's 2026-12-17 ruling, recorded as consolidated §10.2 as amended and in the ledger), on branch `cont` cut from `main` after GATE-3 and DOG-1. Each task works in a worktree under `~/brahma-wt/cont-<n>` and rebases onto `main` when another lane merges. **Kernel edits stay strictly serialized**: four kernel commits are queued across CONT and CHAN (K-C1, K-C2, K-C3 here; CHAN-6 step 1's `EgressProxy(channelEndpoints:)`). Each merges to `main` **alone and ahead of its lane's squash**, after its own review. **No CONT sub-lane runs while a K-C commit is open** (from its first edit until it is on `main`). **Models** (consolidated §6, amended by the owner on 2026-12-17): Opus implements and an independent Opus reviews every task. **Fable at high effort** reviews K-C1, K-C2 and K-C3, the security-flagged tasks (CONT-2, CONT-4, CONT-8, CONT-9) and the final branch review. Never Sonnet or Haiku.
+> **Execution:** subagent-driven, as **lane B beside CHAN** (consolidated plan §3.2, §10 Q3; the code-lane cap is 4 since the controller's 2026-12-17 ruling, recorded as consolidated §10.2 as amended and in the ledger), on branch `cont` cut from `main` after GATE-3 and DOG-1. Each task works in a worktree under `~/brahma-wt/cont-<n>` and rebases onto `main` when another lane merges. **Kernel edits stay strictly serialized** (controller ruling, 2026-12-17, for both CONT and CHAN): four kernel commits are queued across the two lanes, K-C1, K-C2 and K-C3 here and CHAN-6a's `EgressProxy(channelEndpoints:)`. **At most one is in flight across all lanes.** Each reviewed kernel commit lands on `main` **alone, right after its review**, ahead of its lane's squash, and every lane rebases onto it. **No CONT sub-lane runs during a kernel window** (any lane's kernel commit, from its first edit until it is on `main`). CHAN-10b's second implementer is barred during a kernel window too. **Models** (consolidated §6, amended by the owner on 2026-12-17): Opus implements and an independent Opus reviews every task. **Fable at high effort** reviews K-C1, K-C2 and K-C3, the security-flagged tasks (CONT-2, CONT-4, CONT-8, CONT-9) and the final branch review. Never Sonnet or Haiku.
 >
-> **Revision.** Rev 1 was `cd67de7b`. **Rev 2 (this file)** folds in the Fable review of rev 1, which returned READY WITH EDITS (B1–B4, H1–H6, M1–M8, the lows) and the controller's cuts. The plan is CONT-0's deliverable, written on 2026-12-17 before DOG-1 under the owner's delegation ("do what is best"; "you don't need to ask me for permission to make design changes"). It is **revisited after DOG-1** (ledger 2026-12-17, controller ruling 4): Task CONT-0 records the drift and the DOG-1 findings before CONT-1 starts.
+> **Revision.** Rev 1 was `cd67de7b`. Rev 2 (`51bc649d`) folded in the Fable review of rev 1, which returned READY WITH EDITS (B1–B4, H1–H6, M1–M8, the lows) and the controller's cuts. **Rev 2.1 (this file)** folds in the Fable fix-check of rev 2:
+> - the six ruling gaps F1–F6;
+> - the should-fixes: deny-default reads, auto-merge stated off, the VM-image exception (R36), parked host asks, the re-sizing;
+> - the kernel-merge ruling.
+>
+> The same commit edits the CHAN plan for the cross-lane points. The plan is CONT-0's deliverable, written on 2026-12-17 before DOG-1 under the owner's delegation ("do what is best"; "you don't need to ask me for permission to make design changes"). It is **revisited after DOG-1** (ledger 2026-12-17, controller ruling 4): Task CONT-0 records the drift and the DOG-1 findings before CONT-1 starts.
 
 **Goal:** Brahma runs a governed **content company** end to end, from a brief to a cited 15–25-page research report.
 - **Roles:** an editor-in-chief, writers, researchers, a fact-checker, a copy editor and a layout designer.
 - **Checks:** plain-code kits (words, style, structure, spelling, links, citations, build). Pages are fetched only from hosts the owner approved, and fetched page text never reaches a prompt.
 - **Owner gates:** the owner signs off the outline and the final manuscript. The sign-off is fail-closed.
 - **Editions:** PDF and EPUB are built locally and reproducibly from `main`. An edition is marked `draft` unless its inputs equal what the owner signed off.
-- **Toolchains:** nothing is bundled, re-hosted or downloaded except two dictionary files.
+- **Toolchains:** nothing is bundled or re-hosted. Nothing is downloaded except:
+  - two dictionary files;
+  - inside the locally built VM image, pinned upstream pandoc and typst (R36).
 - **Software pack:** it behaves exactly as today, proven by golden tests.
 
 **Architecture:**
@@ -29,24 +36,24 @@
   - the rebased re-check;
   - the merge-queue check.
 
-  It runs as argv, with no shell, under new kernel purposes `kit`/`citeMatch`/`edition` that have no network and no agent commands. Results come back through an engine-only directory, never the writable tree. The kit config's hash is part of the item's check revision and snapshot. The agent's own check command, if any, runs afterwards under `.check`, unchanged.
+  It runs as argv, with no shell, under new kernel purposes `kit`/`citeMatch`/`edition` that have no network and no agent commands. Results come back through an engine-only directory, never the writable tree. The kit config's hash, which covers tool ids and versions but not paths, is stored on the run and the item. A change to it re-verifies the item at the same round: never tamper, never charged to the item (R8). The agent's own check command, if any, runs afterwards under `.check`, unchanged.
 - **`BrahmaCheckKit` is pure.** It parses and judges text and never starts a process. The engine orchestrates every tool run: `hunspell`, `pandoc` (with `typst`) and `brahma-pdf`. Each runs as a separate sandboxed process, and its output is handed back to the kit.
 - **Network kits fetch only from approved hosts.**
   - `links` and `cite` emit a fetch list.
-  - The engine fetches only hosts on the company's **owner-approved source-host list** or covered by its web grants. Every other host gets `hostNotApproved` and goes into **one batched owner ask per run**.
+  - The engine fetches only hosts on the company's **owner-approved source-host list**, or covered by an owner-approved exact-host grant at company or role scope. Every other host gets `hostNotApproved`, goes into **one batched owner ask per run**, and the run is parked until the owner answers.
   - Fetching uses a new helper op `sourceFetch`: https on 443 only, through the egress proxy, with no redirects inside the op.
-  - The engine follows up to 5 hops. Each hop's host must be on the same list, and redirect targets are never recorded or shown.
+  - The engine follows up to 5 hops. Each hop's host must pass the same check. Of a redirect, only the hop's host is ever shown, and only in the host ask.
   - PDF bodies go through `brahma-pdf --text`. Quotes are matched by `brahma-check match` under `citeMatch`, with no network and no workspace read.
   - Only pass/fail, the original URL and the citation key reach any record or prompt.
 - **Toolchains are the owner's.** pandoc, typst and Hunspell are detected in safe PATH directories (Homebrew included) and version-checked. When one is missing, the engine posts an **owner-level notice** (not a company ask) with the exact `brew install` line, and the check is **inconclusive**, never passed. The engine downloads only the en_US dictionary: two pinned, sha256-checked files plus their licence README, by an owner-shell command.
 - **The owner sign-off is fail-closed at a single choke point.**
-  - `enqueueApproved` (`Store+MergeQueue.swift:117`) refuses to queue an item whose persisted `signOffRequired` is true unless `signOffApproval` matches the item's current review round and verified tree.
+  - `enqueueApproved` (`Store+MergeQueue.swift:117`) refuses to queue an item whose persisted `signOffRequired` is true unless `signOffApproval` matches the item's current review round and its own change (`changeId`, a patch-id against the merge base). A rebase that leaves the change intact keeps the approval; one that alters it files a fresh ask.
   - The `signOff` ask is filed in `approveForMerge`. `completeIfAlreadyInMain` and auto-merge obey the same rule. PR mode hands off only through the queue, so no PR is opened before sign-off.
   - Gated paths are matched case-folded and NFC, with rename detection off and both sides of a change counted. When paths cannot be read, the item is held.
 - **Editions are local releases.**
   - Recipes are argv with a flag allow-list. The engine sanitizes the pandoc defaults file and adds the absolute typst path itself.
   - Editions run under the `edition` purpose with no network. Each becomes `R-<n>` of kind `edition`, in its own table that shares the release numbering.
-  - An edition is `draft` unless the tree of its input paths equals the tree of the same paths at the signed-off final manuscript.
+  - An edition is `draft` unless the tree of its input paths equals the tree of the same paths at the `main` commit where the signed-off final manuscript landed.
   - `brahma release export` copies an edition out. Anything that leaves Brahma is a CHAN channel action.
 
 **Tech Stack:** Swift 6 (manifest `swift-tools-version: 6.0`, `.macOS(.v14)`), SwiftPM, GRDB 7, Swift Testing; owner-installed pandoc 3.x with typst as its PDF engine (no LaTeX); owner-installed Hunspell 1.7 with the SCOWL en_US dictionary (LibreOffice `dictionaries` repository, pinned commit); PDFKit only inside `brahma-pdf`.
@@ -57,7 +64,7 @@
 - `docs/packs/README.md` and `docs/packs/content.json` (PRE-8);
 - `docs/research/x3-0-licences.md` (PRE-7);
 - the X4 VM plan (format model);
-- the CHAN-0 plan (`/Users/chandra/brahma-wt/plan-chan/docs/superpowers/plans/2026-12-17-planCHAN-approved-channels.md`, `d28d2550`);
+- the CHAN plan, rev 2.1 at `9c922b2b` on `origin/main` (`docs/superpowers/plans/2026-12-17-planCHAN-approved-channels.md`; this commit also edits it, §5);
 - the code on `main` at `a9c44d0c` (tree `93e59665` plus docs);
 - `planR` at `d0a443a3` for the post-SVC layout.
 
@@ -89,22 +96,22 @@ The owner delegated design. Each row is the default the lane starts from; a task
 | R2 | Model classes | `RoleTemplate` stores `modelClasses: [String: ModelClass]`. v2 declares classes (`deep`/`standard`/`fast`). Legacy `opus`/`sonnet`/`haiku` decode in both schemas; in v2 they also give a warning. `models: [String: String]` becomes computed and returns the Claude family name (`ModelClass.claudeFamily`). `ModePolicy` (`Orchestrator+Modes.swift:22`; `Work/ModePolicy.swift:415,473`) and `RoleCards.render` (`RoleCards.swift:18`) therefore see today's strings. | Gives the spec its classes with no behaviour change. |
 | R3 | `functions` | Accepted (Q7). Keys are `ceo` and `cto` only. `PackFunction` is `CodingKeyRepresentable`, so the dictionary encodes as a JSON object. `IndustryPack.roles(for:)` returns `functions[f] ?? rolesCovering(f.rawValue)`.<br>**ceo** = head of company: escalation, succession, the CEO map tier, approver de-duplication.<br>**cto** = head of production quality: `set_main_check`, last-resort reviewer and auditor, release-rescind notices, `#architecture`, the repo-import assignee, OrgGenerator's lead executive.<br>A schema-2 pack must resolve both. | Two functions cover every call site the inventory found. The vocabulary matches `actingRole == "ceo"` and `covers`. |
 | R4 | Web read and source hosts (B1, H4) | **One field.** The pack's `access.sourceHosts` is a list of **suggested** exact hosts (≤ 100, no wildcard, `DomainMatcher.isValidPattern`, not `SandboxDomains.isForbidden`). The company's **owner-approved** list is a new column, `company.sourceHosts`. The owner sets it with `brahma sources <co> list\|add <host…>\|add --suggested\|rm <host>`, or by approving a batched `sourceHosts` ask.<br>**`access.webRead`** names the roles the `readonly-web-engineers` preset serves. Absent, it falls back to `engineeringRoles.flatMap(rolesCovering)`. For packs that declare `access`, the preset approves hosts in the **approved** `sourceHosts`; for software it keeps `docsHosts`, unchanged.<br>**Content:** `webRead = [researcher, fact-checker]`. `writer` is dropped: writers work from research briefs.<br>Taint rules are unchanged. The preset raw value `readonly-web-engineers` stays (it is stored in the DB); a pack-aware label is POL/GEN work. | One owner-controlled list drives both agent web reads and engine fetches. Exact hosts bound exfiltration. |
-| R5 | Fetch rules (B1, M4) | `sourceFetch` fetches a host only if it is in `company.sourceHosts` or covered by an active company web grant (`Grants`, `GrantKind.webDomain`).<br>Any other host gets outcome `hostNotApproved`, which makes the run **inconclusive**. Each run files **one** batched reserved `sourceHosts` ask that lists those hosts (≤ 50). It merges into an open one, if any. Approving adds every listed host. Declining makes those URLs **fail** with "the owner declined <host>".<br>**Redirects:** the op never follows them (`--max-redirs 0`). The engine follows ≤ 5 hops, and every hop's host must pass the same list check. `Location` is parsed with bounds: ≤ 2000 bytes, relative refs resolved against the current URL, https only, port 443 only, no userinfo, `isSiteHost` true. Redirect targets are **never recorded, shown or logged**; outcomes name only the original URL.<br>Body ≤ 5 MiB, enforced by curl `--max-filesize` **and** by the helper's FSIZE limit. **No fetch cache** (controller cut). | This is the review's B1. No host is fetched unless the owner approved it, and no redirect launders a host. |
-| R6 | Kit config and kit inputs (H5) | `kitDefaults`, each rule's `args`, the item's `kitParams` and the toolchain paths are merged by the engine into a config file in the **engine-only** kit directory (`<home>/run/kit/<runId>/config.json`). It is passed by path and never put in the environment or the export.<br>**Kit-input files** (`style/house-style.yaml`, `style/banned.txt`, `style/words.txt`) are read **from `main`'s tree** (copied read-only into the kit directory), not from the item. The only exception is an item of the pack's designated `styleItemType` (content: `style-guide`), whose own files are used.<br>Any other item that changes a kit-input path gets the review flag `kit-input` and is never auto-merged. | A writer cannot loosen its own checks by editing `banned.txt` in the same change. |
+| R5 | Fetch rules (B1, M4; fix-check F3, F4) | **Which hosts count:** `sourceFetch` fetches a host only if it is in `company.sourceHosts`, or is covered by an **owner-approved exact-host** web grant: `GrantKind.webDomain`, `approvedBy == "owner"`, scope `company` or `role`, not revoked or expired, a value with no wildcard. **These do not count:** preset-approved grants (`approvedBy "preset:…"`), wildcard patterns, grants scoped to an agent, an item or `once`, and the pack's suggested hosts until the owner approves them.<br>**Unapproved hosts:** each one gets outcome `hostNotApproved`, and the run is **parked**: it waits without spending the inconclusive retry budget. Each run files **one** batched reserved `sourceHosts` ask that lists those hosts (≤ 50). It merges into an open one, if any. Approving adds every listed host and resumes the network phase. Declining makes those URLs **fail** with "the owner declined <host>". An ask that expires unanswered makes the run inconclusive once, under the existing semantics.<br>**Redirects:** the op never follows them (`--max-redirs 0`). The engine follows ≤ 5 hops, and every hop's host must pass the same check. `Location` is parsed with bounds: ≤ 2000 bytes, relative refs resolved against the current URL, https only, port 443 only, no userinfo, `isSiteHost` true. **A hop's host is the only part of a redirect that is ever recorded or shown**, and only in the `sourceHosts` ask. There it is validated by `isSiteHost`, rendered as gated text, and labelled "reached by a redirect from <original host>". The path, query and fragment of a redirect target are never recorded, shown or logged, and outcomes name only the original URL.<br>Body ≤ 5 MiB, enforced by curl `--max-filesize` **and** by the helper's FSIZE limit. **No fetch cache** (controller cut). | This is the review's B1. No host is fetched unless the owner approved it exactly. No redirect launders a host, and the owner sees which host a redirect needs without seeing where it pointed. |
+| R6 | Kit config and kit inputs (H5; fix-check F6) | `kitDefaults`, each rule's `args`, the item's `kitParams` and the toolchain paths are merged by the engine into a config file in the **engine-only** kit directory (`<home>/run/kit/<runId>/config.json`). It is passed by path and never put in the environment or the export.<br>**Kit-input files** (`style/house-style.yaml`, `style/banned.txt`, `style/words.txt`) are read **from `main`'s tree** (copied read-only into the kit directory), not from the item.<br>**The style item:** the only exception is an item of the pack's designated `styleItemType` (content: `style-guide`). Its own files are used, and it **may change nothing but the kit-input paths**: a submit whose range touches any other path is refused, with the paths named.<br>**No style files on `main` yet:** each missing kit-input file counts as empty (no banned phrases, no extra words) and `kitDefaults` still apply. The table shows one info row, "no house style on main yet", which is not a failure. The first `style-guide` item creates the files.<br>Any other item that changes a kit-input path gets the review flag `kit-input` and is never auto-merged. | A writer cannot loosen its own checks by editing `banned.txt`, and a style item cannot carry manuscript changes past them. |
 | R7 | `checkKit` vs `checkTemplate` | `checkKit` is canonical. A v2 item type that has both is refused. The draft's `checkTemplate` strings are deleted on import. | One source of truth, no shell templates. |
-| R8 | Kit floor on every path (B3) | For a type with `checkKit`, **every** verification run of the item includes the floor:<br>- submit (`Store+Verification.swift:191–255`): a kit type **always** gets a run, even with no `checkSpec`; today such an item is verified at once (:239–240);<br>- the merge re-check after a rebase (`.merge`);<br>- the merge-queue candidate check (`CheckKind.mergeQueue`).<br>The floor's config sha256 is folded into the run's **check revision** and the item's **check snapshot** (`snapshotTamper`), so a changed pack or changed params re-verifies. Order inside a run is in §4.2. `requiresCheck` is satisfied by the floor (`Store+Leases.swift:132–148`, `Store+WorkItems.swift:286`). | Without the floor on every path, a rebase or queue check would land unchecked bytes. |
+| R8 | Kit floor on every path (B3; fix-check F5) | For a type with `checkKit`, **every** verification run of the item includes the floor:<br>- submit (`Store+Verification.swift:191–255`): a kit type **always** gets a run, even with no `checkSpec`; today such an item is verified at once (:239–240);<br>- the merge re-check after a rebase (`.merge`);<br>- the merge-queue candidate check (`CheckKind.mergeQueue`).<br>**Config hash:** `kitConfigHash` covers the composed rules and args, the item's `kitParams`, the sha256 of each kit-input file, and each toolchain's **id and version**. It never covers absolute paths, so moving Homebrew changes nothing. It is stored on the run and on the item, separate from the agent check's snapshot.<br>**When the hash changes** (a pack update, a landed style guide, a toolchain upgrade), the engine re-verifies the item **at the same review round**:<br>- it is **not** tamper; `snapshotTamper` stays for agent-side spec changes;<br>- it is never charged to the item;<br>- it does not reset review.<br>A failing re-run returns the item to its holder with the rule table, outside the retry limits. A sign-off stays valid when the item's own change (R17) is unchanged and the re-run passes.<br>`requiresCheck` is satisfied by the floor (`Store+Leases.swift:132–148`, `Store+WorkItems.swift:286`). | Without the floor on every path, a rebase or queue check would land unchecked bytes. A pack or toolchain change must not punish items or the owner's sign-offs. |
 | R9 | `kitParams` (M5, H5) | `WorkItem.kitParams` is JSON. Allowed keys are the pack's placeholders only:<br>- `slug` matches `^[a-z0-9][a-z0-9-]{0,63}$`. When absent at creation, the engine derives it from the title (ASCII-folded, lowercased, non-alphanumerics → `-`, trimmed, ≤ 64). An open item of the same type with the same slug is refused.<br>- `minWords`/`maxWords` are integers in 1…200000 with min ≤ max.<br>Params are **frozen once the item is `everStarted`**. Params set by an implementer (assignee, lease holder or submitter, per `autoMergeProvenanceHolds`' definition) give the item the review flag `kit-params-self-set` and rule out auto-merge. | Typed, frozen, provenance-checked; never shell-quoted. |
-| R10 | Kernel purposes (B2) | **K-C1** adds three purposes with their own `PurposePlaces`, all with **network `.none` hard-coded** and `runsAgentCommands == false`:<br>- **`kit(checkout: Place /* read-only */, kitDir: Place /* rw, engine-only */, tools: [Place] /* ro */)`** runs `brahma-check` (pure text rules), `hunspell` and `pandoc`/`typst` for the `build` rule. Its writable place is `kitDir` only; the checkout is read-only.<br>- **`citeMatch(input: Place /* ro: the fetch dir */, out: Place /* rw */, matcher: Place /* the brahma-check binary */)`** has no workspace and no checkout read.<br>- **`edition(export: Place /* ro */, out: Place /* rw */, tools: [Place] /* ro */)`**.<br>Every `tools` place must be an engine-verified directory, not inside any company workspace, not the user home root, not `/`; ≤ 8. **`.check` is untouched.** One kernel commit. | The review's B2: a separate purpose cannot inherit the agent check's network or writable tree. |
-| R11 | Fetch outcomes | **Per URL:** `ok`, `missing` (404/410), `forbidden` (401/403/451), `unsupported` (another content type, a body over 5 MiB, or a charset other than UTF-8, ISO-8859-1 or Windows-1252), `unreachable` (DNS, timeout, 5xx), `redirectLimit`, `hostNotApproved`.<br>**Per quote:** `found` or `notFound`.<br>**Fail:** `missing`, `forbidden`, `unsupported`, `redirectLimit`, `notFound`, and a declined host.<br>**Inconclusive** (the existing semantics: retried, never charged to the item, returned as uncheckable after the existing limit): `unreachable`, and `hostNotApproved` while the ask is open. | Rot and paywalls are for the agent to fix; flaky networks and pending owner answers must not fail an item. |
+| R10 | Kernel purposes (B2) | **K-C1** adds three purposes with their own `PurposePlaces`. All three have **network `.none` hard-coded**, `runsAgentCommands == false`, and **deny-default reads** (`SandboxConfinement`, as `.pdfReader` and the helper use). Readable are only their own places, the tools, the system runtime listed by the CONT-0 spike (`/System`, `/usr/lib`, the dyld cache, `/Library/Fonts`), and an engine-owned cache place for fonts and packages. So typst `read("/etc/…")`, absolute image paths and anything under the user home are refused by the kernel, not only by argv rules.<br>- **`kit(checkout: Place /* read-only */, kitDir: Place /* rw, engine-only */, tools: [Place] /* ro */)`** runs `brahma-check` (pure text rules), `hunspell` and `pandoc`/`typst` for the `build` rule. Its writable place is `kitDir` only; the checkout is read-only.<br>- **`citeMatch(input: Place /* ro: the fetch dir */, out: Place /* rw */, matcher: Place /* the brahma-check binary */)`** has no workspace and no checkout read.<br>- **`edition(export: Place /* ro */, out: Place /* rw */, tools: [Place] /* ro */)`**.<br>Every `tools` place must be an engine-verified directory, not inside any company workspace, not the user home root, not `/`; ≤ 8. **`.check` is untouched.** One kernel commit. | The review's B2: a separate purpose cannot inherit the agent check's network, writable tree or reads. |
+| R11 | Fetch outcomes | **Per URL:** `ok`, `missing` (404/410), `forbidden` (401/403/451), `unsupported` (another content type, a body over 5 MiB, or a charset other than UTF-8, ISO-8859-1 or Windows-1252), `unreachable` (DNS, timeout, 5xx), `redirectLimit`, `hostNotApproved`.<br>**Per quote:** `found` or `notFound`.<br>**Fail:** `missing`, `forbidden`, `unsupported`, `redirectLimit`, `notFound`, and a declined host.<br>**Inconclusive** (the existing semantics: retried, never charged to the item, returned as uncheckable after the existing limit): `unreachable`, and `hostNotApproved` when its ask expires unanswered.<br>**Parked** (no retry, no charge): `hostNotApproved` while its ask is open (R5). | Rot and paywalls are for the agent to fix. Flaky networks and pending owner answers must not fail an item, or burn its retries. |
 | R12 | Citation format | Q7: pandoc `[@key]` citations and a CSL YAML bibliography at `sources/references.yaml`. Every entry needs `id`, `title`, `URL` (https) and `accessed`, plus `quotes:`, a list of verbatim strings of at least 20 characters. If pandoc 3.x warns on the unknown `quotes` field (CONT-0 spike, confirmed in CONT-6), quotes move to `sources/quotes.yaml` under the same keys, and `cite` reads both. | The owner's ruling, with a named fallback. |
 | R13 | Quote normalization | NFKC; whitespace collapsed; curly quotes and apostrophes made straight; en and em dashes become `-`; soft hyphens and zero-width characters removed. **Case-sensitive. No homoglyph folding.** For HTML, script and style are dropped, tags stripped, entities decoded, and block boundaries turned into spaces. | Verbatim means verbatim; anything else fails closed. |
 | R14 | Toolchains (Q8 + cuts) | **No pandoc or typst downloader** (controller cut). pandoc, typst and Hunspell are owner-installed only. They are detected by `ToolPaths.lookup` (`BrahmaSafety/Process/ToolPaths.swift:169`, safe-directory rules, Homebrew allowed) and version-probed under the `kit` purpose. The built-in `ToolchainRegistry` holds ids, `minVersion`, the version argv, the licence SPDX and the Homebrew formula. **A pack names ids only**: a URL, sha256 or version key in a pack is an error. | Q8, cut to what DOG-2 needs. |
 | R15 | Dictionary download (M3: **amendment to Q8**) | Q8 says Hunspell and its dictionaries come from Homebrew. **Amended:** Homebrew's `hunspell` ships **no** dictionaries (PRE-7), so the engine downloads the en_US dictionary itself. It is two pinned files (`en_US.aff`, `en_US.dic`) plus `README_en_US.txt` (the licence), from the LibreOffice `dictionaries` repository at a pinned commit, each sha256-checked.<br>It runs only by the owner-shell command `brahma toolchains install hunspell-dict-en_US`. The command uses `/usr/bin/curl --proto =https --max-redirs 0 --max-filesize <pin+1%>` through an `EgressProxy` that allows only the one host on 443, and the runner caps output bytes. Files go to `<home>/toolchains/hunspell-dict-en_US/<commit>/`, read-only.<br>It is data, not a binary: no code runs from it. Recorded in the ledger as an amendment to Q8. | Spelling would otherwise be impossible without the owner hunting for dictionary files. |
 | R16 | Where toolchain asks live (M4) | No company ask. A missing toolchain produces **one owner-level notice** (`notifyOwner(companyId: nil, …)`, `Store+Notices.swift:46`), deduplicated per tool. It gives the exact line (`brew install pandoc typst hunspell`, or `brahma toolchains install hunspell-dict-en_US`). Detection re-runs hourly and on `brahma toolchains detect`, and clears the notice. The check stays inconclusive until then. | Toolchains are machine-wide, not a company decision. |
-| R17 | Owner sign-off (B4) | Each `WorkItem` persists `signOffRequired: Bool` and `signOffApproval: {round, verifiedTree, askId}?`.<br>**Requirement:** `signOffRequired` is set in `approveForMerge` (`Store+Review.swift:163`) when the type is `landGate: owner`, or when the item's change touches any owner type's `gatedPaths`. Paths are matched case-folded and NFC on both sides; rename detection is off (`--no-renames`), and old and new paths both count. **If the changed paths cannot be computed, the item is held.**<br>**Single choke point:** `enqueueApproved` (`Store+MergeQueue.swift:117`) returns `nil` and records `signOffHeld` unless `signOffRequired ⇒ signOffApproval.round == item.reviewRound && signOffApproval.verifiedTree == tree(item.verifiedCommit)`. `adoptUnqueuedApprovals` (:200) and `completeIfAlreadyInMain` (`Store+Review.swift:185`) go through the same predicate. `autoMergeCandidate` (`Store+Audit.swift:204`) returns false for any `signOffRequired` item.<br>**Ask:** the reserved `signOff` ask is filed in `approveForMerge` with `subjectId "signoff:<itemId>:r<round>"`. A new round voids the old one. `applyAskEffects` (`Store+Asks.swift:415`): approve stores `signOffApproval` and calls `enqueueApproved`; return sends the item back to its holder with the note.<br>**Unaffected:** the queue's rebase re-check does not change the approval, because the round and the verified tree are the same.<br>**PR mode:** the hand-off happens only from the queue (`markHandedToPR`, `Store+MergeQueue.swift:316`), so no PR exists before sign-off; tested.<br>**Rescind:** before landing, rescinding re-holds the item (`Store+AskLifecycle.swift`). After landing there is nothing to rescind.<br>A type change is refused for a started owner-gated item. | The review's B4: one predicate, persisted, keyed to what was reviewed rather than to a moving head. |
+| R17 | Owner sign-off (B4; fix-check F1, F5) | Each `WorkItem` persists `signOffRequired: Bool` and `signOffApproval: {round, changeId, askId}?`.<br>**Change identity:** `changeId` is `git patch-id --stable` over `git diff --no-renames --full-index <merge-base(main, commit)>..<commit>`. It names the item's **own change**, wherever `main` is, and is computed off the transaction and carried in `MergeEnqueueFacts`. If it cannot be computed, the item is held.<br>**Requirement:** `signOffRequired` is set in `approveForMerge` (`Store+Review.swift:163`) when the type is `landGate: owner`, or when the item's change touches any owner type's `gatedPaths`. Paths are matched case-folded and NFC on both sides; rename detection is off (`--no-renames`), and old and new paths both count. **If the changed paths cannot be computed, the item is held.**<br>**Single choke point:** `enqueueApproved` (`Store+MergeQueue.swift:117`) returns `nil` and records `signOffHeld` unless `signOffRequired ⇒ signOffApproval.round == item.reviewRound && signOffApproval.changeId == facts.changeId`. `adoptUnqueuedApprovals` (:200) and `completeIfAlreadyInMain` (`Store+Review.swift:185`) go through the same predicate. `autoMergeCandidate` (`Store+Audit.swift:204`) returns false for any `signOffRequired` item.<br>**Rebase:** the `.rebased(head)` merge path (`Store+Merge.swift:278–330`) sets `verifiedCommit = head` and queues a re-check. Beside `carryTaintThroughRebase` (`Refs/RefTaint.swift:988`), a new `carrySignOffThroughRebase(item:rebased:)` recomputes `changeId` for the new head:<br>- **equal:** the approval is carried unchanged; the re-check runs and, when it passes, the item re-enters the queue and lands;<br>- **different** (the rebase resolved a conflict inside the item's own change): the approval is voided. A fresh `signOff` ask is filed for the same round and the new change (`subjectId "signoff:<itemId>:r<round>:<changeId prefix>"`), and the owner is notified: "the rebase changed <KEY>; it needs your sign-off again". The item is never held silently.<br>**Kit re-verify:** a kit-config change (R8) re-runs the floor at the same round. The approval stands while `changeId` is unchanged and the re-run passes.<br>**Ask:** the reserved `signOff` ask is filed in `approveForMerge` with `subjectId "signoff:<itemId>:r<round>"`. A new round voids the old one. `applyAskEffects` (`Store+Asks.swift:415`): approve stores `signOffApproval` and calls `enqueueApproved`; return sends the item back to its holder with the note.<br>**PR mode:** the hand-off happens only from the queue (`markHandedToPR`, `Store+MergeQueue.swift:316`), so no PR exists before sign-off; tested.<br>**Rescind:** before landing, rescinding re-holds the item (`Store+AskLifecycle.swift`). After landing there is nothing to rescind.<br>A type change is refused for a started owner-gated item.<br>**On landing:** the main commit is recorded as `signOffLandedCommit`, which is used by R20. | The review's B4 and the fix-check's F1: one predicate, persisted, keyed to the change the owner saw rather than to a head that moves with `main`. |
 | R18 | Rubrics | The `review` tool gains `rubric: [{n, pass, evidence}]`, which is required when the item type has a rubric. **An approve with any failing or missing criterion is refused.** `evidence` is 10–400 characters, redacted, and names a path with a line or a check rule id. Scores are stored per round. | Spec §8.3.2 point 3; refusing is clearer than a flag. |
-| R19 | Edition recipes (B3, M5) | `command` is tokenized to argv: whitespace splits, single quotes only, and any shell metacharacter is refused. The first token must be `pandoc`; the engine substitutes the absolute path.<br>**Flag allow-list:** `-f/--from`, `-t/--to`, `-o` (the path must be under `out/`), `--standalone`, `--toc`, `--toc-depth=<n>`, `--number-sections`, `--citeproc`, `--metadata=<k>:<v>` (k matches `^[a-z][a-z0-9-]{0,31}$`), `--defaults=<relative path under editions/>`, and a single input list of relative paths. Everything else is **refused at validate and at run**: `--filter`, `--lua-filter`, `-F`, `-L`, `--pdf-engine*`, `--extract-media`, `--data-dir`, `--resource-path`, `--template` and `--log`, as well as absolute or `..` paths.<br>**Defaults file:** the engine reads the repo `defaults.yaml` and keeps only an allow-list of keys (`from`, `to`, `standalone`, `table-of-contents`, `toc-depth`, `number-sections`, `metadata`, `variables`, `template`, `css`, `bibliography`, `csl`, `citeproc`, `epub-cover-image`, `epub-metadata`, `top-level-division`, `reference-location`, `resource-path`; every path relative under the repo, with no `..`). It refuses any `filters`, `lua-filters`, `pdf-engine`, `pdf-engine-opts`, `extract-media`, `data-dir` or `log` key. It writes the sanitized copy into the engine-only directory and passes that.<br>**PDF:** the engine adds `--pdf-engine=<absolute typst path>` itself.<br>pandoc's own `--sandbox` is **not** used: it blocks local figures. Seatbelt (`edition`/`kit` purposes) confines reads to the export and the tools. | The review's B3: a pack or repo file can never name a program for pandoc to run. |
-| R20 | Edition provenance (B4, M5) | An `edition` row is `signedOff` only when the git tree of the recipe's `inputs` paths at the edition commit **equals** the tree of the same paths at the signed-off final manuscript's verified commit. Otherwise it is `draft`. `brahma release export` of a draft names the folder `R-<n>-DRAFT` and prints "draft: not what the owner signed off". CHAN's attachment of a draft edition shows the same word on its card (cross-lane note in §5). | Compare the inputs, not `main`: the review's M5. |
+| R19 | Edition recipes (B3, M5; fix-check F2) | `command` is tokenized to argv: whitespace splits, single quotes only, and any shell metacharacter is refused. The first token must be `pandoc`; the engine substitutes the absolute path.<br>**Flag allow-list:**<br>- `-f/--from` and `-t/--to` take only `markdown` (optionally with extensions, `^markdown([+-][a-z_]+)*$`), `typst`, `pdf`, `epub3` or `html`. A value containing `/` or `.lua`, which would name a custom reader or writer, is refused;<br>- `-o` (the path must be under `out/`);<br>- `--standalone`, `--toc`, `--toc-depth=<n>`, `--number-sections`, `--citeproc`;<br>- `--metadata=<k>:<v>` (k matches `^[a-z][a-z0-9-]{0,31}$`);<br>- `--defaults=<relative path under editions/>`;<br>- a single input list of relative paths.<br>Everything else is **refused at validate and at run**: `--filter`, `--lua-filter`, `-F`, `-L`, `--pdf-engine*`, `--extract-media`, `--data-dir`, `--resource-path`, `--template` and `--log`, as well as absolute or `..` paths.<br>**Defaults file:** the engine reads the repo `defaults.yaml` and keeps only an allow-list of keys: `from` and `to` (the same value list), `standalone`, `table-of-contents`, `toc-depth`, `number-sections`, `metadata`, `variables`, `template`, `css`, `bibliography`, `csl`, `citeproc`, `epub-cover-image`, `epub-metadata`, `top-level-division`, `reference-location`, `resource-path`. Every path must be relative under the repo, with no `..`. It refuses any `reader`, `writer`, `filters`, `lua-filters`, `pdf-engine`, `pdf-engine-opts`, `extract-media`, `data-dir` or `log` key. It writes the sanitized copy into the engine-only directory and passes that.<br>**PDF:** the engine adds `--pdf-engine=<absolute typst path>` itself.<br>pandoc's own `--sandbox` is **not** used, because it blocks local figures. The deny-default `edition`/`kit` purposes (R10) confine reads to the export, the tools and the system runtime. | The review's B3 and the fix-check's F2: neither a pack nor a repo file can name a program, a custom writer or a file outside the repo for pandoc to use. |
+| R20 | Edition provenance (B4, M5) | An `edition` row is `signedOff` only when the git tree of the recipe's `inputs` paths at the edition commit **equals** the tree of the same paths at `signOffLandedCommit`, the `main` commit where the signed-off final manuscript landed (R17). Otherwise it is `draft`. `brahma release export` of a draft names the folder `R-<n>-DRAFT` and prints "draft: not what the owner signed off". CHAN shows `draft` on every channel send of a draft edition (CHAN rev 2.1 plus this lane's edit to it, §5). | Compare the inputs, not `main`, and compare them where the manuscript actually landed, after any rebase. |
 | R21 | EPUB | `epub` becomes an extension of `ArtifactKind.document` with the zip sniff (`ArtifactKinds.swift:62–97`, **K-C3**, one row). All zip guards apply, and `epub` joins `SecretGate.archiveExts` (`Refs/SecretGate.swift:108`). **The app never renders the zip.** An EPUB edition shows as a file card (title, size, sha256, draft or signed-off). The owner reads the content in the PDF edition. The chunked-HTML preview is cut. | K-C3 stays a one-line kernel diff. |
 | R22 | PDF text | `brahma-pdf --text <pdf> <max bytes>` (CONT-10) returns page text from PDFKit's `PDFPage.string` after the existing lex and verify pass; an anomaly refuses. It runs under the **unchanged** `.pdfReader` profile: `SandboxPolicyFactory.swift:107–108` already gives it an `out` place. `--thumbs` and the PDF-diff UI move to PROD (controller cut). | Needed for PDF sources in `cite`. |
 | R23 | Size policy (H1) | **No `sourcePolicy`, no limit.** Only v2 packs opt in, and the software pack is unchanged. `sourcePolicy` has one key, `maxFileMB` (1…100). `source`, `buildOutputs` and `binaryAllowed` are dropped (they meant nothing without a blob store). Content sets 25. The submit backstop refuses a commit range adding a file over the limit (CONT-7). | The review's H1: software behaviour does not change. |
@@ -113,13 +120,14 @@ The owner delegated design. Each row is the default the lane starts from; a task
 | R26 | `askLabels` | Schema field accepted and validated: labels for `prd`, `architecture`, `sprintPlan`, `release` and `other`, ≤ 40 characters each. **Display moves to POL/GEN** (controller cut). Content declares Editorial brief, Structure decision, Production plan, Edition, Other. | A v2 pack with the field stays valid when the display lands. |
 | R27 | Pinning | Deferred to GEN. Today the latest version of a pack wins (`IndustryPack.swift:347–349`), so **an update to the built-in content pack applies to running content companies at once**. `company.packVersion` only records the version at creation. `brahma pack validate` prints that note. The software pack stays at version 6. | No two-version need in X3a; GEN owns versioned packs with diffs. |
 | R28 | Owner gates and defaults (Q7) | Only `outline` (`gatedPaths: ["outline.md"]`) and `final-manuscript` are owner-gated. Reading level: Flesch–Kincaid grade ≤ 12. Dictionary: en_US. | Q7. |
-| R29 | Auto-merge in content (H4) | The pack sets `autoMergePaths: ["research/", "notes/"]` as Q7 asked. **But** S21's rule stands (`Store+Audit.swift:206–220`): a tainted item never auto-merges. Researchers read the web and are tainted, so **research briefs are always reviewed**. In practice only untainted `notes/` changes auto-merge. No taint-safe bypass is invented. The pack doc says this plainly. | Honest about Q7's intent versus the taint model, without weakening taint. |
+| R29 | Auto-merge in content (H4) | The pack sets `autoMergePaths: ["research/", "notes/"]` as Q7 asked. **In content v1, auto-merge is effectively off, and that is the fail-closed choice:**<br>- researchers read the web and are tainted, so research briefs are always reviewed (S21, `Store+Audit.swift:206–220`);<br>- owner-gated items never auto-merge;<br>- items with the `kit-input` or `kit-params-self-set` flag never auto-merge.<br>What is left is an untainted `notes/` change, which no v1 role is expected to make. No taint-safe bypass is invented. The pack doc says "auto-merge is off for content companies". | Honest about Q7's intent versus the taint model, without weakening taint. |
 | R30 | Reviewer and taint (H4) | A reviewer reading a tainted-origin item is **not** tainted by it: the engine wraps marked content in its untrusted line (`Work/Review.swift:37`, "a review sees it, is not tainted by it"). `ContentFlowTests` asserts that the reviewer's turn after reviewing a researcher's brief is unmarked and that its later tool calls are not refused under taint. | The review's H4: stated and tested. |
 | R31 | Web research asks | Researchers' playbooks say to list the hosts they need in the research plan. The managing editor sends them as one `brahma sources` request (`request_from_owner`) **before** any fetch, because after a tainted turn every ask waits for the owner (2026-12-15 ruling). | Works with the rule; DOG-2 counts asks. |
 | R32 | Fact-check flow | Mechanical first (`cite` network phase), then the fact-checker's claim log, then the clean-context reviewer with the rubric, then the owner on the final manuscript. `cite.uncited-number` fails a numeric claim with no citation. Years, section numbers and figure or table references are exempt. | Spec §8.3.2 point 4. |
 | R33 | Roster | `deputy-editor` stays as `org.director` (staffed only above 7 reports). `layout-designer` is a trigger role. Item types after the cuts: `publication` (container), `outline` (owner), `section`, `research-brief`, `fact-check`, `copyedit`, `style-guide` (R6), `edition-design` and `final-manuscript` (owner). `article`, `newsletter-issue` and `course-module` are cut. | Cut to DOG-2's report. |
-| R34 | Kernel edits | **K-C1** (`kit`/`citeMatch`/`edition` purposes). **K-C2** (`sourceFetch`). **K-C3** (`epub` row). CHAN adds one (`EgressProxy(channelEndpoints:)`), so four in total. Each is merged alone, ahead of its lane's squash, with a Fable-high review, in the order they are ready. | Consolidated §3.2. |
+| R34 | Kernel edits | **K-C1** (`kit`/`citeMatch`/`edition` purposes), **K-C2** (`sourceFetch`) and **K-C3** (`epub` row). CHAN adds one, **CHAN-6a** (`EgressProxy(channelEndpoints:)`), so there are four in total. **Controller ruling (2026-12-17, both plans):** at most one kernel commit is in flight across all lanes. Each one gets a Fable-high review and then lands on `main` **alone, right after that review**, ahead of its lane's squash. Every lane, CHAN included, then rebases onto it. | Consolidated §3.2, as ruled for CONT and CHAN. |
 | R35 | Engine wording (CONT-0 sweep) | Agent-facing engine strings that name software roles or artefacts get a pack-aware form for non-software packs; **software strings stay byte-identical**. The function title is the title of the pack's first role for that function, for example "only the editor-in-chief can set the main check". CONT-0 lists the strings (§2 rows 48–60) and CONT-11 changes them. App labels are POL/GEN. | Agents in a content company should not be told about "the CTO". |
+| R36 | Toolchains in the VM image (M7, should-fix) | **A stated exception to "nothing downloaded".**<br>- The VM lane's image build (`images/linux/Containerfile`, added by VM) installs **pinned upstream** pandoc and typst Linux arm64 release archives, each checked by sha256 (`ContainerfilePinTests`).<br>- The image is **built locally on the owner's Mac** and is never re-hosted or shipped in the app bundle.<br>- Licence rows go in `docs/research/x3-0-licences.md` and the image's licence manifest: pandoc GPL-2.0-or-later, typst Apache-2.0.<br>The macOS kits still use only the owner's Homebrew installs (R14). | Agents can preview a build inside their turn, so fewer submits are spent on layout; nothing is redistributed. |
 
 ### 1.1 Cuts applied (controller, 2026-12-17)
 
@@ -248,7 +256,7 @@ Item type level: `landGate` (`review\|owner`; owner needs `claimable && !contain
 
 - **Files:** nothing to do. `PackSchemaV2Tests.v1FixturesDecodeAndEncodeIdentically` covers the `PackTests` fixtures and `SoftwarePack.pack`.
 - **Swift packs:** `SoftwarePack.pack` gains `family: .software` only; it stays at version 6.
-- **Database:** CONT registers **one** migration group, `registerPlanCONT`, in `Sources/BrahmaCore/Store/Migrations+Cont.swift`, after whatever is on `main` at merge time, and never reordered. Its migrations, in task order: `vCONT-kit` (`workItem.kitParams`, `workItem.signOffRequired`, `workItem.signOffApproval`; `kitRunResult`), `vCONT-sources` (`company.sourceHosts`), `vCONT-toolchains`, `vCONT-rubric`, `vCONT-editions`. Blobs (PROD-1) and recurring (post-DOG-2) get their own groups when they land.
+- **Database:** CONT registers **one** migration group, `registerPlanCONT`, in `Sources/BrahmaCore/Store/Migrations+Cont.swift`, after whatever is on `main` at merge time, and never reordered. Its migrations, in task order: `vCONT-kit` (`workItem.kitParams`, `workItem.kitConfigHash`, `workItem.signOffRequired`, `workItem.signOffApproval`, `workItem.signOffLandedCommit`; `kitRunResult`), `vCONT-sources` (`company.sourceHosts`), `vCONT-toolchains`, `vCONT-rubric`, `vCONT-editions` (`edition`, `editionProducer`). Blobs (PROD-1) and recurring (post-DOG-2) get their own groups when they land.
 - **The draft `docs/packs/content.json`:** CONT-11 converts it to v2, applying every ruling above and the cuts, and builds `ContentPack.swift` from it. Tool lists come from `CompanyToolNames` groups. A test keeps the JSON equal to the Swift pack; the test regenerates the JSON's tool lists after any CHAN group change.
 
 ---
@@ -266,7 +274,7 @@ Item type level: `landGate` (`review\|owner`; owner needs `claimable && !contain
 ### 4.2 A kit run (CONT-2/3/4/6), in order, inside one verification run
 
 1. **Checkout.** Submit checks run in a detached worktree (`addRunWorktree`); only merge checks use a `.git`-free export (`Orchestrator+Checks.swift:112–118`). The kit mounts whichever exists, **read-only**.
-2. **Kit config.** The engine writes `config.json` and the `main`-sourced kit inputs into `<home>/run/kit/<runId>/` (engine-only). The config's sha256 is part of the check revision.
+2. **Kit config.** The engine writes `config.json` and the `main`-sourced kit inputs into `<home>/run/kit/<runId>/` (engine-only). Its `kitConfigHash` (R8: tool ids and versions, never paths) is stored on the run and the item. A changed hash re-verifies the item at the same round.
 3. **Text invocation.** `brahma-check run --config <file> --out <kitDir>/text.json` runs under `kit`. It covers `words`, `style`, `structure`, offline `cite`, and the `links`/`cite` fetch lists. It also writes `spell-input.txt`, one word or line per entry, every line prefixed `^` for Hunspell's pipe mode.
 4. **Group kill, then read.** When the process exits, the engine **kills its process group** (`GroupRun`), then reads and validates `text.json` and the fetch list from `kitDir` with `SafeRead` and its caps.
 5. **Spell.** The engine runs `hunspell -a -d <dict>` under `kit` (stdin = `spell-input.txt`, stdout to `kitDir`). It kills the group, then runs `brahma-check spell-report` to map misses to file:line.
@@ -316,7 +324,7 @@ Under every autonomy preset only the owner decides (`isReservedKind`). The CLI `
 
 ---
 
-## 5. Lane B beside CHAN — who touches what (refreshed against CHAN-0 `d28d2550`)
+## 5. Lane B beside CHAN — who touches what (refreshed against CHAN rev 2.1, `9c922b2b`)
 
 | Area / file | CHAN (its plan) | CONT | Rule |
 |---|---|---|---|
@@ -340,10 +348,11 @@ Under every autonomy preset only the owner decides (`isReservedKind`). The CLI `
 | `ChangeTopics.map` | Its tables | Its tables | Append-only |
 | `Engine/TaskRegistry.swift`, `Orchestrator.schedule` | Executor slots | **None** | — |
 | `Merge/MergeQueue.swift`, `Store+MergeQueue.swift` | — (PR-1 comes after CHAN) | `enqueueApproved` predicate (CONT-8) | If PR-1 starts first, CONT-8 lands first or rebases |
-| `Sources/BrahmaSafety` | **One kernel commit**: `EgressProxy(channelEndpoints:)` (CHAN-6 step 1) | K-C1, K-C2, K-C3 | **Four kernel commits, one at a time**, each merged to `main` alone ahead of its lane's squash; no CONT sub-lane during a K-C window |
-| Cross-lane behaviour | Attaching editions to email (CHAN R16) | Edition `draft` flag (R20) | CHAN's card shows "draft edition" for a draft; recorded in both red teams |
+| `Sources/BrahmaSafety` | **One kernel commit**: **CHAN-6a**, `EgressProxy(channelEndpoints:)` | K-C1, K-C2, K-C3 | **Four kernel commits, one in flight across all lanes.** Each lands on `main` alone right after its review, ahead of its lane's squash, and every lane rebases onto it. No CONT sub-lane and no CHAN-10b second implementer during a kernel window |
+| Cross-lane behaviour | Attaching editions to email (CHAN R16); `TaintFacts.attachmentProducers` | Edition `draft` flag (R20); edition provenance rows | **Edited in CHAN's plan by this commit:**<br>- every channel send of a `draft` edition shows "draft" (on the card, in the request and in the log);<br>- an edition's producers for `attachmentProducers` are the items, and the sessions that wrote them, whose landed changes make up the tree of the edition's `inputs` at its commit. The engine records them on the edition row at build time (`editionProducer`, CONT-9).<br>Recorded in both red teams. |
 
 **Merge protocol.**
+- Kernel commits follow the ruling in the header and R34; they are not part of either lane's squash.
 - Run the full suite, one at a time (`scratchpad/fullsuite.lock`), plus the red-team run.
 - The second lane rebases, regenerates the goldens and re-records `SoftwareGoldenTests` on the new base before re-applying CONT. It then re-runs the focused suites for every row above, and then the full suite.
 - In the ledger the lanes are `cont` and `chan`.
@@ -379,7 +388,7 @@ Under every autonomy preset only the owner decides (`isReservedKind`). The CLI `
   | Failing rule, missing quote, refused fetch or declined host | Fail |
   | Sign-off predicate unknown | Hold |
   | v2 parse error | That file is skipped and reported |
-- **Page text never reaches** a prompt, log line, event, notice, card, digest or DB row. Only the rule id, the original URL, the key, the quote index and the outcome do. Redirect targets are never recorded.
+- **Page text never reaches** a prompt, log line, event, notice, card, digest or DB row. Only the rule id, the original URL, the key, the quote index and the outcome do. Of a redirect, only the hop's host is recorded, and only in the `sourceHosts` ask, as gated text (R5).
 - **Tests:**
   - Tests never touch the real Keychain, launchd or the network.
   - Toolchain runs (`pandoc`, `typst`, `hunspell`) are `.processTier` and are skipped when the tool is absent. **`REQUIRE_TOOLCHAINS=1` turns those skips into failures** (the pre-merge run, OWN-22a).
@@ -420,8 +429,8 @@ Under every autonomy preset only the owner decides (`isReservedKind`). The CLI `
    - an item with no `checkSpec`.
 
    → CONT-2 `KitFloorTests.*`.
-2. **Page text or redirect targets leak** (sentinel scan). → CONT-4 `SourceFetchTests.noBodyBytesOutsideKitDir`, `.redirectTargetsNeverRecorded`.
-3. **Unapproved host fetched** directly, through a redirect, or through a relative `Location`. → CONT-4 `SourceFetchTests.unapprovedHostNeverFetched`, `.everyHopChecked`.
+2. **Page text or redirect paths leak** (sentinel scan). → CONT-4 `SourceFetchTests.noBodyBytesOutsideKitDir`, `.redirectOnlyHostRecorded`.
+3. **Unapproved host fetched** directly, through a redirect, through a relative `Location`, or through a preset, wildcard or agent-scoped grant. → CONT-4 `SourceHostsTests.unapprovedHostNeverFetched`, `.presetWildcardAndAgentGrantsDoNotCount`, `SourceFetchTests.everyHopChecked`.
 4. **Sign-off bypass.** Attempts:
    - auto-merge;
    - `completeIfAlreadyInMain`;
@@ -429,11 +438,15 @@ Under every autonomy preset only the owner decides (`isReservedKind`). The CLI `
    - a stale round;
    - a case-variant or renamed `outline.md`;
    - unknown paths;
-   - a PR opened in PR mode.
+   - a PR opened in PR mode;
+   - a rebase that changes the item's own change;
+   - a pack update while the item is held for sign-off.
 
    → CONT-8 `SignOffTests.*`.
 5. **Pandoc or recipe code execution.** Attempts:
    - a filter, a Lua filter or a `pdf-engine` in the defaults file or the recipe;
+   - a custom Lua reader or writer through `-f`, `-t`, `reader` or `writer`;
+   - a typst `read("/etc/…")` or an absolute image path (refused by the deny-default purposes);
    - `--extract-media`;
    - absolute or `..` paths.
 
@@ -487,16 +500,17 @@ Sizes use the consolidated convention: S ≤ 0.5, M ≈ 1, L ≈ 2–3 implement
 | CONT-6 | `build` rule: pandoc + typst, defaults sanitizer; VM image adds pandoc/typst | M | CONT-5 | Opus |
 | CONT-7 | Size policy (v2 opt-in) and the submit backstop | S | CONT-1 | Opus |
 | CONT-8 | Fail-closed owner sign-off, `gatedPaths`, rubrics | L | CONT-2 | **Fable high** |
-| CONT-9 | Editions (pdf, epub), `draft`/`signedOff`, `build_edition`, `release edition/export` | M | CONT-6, CONT-8 | **Fable high** |
-| CONT-10 | EPUB (**K-C3**), `brahma-pdf --text` | S | CONT-2 | Fable high (K-C3) |
-| CONT-11 | The content pack; engine wording; item editor types | M | CONT-3, -4, -6, -8, -9 | Opus |
+| CONT-9 | Editions (pdf, epub), `draft`/`signedOff`, edition producers, `build_edition`, `release edition/export` | L | CONT-6, CONT-8 | **Fable high** |
+| CONT-10 | EPUB (**K-C3**), `brahma-pdf --text` | M | CONT-2 | Fable high (K-C3) |
+| CONT-11 | The content pack; engine wording; item editor types | L | CONT-3, -4, -6, -8, -9 | Opus |
 | CONT-12 | Recurring items | — | **after DOG-2** (cut) | — |
 | CONT-13 | Software `family`; whole-plan golden; red team; docs; final review | M | all | **Fable high** (final) |
 
 **Estimate.**
 - **Rev 1, recomputed from its own sizes:** 0.5 for CONT-0, plus 9 L at 2–3 (18–27), 4 M (4) and one S for 7a (0.5), comes to **23–32**. Rev 1's "~23" was the floor.
-- **Rev 2, after the cuts:** 4 L at 2–2.5 (8–10), 7 M (7) and 2 S (1) come to **≈ 16–18 implementer-days**, in line with the controller's 15–17 target.
-- **Wall clock:** about 2–2.5 weeks beside CHAN. CONT-3 ∥ CONT-5 and CONT-7 ∥ CONT-8 may run as sub-lanes, but never during a K-C window.
+- **Rev 2, after the cuts:** 4 L at 2–2.5 (8–10), 7 M (7) and 2 S (1), which came to 16–18.
+- **Rev 2.1, re-sized by the fix-check** (CONT-9 → L, CONT-10 → M, CONT-11 → L): 6 L at 2–2.5 (12–15), 6 M (6) and 1 S (0.5) come to **≈ 18.5–21.5 implementer-days**. This is over the controller's 15–17 target. It is not cut further here: the gap is security work (sign-off carry-through, deny-default purposes) and the content pack itself. The next cut, if wanted, is CONT-10's EPUB card and the EPUB edition (−1.5).
+- **Wall clock:** about 2.5–3 weeks beside CHAN. CONT-3 ∥ CONT-5 and CONT-7 ∥ CONT-8 may run as sub-lanes, but never during a kernel window.
 
 ---
 
@@ -515,7 +529,7 @@ Sizes use the consolidated convention: S ≤ 0.5, M ≈ 1, L ≈ 2–3 implement
 - (f) the PRE-7 rows still marked [M] that touch a pin (dictionary commit and sizes; the installed sizes of Homebrew pandoc, typst and hunspell, for the notice text).
 
 **Spike** (half a day; a throwaway package outside `Sources/`):
-- write a draft Seatbelt profile shaped like K-C1's `kit` and `edition` purposes (read-only checkout and tools, a writable kit directory, network none);
+- write a draft Seatbelt profile shaped like K-C1's `kit` and `edition` purposes: **deny-default reads**, a read-only checkout and tools, a writable kit directory, network none. Record the minimal system read set that pandoc, typst and hunspell need (R10), and confirm that typst `read("/etc/hosts")` and an absolute image path are refused;
 - run Homebrew `pandoc --pdf-engine=<abs typst>` to PDF and EPUB on the CONT-6 fixture under it, and record the paths typst and pandoc actually touch (TMPDIR, the font cache, `~/Library/Caches/typst`);
 - run `hunspell -a -d <dir>/en_US` with `^`-prefixed input;
 - run PDFKit `PDFPage.string` under the existing `.pdfReader` profile;
@@ -606,7 +620,7 @@ Sizes use the consolidated convention: S ≤ 0.5, M ≈ 1, L ≈ 2–3 implement
   - `Orchestrator+Checks.swift:75–200` (the §4.2 order).
   - `Store+Verification.swift:191–255` (a kit type always gets a run), `:398` (`finishVerification` writes `kitRunResult`).
   - `Store+Leases.swift:132–148`, `Store+WorkItems.swift` (create and update: `kitParams`, freeze, provenance flag, the type-change refusal at :266).
-  - The check revision and snapshot code (`snapshotTamper`): it hashes the kit config.
+  - The verification run and the item: `kitConfigHash`. A hash change re-verifies the item at the same round, with no charge and no `snapshotTamper`.
   - `MCP/WorkTools.swift` (`kit_params` on create and update).
   - `Work/Review.swift:72` (the rule table in the digest, inside the untrusted block).
   - `Migrations+Cont.swift` (`vCONT-kit`).
@@ -637,19 +651,21 @@ Sizes use the consolidated convention: S ≤ 0.5, M ≈ 1, L ≈ 2–3 implement
     - `networkAlwaysNone`, `neverFullEligible`;
     - `kitCheckoutReadOnly`, `citeMatchHasNoWorkspace`;
     - `toolsRules`;
+    - `readsDenyDefault`: a read of `/etc/hosts`, an absolute image path, or a path under the user home is refused for all three purposes. Only the places, the tools, the system runtime and the engine cache place are readable;
     - `checkPurposeUnchanged` (a byte-identical render of today's `.check`).
   - `KitFloorTests`:
     - `floorRunsOnSubmitRecheckAndQueueCheck`, `kitTypeWithoutCheckSpecGetsARun`;
     - `agentCommandCannotReplaceFloor`, `agentCommandCannotWriteKitDir`;
     - `groupKilledBeforeResultsRead` (a straggler writes after exit; the engine ignores it);
-    - `configShaInCheckRevision` (a pack change re-verifies), `snapshotTamperCoversConfig`;
+    - `configHashUsesToolVersionNotPath` (a Homebrew move does not change it; a version bump does);
+    - `configChangeReverifiesSameRoundNoCharge` (a pack update: same round, not tamper, no retry charged, review not reset);
     - `paramsValidatedFrozenAfterStart`, `selfSetParamsFlagged`, `typeChangeRefusedAfterStart`;
-    - `kitInputsReadFromMain`, `styleItemReadsOwnInputs`;
+    - `kitInputsReadFromMain`, `styleItemReadsOwnInputs`, `styleItemOutsideInputsRefused`, `noStyleFilesOnMainIsInfoRow`;
     - `outsideKitPathsChangeFlagged`, `nonUtf8SourceFailsEncodingRule`;
     - `inconclusiveExit3`, `oversizeResultWithheld`;
     - `tableInDigestIsUntrusted`.
   - `KitConfigTests.strictDecode`, `KitResultFileTests.capsAndSanitize`.
-- [ ] **Step 2:** FAIL. **Step 3:** Write K-C1 first as its own commit (`feat(safety): kit, citeMatch and edition purposes, no network (K-C1)`) and get its Fable-high review. Merge it to `main` alone; no CONT sub-lane runs meanwhile. Then build the rest, driven by a test-only kit `noop`.
+- [ ] **Step 2:** FAIL. **Step 3:** Write K-C1 first as its own commit (`feat(safety): kit, citeMatch and edition purposes, no network (K-C1)`) and get its Fable-high review. It lands on `main` alone right after that review, and every lane rebases onto it. No CONT sub-lane runs meanwhile. Then build the rest, driven by a test-only kit `noop`.
 - [ ] **Step 4:** PASS, with `SandboxPolicyFactoryTests`, `PolicyRenderPropertyTests`, `ReviewTests` and `DigestGoldenTests` (unchanged without kits), plus the unit and process tiers.
 - [ ] **Step 5: Commit** `feat(checks): BrahmaCheckKit, brahma-check and the engine kit floor on every verification path`.
 
@@ -704,7 +720,9 @@ Sizes use the consolidated convention: S ≤ 0.5, M ≈ 1, L ≈ 2–3 implement
   - `SourceHostsTests`:
     - `unapprovedHostNeverFetched`, `oneBatchedAskPerRun`, `openAskMerged`;
     - `approveAddsHosts`, `declineFails`;
-    - `grantedWebDomainCounts`;
+    - `ownerExactCompanyOrRoleGrantCounts`, `presetWildcardAndAgentGrantsDoNotCount`;
+    - `runParkedUntilAskDecided` (no retry spent; approve resumes; expiry → inconclusive once);
+    - `redirectHostListedInAskAsGatedText`;
     - `presetsCannotDecide`, `agentCannotFileSourceHostsAsk`.
   - `SourceFetchTests`:
     - `everyHopChecked` (a redirect to an unapproved host gives `hostNotApproved`, and that host is not fetched);
@@ -712,10 +730,10 @@ Sizes use the consolidated convention: S ≤ 0.5, M ≈ 1, L ≈ 2–3 implement
     - `fiveHopsThenRedirectLimit`;
     - `outcomeTable`, `charsetHandling`, `dailyCapInconclusive`;
     - `noBodyBytesOutsideKitDir` (sentinel scan of the DB, logs, events, notices, digests and cards);
-    - `redirectTargetsNeverRecorded`.
+    - `redirectOnlyHostRecorded` (a sentinel in a redirect's path or query appears nowhere; its host appears only in the ask).
   - `CiteTests` and `LinksTests`: both fixtures for every rule; `numbersExemptions`.
   - `MatchTests`: `normalizationTable`, `homoglyphNotFound`, `htmlScriptStyleDropped`, `minChars`, `oversizeRefused`.
-- [ ] **Step 2:** FAIL. **Step 3:** Write K-C2 as its own commit (`feat(safety): helper op sourceFetch (K-C2)`), get its Fable-high review, and merge it alone. Then build the rest.
+- [ ] **Step 2:** FAIL. **Step 3:** Write K-C2 as its own commit (`feat(safety): helper op sourceFetch (K-C2)`), get its Fable-high review, and land it on `main` alone right after that review, when no other lane's kernel commit is in flight. Every lane rebases onto it. Then build the rest.
 - [ ] **Step 4:** PASS. `.liveTier` `LiveCite/realSources` is the owner's run (OWN-22c).
 - [ ] **Step 5: Commit** `feat(kits): links and cite against owner-approved source hosts; page text stays in the kit directory`.
 
@@ -752,7 +770,7 @@ Sizes use the consolidated convention: S ≤ 0.5, M ≈ 1, L ≈ 2–3 implement
 - [ ] **Step 1:** Write failing tests:
   - Process tier, skipped without pandoc or typst unless `REQUIRE_TOOLCHAINS=1`: `pdfViaTypstBuilds`, `epubBuilds`, `missingOutputFails`, `networkDeniedDuringBuild`, `typstPathIsAbsoluteEngineAdded`.
   - `quotesFieldAcceptedByPandoc`, which decides R12.
-  - `DefaultsSanitizerTests`: `filtersRefused`, `luaFiltersRefused`, `pdfEngineRefused`, `extractMediaRefused`, `dataDirRefused`, `absoluteOrDotDotRefused`, `allowedKeysKept`.
+  - `DefaultsSanitizerTests`: `filtersRefused`, `luaFiltersRefused`, `pdfEngineRefused`, `extractMediaRefused`, `dataDirRefused`, `absoluteOrDotDotRefused`, `customLuaWriterRefused` (`to: ./w.lua`, `writer:`), `readerWriterKeysRefused`, `fromToRestrictedToList`, `allowedKeysKept`.
 - [ ] **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** PASS. **Step 5: Commit** `feat(kits): build rule with pandoc and typst, sanitized defaults; VM image gains pandoc and typst`.
 
 ---
@@ -779,7 +797,8 @@ Sizes use the consolidated convention: S ≤ 0.5, M ≈ 1, L ≈ 2–3 implement
 - Modify:
   - `Model/Ask.swift` (`AskKind.signOff`, reserved).
   - `Store+Review.swift:163–185` and `:200–265`.
-  - `Store+MergeQueue.swift:117` (the predicate), `:155`, `:200` (`adoptUnqueuedApprovals` through the predicate).
+  - `Store+MergeQueue.swift:7–20` (`MergeEnqueueFacts.changeId`), `:117` (the predicate), `:155`, `:200` (`adoptUnqueuedApprovals` through the predicate).
+  - `Store+Merge.swift:278–330` (`.rebased(head)`: calls `carrySignOffThroughRebase` beside `carryTaintThroughRebase`), `Refs/RefTaint.swift:988` (pattern), the landing path (records `signOffLandedCommit`).
   - `Store+Audit.swift:204–232`, `Store+Asks.swift:415`, `Store+AskLifecycle.swift` (rescind re-holds).
   - `Store+WorkItems.swift:266`.
   - `MCP/ReviewTools.swift:6–71`, `Work/Review.swift:72`.
@@ -788,7 +807,9 @@ Sizes use the consolidated convention: S ≤ 0.5, M ≈ 1, L ≈ 2–3 implement
 
 **Interfaces:**
 - `SignOff.required(type:pack:changed: [ChangedPath]?) -> Bool`. A nil `changed` means the paths are unknown, so the result is true. `ChangedPath` carries both the old and the new path. Matching is case-folded and NFC, with `--no-renames`.
-- `SignOff.satisfied(item) -> Bool`.
+- `SignOff.changeId(git:commit:) throws -> String` (`git patch-id --stable` over the `--no-renames --full-index` diff from the merge base).
+- `SignOff.satisfied(item:facts:) -> Bool`.
+- `Store.carrySignOffThroughRebase(item:rebased:)`.
 - `Store.fileSignOff`.
 - The `review` tool takes `rubric`.
 
@@ -797,7 +818,12 @@ Sizes use the consolidated convention: S ≤ 0.5, M ≈ 1, L ≈ 2–3 implement
     - `enqueueRefusedWithoutApproval`, `adoptGoesThroughPredicate`;
     - `alreadyInMainWaitsForSignOff`, `autoMergeNeverForSignOffRequired`;
     - `gatedPathCaseVariantHeld`, `gatedPathRenameOutHeld`, `unknownPathsHeld`;
-    - `approvalKeyedToRoundAndTree`, `newRoundVoidsCard`, `rebaseRecheckKeepsApproval`;
+    - `approvalKeyedToRoundAndChange`, `newRoundVoidsCard`;
+    - `rebaseRecheckKeepsApproval`: drives the real `.rebased(head)` path in `Store+Merge.swift`; `main` moved, the item's change is unchanged, the item re-checks and lands with no new ask;
+    - `rebaseChangingOwnChangeRefilesAsk` (a conflict resolved inside `outline.md`: the approval is voided, a fresh ask is filed and the owner notified, never held silently);
+    - `changeIdUncomputableHolds`;
+    - `packUpdateWhileHeldForSignOff` (the kit config changes while the card is open: the item re-verifies at the same round; when the re-run passes the existing approval still lands it; when it fails it goes back, unlanded);
+    - `landedCommitRecorded`;
     - `approveQueues`, `returnSendsBackWithNote`, `rescindBeforeLandingReholds`;
     - `presetsCannotDecide`, `agentCannotFileSignOff`;
     - `noPRBeforeSignOffInPRMode`;
@@ -814,17 +840,18 @@ Sizes use the consolidated convention: S ≤ 0.5, M ≈ 1, L ≈ 2–3 implement
 
 **Files:**
 - Create: `Sources/BrahmaCore/Editions/{EditionBuilder,Store+Editions}.swift`, `Sources/BrahmaCore/Org/EditionCommand.swift`, `Sources/BrahmaCore/MCP/ContentTools.swift` (`build_edition`), `Tests/BrahmaCoreTests/{EditionTests,EditionCommandTests}.swift`, `Tests/BrahmaCLITests/ReleaseEditionCommandTests.swift`
-- Modify: `Org/IndustryPack.swift:5–34` (the `content` group, one appended line), `Safety/Taint.swift`, `MCP/CompanyTools.swift` (one line each), `Sources/brahma/ReleaseCommands.swift:25–28`, `Store+Release.swift` (shared numbering), the app Releases list (a kind column and the EPUB card), `Migrations+Cont.swift` (`vCONT-editions`), `ChangeTopics.map`
+- Modify: `Org/IndustryPack.swift:5–34` (the `content` group, one appended line), `Safety/Taint.swift`, `MCP/CompanyTools.swift` (one line each), `Sources/brahma/ReleaseCommands.swift:25–28`, `Store+Release.swift` (shared numbering), the app Releases list (a kind column and the EPUB card), `Migrations+Cont.swift` (`vCONT-editions`), `ChangeTopics.map`, and CHAN's `PolicyContext.build` once CHAN has merged (it reads `editionProducer`; if CHAN merges second, CHAN does it)
 
-**Interfaces:** `EditionCommand.tokenize` (R19), `EditionBuilder.build(company:recipe:commit:)`, `Store.recordEdition` (sets `signedOff` per R20), `build_edition`, `brahma release edition`, `brahma release export`.
+**Interfaces:** `EditionCommand.tokenize` (R19), `EditionBuilder.build(company:recipe:commit:)`, `Store.recordEdition` (sets `signedOff` per R20 and writes `editionProducer` rows: for each input path, the item whose landed change last touched it, from the item-landing records, and the sessions that wrote those commits, from the commit authorship and taint records; an unattributable path records an `unknown` producer that CHAN treats as tainted), `build_edition`, `brahma release edition`, `brahma release export`.
 
 - [ ] **Step 1:** Write failing tests:
-  - `EditionCommandTests`: `tokenizerTable`, `flagAllowList`, `refusedFlagsAtValidateAndRun`.
+  - `EditionCommandTests`: `tokenizerTable`, `flagAllowList`, `refusedFlagsAtValidateAndRun`, `customLuaWriterRefused` (`-t ./w.lua`, `-f lua/r.lua`), `fromToRestrictedToList`.
   - `EditionTests`:
     - `commitMustBeOnMain`, `noNetworkDuringBuild`;
     - `outputsOutsideOutRefused`, `outputCapEnforced`;
     - `numbersSharedWithReleases`;
-    - `draftUnlessInputTreeEqualsSignedOff` (a change outside `inputs` keeps the edition signed off; a change inside makes it a draft);
+    - `draftUnlessInputTreeEqualsSignedOff`: compared with `signOffLandedCommit`. A change outside `inputs` keeps the edition signed off, a change inside makes it a draft, and a manuscript rebased before landing is still signed off;
+    - `producersRecordedPerInput`, `unattributedInputIsUnknownProducer`;
     - `toolchainVersionsRecorded`;
     - `exportDraftNamedAndWarned`, `exportRefusesProtectedTargets`;
     - `buildEditionRoleGated`.
@@ -840,7 +867,7 @@ Sizes use the consolidated convention: S ≤ 0.5, M ≈ 1, L ≈ 2–3 implement
 - Modify: **K-C3:** `BrahmaSafety/Artifacts/ArtifactKinds.swift:62–97` (one row). Also `Refs/SecretGate.swift:108`, `Sources/brahma-pdf/main.swift` (`--text`), `Refs/SandboxedPDFReader.swift` (calls the new mode under the **unchanged** `.pdfReader` profile, `SandboxPolicyFactory.swift:107–108`), and `BrahmaAppModel/Preview/FileBody.swift:41–60` (an EPUB shows the file card)
 
 - [ ] **Step 1:** Write failing tests: `epubSniffedAsZipAndGuarded` (a bomb is refused), `epubSecretScanned`, `epubShownAsCardNeverRendered`, `textModeBoundedAndPaged`, `anomalousPdfRefused`.
-- [ ] **Step 2:** FAIL. **Step 3:** Write K-C3 as its own commit (`feat(safety): epub as a zip-guarded document extension (K-C3)`), get its Fable-high review, and merge it alone. Then build the rest.
+- [ ] **Step 2:** FAIL. **Step 3:** Write K-C3 as its own commit (`feat(safety): epub as a zip-guarded document extension (K-C3)`), get its Fable-high review, and land it on `main` alone right after that review, when no other lane's kernel commit is in flight. Every lane rebases onto it. Then build the rest.
 - [ ] **Step 4:** PASS, including the process tier. **Step 5: Commit** `feat(preview): EPUB file card; brahma-pdf page text for citations`.
 
 ---
@@ -906,7 +933,7 @@ Sizes use the consolidated convention: S ≤ 0.5, M ≈ 1, L ≈ 2–3 implement
       11. A later section change makes the next edition a `draft`.
       12. `release export`.
     - The assertions:
-      - no page text and no redirect target appears anywhere;
+      - no page text and no redirect path appears anywhere;
       - no software item type is used;
       - every agent-facing refusal uses content wording.
   - App: `itemEditorTypesFromPack`, `softwareTypesUnchanged`.
@@ -975,7 +1002,7 @@ The `recurring` schema field is validated in CONT-1 and inert. The rev 1 design 
    - Approving a host while a run is in flight.
 4. **Taint.**
    - A sentinel planted in a fetched page must not appear in any row, log, notice, event, digest, card or prompt.
-   - Redirect targets must never appear.
+   - Redirect paths and queries must never appear; a hop's host appears only in the `sourceHosts` ask, as gated text.
    - An injection inside a title or URL must render as gated text in an untrusted block.
    - The reviewer must stay unmarked (R30).
 5. **Quote integrity.**
@@ -1030,10 +1057,10 @@ The `recurring` schema field is validated in CONT-1 and inert. The rev 1 design 
 
 | Risk | Likelihood / impact | Mitigation |
 |---|---|---|
-| The estimate runs over (history) | M / M | Cuts applied; sub-lanes outside K-C windows |
+| The estimate runs over (history; rev 2.1 is 18.5–21.5 against a 15–17 target) | M / M | Cuts applied; sub-lanes outside kernel windows; named next cut (CONT-10's EPUB, §10) |
 | CHAN conflicts | M / M | §5 table and protocol; golden re-record on the new base |
 | Four kernel commits queue up | M / M | Each one is small and written first in its task, so review starts early |
-| pandoc or typst need reads outside K-C1's places (font cache, home) | M / H | CONT-0 spike and stop rule (ii); an engine-owned cache place if needed |
+| pandoc or typst need reads outside K-C1's deny-default places (font cache, home) | M / H | CONT-0 spike and stop rule (ii); an engine-owned cache place if needed |
 | PDF text layers fail quote matching | M / M | Clear `notFound` messages; prefer HTML sources; DOG-2 measures the match rate |
 | Paywalls and bot walls (403) | High / L | Fail closed with a message; open sources; suggested hosts |
 | Owner-ask volume (hosts, sign-offs) | M / M | One batched host ask per run; R31; DOG-2 counts asks |
@@ -1048,7 +1075,7 @@ The `recurring` schema field is validated in CONT-1 and inert. The rev 1 design 
 | Criterion | Proven by |
 |---|---|
 | Every kit rule has a passing and a failing fixture | `KitFixtureCoverageTests` |
-| Only pass/fail, the URL and the key reach prompts; no redirect target is recorded | `SourceFetchTests.noBodyBytesOutsideKitDir`, `.redirectTargetsNeverRecorded`, `SignOffCardTests.noFetchedText` |
+| Only pass/fail, the URL and the key reach prompts; of a redirect only the hop's host is recorded, in the host ask | `SourceFetchTests.noBodyBytesOutsideKitDir`, `.redirectOnlyHostRecorded`, `SignOffCardTests.noFetchedText` |
 | No unapproved host is fetched | `SourceHostsTests.unapprovedHostNeverFetched`, `SourceFetchTests.everyHopChecked` |
 | The owner signs off the outline and the final manuscript; nothing owner-gated lands otherwise | `SignOffTests.*`, `ContentFlowTests` |
 | PDF and EPUB editions are built from `main`, marked `draft` or signed off, and exportable | `EditionTests`, `ContentFlowTests`; DOG-2 |
@@ -1101,6 +1128,15 @@ The `recurring` schema field is validated in CONT-1 and inert. The rev 1 design 
     - charset: R11 and `structure.encoding`;
     - review flag for changes outside the kit paths: `KitFloorTests.outsideKitPathsChangeFlagged`;
     - the pinning note: R27.
+  - Fix-check of rev 2 (rev 2.1):
+    - F1: R17 rebase carry-through and `changeId`; `SignOffTests.rebaseRecheckKeepsApproval` on the real path;
+    - F2: R19 from/to list, `reader`/`writer` refused, `customLuaWriterRefused`;
+    - F3: R5, §6, `redirectOnlyHostRecorded`;
+    - F4: R5 grant rules, `presetWildcardAndAgentGrantsDoNotCount`;
+    - F5: R8 hash scope and same-round re-verify, R17, `packUpdateWhileHeldForSignOff`;
+    - F6: R6 style-item scope and empty `main`;
+    - the should-fixes: R10 (deny-default reads), R29 (auto-merge stated off), R36 (VM image), R5/R11 (parked runs), §10 (sizes);
+    - the kernel ruling: header, R34, §5, and the CHAN plan edits.
   - The text fixes:
     - submit checks run in a worktree, not an export: §4.2;
     - `--thumbs` needs no profile change: R22, and it moved to PROD;
@@ -1111,5 +1147,6 @@ The `recurring` schema field is validated in CONT-1 and inert. The rev 1 design 
   - `ToolchainRef` (CONT-1) → `ToolchainLocator` (CONT-5) → `KitConfig.toolchains` and `EditionBuilder`.
   - `EditionRecipe` (CONT-1) → `EditionCommand`/`EditionArgv` (CONT-6, CONT-9).
   - `LandGate`, `gatedPaths` and `rubric` (CONT-1) → CONT-8.
-  - `signOffApproval` (CONT-8) → the edition's `signedOff` flag (CONT-9).
+  - `signOffApproval`/`signOffLandedCommit` (CONT-8) → the edition's `signedOff` flag (CONT-9).
+  - `editionProducer` (CONT-9) → CHAN's `TaintFacts.attachmentProducers`.
   - `company.sourceHosts` (CONT-1) → the preset (CONT-1) and `SourceHosts` (CONT-4).
