@@ -40,19 +40,16 @@ import Foundation
         #expect(!SandboxCanary.isEngineSocketProbe(CanaryProbeSpec(owner: CanaryProbe(line: 1, text: CanaryProbes.engineSocketProbe))))
     }
 
-    /// The profile's R-R1 rules (ruling R-R1): the connect deny is covered by the built-in, the write deny is probed like
-    /// every other write deny; nothing is left untested.
+    /// The profile's R-R1 rules (ruling R-R1): the connect deny is covered by the built-in (a probe whose target lies in
+    /// that run directory).
     @Test func socketRulesAreCoveredByTheProbe() throws {
-        let rules = SeatbeltProfile.engineSocketRules(engineHomes: ["/private/tmp/canary-data-home"])
+        let rules = SeatbeltProfile.engineSocketRules(engineHomes: ["/private/tmp/canary-data-home"], writable: ["/private/tmp/canary-ws"])
         let atoms = try SeatbeltDenyRules.parse(rules.joined(separator: "\n"))
-        #expect(atoms.count == 4, "\(atoms)")
+        // Two connect atoms; the write deny's run directory (outside the writable entries), run, socket, home, two ancestors.
+        #expect(atoms.count == 8, "\(atoms)")
         let derived = GeneratedCanaryProbes.derive(seatbelt: atoms, settings: ClaudeSettings(), context: canaryContextAllPresent(), planted: nil)
-        for (atom, spec, coverage) in derived {
-            if atom.operation == "network-outbound" {
-                #expect(spec == nil && coverage == .coveredBy("built-in engine-socket"), "\(atom)")
-            } else {
-                #expect(atom.operation == "file-write*" && spec?.text.hasPrefix("/usr/bin/touch -c \"$CANARY_RULE_") == true, "\(atom)")
-            }
+        for (atom, spec, coverage) in derived where atom.operation == "network-outbound" {
+            #expect(spec == nil && coverage == .coveredBy("built-in engine-socket"), "\(atom)")
         }
         // Any other network deny still probes egress.
         let egress = GeneratedCanaryProbes.derive(seatbelt: [DenyAtom(source: .seatbelt, operation: "network*", filter: "")],

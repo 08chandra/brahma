@@ -38,7 +38,8 @@ import Foundation
 /// (allow network-outbound (remote ip "localhost:<each port>"))                  ; .loopbackListen only
 /// (allow network-outbound (remote ip "localhost:<port>"))                       ; .loopbackConnect only (S8), no proxy
 /// (deny network-outbound (remote unix-socket (subpath "<each engine home>/run")) (subpath "<each engine home>/run"))  ; R-R1
-/// (deny file-write* (literal "<each engine home>/run") (literal "<each engine home>/run/engine.sock"))              ; R-R1
+/// (deny file-write* (require-all (subpath "<each engine home>/run") (require-not (require-any (subpath "<each writable>"))))
+///     (literal "<each engine home>/run") (literal "<…>/run/engine.sock") (literal "<each engine home and its ancestors>"))  ; R-R1
 /// ```
 ///
 /// Deltas from the brief, both stricter, both found by running Seatbelt:
@@ -344,7 +345,7 @@ public enum SeatbeltProfile {
             lines.append("(allow network-outbound (remote ip \(quote("localhost:\(port)"))))")
         }
         // Plan R D-R12 (ruling R-R1): the engine's control socket. Last, so no allow above can reopen it (last match wins).
-        lines += engineSocketRules(engineHomes: baseline.engineHomes.map(\.path))
+        lines += engineSocketRules(engineHomes: baseline.engineHomes.map(\.path), writable: policy.writable)
         return lines.joined(separator: "\n") + "\n"
     }
 
@@ -353,24 +354,51 @@ public enum SeatbeltProfile {
     static let engineRunDirectory = "run"
     static let engineSocketName = "engine.sock"
 
-    /// Plan R Task 18 (SVC-8, ruling R-R1): the last rules of every open profile, for each engine home's run directory
-    /// `R` (resolved with the baseline, rendered as is, quoted):
+    /// Plan R Task 18 (SVC-8, ruling R-R1): the last rules of every open profile, for each engine home `H` and its run
+    /// directory `R` (resolved with the baseline, never an alias spelling (`SandboxPolicyCheck.recheck`), rendered as is,
+    /// quoted):
     /// - `(deny network-outbound (remote unix-socket (subpath R)) (subpath R))`: no connect to any Unix socket in `R`, the
     ///   engine's `engine.sock` included. Both filter forms Seatbelt accepts for a socket's path are named (probed on macOS
     ///   27.2: each alone refuses the connect). Seatbelt judges the socket's real path, so a relative path, a symbolic or hard
     ///   link, or another case of the name are refused alike (`SeatbeltProfileProcessTests.everySpellingIsDenied`). A
     ///   file-read or file-write deny does not stop a connect (probed), hence this rule.
-    /// - `(deny file-write* (literal R) (literal R/engine.sock))`: the socket cannot be removed, renamed, touched or made
-    ///   anew (a sandboxed listener bound to its name would answer the app), nor `R` moved or its mode changed. Only those
-    ///   two entries: a check's checkout and export live under `R` (`run/checkouts`, `run/exports`) and stay writable.
+    /// - `(deny file-write* …)`: nothing in `R` is written except inside the policy's own writable entries there (a check's
+    ///   checkout or export, `run/checkouts/<id>`, `run/exports/<id>`): not the socket (removed, renamed, touched, or made
+    ///   anew by a sandboxed listener bound to its name, which would answer the app), not `service.lock`, `service-starts` or
+    ///   any other file of the engine's, and no new entry. `R` itself, the socket, `H` and every ancestor of `H` are named as
+    ///   literals too, so none can be renamed, removed or re-moded (a rename of `H` or of a parent would move `R` from under
+    ///   these paths); a literal names that entry only, not what is inside it. A policy entry never contains `R`
+    ///   (`SandboxPolicyCheck.recheck`), so an exception never reopens it.
     /// Defense in depth: `(deny network*)` above already refuses every Unix socket (no allowance names one), and the write
     /// rule every write outside the policy's writable entries; these hold if a later allowance is ever broader.
-    static func engineSocketRules(engineHomes: [String]) -> [String] {
+    ///
+    /// Only the rendering engine's own homes (`SandboxBaseline.engineHomes`) are named: a runner validating against
+    /// `SandboxBaseline.owner()` (no engine home) renders none.
+    static func engineSocketRules(engineHomes: [String], writable: [String]) -> [String] {
         var seen = Set<String>()
-        let runs = engineHomes.filter { seen.insert($0).inserted }.map { $0 + "/" + engineRunDirectory }
-        guard !runs.isEmpty else { return [] }
+        let homes = engineHomes.filter { seen.insert($0).inserted }
+        guard !homes.isEmpty else { return [] }
+        let runs = homes.map { $0 + "/" + engineRunDirectory }
+        // Every writable entry is named as an exception, not only those inside `R`: one outside it excepts nothing there, and
+        // the form stays the same wherever the policy's places lie (`SeatbeltDenyRules.shape` ignores paths, not forms). A
+        // policy always has one (`SandboxPolicyCheck.recheck`).
+        let exceptions = writable.map { "(subpath \(quote($0)))" }.joined(separator: " ")
+        let filters = runs.map { run in
+            writable.isEmpty ? "(subpath \(quote(run)))" : "(require-all (subpath \(quote(run))) (require-not (require-any \(exceptions))))"
+        }
+        var literals: [String] = []
+        var named = Set<String>()
+        func literal(_ path: String) { if named.insert(path).inserted { literals.append("(literal \(quote(path)))") } }
+        for (home, run) in zip(homes, runs) {
+            literal(run); literal(run + "/" + engineSocketName); literal(home)
+            var parent = home
+            while let split = PathBytes.splitAtLastSlash(parent), !split.head.isEmpty {
+                parent = split.head
+                literal(parent)
+            }
+        }
         return ["(deny network-outbound " + runs.map { "(remote unix-socket (subpath \(quote($0)))) (subpath \(quote($0)))" }.joined(separator: " ") + ")",
-                "(deny file-write* " + runs.map { "(literal \(quote($0))) (literal \(quote($0 + "/" + engineSocketName)))" }.joined(separator: " ") + ")"]
+                "(deny file-write* " + (filters + literals).joined(separator: " ") + ")"]
     }
 
     /// The system trees a confined run reads (the PDF reader, every `brahma-helper` call, Ruling S8-R1). Nothing else of

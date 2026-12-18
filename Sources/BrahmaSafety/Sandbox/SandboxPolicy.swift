@@ -214,6 +214,17 @@ enum SandboxPolicyCheck {
                 throw SandboxError.overlapsProtected(path: path, protected: hit.path)
             }
         }
+        // Plan R Task 18 (SVC-8, ruling R-R1): the engine-socket rules name each engine home and its run directory as
+        // rendered; Seatbelt matches the real (firmlink-resolved) path, so an engine home spelled under an alias prefix
+        // (`/System/Volumes/Data/…`, which `realpath` keeps) would leave them inert: refuse it. No writable entry is, or
+        // contains, a run directory (the rules except the policy's own writable entries inside it).
+        for home in baseline.engineHomes.map(\.path) {
+            if let prefix = SandboxPath.alias(home) { throw SandboxError.aliasSpelling(path: home, alias: prefix) }
+            let run = home + "/" + SeatbeltProfile.engineRunDirectory
+            if let hit = policy.writable.first(where: { SandboxPath.isInside(run, $0) }) {
+                throw SandboxError.overlapsProtected(path: hit, protected: run)
+            }
+        }
         for domain in policy.allowedDomains ?? [] {
             if SandboxDomains.isForbidden(domain) { throw SandboxError.forbiddenDomain(SandboxDomains.normalize(domain)) }
             if !DomainMatcher.isValidPattern(domain) { throw SandboxError.invalidDomain(domain) }
