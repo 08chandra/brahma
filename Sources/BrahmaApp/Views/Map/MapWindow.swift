@@ -21,9 +21,9 @@ struct MapWindow: View {
     var body: some View {
         Group {
             switch delegate.boot {
-            case .success(let booted):
+            case .success(let booted)?:
                 MapWindowContent(model: booted.model, delegate: delegate)
-            case .failure:
+            case .failure?, nil:
                 ZStack {
                     GridBackground()
                     MonoEmptyState("Map unavailable").fixedSize()

@@ -33,18 +33,45 @@ enum EngineSetup {
     /// The LaunchAgent for this data home (Plan R Task 17). Under `BRAHMA_ENGINE_UNMANAGED=1` (scripts, smoke runs; refused for
     /// the default home and workspaces, ruling 9, checked at boot) one that never reads `~/Library/LaunchAgents` nor runs
     /// `launchctl`. Made after the login shell's `PATH` is in, so the plist pins the `claude` that `PATH` finds (ruling 23).
-    static func installer(paths: BrahmaPaths) -> ServiceInstaller {
-        let environment = ProcessInfo.processInfo.environment
+    static func installer(paths: BrahmaPaths, environment: [String: String] = ProcessInfo.processInfo.environment) -> ServiceInstaller {
         if environment[UnmanagedLauncher.environmentSwitch] == "1" { return UnmanagedLauncher.noLaunchd(paths: paths, environment: environment) }
         return ServiceInstaller(paths: paths, environment: environment)
     }
+
+    /// `installer` before the launch's `PATH` merge (the boot's LaunchAgent check and re-point, review B1): its environment's
+    /// `PATH` is the login shell's merged in, as the launch sets it later. Blocking (it runs the login shell).
+    static func loginInstaller(paths: BrahmaPaths) -> ServiceInstaller {
+        var environment = ProcessInfo.processInfo.environment
+        environment["PATH"] = ToolEnvironment.mergePath(login: ToolLocator.loginShellPath(shell: environment["SHELL"] ?? "/bin/zsh"),
+                                                        current: environment["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
+        return installer(paths: paths, environment: environment)
+    }
+}
+
+/// What the quick, synchronous part of the boot resolved (review B2): the store opens after the window shows.
+struct BootPrep: @unchecked Sendable {
+    let paths: BrahmaPaths
+    let selection: PlatformOwnerKeyStore.Selection
+    let secrets: PlatformSecretVault.Selection
+    let ownerSecrets: PlatformSecretVault.Selection
+}
+
+/// The boot's result, observed by the windows (nil while the store opens: `StoreBoot.phase` says why).
+@MainActor @Observable
+final class BootBox {
+    var result: Result<Booted, BootError>?
+    /// The store open in progress, when the quick checks passed.
+    var storeBoot: StoreBoot?
 }
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    let boot: Result<Booted, BootError>
+    let bootBox = BootBox()
+    /// The boot's result: nil while the store opens (review B2: the window shows at once, `bootBox.storeBoot`).
+    var boot: Result<Booted, BootError>? { bootBox.result }
+    private let prep: Result<BootPrep, BootError>
     /// The model, when boot succeeded.
-    var model: AppModel? { if case .success(let booted) = boot { return booted.model } else { return nil } }
+    var model: AppModel? { if case .success(let booted)? = boot { return booted.model } else { return nil } }
     let options: LaunchOptions
     /// Set by `MainWindow.onAppear`; reopens the main window after the user closes it.
     var openMainWindow: (() -> Void)?
@@ -72,16 +99,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             FileHandle.standardError.write(Data("brahma: \(why)\n".utf8))
             exit(2)
         }
-        boot = AppDelegate.makeBoot()
+        prep = AppDelegate.prepare()
         super.init()
         AppDelegate.current = self
     }
 
     private static let log = Logger(subsystem: "dev.brahma.app", category: "startup")
 
-    /// Picks the owner-key store, then opens the database like the CLI's `openStore()`. A refused store choice is a
-    /// startup error, never a silent fallback to another store.
-    private static func makeBoot() -> Result<Booted, BootError> {
+    /// The quick part of the boot (review B2), before any window: the owner-key and secret stores picked, the unmanaged
+    /// switch and the source-tree guard checked, the data home made. A refused store choice is a startup error, never a
+    /// silent fallback to another store.
+    private static func prepare() -> Result<BootPrep, BootError> {
         // Ruling S15-R6: the owner's workspaces root canonical, as the engine reads its config at start.
         let paths = BrahmaPaths.fromEnvironment().ownerCanonical()
         let selection: PlatformOwnerKeyStore.Selection
@@ -106,56 +134,94 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let why = SourceTreeGuard.refusal(root: paths.home, what: "the data home", variable: "BRAHMA_HOME") {
             return .failure(BootError(path: paths.home.path, message: why))
         }
-        do {
-            try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true)
-            // Before anything opens (and migrates) the database: a damaged one is restored from a snapshot, not run on.
+        do { try FileManager.default.createDirectory(at: paths.home, withIntermediateDirectories: true) } catch {
+            return .failure(BootError(path: paths.home.path, message: "\(error)"))
+        }
+        return .success(BootPrep(paths: paths, selection: selection, secrets: secrets, ownerSecrets: ownerSecrets))
+    }
+
+    /// The store open (review B2), made for `StoreBoot`: off the main actor, the integrity check first (a damaged database
+    /// is restored from a snapshot, not run on), then `ClientStore.openForBoot` (Plan R Task 19, ruling 8: the engine service
+    /// is the only migrator), then the workspaces' source-tree check.
+    private static func makeStoreBoot(_ prep: BootPrep) -> StoreBoot {
+        let paths = prep.paths, build = EngineSetup.build
+        let program = EngineSetup.serviceProgram()
+        // Made when needed, with the login shell's PATH (ruling 23: a plist it rewrites pins the claude that PATH finds).
+        var check: (@Sendable () -> EnsureOutcome?)?
+        if let program {
+            check = { @Sendable () -> EnsureOutcome? in
+                do { return try EngineSetup.loginInstaller(paths: paths).ensureCurrent(program: program) } catch { return nil }
+            }
+        }
+        let installerCheck = check
+        return StoreBoot(databasePath: paths.database.path, open: { progress in
             if FileManager.default.fileExists(atPath: paths.database.path) {
                 let rows = BackupService.integrity(of: paths.database)
                 if rows != ["ok"] {
                     let first = rows.first ?? "unknown"
-                    return .failure(BootError(path: paths.database.path, message: "database check failed (\(first))", integrityProblem: first))
+                    throw BootError(path: paths.database.path, message: "database check failed (\(first))", integrityProblem: first)
                 }
             }
             let catalog = PackCatalog.loadOrBuiltin(directory: paths.packsDir) {
                 FileHandle.standardError.write(Data(($0 + "\n").utf8))
             }
-            // Plan R Task 19 (ruling 8): the engine service is the only migrator; the app opens `.refuseIfPending`, waits for a
-            // service of another build to restart on this one, and migrates only with the engine suspended (`ClientStore`).
-            let store = try ClientStore.open(path: paths.database.path, catalog: catalog, backupsDir: paths.backupsDir,
-                                             paths: paths, build: EngineSetup.build)
-            // Plan S step 0: nor is the workspaces folder (the company workspaces the database lists are its only checkouts).
-            do { try SourceTreeGuard.validate(paths: paths, workspacePaths: try store.companies().map(\.workspacePath)) } catch {
-                return .failure(BootError(path: paths.workspaces.path, message: "\(error)"))
+            let outcome = try ClientStore.openForBoot(path: paths.database.path, catalog: catalog, backupsDir: paths.backupsDir,
+                                                      paths: paths, build: build, installer: installerCheck, progress: progress)
+            if case .opened(let store) = outcome {
+                // Plan S step 0: nor is the workspaces folder (the company workspaces the database lists are its only checkouts).
+                do { try SourceTreeGuard.validate(paths: paths, workspacePaths: try store.companies().map(\.workspacePath)) } catch {
+                    throw BootError(path: paths.workspaces.path, message: "\(error)")
+                }
             }
-            // B9 (Ruling S-c1): the engine's tools, with every company workspace and the data home as forbidden roots, before
-            // anything in the app can run git (the merge panel, diffs) or look for claude; nothing is looked up before this.
-            // The login shell's PATH replaces this install once it is in (`applicationDidFinishLaunching`).
-            ToolLocator.installEngineTools(paths: paths, store: store)
-            // Owner writes from the app fail closed until the secrets are loaded: a non-interactive load now (it cannot prompt
-            // or block on a dialog); the engine retries in the background, and the banner's Load secrets asks the owner.
-            // `logFailures: false`: the engine logs failures and writes the hold notice; the banner reflects the store's state.
-            if store.secretsHeld { _ = try? store.reloadRedactorIfNeeded(vault: secrets.vault, logFailures: false) }
-            let model = AppModel(store: store, paths: paths, secretVault: secrets.vault)
-            model.ownerSecretVault = ownerSecrets.vault
-            let warnings = [selection.warning, secrets.warning].compactMap { $0 }
-            for warning in warnings {
-                // stderr is invisible to a Finder launch: also the unified log and the window's banner.
-                FileHandle.standardError.write(Data("brahma: \(warning)\n".utf8))
-                log.warning("\(warning, privacy: .public)")
+            return outcome
+        }, repoint: {
+            guard let program else { throw ServiceInstallerError.invalid("this app has no engine program (Contents/Helpers/brahma is missing)") }
+            try EngineSetup.loginInstaller(paths: paths).install(program: program)
+        }, restartOnThisVersion: {
+            // The owner's own choice: sent even when the launch's one automatic ask was spent.
+            _ = UpgradeAsks.shared.claim()
+            ClientStore.askUpgrade(paths: paths, build: build)
+        })
+    }
+
+    /// The model over the opened store (main actor): the engine's tools, the quiet secrets load, the startup notices.
+    private static func makeBooted(_ prep: BootPrep, store: Store) -> Booted {
+        let paths = prep.paths
+        // B9 (Ruling S-c1): the engine's tools, with every company workspace and the data home as forbidden roots, before
+        // anything in the app can run git (the merge panel, diffs) or look for claude; nothing is looked up before this.
+        // The login shell's PATH replaces this install once it is in (`applicationDidFinishLaunching`).
+        ToolLocator.installEngineTools(paths: paths, store: store)
+        // Owner writes from the app fail closed until the secrets are loaded: a non-interactive load now (it cannot prompt
+        // or block on a dialog); the engine retries in the background, and the banner's Load secrets asks the owner.
+        // `logFailures: false`: the engine logs failures and writes the hold notice; the banner reflects the store's state.
+        if store.secretsHeld { _ = try? store.reloadRedactorIfNeeded(vault: prep.secrets.vault, logFailures: false) }
+        let model = AppModel(store: store, paths: paths, secretVault: prep.secrets.vault)
+        model.ownerSecretVault = prep.ownerSecrets.vault
+        let warnings = [prep.selection.warning, prep.secrets.warning].compactMap { $0 }
+        for warning in warnings {
+            // stderr is invisible to a Finder launch: also the unified log and the window's banner.
+            FileHandle.standardError.write(Data("brahma: \(warning)\n".utf8))
+            log.warning("\(warning, privacy: .public)")
+        }
+        if !warnings.isEmpty { model.setStartupNotice(warnings.joined(separator: "; ")) }
+        return Booted(model: model, ownerKeyStore: prep.selection.store, secretVault: prep.secrets.vault)
+    }
+
+    /// Runs the store open and hands the model over (or the error), then what a launch does with it.
+    private func runBoot() async {
+        switch prep {
+        case .failure(let error):
+            finishBoot(.failure(error))
+        case .success(let prep):
+            let storeBoot = Self.makeStoreBoot(prep)
+            bootBox.storeBoot = storeBoot
+            await storeBoot.run()
+            await storeBoot.finished()
+            switch storeBoot.outcome {
+            case .success(let store)?: finishBoot(.success(Self.makeBooted(prep, store: store)))
+            case .failure(let error)?: finishBoot(.failure(error))
+            case nil: break
             }
-            if !warnings.isEmpty { model.setStartupNotice(warnings.joined(separator: "; ")) }
-            return .success(Booted(model: model, ownerKeyStore: selection.store, secretVault: secrets.vault))
-        } catch let error as ClientStoreError {
-            return .failure(BootError(path: paths.database.path, message: "\(error)", schemaMismatch: true))
-        } catch let error as StoreError {
-            var mismatch = false
-            switch error {
-            case .newerSchema, .migrationPending: mismatch = true
-            default: break
-            }
-            return .failure(BootError(path: paths.database.path, message: "\(error)", schemaMismatch: mismatch))
-        } catch {
-            return .failure(BootError(path: paths.database.path, message: "\(error)"))
         }
     }
 
@@ -181,7 +247,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Closing the main window leaves the app and engine running in the menu bar; the Dock icon goes away.
         NotificationCenter.default.addObserver(self, selector: #selector(windowWillClose(_:)),
                                                name: NSWindow.willCloseNotification, object: nil)
-        switch boot {
+        // Review B2: the window is up; the store opens off the main actor and the model is handed over when it is.
+        Task { @MainActor in await runBoot() }
+    }
+
+    /// The boot's end: the result goes to the windows, then a launch's work on the model (or the harness's failure line).
+    private func finishBoot(_ result: Result<Booted, BootError>) {
+        bootBox.result = result
+        switch result {
         case .success(let booted):
             let model = booted.model
             let options = self.options

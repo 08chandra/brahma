@@ -8,10 +8,12 @@ struct MainWindow: View {
     var body: some View {
         Group {
             switch delegate.boot {
-            case .success(let booted):
+            case .success(let booted)?:
                 Shell(model: booted.model)
-            case .failure(let error):
+            case .failure(let error)?:
                 StartupErrorView(error: error)
+            case nil:
+                BootProgressView(boot: delegate.bootBox.storeBoot)
             }
         }
         .frame(minWidth: 900, minHeight: 600)

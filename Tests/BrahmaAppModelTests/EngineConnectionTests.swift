@@ -21,6 +21,9 @@ final class FakeEngineClient: EngineClientProtocol, @unchecked Sendable {
     /// What `Recheck` sets the doctor to.
     var recheckGives: DoctorLine?
     var loadSecretsError: (any Error)?
+    /// A Load secrets that waits (the owner's Keychain dialog) until this is cleared.
+    var loadHolds: Bool { get { lock.withLock { _loadHolds } } set { lock.withLock { _loadHolds = newValue } } }
+    private var _loadHolds = false
 
     var reachable: Bool { get { lock.withLock { _reachable } } set { lock.withLock { _reachable = newValue } } }
     var state: ServiceState { get { lock.withLock { _state } } set { lock.withLock { _state = newValue } } }
@@ -55,6 +58,7 @@ final class FakeEngineClient: EngineClientProtocol, @unchecked Sendable {
 
     func loadSecrets(interactive: Bool, ownerKey: Data, timeout: Duration) async throws {
         record("LoadSecrets(interactive: \(interactive))")
+        while loadHolds { await Task.yield() }
         if let loadSecretsError { throw loadSecretsError }
         secretsHeld = []
     }
@@ -111,6 +115,12 @@ final class FakeInstaller: ServiceInstalling, @unchecked Sendable {
         record("autostart \(on)")
         lock.withLock { _autostart = on }
     }
+}
+
+final class StopFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var v = false
+    var value: Bool { get { lock.withLock { v } } set { lock.withLock { v = newValue } } }
 }
 
 final class RanFlag: @unchecked Sendable {
@@ -192,13 +202,18 @@ final class FakeTime: @unchecked Sendable {
 @MainActor @Suite(.scratch) struct EngineConnectionTests {
     /// This test's clock (a suite instance per test).
     let time = FakeTime()
+    /// `OwnerStopMarker` as this test sets it.
+    let ownerStop = StopFlag()
+    /// This test's once-per-launch upgrade ask (never the process-wide one).
+    let asks = UpgradeAsks()
     static let appBuild = BuildStamp(version: "1", build: "dev")
     static let program = URL(fileURLWithPath: "/Applications/Brahma.app/Contents/Helpers/brahma")
 
     func connection(_ paths: BrahmaPaths, client: FakeEngineClient, installer: FakeInstaller? = FakeInstaller(), time: FakeTime? = nil,
                     key: Data? = Data("k".utf8), build: BuildStamp = appBuild) -> EngineConnection {
         EngineConnection(paths: paths, client: client, installer: installer, program: Self.program, build: build,
-                         ownerKeyStore: nil, ownerKey: { key }, pollInterval: .seconds(1),
+                         ownerKeyStore: nil, ownerKey: { key }, pollInterval: .seconds(1), upgradeAsks: asks,
+                         stoppedByOwner: { [ownerStop] _ in ownerStop.value },
                          sleep: { [clock = time ?? self.time] in try await clock.sleep($0) }, now: { [clock = time ?? self.time] in clock.now })
     }
 
@@ -268,15 +283,49 @@ final class FakeTime: @unchecked Sendable {
     @Test func buildMismatchShowsUpdatePendingAndRequestsRestart() async throws {
         let (_, paths) = try makeHome()
         let client = FakeEngineClient()
-        client.build = BuildStamp(version: "1", build: "abc123")
-        let c = connection(paths, client: client, build: BuildStamp(version: "1", build: "def456"))
+        client.build = BuildStamp(version: "1", build: "10.abc123")
+        let c = connection(paths, client: client, build: BuildStamp(version: "1", build: "11.def456"))
         c.start()
         #expect(await until { c.status == .updatePending })
         #expect(await until { time.waits.count >= 3 })
-        #expect(client.requests.filter { $0 == "RestartForUpgrade" }.count == 1, "once per engine build: \(client.requests)")
+        #expect(client.requests.filter { $0 == "RestartForUpgrade" }.count == 1, "once per launch: \(client.requests)")
         // The new build answers: running again.
-        client.build = BuildStamp(version: "1", build: "def456")
+        client.build = BuildStamp(version: "1", build: "11.def456")
         #expect(await until { c.status == .service })
+        // Another older build later in the same launch is not asked again (review B4: once per launch).
+        client.build = BuildStamp(version: "1", build: "9.old")
+        #expect(await until { c.status == .updatePending })
+        #expect(client.requests.filter { $0 == "RestartForUpgrade" }.count == 1)
+        await c.close()
+    }
+
+    /// Review B4: a newer engine is never asked to restart (this app needs updating), nor one whose order cannot be told;
+    /// and the ask the boot's store open already made is not made again.
+    @Test func onlyAnOlderEngineIsAskedToRestart() async throws {
+        let (_, paths) = try makeHome()
+        let app = BuildStamp(version: "1.2.0", build: "500.app")
+        for (engine, status) in [(BuildStamp(version: "1.3.0", build: "400.newer"), EngineStatus.newerEngine),
+                                 (BuildStamp(version: "1.2.0", build: "600.newer"), .newerEngine),
+                                 (BuildStamp(version: "1.2.0", build: "abc-no-number"), .otherBuild),
+                                 (BuildStamp(version: "1.2.0", build: BuildStamp.devBuild), .otherBuild)] {
+            let client = FakeEngineClient(), clock = FakeTime()
+            client.build = engine
+            let c = connection(paths, client: client, time: clock, build: app)
+            c.start()
+            #expect(await until(clock) { c.status == status }, "\(engine)")
+            #expect(await until(clock) { clock.waits.count >= 3 })
+            #expect(!client.requests.contains("RestartForUpgrade"), "\(engine): \(client.requests)")
+            await c.close()
+        }
+        // The boot already asked this launch: an older engine shows updatePending, nothing is sent again.
+        #expect(asks.claim())
+        let client = FakeEngineClient(), clock = FakeTime()
+        client.build = BuildStamp(version: "1.2.0", build: "499.older")
+        let c = connection(paths, client: client, time: clock, build: app)
+        c.start()
+        #expect(await until(clock) { c.status == .updatePending })
+        #expect(await until(clock) { clock.waits.count >= 3 })
+        #expect(!client.requests.contains("RestartForUpgrade"))
         await c.close()
     }
 
@@ -317,8 +366,7 @@ final class FakeTime: @unchecked Sendable {
         await c.close()
     }
 
-    /// An unmanaged service that crashed (it did not stop cleanly) is started again; one launchd keeps alive is left to
-    /// launchd.
+    /// An unmanaged service that crashed (it did not stop cleanly) is started again at once (nothing else would).
     @Test func crashedUnmanagedServiceIsStartedAgain() async throws {
         let (_, paths) = try makeHome()
         let client = FakeEngineClient(), installer = FakeInstaller(.notInstalled)
@@ -328,16 +376,50 @@ final class FakeTime: @unchecked Sendable {
         client.reachable = false
         #expect(await until { installer.calls.contains("launch") })
 
-        let managedClient = FakeEngineClient(), managed = FakeInstaller(.loaded), other = FakeTime()
-        let m = connection(paths, client: managedClient, installer: managed, time: other)
-        m.start()
-        #expect(await until(other) { m.status == .service })
-        managedClient.reachable = false
-        let mark = other.waits.count
-        #expect(await until(other) { other.waits.count > mark + 5 })
-        #expect(!managed.calls.contains("launch"))
         await c.close()
-        await m.close()
+    }
+
+    /// Review B3: a job launchd keeps loaded that exits cleanly between polls (a `busy` exit, `brahma engine kill`, a quick
+    /// stop that left no owner-stop record) is given `launchGrace` for launchd to start it again, then kickstarted from here
+    /// (`launch`), so the app never stays at `starting`; the installer is read again while nothing answers. One the owner
+    /// stopped (`OwnerStopMarker`) is `stopped` and left alone.
+    @Test func loadedJobThatExitedCleanlyIsKickstarted() async throws {
+        let (_, paths) = try makeHome()
+        let client = FakeEngineClient(), installer = FakeInstaller(.loaded)
+        let launches = Launches(), time = self.time
+        installer.onLaunch = { launches.add(time.now) }
+        let c = connection(paths, client: client, installer: installer)
+        c.start()
+        #expect(await until { c.status == .service })
+        let reads = installer.calls.count
+        client.reachable = false
+        let gone = time.now
+        // 300 monitor iterations with nothing answering.
+        for _ in 0..<300 {
+            await time.parked()
+            time.advance()
+        }
+        let at = launches.values
+        #expect(!at.isEmpty, "kickstarted after the grace: \(at)")
+        #expect(at.allSatisfy { $0 - gone >= EngineConnection.launchGrace }, "launchd was given the grace first: \(at)")
+        #expect(zip(at, at.dropFirst()).allSatisfy { $1 - $0 >= EngineConnection.launchGrace }, "\(at)")
+        #expect(c.status == .starting)
+        #expect(installer.calls.count > reads + 10, "the installer is read again while nothing answers")
+        // It answers again.
+        client.reachable = true
+        #expect(await until { c.status == .service })
+
+        // The owner stopped it (`brahma engine stop`, between polls): stopped, never started again.
+        let before = launches.values.count
+        ownerStop.value = true
+        client.reachable = false
+        for _ in 0..<300 {
+            await time.parked()
+            time.advance()
+        }
+        #expect(c.status == .stopped)
+        #expect(launches.values.count == before)
+        await c.close()
     }
 
     @Test func recheckUsesService() async throws {
@@ -349,8 +431,46 @@ final class FakeTime: @unchecked Sendable {
         c.start()
         #expect(await until { c.status == .service })
         let line = await c.recheck()
-        #expect(line == client.recheckGives)
+        #expect(line == .finished(try #require(client.recheckGives)))
         #expect(client.requests.contains("Recheck"))
+        await c.close()
+    }
+
+    /// Review B5: a Recheck of a service that is not running is a request (it starts again from its check), not a check
+    /// that did not finish.
+    @Test func recheckOfAStoppedServiceIsARequest() async throws {
+        let (_, paths) = try makeHome()
+        let client = FakeEngineClient()
+        client.state = .crashLoop
+        let c = connection(paths, client: client)
+        c.start()
+        #expect(await until { c.status == .crashLoop })
+        #expect(await c.recheck() == .requested)
+        #expect(client.requests.contains("Recheck"))
+        await c.close()
+    }
+
+    /// Review B5: one Load secrets at a time; a second press while the first waits on the Keychain dialog is told so.
+    @Test func secondLoadSecretsWhileOneRunsIsRefused() async throws {
+        let (store, paths) = try makeHome()
+        let client = FakeEngineClient()
+        client.loadHolds = true
+        let c = connection(paths, client: client)
+        c.start()
+        #expect(await until { c.status == .service })
+        let first = Task { @MainActor in try await c.loadSecrets() }
+        while !client.requests.contains("LoadSecrets(interactive: true)") { await Task.yield() }
+        await #expect(throws: EngineConnectionError.loadInProgress) { try await c.loadSecrets() }
+        // The model's own guard: the button's second press says so, and nothing more is sent.
+        let model = AppModel(store: store, paths: paths, secretVault: MemoryVault())
+        model.engine = c
+        model.secretsLoadRunning = true
+        await model.loadSecrets()
+        #expect(model.errorMessage == AppModel.secretsLoadInProgress)
+        model.secretsLoadRunning = false
+        client.loadHolds = false
+        try await first.value
+        #expect(client.requests.filter { $0 == "LoadSecrets(interactive: true)" }.count == 1)
         await c.close()
     }
 
@@ -376,7 +496,7 @@ final class FakeTime: @unchecked Sendable {
         let c = connection(paths, client: client, key: nil)
         c.start()
         #expect(await until { c.status == .service })
-        #expect(await c.recheck() == nil)
+        #expect(await c.recheck() == .notSent)
         await #expect(throws: EngineConnectionError.noOwnerKey) { try await c.loadSecrets() }
         #expect(!client.requests.contains("Recheck"))
         await c.close()
@@ -389,19 +509,20 @@ final class FakeTime: @unchecked Sendable {
     /// the engine suspended.
     @Test func appDoesNotMigrateUnderOlderService() throws {
         let (store, _) = try makeHome()
-        let app = BuildStamp(version: "1", build: "new")
-        var policies: [MigrationPolicy] = [], asked = 0, migrated = 0, clock = 0.0
+        let app = BuildStamp(version: "1", build: "11.new"), old = BuildStamp(version: "1", build: "10.old")
+        var policies: [MigrationPolicy] = [], asked = 0, migrated = 0, clock = 0.0, progress: [ClientStore.Progress] = []
         #expect(throws: ClientStoreError.updatePending) {
             _ = try ClientStore.open(build: app, store: { policy in
                 policies.append(policy)
                 throw StoreError.migrationPending(count: 1)
-            }, service: { .build(BuildStamp(version: "1", build: "old")) }, askUpgrade: { asked += 1 },
-            migrate: { migrated += 1; return store }, wait: .seconds(30), pause: { clock += Double($0.components.seconds) + 0.5 },
-            now: { clock })
+            }, service: { .build(old) }, installer: { .current }, askUpgrade: { asked += 1 },
+            migrate: { migrated += 1; return store }, asks: UpgradeAsks(), progress: { progress.append($0) }, wait: .seconds(30),
+            pause: { clock += Double($0.components.seconds) + 0.5 }, now: { clock })
         }
         #expect(asked == 1)
         #expect(migrated == 0)
         #expect(!policies.isEmpty && policies.allSatisfy { $0 == .refuseIfPending })
+        #expect(!progress.isEmpty && progress.allSatisfy { $0 == .waitingForUpgrade })
 
         // The new service took over and migrated: the next open needs nothing.
         var opens = 0
@@ -409,24 +530,127 @@ final class FakeTime: @unchecked Sendable {
             opens += 1
             if opens == 1 { throw StoreError.migrationPending(count: 1) }
             return store
-        }, service: { opens == 1 ? .build(BuildStamp(version: "1", build: "old")) : .build(app) }, askUpgrade: {},
-        migrate: { Issue.record("migrated under the old service"); return store }, pause: { _ in }, now: { 0 })
-        #expect(opened === store)
+        }, service: { opens == 1 ? .build(old) : .build(app) }, installer: { .current }, askUpgrade: {},
+        migrate: { Issue.record("migrated under the old service"); return store }, asks: UpgradeAsks(), pause: { _ in }, now: { 0 })
+        guard case .opened(let first) = opened else { Issue.record("\(opened)"); return }
+        #expect(first === store)
 
         // No service: migrated here, under the suspension.
         migrated = 0
-        _ = try ClientStore.open(build: app, store: { policy in
+        let none = try ClientStore.open(build: app, store: { policy in
             if policy == .refuseIfPending { throw StoreError.migrationPending(count: 1) }
             return store
-        }, service: { .none }, askUpgrade: { Issue.record("no service to ask") }, migrate: { migrated += 1; return store },
+        }, service: { .none }, installer: { Issue.record("no installer check without an older service"); return nil },
+        askUpgrade: { Issue.record("no service to ask") }, migrate: { migrated += 1; return store }, asks: UpgradeAsks(),
         pause: { _ in }, now: { 0 })
+        guard case .opened = none else { Issue.record("\(none)"); return }
         #expect(migrated == 1)
 
         // Another open error is thrown as it is.
         #expect(throws: StoreError.newerSchema(unknown: ["x"])) {
             _ = try ClientStore.open(build: app, store: { _ in throw StoreError.newerSchema(unknown: ["x"]) }, service: { .none },
-                                     askUpgrade: {}, migrate: { store }, pause: { _ in }, now: { 0 })
+                                     installer: { nil }, askUpgrade: {}, migrate: { store }, asks: UpgradeAsks(), pause: { _ in }, now: { 0 })
         }
+    }
+
+    /// Review B1: under an older service whose LaunchAgent names another `brahma` that still exists, asking would only
+    /// restart that old program: nothing is asked, nothing waited for, nothing migrated; the owner chooses.
+    @Test func oldProgramInLaunchAgentAsksTheOwnerFirst() throws {
+        let (store, _) = try makeHome()
+        let app = BuildStamp(version: "1", build: "11.new")
+        let recorded = URL(fileURLWithPath: "/Applications/Old Brahma.app/Contents/Helpers/brahma")
+        var asked = 0, paused = 0
+        let outcome = try ClientStore.open(build: app, store: { _ in throw StoreError.migrationPending(count: 1) },
+                                           service: { .build(BuildStamp(version: "1", build: "10.old")) },
+                                           installer: { .needsOwner(recorded: recorded) }, askUpgrade: { asked += 1 },
+                                           migrate: { Issue.record("migrated"); return store }, asks: UpgradeAsks(),
+                                           pause: { _ in paused += 1 }, now: { 0 })
+        guard case .needsRepoint(let named) = outcome else { Issue.record("\(outcome)"); return }
+        #expect(named == recorded)
+        #expect(asked == 0 && paused == 0)
+    }
+
+    /// Review B1: a service of another build that turns up inside the migration's suspension (started in the restart gap)
+    /// stops the migration; the open looks again and waits for the upgrade instead.
+    @Test func migrationRefusedUnderAServiceOfAnotherBuild() throws {
+        let (store, _) = try makeHome()
+        let app = BuildStamp(version: "1", build: "11.new"), old = BuildStamp(version: "1", build: "10.old")
+        var probes = 0, migrations = 0, clock = 0.0
+        #expect(throws: ClientStoreError.updatePending) {
+            _ = try ClientStore.open(build: app, store: { _ in throw StoreError.migrationPending(count: 1) }, service: {
+                probes += 1
+                return probes == 1 ? .none : .build(old)
+            }, installer: { .current }, askUpgrade: {}, migrate: {
+                migrations += 1
+                throw EngineSuspensionError.otherBuild(old)
+            }, asks: UpgradeAsks(), wait: .seconds(5), pause: { clock += Double($0.components.seconds) + 0.5 }, now: { clock })
+        }
+        #expect(migrations == 1)
+        _ = store
+    }
+
+    /// Review B4: a newer service is never asked (a newer schema under it, or a pending one, says to update this app); one
+    /// whose order cannot be told is the owner's call; the ask is once per launch, shared with the connection.
+    @Test func newerOrUnknownServiceIsNeverAsked() throws {
+        let (store, _) = try makeHome()
+        let app = BuildStamp(version: "1.2.0", build: "11.app")
+        let newer = BuildStamp(version: "1.3.0", build: "3.newer")
+        for thrown in [StoreError.migrationPending(count: 1), StoreError.newerSchema(unknown: ["v99"])] {
+            let outcome = try ClientStore.open(build: app, store: { _ in throw thrown }, service: { .build(newer) }, installer: { nil },
+                                               askUpgrade: { Issue.record("a newer engine was asked") },
+                                               migrate: { Issue.record("migrated"); return store }, asks: UpgradeAsks(),
+                                               pause: { _ in }, now: { 0 })
+            guard case .newerEngine(let engine) = outcome else { Issue.record("\(outcome)"); continue }
+            #expect(engine == newer)
+        }
+        let unknown = BuildStamp(version: "1.2.0", build: BuildStamp.devBuild)
+        let outcome = try ClientStore.open(build: app, store: { _ in throw StoreError.migrationPending(count: 1) },
+                                           service: { .build(unknown) }, installer: { nil },
+                                           askUpgrade: { Issue.record("an unordered engine was asked") },
+                                           migrate: { Issue.record("migrated"); return store }, asks: UpgradeAsks(),
+                                           pause: { _ in }, now: { 0 })
+        guard case .otherBuild = outcome else { Issue.record("\(outcome)"); return }
+
+        // Once per launch: the connection's ask already went out, so the boot does not ask again.
+        let asks = UpgradeAsks()
+        #expect(asks.claim())
+        var asked = 0, clock = 0.0
+        #expect(throws: ClientStoreError.updatePending) {
+            _ = try ClientStore.open(build: app, store: { _ in throw StoreError.migrationPending(count: 1) },
+                                     service: { .build(BuildStamp(version: "1.2.0", build: "10.old")) }, installer: { .current },
+                                     askUpgrade: { asked += 1 }, migrate: { store }, asks: asks, wait: .seconds(2),
+                                     pause: { clock += Double($0.components.seconds) + 0.5 }, now: { clock })
+        }
+        #expect(asked == 0)
+    }
+
+    /// Review B2: the boot's open runs off the main actor and says what it waits for; a choice waits for the owner, whose
+    /// "Use this app's engine" re-points the LaunchAgent and opens again; declining ends the boot with why.
+    @Test func storeBootRunsOffMainAndWaitsForTheOwnersChoice() async throws {
+        let (store, _) = try makeHome()
+        let recorded = URL(fileURLWithPath: "/Applications/Old Brahma.app/Contents/Helpers/brahma")
+        let ran = RanFlag(), repointed = StopFlag()
+        let boot = StoreBoot(databasePath: "/scratch/brahma.sqlite", open: { progress in
+            ran.set(pthread_main_np() == 0)
+            progress(.waitingForUpgrade)
+            return repointed.value ? .opened(store) : .needsRepoint(recorded: recorded)
+        }, repoint: { repointed.value = true }, restartOnThisVersion: { Issue.record("not this choice") })
+        await boot.run()
+        #expect(ran.value == true, "the open ran off the main thread")
+        #expect(boot.phase == .choice(.repoint(recorded: recorded)))
+        #expect(boot.outcome == nil)
+        await boot.choose(true)
+        #expect(repointed.value)
+        guard case .success(let opened)? = boot.outcome else { Issue.record("\(String(describing: boot.outcome))"); return }
+        #expect(opened === store)
+
+        let declined = StoreBoot(databasePath: "/scratch/brahma.sqlite", open: { _ in .otherBuild(BuildStamp(version: "1", build: "dev")) },
+                                 repoint: {}, restartOnThisVersion: { Issue.record("declined") })
+        await declined.run()
+        #expect(declined.phase == .choice(.restartOtherBuild(BuildStamp(version: "1", build: "dev"))))
+        await declined.choose(false)
+        guard case .failure(let error)? = declined.outcome else { Issue.record("declined boot did not end"); return }
+        #expect(error.schemaMismatch)
     }
 
     /// Ruling 11: the restore runs off the main actor (the suspension's socket I/O and the restore itself), and the model's
