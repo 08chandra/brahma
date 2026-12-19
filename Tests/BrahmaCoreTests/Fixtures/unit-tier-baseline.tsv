@@ -1,5 +1,4 @@
 BrahmaAppModelTests/AgentModeGuardTests.swift	process	3
-BrahmaAppModelTests/AppDefaultsTests.swift	process	1
 BrahmaAppModelTests/ArtifactParsingTests.swift	date_deadline	2
 BrahmaAppModelTests/ArtifactParsingTests.swift	task_sleep	8
 BrahmaAppModelTests/ArtifactParsingTests.swift	thread_sleep	1

@@ -173,16 +173,16 @@ struct UpgradeHoldTests {
         try await eventually { try h.store.agent(id: ceo.id)?.state == .running }
         let paths = h.paths, service: EngineService = h.service
         // The agent's row says running just before the engine counts the turn.
-        try await eventuallyAsync { await Task.detached { EngineDrain(paths: paths, role: .cli).running() }.value == .count(1) }
+        try await eventuallyAsync { try await onOwnThread { EngineDrain(paths: paths, role: .cli).running() } == .count(1) }
 
         let held = EngineDrain(paths: paths, role: .cli)   // one hold throughout
         func drain(limit: Duration = .seconds(600), cancelled: Bool = false, install: @escaping @Sendable () throws -> Void = {}) async throws
             -> (outcome: EngineDrain.Outcome, seen: [Int], installed: Bool) {
             let seen = Recorder<Int>(), ran = Recorder<Bool>()
-            let outcome = try await Task.detached {
+            let outcome = try await onOwnThread {
                 try held.switchProgram(waitForWork: true, limit: limit, cancelled: { cancelled },
                                        progress: { seen.append($0) }, install: { ran.append(true); try install() })
-            }.value
+            }
             return (outcome, seen.values, !ran.values.isEmpty)
         }
         let dropped = try await drain(cancelled: true)
@@ -224,10 +224,10 @@ struct UpgradeHoldTests {
             let held = try await app.holdForUpgrade(ownerKey: h.ownerKey, holder: "app")
             #expect(held.drainable == 1 && held.runningByCompany.isEmpty, "\(slot)")
             let ran = Recorder<Bool>(), seen = Recorder<Int>()
-            let outcome = try await Task.detached {
+            let outcome = try await onOwnThread {
                 try EngineDrain(paths: paths, role: .cli).switchProgram(waitForWork: true, limit: .zero, progress: { seen.append($0) },
                                                                         install: { ran.append(true) })
-            }.value
+            }
             #expect(outcome == .unfinished && ran.values.isEmpty && seen.values == [1], "\(slot)")
             work.cancel()
             await engine.plantForHoldTest(slot, nil)
@@ -258,12 +258,12 @@ struct UpgradeHoldTests {
         // Cancelled from the first look on, and only after the wait's own look (right before the install).
         for firstCancelled in [1, 2] {
             let ran = Recorder<Bool>(), looks = Recorder<Bool>()
-            let outcome = try await Task.detached {
+            let outcome = try await onOwnThread {
                 try EngineDrain(paths: paths, role: .cli).switchProgram(waitForWork: true, cancelled: {
                     looks.append(true)
                     return looks.values.count >= firstCancelled
                 }, install: { ran.append(true) })
-            }.value
+            }
             #expect(outcome == .cancelled && ran.values.isEmpty, "cancelled at look \(firstCancelled)")
             #expect(await h.service.engineHold == nil, "the hold was released")
         }
@@ -312,11 +312,11 @@ struct UpgradeHoldTests {
         try await Self.start(h)
         let paths = h.paths
         for role in [ClientRole.app, .cli] {
-            let held = await Task.detached {
+            let held = try await onOwnThread {
                 let drain = EngineDrain(paths: paths, role: role)
                 defer { drain.release() }
                 return drain.hold()
-            }.value
+            }
             #expect(held == .count(0))
             let log = try String(contentsOf: h.paths.logsDir.appending(path: ServiceLog.fileName), encoding: .utf8)
             #expect(log.split(separator: "\n").last { $0.contains(" update hold lease=") }?.hasSuffix("by=\(role.rawValue)") == true, "\(log)")

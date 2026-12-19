@@ -1166,7 +1166,11 @@ final class FakeTime: @unchecked Sendable {
         #expect(boot.phase == .updating)
         let retry = Task { await boot.retry() }
         _ = await drive(FakeTime(), max: 2_000) { opens.values.count > 1 }
-        #expect(opens.values.count == 1, "no open beside the choice being prepared")
+        guard opens.values.count == 1 else {
+            Issue.record("an open began beside the choice being prepared")
+            (infoGate.value, openGate.value) = (true, true)
+            return
+        }
         infoGate.value = true
         await waiting.value
         await retry.value
