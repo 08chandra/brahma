@@ -91,10 +91,11 @@ public enum SandboxPath {
         return nil
     }
 
-    /// Paths compare case-insensitively on Darwin (APFS and HFS+ default): an overlap that differs only in case is still one.
+    /// Paths compare on Darwin as the default volume compares them (`PathFold`: case-folded, normalization-insensitive): an
+    /// overlap that differs only in case or spelling is still one. For comparing only: never opened, and not `path`'s length.
     public static func key(_ path: String) -> String {
         #if canImport(Darwin)
-        return path.lowercased()
+        return PathFold.fold(path)
         #else
         return path
         #endif
@@ -110,6 +111,15 @@ public enum SandboxPath {
     }
 
     public static func overlaps(_ a: String, _ b: String) -> Bool { isInside(a, b) || isInside(b, a) }
+
+    /// The parts of `path` below `root` in `path`'s own spelling (`[]` when it is `root`), compared part by part as `key`
+    /// compares; nil when `path` is not `root` or below it. What a caller opens comes from here, never from a `key`.
+    public static func components(of path: String, under root: String) -> [String]? {
+        guard PathBytes.isAbsolute(path), PathBytes.isAbsolute(root) else { return nil }
+        let parts = PathBytes.components(path), base = PathBytes.components(root)
+        guard parts.count >= base.count, zip(parts, base).allSatisfy({ PathBytes.equal(key($0), key($1)) }) else { return nil }
+        return Array(parts[base.count...])
+    }
 
     /// `~` and `~/…` against `userHome`; an absolute path as is; anything else throws `.invalidPath`.
     public static func expand(_ raw: String, userHome: URL) throws -> URL {
@@ -221,9 +231,10 @@ public enum SandboxPath {
     }
 
     /// An existing directory reached without a symbolic link or an alias spelling: absolute and safe, it resolves to itself,
-    /// and an `lstat` walk from `/` finds a real directory at every part. A read-path grant must stay this.
+    /// and an `lstat` walk from `/` finds a real directory at every part. A read-path grant must stay this. By bytes, not `key`:
+    /// `resolve` answers in the volume's own spelling, so any other spelling of the directory is refused.
     public static func isPinnedDirectory(_ path: String) -> Bool {
-        guard PathBytes.isAbsolute(path), !isUnsafe(path), alias(path) == nil, key(resolve(path)) == key(path) else { return false }
+        guard PathBytes.isAbsolute(path), !isUnsafe(path), alias(path) == nil, PathBytes.equal(resolve(path), path) else { return false }
         var current = ""
         for part in PathBytes.components(path) {
             if part == "." || part == ".." { return false }

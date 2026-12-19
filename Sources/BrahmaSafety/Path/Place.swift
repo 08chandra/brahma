@@ -42,7 +42,7 @@ public struct Place: Hashable, Sendable {
         }
         // By bytes (`PathBytes`): a Character count or split misplaces a part that starts with a combining mark.
         guard let parts = PathBytes.components(of: path, under: rootPath)
-                ?? PathBytes.components(of: SandboxPath.key(path), under: SandboxPath.key(rootPath)) else {
+                ?? SandboxPath.components(of: path, under: rootPath) else {
             throw SandboxError.invalidPath("\(path) is not under \(rootPath)")
         }
         // The root opened as SafeRead opens its engine-resolved roots (`realpath`, then a directory open), then walked.

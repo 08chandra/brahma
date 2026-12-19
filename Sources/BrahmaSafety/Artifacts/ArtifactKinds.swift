@@ -26,12 +26,13 @@ public enum ArtifactKind: String, Codable, CaseIterable, Sendable {
     /// The kind of a lowercased extension; nil for anything not in the table.
     public static func from(ext: String) -> ArtifactKind? { extensionTable[ext.lowercased()]?.kind }
 
-    /// The lowercased extension of a file name: what follows the last dot. A dotfile with no other dot is its own extension
-    /// (`.env` → `env`); a name without a dot, or ending in one, has none (`""`).
+    /// The extension of a file name, folded as the volume compares names (`PathFold`; lower case for ASCII): what follows the
+    /// last dot. A dotfile with no other dot is its own extension (`.env` → `env`); a name without a dot, or ending in one,
+    /// has none (`""`).
     public static func ext(of fileName: String) -> String {
         let name = PathBytes.components(fileName, omittingEmpty: false).last ?? fileName
         guard let dot = name.lastIndex(of: ".") else { return "" }
-        return String(name[name.index(after: dot)...]).lowercased()
+        return PathFold.fold(String(name[name.index(after: dot)...]))
     }
 
     /// Whether files of this kind are text as a whole kind. Some extensions of other kinds are text too (svg, and the text 3D

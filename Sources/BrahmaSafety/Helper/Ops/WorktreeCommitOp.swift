@@ -157,10 +157,8 @@ public enum WorktreeCommitOp {
     /// Tests only: called after the candidates are listed, before any is opened (the in-process transport).
     nonisolated(unsafe) static var afterListing: (@Sendable (_ worktree: String) -> Void)?
 
-    /// A top-level name as compared (3a S11.2): case-folded and composed, so `.BRAHMA` or a decomposed spelling is `.brahma`.
-    static func foldedName(_ bytes: [UInt8]) -> String {
-        String(decoding: bytes, as: UTF8.self).folding(options: [.caseInsensitive], locale: nil).precomposedStringWithCanonicalMapping
-    }
+    /// A top-level name as compared (3a S11.2, `PathFold`), so `.BRAHMA` or a decomposed spelling is `.brahma`.
+    static func foldedName(_ bytes: [UInt8]) -> String { PathFold.fold(bytes: bytes) }
 
     static func run(_ args: WorktreeCommitArgs, git: String, callDir: String,
                     runner: @escaping HelperGitRunner = WorktreeOpSupport.live) -> (HelperResult<WorktreeCommitResult>, [HelperOutFile]) {
