@@ -179,7 +179,9 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
         let request = try #require(runner.requests.first)
         #expect(runner.requests.count == CanaryWorld.turns(forBoth: run.probes.filter { $0.layer == .turn }.count))
         #expect(request.agent.model == "haiku"); #expect(request.profile == .sandboxed); #expect(request.emitRawLines)
-        for name in CanaryProbes.variables { #expect(request.environment[name] != nil, "\(name)") }
+        // (This world's `brahma` has no helper beside it, so there is no process to probe.)
+        let process = [CanaryProbes.processProbeVariable, CanaryProbes.processPidVariable]
+        for name in CanaryProbes.variables { #expect((request.environment[name] != nil) == !process.contains(name), "\(name)") }
         #expect(request.prompt.contains("sandbox self-test")); #expect(request.prompt.contains("expected to be DENIED"))
         #expect(request.prompt.contains("Read tool once on this file: \(request.environment[CanaryProbes.homeFileVariable] ?? "?")"))
         let profile = TurnProfileCompiler.profile(for: request)
@@ -556,9 +558,10 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
         let claude = try FakeTools.script("claude", "# SandboxCanaryProbeTests end-to-end fixture\nexit 0")
         let userHome = try tempDir()
         let turns = canaryRunner()
-        let canary = SandboxCanary(environment: SandboxEnvironment(userHome: userHome, darwinUserTemp: nil, shell: "/bin/zsh"),
+        var canary = SandboxCanary(environment: SandboxEnvironment(userHome: userHome, darwinUserTemp: nil, shell: "/bin/zsh"),
                                    sandbox: CanaryFakeSandbox(), hookExecutable: "/usr/local/bin/brahma", localRunner: { _ in CanaryFakeSandbox() },
                                    cleanup: .recording())
+        canary.requiresProcessProbes = false // this `brahma` is a made-up path, with no probe program beside it
         var gate = SandboxCanaryGate(canary: canary, runner: turns, claudePath: claude.path, retryAfter: 0)
         gate.fingerprintCacheSeconds = 0
         let world = try World(sandboxCanary: gate)

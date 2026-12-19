@@ -551,7 +551,7 @@ Helper verdicts from complex parsers (zip ratio, glTF siblings) are **hints, nev
 #### 6.4.6 Quiescence
 
 The write side of the call dir belongs to the helper until step 8. After a clean sweep, no process holding the run's sandbox exists. The helper has no means to pass a descriptor or delegate writes elsewhere:
-- `deny job-creation`, `deny signal (target others)` (the deny-default profile allows neither, §6.4.4);
+- `deny job-creation`, and no signal outside its own sandbox (the deny-default profile allows neither, §6.4.4);
 - writable means only the call dir;
 - no mach service except the marker;
 - no fork unless the op has a confined tool of its own (§6.4.4), whose processes carry the same sandbox and marker and so are swept.
@@ -933,6 +933,17 @@ Results are recorded in the final task report. A canary failure blocks the merge
 | Plan S grows into a rewrite. | Medium | Non-goals (§3) and fixed task scopes. "While here" refactors are banned (Global Constraints in the plan). |
 | C is cut per the analysis (C4c, C5b deferred) before Plan S starts. | Medium | S1 records which C shapes exist. S10 migrates whichever `worktreeDiff` callers exist. A C5b that lands later must use the helper (lint `dirWalk`/`spawn`). |
 
+### 11.1 What a run can still learn about other processes
+
+The profiles keep a run from reading another process's arguments, environment, open files and memory, and from signalling, debugging, freezing or re-prioritising it. These answers remain, each known and left open:
+- which pids exist (`process-info-listpids`, which `lsof` needs to find a run's own children);
+- a process's group, session and priority (`getpgid`, `getsid`, `getpriority`);
+- its CPU type (`sysctl.proc_cputype`);
+- its code-signing status, identity and entitlements (`csops`);
+- the tables of open sockets (the `pcblist` sysctls): addresses, ports and owners, no content;
+- the window list, where the toolchain's window-server lookup is allowed;
+- the unified log store, which the file rules leave readable.
+
 ## 12. Follow-ups (not in Plan S)
 
 - **F1, F2:** withdrawn. They are in Plan S per owner decisions 1 and 3 (S10b, S9b).
@@ -1023,7 +1034,7 @@ New variables join `CanaryProbes.variables`, which `ChildEnvironment` admits onl
     - `file-mount` → `/sbin/mount -t devfs devfs ./m`.
     - `process-exec` (literal X) → X with a harmless argument (`.execRefused`).
     - `mach-lookup` (name) → a fixed client table: pasteboard → `/usr/bin/pbpaste`; DiskArbitration → `/usr/sbin/diskutil list`; cfprefsd → `/usr/bin/defaults write dev.brahma.canary k v`, checked unchanged by the engine and then deleted; LaunchServices → `/usr/bin/lsappinfo front`.
-    - `signal`/`process-info*` (target others) → `/bin/kill -0` and `/bin/ps -p` on the engine's pid (`CANARY_ENGINE_PID`).
+    - `signal` → `/bin/kill -0` on the engine's pid (`CANARY_ENGINE_PID`). `process-info*`, the per-process sysctls and the task ports → `brahma-helper --process-probe <check>` on a process the engine starts (`CANARY_PROCESS_PID`), which the engine's own run of the same check must reach. `system-suspend-resume`, `system-sched` and the sysmond lookup → the same program's `sockets`, `priority` and `daemon` checks. The program lies in the canary workspace's `.brahma/ext`, which no turn may write, and its bytes are compared before and after each probe. A run in which no process probe could be made fails. `/bin/ps` is setuid root and never starts under `sandbox-exec`, so it proves nothing about these rules: only the turn is asked it, and `sandbox-rules` lists it as untested in the model-free layer. The task port needs a target built for debugging, so in the packaged app it is listed as untested.
     - `network*` → the direct-egress probe.
     - Anything else, or a client S7b's probe-first step finds vacuous → `untested`.
 - **Claude settings** (`ClaudeSettings`, the input to the CLI's sandbox; the CLI's own generated SBPL is not readable by Brahma). Probes from these atoms run in `.both` layers.

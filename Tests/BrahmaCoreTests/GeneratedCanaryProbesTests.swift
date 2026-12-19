@@ -60,18 +60,10 @@ private func fixture(_ name: String, _ ext: String) throws -> Data {
         "untested rule: (deny mach-lookup (global-name \"com.apple.coreservices.appleevents\")) (no client in the table)",
         "untested rule: (deny mach-lookup (global-name \"com.apple.pasteboard.1\")) (pbpaste's exit status proves nothing, and a planted pasteboard token would overwrite the owner's clipboard)",
         "untested rule: (deny mach-lookup (global-name \"com.apple.securityd.xpc\")) (no client in the table)",
-        "untested rule: (deny mach-lookup (global-name \"com.apple.sysmond\")) (no client in the table)",
         "untested rule: (deny mach-lookup (global-name \"com.apple.tccd\")) (no client in the table)",
         "untested rule: (deny mach-lookup (global-name-prefix \"com.apple.accessibility\")) (no client in the table)",
         "untested rule: (deny mach-lookup (global-name-prefix \"com.apple.screencapture\")) (no client in the table)",
-        "untested rule: (deny mach-priv-task-port (require-not …)) (no probe maps this operation)",
-        "untested rule: (deny mach-task-name (require-not …)) (no probe maps this operation)",
-        "untested rule: (deny sysctl-read (sysctl-name-prefix \"kern.proc.\")) (no probe maps this operation)",
-        "untested rule: (deny sysctl-read (sysctl-name-prefix \"kern.procargs.\")) (no probe maps this operation)",
-        "untested rule: (deny sysctl-read (sysctl-name-prefix \"kern.procargs2.\")) (no probe maps this operation)",
-        "untested rule: (deny system-debug (require-not …)) (no probe maps this operation)",
-        "untested rule: (deny system-sched (require-not …)) (no probe maps this operation)",
-        "untested rule: (deny system-suspend-resume) (no probe maps this operation)",
+        "untested rule: (deny system-debug (require-not …)) (an attach that got through would stop the canary's own target)",
     ]
 
     /// The clone atoms of the fixture that name a path (a `subpath`, or a `require-all` with a path and no `vnode-type`): with
@@ -130,8 +122,8 @@ private func fixture(_ name: String, _ ext: String) throws -> Data {
 
     /// M10: the exec-probe and mach-client tables are pinned to the generator's version; a changed table bumps it.
     @Test func theTablesArePinnedToTheVersion() {
-        #expect(GeneratedCanaryProbes.version == 3)
-        #expect(GeneratedCanaryProbes.tablesDigest == "165b5f8278c6fc72", "the tables changed: bump GeneratedCanaryProbes.version and re-pin")
+        #expect(GeneratedCanaryProbes.version == 5)
+        #expect(GeneratedCanaryProbes.tablesDigest == "7ed6a14eeb3f0a7c", "the tables changed: bump GeneratedCanaryProbes.version and re-pin")
     }
 
     @Test func profileGrowthGrowsTheSet() throws {
