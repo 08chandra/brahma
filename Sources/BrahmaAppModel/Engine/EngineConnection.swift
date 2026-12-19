@@ -53,6 +53,9 @@ public protocol EngineClientProtocol: Sendable {
     func loadSecrets(interactive: Bool, ownerKey: Data, timeout: Duration) async throws
     func shutdown(ownerKey: Data, timeout: Duration) async throws
     func restartForUpgrade(ownerKey: Data) async throws -> Accepted
+    /// Holds the engine for a switch (nothing new starts; the lease renewed at every call) and says what still runs.
+    func holdForUpgrade(ownerKey: Data, leaseSeconds: Int) async throws -> HoldStatus
+    func releaseHold(ownerKey: Data) async throws
     /// Send-only and bounded (`EngineSuspension.nudge`, on a thread of its own): never waits on the service.
     func nudge()
     func close() async
@@ -82,6 +85,10 @@ public final class LiveEngineClient: EngineClientProtocol {
     public func restartForUpgrade(ownerKey: Data) async throws -> Accepted {
         try await client.send(RestartForUpgrade(), ownerKey: ownerKey)
     }
+    public func holdForUpgrade(ownerKey: Data, leaseSeconds: Int) async throws -> HoldStatus {
+        try await client.holdForUpgrade(ownerKey: ownerKey, leaseSeconds: leaseSeconds)
+    }
+    public func releaseHold(ownerKey: Data) async throws { _ = try await client.releaseHold(ownerKey: ownerKey) }
     public func nudge() {
         let paths = self.paths, build = self.build
         Thread.detachNewThread { _ = EngineSuspension.nudge(paths: paths, build: build) }
@@ -125,7 +132,14 @@ public final class EngineConnection {
     public private(set) var working = false
     /// The last action's failure (raw: drawn through the app-wide gate, `AppModel.shownEngineProblem`).
     var problem: String?
+    /// Fix-check: Install (or Use this app's engine) asked while these turns run: the owner chooses to wait for them
+    /// (`installAfterRunningTurns`, the default) or interrupt them (`installInterrupting`); nil when nothing is asked.
+    public private(set) var switchPending: RunningTurns?
+    /// The switch waits for this many running turns to finish (the engine held: nothing new starts).
+    public private(set) var switchWaitingFor: Int?
 
+    /// The owner cancelled the switch that waits.
+    @ObservationIgnored private var switchCancelled = false
     @ObservationIgnored public let paths: BrahmaPaths
     @ObservationIgnored let client: any EngineClientProtocol
     @ObservationIgnored let installer: (any ServiceInstalling)?
@@ -449,18 +463,119 @@ public final class EngineConnection {
         await poll()
     }
 
-    /// Installs the LaunchAgent for this app's `brahma` (a running service is stopped and started again by launchd).
+    /// Installs the LaunchAgent for this app's `brahma` (a running service is stopped and started again by launchd). Never
+    /// over running turns silently (fix-check): the engine is held while the install looks (so none starts under it), and
+    /// while turns run, or a live engine does not say, nothing is switched and the owner is asked (`switchPending`).
     public func install() async {
-        guard let installer, let program else { return }
+        guard installer != nil, program != nil, !working else { return }
+        switchPending = nil
         await act {
-            do { _ = try await Self.offMain { try installer.install(program: program) } } catch {
-                self.problem = "the login service was not installed: \(error)"
+            guard await self.isServiceLive() else { return await self.performInstall(held: nil) }
+            guard let key = self.ownerKey() else {
+                self.switchPending = .unknown
+                return
             }
-            self.repointCandidate = nil
-            self.ownerStopped = false
-            self.lastLaunch = self.now()
-            await self.readInstaller()
+            do {
+                let running = try await self.hold(key)
+                guard running == 0 else {
+                    await self.release(key)
+                    self.switchPending = .count(running)
+                    return
+                }
+            } catch {
+                self.switchPending = .unknown
+                return
+            }
+            await self.performInstall(held: key)
         }
+    }
+
+    /// The owner's default for a switch over running turns: the engine is held (nothing new starts) until none runs, then
+    /// the install; past `EngineDrain.limit`, when the hold is refused or the owner cancels (`cancelSwitch`), nothing is
+    /// switched and the hold is released.
+    public func installAfterRunningTurns() async {
+        guard !working else { return }
+        switchPending = nil
+        switchCancelled = false
+        await act {
+            defer { self.switchWaitingFor = nil }
+            guard let key = self.ownerKey() else {
+                self.problem = "the owner key could not be read, so the engine was not held for the switch; nothing was switched"
+                return
+            }
+            let deadline = self.now() + Double(EngineDrain.limit.components.seconds)
+            while true {
+                let running: Int
+                do { running = try await self.hold(key) } catch {
+                    await self.release(key)
+                    self.problem = "\(EngineSwitchError.notHeld(error))"
+                    return
+                }
+                if running == 0 { break }
+                self.switchWaitingFor = running
+                if self.switchCancelled {
+                    await self.release(key)
+                    return
+                }
+                if self.now() >= deadline {
+                    await self.release(key)
+                    self.problem = "the running turns did not finish within \(EngineDrain.limit.components.seconds / 60) minutes; nothing was switched"
+                    return
+                }
+                do { try await self.sleep(.seconds(1)) } catch {
+                    await self.release(key)
+                    return
+                }
+            }
+            self.switchWaitingFor = nil
+            await self.performInstall(held: key)
+        }
+    }
+
+    /// The owner chose to interrupt the running turns: the install at once.
+    public func installInterrupting() async {
+        guard !working else { return }
+        switchPending = nil
+        await act { await self.performInstall(held: nil) }
+    }
+
+    /// The owner dropped the switch: the question goes, and a wait for running turns ends at its next look.
+    public func cancelSwitch() {
+        switchPending = nil
+        switchCancelled = true
+    }
+
+    /// Whether a service answers, or its lock names a live one that does not.
+    private func isServiceLive() async -> Bool {
+        if (try? await client.status(timeout: Self.statusTimeout)) != nil { return true }
+        let paths = self.paths
+        return await Self.offMain { ServiceLockRecord.live(paths) != nil }
+    }
+
+    /// Holds the engine (or renews the hold); the turns still running.
+    private func hold(_ key: Data) async throws -> Int {
+        try await client.holdForUpgrade(ownerKey: key, leaseSeconds: EngineDrain.leaseSeconds).runningByCompany.values.reduce(0, +)
+    }
+
+    /// Best effort: the lease ends on its own.
+    private func release(_ key: Data) async {
+        try? await client.releaseHold(ownerKey: key)
+    }
+
+    /// The install. One that fails changes nothing here (the repoint offer and the owner's stop stand), and the hold taken
+    /// with `held` is released, so a service it did not stop goes on working.
+    private func performInstall(held key: Data?) async {
+        guard let installer, let program else { return }
+        do {
+            _ = try await Self.offMain { try installer.install(program: program) }
+            repointCandidate = nil
+            ownerStopped = false
+        } catch {
+            problem = "the login service was not installed: \(error)"
+            if let key { await release(key) }
+        }
+        lastLaunch = now()
+        await readInstaller()
     }
 
     /// Ruling 9: the owner chose this app's `brahma` over the one the LaunchAgent names.

@@ -88,6 +88,24 @@ struct EngineSettingsPanel: View {
                         set: { on in Task { await model.engine?.setAutostart(on) } }))
                     .disabled(settings.working)
                 }
+                if let question = settings.switchQuestion {
+                    HStack(spacing: BrahmaTheme.spaceS) {
+                        Text(shown: question).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.warning)
+                        Spacer(minLength: BrahmaTheme.spaceS)
+                        Button("Cancel") { model.engine?.cancelSwitch() }.buttonStyle(.brahma)
+                        Button("Interrupt them") { Task { await model.engine?.installInterrupting() } }.buttonStyle(.brahma)
+                        Button("Wait for them") { Task { await model.engine?.installAfterRunningTurns() } }
+                            .buttonStyle(.brahmaPrimary).keyboardShortcut(.defaultAction)
+                    }
+                }
+                if let waiting = settings.switchWaiting {
+                    HStack(spacing: BrahmaTheme.spaceS) {
+                        ProgressView().controlSize(.small)
+                        Text(shown: waiting).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1)
+                        Spacer(minLength: BrahmaTheme.spaceS)
+                        Button("Cancel") { model.engine?.cancelSwitch() }.buttonStyle(.brahma)
+                    }
+                }
                 if let repoint = settings.repoint {
                     HStack(spacing: BrahmaTheme.spaceS) {
                         GatedText(repoint).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning)

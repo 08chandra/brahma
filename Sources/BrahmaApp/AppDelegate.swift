@@ -157,7 +157,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         let installerCheck = check
-        return StoreBoot(databasePath: paths.database.path, open: { progress in
+        return StoreBoot(databasePath: paths.database.path, open: { progress, cancelled in
             if FileManager.default.fileExists(atPath: paths.database.path) {
                 let rows = BackupService.integrity(of: paths.database)
                 if rows != ["ok"] {
@@ -169,7 +169,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 FileHandle.standardError.write(Data(($0 + "\n").utf8))
             }
             let outcome = try ClientStore.openForBoot(path: paths.database.path, catalog: catalog, backupsDir: paths.backupsDir,
-                                                      paths: paths, build: build, installer: installerCheck, progress: progress)
+                                                      paths: paths, build: build, installer: installerCheck, cancelled: cancelled,
+                                                      progress: progress)
             if case .opened(let store) = outcome {
                 // Plan S step 0: nor is the workspaces folder (the company workspaces the database lists are its only checkouts).
                 do { try SourceTreeGuard.validate(paths: paths, workspacePaths: try store.companies().map(\.workspacePath)) } catch {
@@ -177,13 +178,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
             return outcome
-        }, repoint: {
+        }, repoint: { waitForTurns, turns, cancelled in
             guard let program else { throw ServiceInstallerError.invalid("this app has no engine program (Contents/Helpers/brahma is missing)") }
-            try EngineSetup.loginInstaller(paths: paths).install(program: program)
+            return try EngineDrain.switchProgram(paths: paths, build: build, waitForTurns: waitForTurns, cancelled: cancelled,
+                                                 progress: turns) {
+                try EngineSetup.loginInstaller(paths: paths).install(program: program)
+            }
         }, restartOnThisVersion: {
             // The owner's own choice: sent even when the launch's one automatic ask was spent.
             _ = UpgradeAsks.shared.claim()
             ClientStore.askUpgrade(paths: paths, build: build)
+        }, engineInfo: {
+            EngineDrain.info(paths: paths, build: build)
+        }, stopEngine: {
+            try EngineDrain.stopNow(paths: paths, build: build)
         })
     }
 

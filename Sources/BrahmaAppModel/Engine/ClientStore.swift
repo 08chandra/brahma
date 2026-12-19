@@ -52,14 +52,15 @@ public enum ClientStore {
     /// LaunchAgent (`ensureCurrent` for this app's `brahma`), nil when there is none to read (unmanaged, no program).
     public static func openForBoot(path: String, catalog: PackCatalog, backupsDir: URL, paths: BrahmaPaths, build: BuildStamp,
                                    installer: (@Sendable () -> EnsureOutcome?)?, wait: Duration = bootWait,
-                                   asks: UpgradeAsks = .shared, progress: @escaping (Progress) -> Void = { _ in }) throws -> Outcome {
+                                   asks: UpgradeAsks = .shared, cancelled: @escaping () -> Bool = { false },
+                                   progress: @escaping (Progress) -> Void = { _ in }) throws -> Outcome {
         try open(build: build,
                  store: { try Store(path: path, catalog: catalog, backupsDir: backupsDir, migrations: $0) },
                  service: { probe(paths: paths, build: build) },
                  installer: { installer?() },
                  askUpgrade: { askUpgrade(paths: paths, build: build) },
                  migrate: { try migrate(path: path, catalog: catalog, backupsDir: backupsDir, paths: paths, build: build) },
-                 asks: asks, progress: progress, wait: wait)
+                 asks: asks, progress: progress, cancelled: cancelled, wait: wait)
     }
 
     /// The reopen after a restore: the Store, or the outcome as an error.
@@ -90,12 +91,20 @@ public enum ClientStore {
     static func open(build: BuildStamp, store: (MigrationPolicy) throws -> Store, service: () -> Service,
                      installer: () -> EnsureOutcome?, askUpgrade: () -> Void, migrate: () throws -> Store,
                      asks: UpgradeAsks = .shared, progress: (Progress) -> Void = { _ in },
-                     wait: Duration = upgradeWait,
+                     cancelled: () -> Bool = { false }, wait: Duration = upgradeWait,
                      pause: (Duration) -> Void = { Thread.sleep(forTimeInterval: Double($0.components.seconds) + Double($0.components.attoseconds) / 1e18) },
                      now: () -> Double = { AwakeTime.uptime() }) throws -> Outcome {
         let deadline = now() + Double(wait.components.seconds)
         var installerChecked = false
+        /// The LaunchAgent's other `brahma`, read once per open.
+        func needsOwner() -> URL? {
+            guard !installerChecked else { return nil }
+            installerChecked = true
+            if case .needsOwner(let recorded)? = installer() { return recorded }
+            return nil
+        }
         while true {
+            if cancelled() { throw ClientStoreError.cancelled }
             do { return .opened(try store(.refuseIfPending)) } catch StoreError.migrationPending {} catch StoreError.newerSchema(let unknown) {
                 if case .build(let engine) = service(), engine.isNewer(than: build) { return .newerEngine(engine) }
                 throw StoreError.newerSchema(unknown: unknown)
@@ -109,15 +118,15 @@ public enum ClientStore {
                 if let opened = try migrated(migrate) { return .opened(opened) }
             case .build(let engine) where engine.isOlder(than: build):
                 // Review B1: a LaunchAgent that names another `brahma` would restart that same old program; the owner chooses.
-                if !installerChecked {
-                    installerChecked = true
-                    if case .needsOwner(let recorded)? = installer() { return .needsRepoint(recorded: recorded) }
-                }
+                if let recorded = needsOwner() { return .needsRepoint(recorded: recorded) }
                 if asks.claim() { askUpgrade() }
                 progress(.waitingForUpgrade)
             case .build(let engine) where engine.isNewer(than: build):
                 return .newerEngine(engine)
             case .build(let engine):
+                // Fix-check: "restart it on this version" under a LaunchAgent naming another `brahma` would bring back that
+                // program, and the owner would be asked again (a loop); the LaunchAgent is the owner's choice first.
+                if let recorded = needsOwner() { return .needsRepoint(recorded: recorded) }
                 return .otherBuild(engine)
             case .unresponsive:
                 progress(.waitingForUpgrade)
@@ -164,6 +173,8 @@ package enum ClientStoreError: Error, Equatable, CustomStringConvertible {
     case newerEngine(BuildStamp)
     /// A service of another build runs whose order cannot be told.
     case otherBuild(BuildStamp)
+    /// The owner asked the boot to look again (Retry): this open ends, a new one starts.
+    case cancelled
     package var description: String {
         switch self {
         case .updatePending:
@@ -174,6 +185,8 @@ package enum ClientStoreError: Error, Equatable, CustomStringConvertible {
         case .otherBuild(let engine):
             "another build of Brahma runs the engine (\(engine.version), build \(engine.build)); restart it on this version "
                 + "(brahma engine restart) and open Brahma again"
+        case .cancelled:
+            "the open was started again"
         }
     }
 }

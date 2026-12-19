@@ -26,6 +26,12 @@ final class FakeEngineClient: EngineClientProtocol, @unchecked Sendable {
     private var _loadHolds = false
 
     var reachable: Bool { get { lock.withLock { _reachable } } set { lock.withLock { _reachable = newValue } } }
+    /// The turns the status reports running.
+    var running: Int { get { lock.withLock { _running } } set { lock.withLock { _running = newValue } } }
+    private var _running = 0
+    /// What each `HoldForUpgrade` says runs, in turn (the last repeats).
+    var holdRunning: [Int] { get { lock.withLock { _holdRunning } } set { lock.withLock { _holdRunning = newValue } } }
+    private var _holdRunning: [Int] = [0]
     var state: ServiceState { get { lock.withLock { _state } } set { lock.withLock { _state = newValue } } }
     var build: BuildStamp { get { lock.withLock { _build } } set { lock.withLock { _build = newValue } } }
     var doctor: DoctorLine? { get { lock.withLock { _doctor } } set { lock.withLock { _doctor = newValue } } }
@@ -48,6 +54,7 @@ final class FakeEngineClient: EngineClientProtocol, @unchecked Sendable {
     func status(timeout: Duration) async throws -> EngineStatusReport {
         guard reachable else { throw EngineClientError.notListening(path: "/scratch/run/engine.sock") }
         return EngineStatusReport(state: state, pid: 4242, build: build, startedAt: Date(timeIntervalSince1970: 0),
+                                  runningByCompany: running > 0 ? ["acme": running] : [:],
                                   secretsHeldNames: secretsHeld, doctor: doctor, installer: .unmanaged)
     }
 
@@ -74,6 +81,14 @@ final class FakeEngineClient: EngineClientProtocol, @unchecked Sendable {
         return Accepted(deferredUntilResume: false)
     }
 
+    func holdForUpgrade(ownerKey: Data, leaseSeconds: Int) async throws -> HoldStatus {
+        record("Hold")
+        let n: Int = lock.withLock { _holdRunning.count > 1 ? _holdRunning.removeFirst() : (_holdRunning.first ?? 0) }
+        return HoldStatus(held: true, leaseRemainingSeconds: leaseSeconds, runningByCompany: n > 0 ? ["acme": n] : [:])
+    }
+
+    func releaseHold(ownerKey: Data) async throws { record("ReleaseHold") }
+
     func nudge() { record("Nudge") }
 
     func close() async { record("close") }
@@ -97,8 +112,12 @@ final class FakeInstaller: ServiceInstalling, @unchecked Sendable {
 
     func status() -> InstallerStatus { lock.withLock { _status } }
     func ensureCurrent(program: URL) throws -> EnsureOutcome { record("ensureCurrent"); return ensure }
+    /// The next installs throw this.
+    var installError: ServiceInstallerError? { get { lock.withLock { _installError } } set { lock.withLock { _installError = newValue } } }
+    private var _installError: ServiceInstallerError?
     func install(program: URL) throws -> InstallerStatus {
         record("install \(program.lastPathComponent)")
+        if let installError { throw installError }
         lock.withLock { _status = .loaded }
         return .loaded
     }
@@ -121,6 +140,13 @@ final class StopFlag: @unchecked Sendable {
     private let lock = NSLock()
     private var v = false
     var value: Bool { get { lock.withLock { v } } set { lock.withLock { v = newValue } } }
+}
+
+final class Recorder<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [T] = []
+    func append(_ item: T) { lock.withLock { items.append(item) } }
+    var values: [T] { lock.withLock { items } }
 }
 
 final class RanFlag: @unchecked Sendable {
@@ -187,6 +213,9 @@ final class FakeTime: @unchecked Sendable {
         }
     }
 
+    /// Something sleeps on this clock now.
+    var hasSleeper: Bool { lock.withLock { sleeper != nil } }
+
     /// Ends the pending wait, the clock moved on by it.
     func advance() {
         let s: CheckedContinuation<Void, any Error>? = lock.withLock {
@@ -225,6 +254,17 @@ final class FakeTime: @unchecked Sendable {
             await clock.parked()
             if condition() { return true }
             clock.advance()
+        }
+        return condition()
+    }
+
+    /// Like `until`, for work that may end without sleeping again (never parks: a wait for a sleeper that never comes would
+    /// hang the test): the pending wait is ended whenever there is one, else the main actor yields; at most `max` yields.
+    func drive(_ clock: FakeTime? = nil, max: Int = 200_000, _ condition: @MainActor () -> Bool) async -> Bool {
+        let clock = clock ?? time
+        for _ in 0..<max {
+            if condition() { return true }
+            if clock.hasSleeper { clock.advance() } else { await Task.yield() }
         }
         return condition()
     }
@@ -342,6 +382,84 @@ final class FakeTime: @unchecked Sendable {
         await c.repoint()
         #expect(installer.calls.contains("install brahma"))
         #expect(c.repointCandidate == nil)
+        await c.close()
+    }
+
+    /// Fix-check: Install (and Use this app's engine) over running turns asks first: "Wait for them" (the default) holds the
+    /// engine until none runs, then installs; "Interrupt them" installs at once; a wait past the drain's bound, or one the
+    /// owner cancels, switches nothing and releases the hold.
+    @Test func installOverRunningTurnsAsksAndWaitsByDefault() async throws {
+        let (_, paths) = try makeHome()
+        let client = FakeEngineClient(), installer = FakeInstaller(.loaded)
+        func installs() -> Int { installer.calls.filter { $0 == "install brahma" }.count }
+        func holds() -> Int { client.requests.filter { $0 == "Hold" }.count }
+        // The last status read said none runs: the install looks again, under the hold.
+        client.holdRunning = [2]
+        let c = connection(paths, client: client, installer: installer)
+        // One poll, no monitor: the switch's waits are the only ones on the clock below (a cancelled monitor would leave
+        // the fake clock refusing every later sleep).
+        #expect(await c.poll())
+
+        await c.install()
+        #expect(c.switchPending == .count(2))
+        #expect(installs() == 0, "nothing switched before the owner chose")
+        #expect(client.requests.last == "ReleaseHold", "the engine goes on working while the owner thinks")
+        c.cancelSwitch()
+        #expect(c.switchPending == nil)
+
+        await c.install()
+        client.holdRunning = [2, 1, 0]
+        var before = holds()
+        let waiting = Task { await c.installAfterRunningTurns() }
+        #expect(await drive { installs() == 1 })
+        await waiting.value
+        #expect(holds() - before == 3)
+        #expect(c.switchPending == nil && c.switchWaitingFor == nil && c.problem == nil)
+
+        client.holdRunning = [2]
+        await c.install()
+        #expect(c.switchPending == .count(2))
+        before = holds()
+        await c.installInterrupting()
+        #expect(installs() == 2)
+        #expect(holds() == before, "interrupting holds nothing")
+
+        client.holdRunning = [3]
+        let stuck = Task { await c.installAfterRunningTurns() }
+        #expect(await drive { c.problem != nil })
+        await stuck.value
+        #expect(c.problem?.contains("did not finish within 10 minutes; nothing was switched") == true)
+        #expect(client.requests.last == "ReleaseHold")
+        #expect(installs() == 2)
+
+        let dropped = Task { await c.installAfterRunningTurns() }
+        #expect(await drive { c.switchWaitingFor == 3 })
+        c.cancelSwitch()
+        #expect(await drive { !c.working })
+        await dropped.value
+        #expect(client.requests.last == "ReleaseHold")
+        #expect(installs() == 2 && c.problem == nil && c.switchWaitingFor == nil)
+    }
+
+    /// Fix-check: an install that fails releases the hold (a service it did not stop goes on working), says why, and keeps
+    /// the repoint offer, so the owner can try again. With no turn running the install asks nothing.
+    @Test func failedInstallReleasesTheHold() async throws {
+        let (_, paths) = try makeHome()
+        let client = FakeEngineClient(), installer = FakeInstaller(.loaded)
+        let recorded = URL(fileURLWithPath: "/Applications/Old Brahma.app/Contents/Helpers/brahma")
+        installer.ensure = .needsOwner(recorded: recorded)
+        let c = connection(paths, client: client, installer: installer)
+        c.start()
+        #expect(await until { c.repointCandidate != nil })
+        installer.installError = .invalid("launchd said no")
+        await c.repoint()
+        #expect(c.problem?.contains("launchd said no") == true)
+        #expect(client.requests.last(where: { $0.hasSuffix("Hold") }) == "ReleaseHold")
+        #expect(c.repointCandidate == recorded)
+        installer.installError = nil
+        await c.repoint()
+        #expect(c.problem == nil && c.repointCandidate == nil && c.switchPending == nil)
+        #expect(client.requests.last(where: { $0.hasSuffix("Hold") }) == "Hold", "held through the switch")
         await c.close()
     }
 
@@ -610,6 +728,13 @@ final class FakeTime: @unchecked Sendable {
                                            migrate: { Issue.record("migrated"); return store }, asks: UpgradeAsks(),
                                            pause: { _ in }, now: { 0 })
         guard case .otherBuild = outcome else { Issue.record("\(outcome)"); return }
+        // Fix-check: under a LaunchAgent naming another `brahma`, the repoint comes first (restarting would bring that back).
+        let old = URL(fileURLWithPath: "/Applications/Old Brahma.app/Contents/Helpers/brahma")
+        let repoint = try ClientStore.open(build: app, store: { _ in throw StoreError.migrationPending(count: 1) },
+                                           service: { .build(unknown) }, installer: { .needsOwner(recorded: old) },
+                                           askUpgrade: { Issue.record("asked") }, migrate: { Issue.record("migrated"); return store },
+                                           asks: UpgradeAsks(), pause: { _ in }, now: { 0 })
+        guard case .needsRepoint(let recorded) = repoint, recorded == old else { Issue.record("\(repoint)"); return }
 
         // Once per launch: the connection's ask already went out, so the boot does not ask again.
         let asks = UpgradeAsks()
@@ -630,27 +755,172 @@ final class FakeTime: @unchecked Sendable {
         let (store, _) = try makeHome()
         let recorded = URL(fileURLWithPath: "/Applications/Old Brahma.app/Contents/Helpers/brahma")
         let ran = RanFlag(), repointed = StopFlag()
-        let boot = StoreBoot(databasePath: "/scratch/brahma.sqlite", open: { progress in
+        let boot = StoreBoot(databasePath: "/scratch/brahma.sqlite", open: { progress, _ in
             ran.set(pthread_main_np() == 0)
             progress(.waitingForUpgrade)
             return repointed.value ? .opened(store) : .needsRepoint(recorded: recorded)
-        }, repoint: { repointed.value = true }, restartOnThisVersion: { Issue.record("not this choice") })
+        }, repoint: { wait, _, _ in
+            #expect(wait, "a turn may have started since the choice was drawn")
+            repointed.value = true
+            return .done
+        }, restartOnThisVersion: { Issue.record("not this choice") }, engineInfo: { Self.engine(running: 0) })
         await boot.run()
         #expect(ran.value == true, "the open ran off the main thread")
-        #expect(boot.phase == .choice(.repoint(recorded: recorded)))
+        #expect(boot.phase == .choice(.repoint(recorded: recorded, running: .count(0))))
+        #expect(!BootChoice.repoint(recorded: recorded, running: .count(0)).mayInterrupt)
         #expect(boot.outcome == nil)
-        await boot.choose(true)
+        await boot.choose(.accept)
         #expect(repointed.value)
         guard case .success(let opened)? = boot.outcome else { Issue.record("\(String(describing: boot.outcome))"); return }
         #expect(opened === store)
 
-        let declined = StoreBoot(databasePath: "/scratch/brahma.sqlite", open: { _ in .otherBuild(BuildStamp(version: "1", build: "dev")) },
-                                 repoint: {}, restartOnThisVersion: { Issue.record("declined") })
+        let declined = StoreBoot(databasePath: "/scratch/brahma.sqlite", open: { _, _ in .otherBuild(BuildStamp(version: "1", build: "dev")) },
+                                 repoint: { _, _, _ in .done }, restartOnThisVersion: { Issue.record("declined") })
         await declined.run()
         #expect(declined.phase == .choice(.restartOtherBuild(BuildStamp(version: "1", build: "dev"))))
-        await declined.choose(false)
+        await declined.choose(.decline)
         guard case .failure(let error)? = declined.outcome else { Issue.record("declined boot did not end"); return }
         #expect(error.schemaMismatch)
+    }
+
+    nonisolated static func engine(running: Int) -> EngineDrain.Info {
+        EngineDrain.Info(pid: 41, build: BuildStamp(version: "1.1.0", build: "9.old"), state: .running, running: running)
+    }
+
+    /// Fix-check: the boot's repoint never interrupts running turns silently: the choice says how many run; "Wait for them"
+    /// (the default) switches once they finished, "Interrupt them" at once. An engine that does not say is asked about too.
+    @Test func bootRepointWaitsForRunningTurnsUnlessTheOwnerInterrupts() async throws {
+        let (store, _) = try makeHome()
+        let recorded = URL(fileURLWithPath: "/Applications/Old Brahma.app/Contents/Helpers/brahma")
+        for answer in [StoreBoot.Answer.accept, .acceptInterrupting] {
+            let switched = StopFlag(), waited = Recorder<Bool>()
+            let boot = StoreBoot(databasePath: "/scratch/brahma.sqlite", open: { _, _ in
+                switched.value ? .opened(store) : .needsRepoint(recorded: recorded)
+            }, repoint: { wait, turns, _ in
+                waited.append(wait)
+                if wait { turns(1); turns(0) }
+                switched.value = true
+                return .done
+            }, restartOnThisVersion: { Issue.record("not this choice") }, engineInfo: { Self.engine(running: 2) })
+            await boot.run()
+            guard case .choice(let choice) = boot.phase else { Issue.record("\(boot.phase)"); return }
+            #expect(choice == .repoint(recorded: recorded, running: .count(2)))
+            #expect(choice.mayInterrupt)
+            #expect(choice.shown.text.contains("2 turns are running: wait for them to finish, or interrupt them."))
+            await boot.choose(answer)
+            #expect(waited.values == [answer == .accept])
+            guard case .success? = boot.outcome else { Issue.record("\(answer): \(String(describing: boot.outcome))"); continue }
+        }
+
+        let silent = StoreBoot(databasePath: "/scratch/brahma.sqlite", open: { _, _ in .needsRepoint(recorded: recorded) },
+                               repoint: { _, _, _ in .done }, restartOnThisVersion: {}, engineInfo: { nil })
+        await silent.run()
+        guard case .choice(let choice) = silent.phase else { Issue.record("\(silent.phase)"); return }
+        #expect(choice == .repoint(recorded: recorded, running: .unknown) && choice.mayInterrupt)
+        #expect(choice.shown.text.contains("did not say whether turns are running"))
+    }
+
+    /// Fix-check: a wait that ran out, or an engine that did not take the hold, switches nothing: the owner is told and asked
+    /// again. An install that fails ends the boot with why.
+    @Test func bootRepointThatDidNotSwitchAsksAgain() async throws {
+        struct Refused: Error {}
+        let recorded = URL(fileURLWithPath: "/Applications/Old Brahma.app/Contents/Helpers/brahma")
+        func boot(_ repoint: @escaping @Sendable () throws -> EngineDrain.Outcome) -> StoreBoot {
+            StoreBoot(databasePath: "/scratch/brahma.sqlite", open: { _, _ in .needsRepoint(recorded: recorded) },
+                      repoint: { _, _, _ in try repoint() }, restartOnThisVersion: { Issue.record("not this choice") },
+                      engineInfo: { Self.engine(running: 2) })
+        }
+        let cases: [(StoreBoot, StoreBoot.Problem)] = [(boot { .unfinished }, .turnsUnfinished),
+                                                       (boot { throw EngineSwitchError.notHeld(Refused()) }, .notTaken)]
+        for (boot, problem) in cases {
+            await boot.run()
+            await boot.choose(.accept)
+            #expect(boot.phase == .choice(.repoint(recorded: recorded, running: .count(2))))
+            #expect(boot.problem == problem)
+            #expect(boot.outcome == nil)
+        }
+        let failed = boot { throw EngineSwitchError.install(ServiceInstallerError.invalid("launchd said no")) }
+        await failed.run()
+        await failed.choose(.accept)
+        guard case .failure(let error)? = failed.outcome else { Issue.record("the boot did not end"); return }
+        #expect(error.message.contains("launchd said no"))
+    }
+
+    /// Fix-check: 30 s of "Updating" offers Retry, Quit and the engine's state. A Retry ends the open (`cancelled`), asks the
+    /// service again and opens anew, once however often it is pressed.
+    @Test func slowUpgradeWaitOffersRetry() async throws {
+        let (store, _) = try makeHome()
+        let older = BuildStamp(version: "1.2.0", build: "10.old"), app = BuildStamp(version: "1.2.0", build: "11.app")
+        var looks = 0
+        #expect(throws: ClientStoreError.cancelled) {
+            _ = try ClientStore.open(build: app, store: { _ in throw StoreError.migrationPending(count: 1) },
+                                     service: { .build(older) }, installer: { .current }, askUpgrade: {}, migrate: { store },
+                                     asks: UpgradeAsks(), cancelled: { looks += 1; return looks > 3 }, pause: { _ in }, now: { 0 })
+        }
+
+        let opens = Recorder<Int>(), asked = Recorder<Int>(), slept = Recorder<Duration>(), clock = FakeTime()
+        let boot = StoreBoot(databasePath: "/scratch/brahma.sqlite", open: { progress, cancelled in
+            opens.append(1)
+            if opens.values.count > 1 { return .opened(store) }
+            progress(.waitingForUpgrade)
+            progress(.waitingForUpgrade)
+            let idle = DispatchSemaphore(value: 0)   // never signalled: a 5 ms bounded wait between looks, not a spin
+            while !cancelled() { _ = idle.wait(timeout: .now() + .milliseconds(5)) }
+            throw ClientStoreError.cancelled
+        }, repoint: { _, _, _ in .done }, restartOnThisVersion: { asked.append(1) },
+           sleep: { slept.append($0); try await clock.sleep($0) })
+        let running = Task { await boot.run() }
+        await clock.parked()
+        #expect(boot.phase == .updating)
+        #expect(!boot.slow)
+        await boot.retry()
+        #expect(asked.values.isEmpty, "Retry is not offered yet")
+        clock.advance()
+        while !boot.slow { await Task.yield() }
+        #expect(slept.values == [.seconds(30)], "one timer per stretch of Updating")
+        async let again: Void = boot.retry()
+        await boot.retry()
+        await again
+        await running.value
+        #expect(asked.values.count == 1, "Retry asks the service again, once")
+        #expect(opens.values.count == 2)
+        guard case .success? = boot.outcome else { Issue.record("\(String(describing: boot.outcome))"); return }
+    }
+
+    /// Fix-check: the wait for running turns before a repoint is "Updating" too: after 30 s Retry ends it (the engine goes on
+    /// working) and the owner chooses again; nothing was switched and no restart was asked.
+    @Test func retryEndsAWaitForRunningTurns() async throws {
+        let (store, _) = try makeHome()
+        let recorded = URL(fileURLWithPath: "/Applications/Old Brahma.app/Contents/Helpers/brahma")
+        let clock = FakeTime(), switched = StopFlag()
+        let boot = StoreBoot(databasePath: "/scratch/brahma.sqlite", open: { _, cancelled in
+            if cancelled() { throw ClientStoreError.cancelled }
+            return switched.value ? .opened(store) : .needsRepoint(recorded: recorded)
+        }, repoint: { wait, turns, cancelled in
+            if wait {
+                turns(2)
+                let idle = DispatchSemaphore(value: 0)
+                while !cancelled() { _ = idle.wait(timeout: .now() + .milliseconds(5)) }
+                return .cancelled
+            }
+            switched.value = true
+            return .done
+        }, restartOnThisVersion: { Issue.record("not this choice") }, engineInfo: { Self.engine(running: 2) },
+           sleep: { try await clock.sleep($0) })
+        await boot.run()
+        let waiting = Task { await boot.choose(.accept) }
+        await clock.parked()
+        while boot.waitingForTurns != 2 { await Task.yield() }
+        #expect(boot.waitingForTurnsShown?.text.contains("Waiting for 2 running turns") == true)
+        clock.advance()
+        while !boot.slow { await Task.yield() }
+        await boot.retry()
+        await waiting.value
+        #expect(boot.phase == .choice(.repoint(recorded: recorded, running: .count(2))))
+        #expect(boot.problem == nil && boot.waitingForTurns == nil && !switched.value)
+        // The choice still works after a Retry (its cancel is spent).
+        await boot.choose(.acceptInterrupting)
+        guard case .success? = boot.outcome else { Issue.record("\(String(describing: boot.outcome))"); return }
     }
 
     /// Ruling 11: the restore runs off the main actor (the suspension's socket I/O and the restore itself), and the model's
