@@ -122,7 +122,7 @@ extension Store {
             }
             let pass = try Row.fetchOne(db, sql: "SELECT cliVersion, passedAt FROM sandboxCanary ORDER BY passedAt DESC, rowid DESC LIMIT 1")
             let passed: Date? = pass?["passedAt"]
-            if let failed, passed.map({ failed > $0 }) ?? true { return .init(passed: false, detail: "no check passed since", at: failed) }
+            if let failed, failed > (passed ?? .distantPast) { return .init(passed: false, detail: "no check passed since", at: failed) }
             return pass.map { .init(passed: true, detail: "claude \($0["cliVersion"] as String? ?? "?")", at: passed) }
         }
     }

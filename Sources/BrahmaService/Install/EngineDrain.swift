@@ -90,10 +90,16 @@ public struct DrainWait {
         case .held(.unknown): return .notHeld(EngineDrainError.workNotSaid)
         case .refused(let error):
             let busy = EngineDrainError.isBusy(error)
-            if known == nil, busy { busySince = busySince ?? now }
-            guard known.map({ now - $0 < Self.silence }) ?? busySince.map({ busy && now - $0 < Self.busy }) ?? false else {
-                return .notHeld(busy ? EngineDrainError.busy : error)
+            // One that never took the hold is given up on at once, unless it is busy.
+            let patient: Bool
+            if let known {
+                patient = now - known < Self.silence
+            } else {
+                let since = busySince ?? now
+                busySince = since
+                patient = busy && now - since < Self.busy
             }
+            guard patient else { return .notHeld(busy ? EngineDrainError.busy : error) }
             goneSince = nil
         case .gone(let stopped, let respawns):
             // Its owner stopped it, or none runs and none will. One that went away by itself (during the wait, or just before
