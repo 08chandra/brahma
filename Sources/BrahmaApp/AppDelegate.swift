@@ -82,8 +82,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var signalSources: [DispatchSourceSignal] = []
     /// Posts the Inbox banners; created at launch once the model exists.
     private var notifier: UNNotificationPoster?
-    /// Set once a quit that stops the engine service has begun (⌥ Quit, Stop Engine and Quit); later quit requests wait on it.
-    private(set) var quitting = false
+    /// The quit: what it asks, what ends the question, and the reply.
+    let quit = AppQuit()
     /// SIGTERM and SIGINT received so far (coalesced deliveries counted each): the first quits, the second exits at once.
     private var quitSignals = 0
     /// The next quit also stops the engine service (the menu's Stop Engine and Quit; ⌥ held while quitting).
@@ -182,8 +182,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return outcome
         }, repoint: { waitForWork, running, cancelled in
             guard let program else { throw ServiceInstallerError.invalid("this app has no engine program (Contents/Helpers/brahma is missing)") }
-            return try EngineDrain(paths: paths, build: build, role: .app).switchProgram(waitForWork: waitForWork, cancelled: cancelled,
-                                                                                         progress: running) {
+            let installed = EngineSetup.installer(paths: paths)
+            return try EngineDrain(paths: paths, build: build, role: .app, respawns: { installed.isLoaded })
+                .switchProgram(waitForWork: waitForWork, cancelled: cancelled, progress: running) {
                 try EngineSetup.loginInstaller(paths: paths).install(program: program)
             }
         }, restartOnThisVersion: {
@@ -244,14 +245,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for sig in [SIGINT, SIGTERM] {
             signal(sig, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
-            // The first signal quits (the engine service keeps running, unless the quit stops it); a second one exits at once.
+            // The first signal quits, the engine service left running; while the owner is asked about stopping it, it ends the
+            // question the same way. A second one exits at once (`QuitFlow.signalled`).
             // `source` is held for the app's life, so the capture is no leak.
             source.setEventHandler { [weak self] in
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     self.quitSignals += Int(min(max(source.data, 1), 1000))
                     // A signal during a ⌘Q-started stop is the owner's second quit request too (fix round 1, M7).
-                    if self.quitting || self.quitSignals > 1 { self.forceQuit() } else { AppDelegate.requestQuit() }
+                    switch self.quit.flow.signalled(total: self.quitSignals) {
+                    case .quit: AppDelegate.requestQuit(for: .signal)
+                    case .goOn: break
+                    case .force: self.forceQuit()
+                    }
                 }
             }
             source.resume()
@@ -346,18 +352,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return alert.runModal() == .alertFirstButtonReturn
     }
 
-    /// A quit that stops the engine, asked while work runs (`question`: engine words and a count): true to stop it.
-    func confirmEngineStop(_ question: String) -> Bool {
-        NSApp.activate()
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Stop the engine and quit?"
-        alert.informativeText = question
-        alert.addButton(withTitle: "Stop and Quit")
-        alert.addButton(withTitle: "Cancel")
-        return alert.runModal() == .alertFirstButtonReturn
-    }
-
     /// Brings the main window back (and the Dock icon) after it was closed into the menu bar.
     func openMainWindowFromMenu() {
         NSApp.setActivationPolicy(.regular)
@@ -373,12 +367,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// `terminate` blocks in a nested run loop while `applicationShouldTerminate` answers `.terminateLater`. Called
     /// from a main-queue block (a dispatch signal handler, a main-actor task) it would starve the very main-actor
     /// task that stops the engine and replies, so it is issued from a run-loop source instead.
-    nonisolated static func requestQuit() {
+    /// `request`: what quits (a signal); nil, the owner.
+    nonisolated static func requestQuit(for request: QuitRequest? = nil) {
         RunLoop.main.perform(inModes: [.common]) {
             MainActor.assumeIsolated {
-                // A second ⌘Q / menu Quit / SIGTERM while the engine is stopping changes nothing.
-                if AppDelegate.current?.quitting == true { return }
-                NSApp.terminate(nil)
+                guard let delegate = AppDelegate.current else { return NSApp.terminate(nil) }
+                delegate.quit.terminate(for: request)
             }
         }
     }
@@ -396,35 +390,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         AppDelegate.requestQuit()
     }
 
-    /// Quit leaves the engine service running (RQ1): agents keep working, and the next launch connects to it. ⌥ Quit (or Stop
-    /// Engine and Quit) asks the owner first when work runs (`confirmEngineStop`; Cancel keeps the app open), then asks the
-    /// service to stop (`Shutdown(now)`: its own bounded stop, turns recorded interrupted) and waits at most 15 s for the
-    /// reply; the app then quits anyway, leaving the service to finish or to launchd (ruling 18; it never kills it: that is
-    /// `brahma engine kill`).
+    /// Quit leaves the engine service running (RQ1): agents keep working, and the next launch connects to it. The owner's ⌥ Quit
+    /// (or Stop Engine and Quit) asks first when work runs (Cancel keeps the app open), then asks the service to stop
+    /// (`Shutdown(now)`: its own bounded stop, turns recorded interrupted) and waits at most 15 s for the reply; the app then
+    /// quits anyway, leaving the service to finish or to launchd (ruling 18; it never kills it: that is `brahma engine kill`).
+    /// A logout, restart or shutdown, another program's quit (an updater) and a signal are never asked about (`QuitFlow`).
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        // Re-entered (e.g. the app menu's ⌘Q) while the stop runs: the pending reply below completes the quit.
-        if quitting { return .terminateLater }
         guard let model else { return .terminateNow }
         model.stopPolling()
         guard let engine = model.engine else { return .terminateNow }
-        let stopEngine = stopEngineOnQuit || NSEvent.modifierFlags.contains(.option)
-        quitting = true
-        Task { @MainActor in
-            if stopEngine {
-                // A smoke run has nobody to ask.
-                if !smokeStopsEngine, let question = await engine.runningWork().stopQuestion, !confirmEngineStop(question) {
-                    stopEngineOnQuit = false
-                    quitting = false
-                    model.startPolling()
-                    sender.reply(toApplicationShouldTerminate: false)
-                    return
-                }
-                await engine.shutdown(timeout: .seconds(15))
-            }
-            await engine.close()
-            sender.reply(toApplicationShouldTerminate: true)
-        }
-        return .terminateLater
+        return quit.shouldTerminate(sender, stopChosen: stopEngineOnQuit, unattended: smokeStopsEngine, hooks: AppQuit.Hooks(
+            question: { await engine.runningWork().stopQuestion },
+            stopEngine: { await engine.shutdown(timeout: .seconds(15)) },
+            close: { await engine.close() },
+            calledOff: { [self] in
+                stopEngineOnQuit = false
+                model.startPolling()
+            }))
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

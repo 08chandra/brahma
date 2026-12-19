@@ -339,19 +339,19 @@ struct UpgradeHoldTests {
         }
         var wait = DrainWait(now: 0)
         #expect(say(wait.next(.held(.count(2)), cancelled: false, now: 0)) == "again 2")
-        #expect(say(wait.next(.gone(stopped: false), cancelled: false, now: 1)) == "again -")
-        #expect(say(wait.next(.gone(stopped: false), cancelled: false, now: 11)) == "again -", "launchd's throttle is 10 s")
+        #expect(say(wait.next(.gone(stopped: false, respawns: false), cancelled: false, now: 1)) == "again -")
+        #expect(say(wait.next(.gone(stopped: false, respawns: false), cancelled: false, now: 11)) == "again -", "launchd's throttle is 10 s")
         #expect(say(wait.next(.refused(NoAnswer()), cancelled: false, now: 12)) == "again -", "back, its socket not open yet")
         #expect(say(wait.next(.held(.count(1)), cancelled: false, now: 13)) == "again 1", "its work counts again")
-        #expect(say(wait.next(.gone(stopped: false), cancelled: false, now: 20)) == "again -")
-        #expect(say(wait.next(.gone(stopped: false), cancelled: false, now: 34)) == "again -")
-        #expect(say(wait.next(.gone(stopped: false), cancelled: false, now: 35)) == "done", "it stays gone")
+        #expect(say(wait.next(.gone(stopped: false, respawns: false), cancelled: false, now: 20)) == "again -")
+        #expect(say(wait.next(.gone(stopped: false, respawns: false), cancelled: false, now: 34)) == "again -")
+        #expect(say(wait.next(.gone(stopped: false, respawns: false), cancelled: false, now: 35)) == "done", "it stays gone")
 
         var stopped = DrainWait(now: 0)
         #expect(say(stopped.next(.held(.count(2)), cancelled: false, now: 0)) == "again 2")
-        #expect(say(stopped.next(.gone(stopped: true), cancelled: false, now: 1)) == "done")
+        #expect(say(stopped.next(.gone(stopped: true, respawns: false), cancelled: false, now: 1)) == "done")
         var none = DrainWait(now: 0)
-        #expect(say(none.next(.gone(stopped: false), cancelled: false, now: 0)) == "done")
+        #expect(say(none.next(.gone(stopped: false, respawns: false), cancelled: false, now: 0)) == "done")
         var refused = DrainWait(now: 0)
         #expect(say(refused.next(.refused(NoAnswer()), cancelled: false, now: 0)) == "not held")
         var silent = DrainWait(now: 0)
@@ -361,6 +361,60 @@ struct UpgradeHoldTests {
         var late = DrainWait(now: 0, limit: .seconds(30))
         #expect(say(late.next(.held(.count(1)), cancelled: false, now: 30)) == "unfinished")
         #expect(say(late.next(.held(.count(0)), cancelled: true, now: 30)) == "cancelled")
+    }
+
+    /// Fix-check (10): launchd may be about to start a service again at the very first look (it crashed, or restarted, just
+    /// before): looked for as during the wait, and its work waited for. One its owner stopped is not.
+    @Test func aGapAtTheFirstLookIsLookedAtAgain() throws {
+        let clock = Recorder<Double>()
+        func wait(respawns: Bool, stopped: Bool = false) throws -> EngineDrain.Outcome {
+            let home = try Scratch.homeDir()
+            let paths = BrahmaPaths(home: home, workspaces: home.appending(path: "ws"))
+            if stopped {
+                try FileManager.default.createDirectory(at: paths.runDir, withIntermediateDirectories: true,
+                                                        attributes: [.posixPermissions: 0o700])   // exec-bit fixture: a directory mode
+                try Data().write(to: paths.runDir.appending(path: OwnerStopMarker.name))
+            }
+            return try EngineDrain(paths: paths, role: .cli, respawns: { respawns })
+                .waitForWork(pause: { clock.append((clock.values.last ?? 0) + Double($0.components.seconds)) }, now: { clock.values.last ?? 0 })
+        }
+        #expect(try wait(respawns: false) == .done && clock.values.isEmpty, "no login service: nothing comes back")
+        #expect(try wait(respawns: true, stopped: true) == .done && clock.values.isEmpty)
+        #expect(try wait(respawns: true) == .done)
+        #expect(clock.values.last == DrainWait.comeback, "past launchd's throttle")
+
+        var back = DrainWait(now: 0)
+        guard case .again(nil) = back.next(.gone(stopped: false, respawns: true), cancelled: false, now: 0) else { Issue.record("done in the gap"); return }
+        guard case .again(nil) = back.next(.refused(EngineClientError.timedOut), cancelled: false, now: 11) else { Issue.record("starting"); return }
+        guard case .again(2) = back.next(.held(.count(2)), cancelled: false, now: 12) else { Issue.record("its work is not waited for"); return }
+    }
+
+    /// Fix-check (wording): a live engine that refuses the connection (its listen backlog is full) is tried again for a while,
+    /// then said to be busy; `--now` is no answer to that.
+    @Test func aBusyEngineIsTriedAgainAndSaid() throws {
+        let home = try Scratch.homeDir()
+        let paths = BrahmaPaths(home: home, workspaces: home.appending(path: "ws"))
+        try OwnerKey.create(paths: paths, store: InMemoryOwnerKeyStore())
+        let refusing = try RefusingService(paths)
+        defer { refusing.close() }
+        let clock = Recorder<Double>()
+        do {
+            _ = try EngineDrain(paths: paths, role: .cli)
+                .waitForWork(pause: { clock.append((clock.values.last ?? 0) + Double($0.components.seconds)) }, now: { clock.values.last ?? 0 })
+            Issue.record("a refused wait went on")
+        } catch let error as EngineSwitchError {
+            let told = error.told(command: "install")
+            #expect(told.contains("the engine is busy") && !told.contains("--now"), "\(told)")
+            #expect(clock.values == [1, 2, 3, 4, 5])
+        }
+        let other = EngineSwitchError.notHeld(EngineClientError.timedOut)
+        #expect(other.told(command: "restart").contains("'brahma engine restart --now'"), "\(other.told(command: "restart"))")
+
+        // One that takes connections again is waited on as ever.
+        var wait = DrainWait(now: 0)
+        let refused = EngineClientError.notAccepting(path: "engine.sock")
+        guard case .again(nil) = wait.next(.refused(refused), cancelled: false, now: 0),
+              case .again(3) = wait.next(.held(.count(3)), cancelled: false, now: 1) else { Issue.record("given up at once"); return }
     }
 
     /// Ruling C: the status report carries the engine's last tick and the sandbox canary's last verdict.

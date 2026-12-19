@@ -92,8 +92,10 @@ extension AppModel {
                                            value: .engine("\(doctor.passed) passed, \(doctor.warned) warnings, \(doctor.failed) failed")))
             }
             if let canary = report.canary {
+                let when = canary.at.map { " " + $0.formatted(.dateTime.month().day().hour().minute()) } ?? ""
                 rows.append(ShownEngineRow(label: .engine("Sandbox canary"),
-                                           value: gate.line((canary.passed ? "passed" : "failed") + (canary.detail.isEmpty ? "" : ": " + canary.detail), max: 400)))
+                                           value: gate.line((canary.passed ? "passed" : "failed") + when
+                                                            + (canary.detail.isEmpty ? "" : ": " + canary.detail), max: 400)))
             }
             if !report.secretsHeldNames.isEmpty {
                 rows.append(ShownEngineRow(label: .engine("Secrets it can't read"), value: .engine("\(report.secretsHeldNames.count)")))

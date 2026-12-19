@@ -382,3 +382,23 @@ final class OnceAnswer<T: Sendable>: @unchecked Sendable {
         waiting?.resume(returning: value)
     }
 }
+
+/// A live service by its lock (this process holds it) whose socket refuses every connection, as one with a full listen backlog
+/// does: the entry is bound and nobody listens.
+final class RefusingService {
+    private let fds: [Int32]
+
+    init(_ paths: BrahmaPaths) throws {
+        try FileManager.default.createDirectory(at: paths.runDir, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])   // exec-bit fixture: a directory mode
+        let start = try #require(ProcessTable.entry(getpid())?.start)
+        try ServiceLockRecord(pid: getpid(), startTime: start).encoded().write(to: paths.serviceLock)
+        let held = open(paths.serviceLock.path, O_RDONLY | O_CLOEXEC)
+        try #require(held >= 0 && flock(held, LOCK_EX | LOCK_NB) == 0)
+        let listener = try LocalSocket.listen(runDir: paths.runDir.path, name: paths.serviceSocket.lastPathComponent)
+        Darwin.close(listener)   // the entry stays; a connect to it is refused
+        fds = [held]
+    }
+
+    func close() { fds.forEach { _ = Darwin.close($0) } }
+}

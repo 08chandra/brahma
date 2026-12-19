@@ -2984,6 +2984,14 @@ package final class EngineGauges: @unchecked Sendable {
     package struct Canary: Equatable, Sendable {
         package var passed: Bool
         package var detail: String
+        /// When the run ended, if known.
+        package var at: Date?
+
+        package init(passed: Bool, detail: String, at: Date? = nil) {
+            self.passed = passed
+            self.detail = detail
+            self.at = at
+        }
     }
 
     private let lock = NSLock()

@@ -116,9 +116,6 @@ final class FakeInstaller: ServiceInstalling, @unchecked Sendable {
     var ensure: EnsureOutcome = .current
     var autostart: Bool { lock.withLock { _autostart } }
     var isLoaded: Bool { status() == .loaded }
-    /// What an install ends with (`.disabledByUser`: Login Items refused it).
-    var installGives: InstallerStatus { get { lock.withLock { _installGives } } set { lock.withLock { _installGives = newValue } } }
-    private var _installGives: InstallerStatus = .loaded
     /// Runs at each install (what stopping the service does to the fake client).
     var onInstall: @Sendable () -> Void = {}
     private var _autostart = true
@@ -140,8 +137,8 @@ final class FakeInstaller: ServiceInstalling, @unchecked Sendable {
         if let installError { throw installError }
         onInstall()
         return lock.withLock {
-            _status = _installGives
-            return _installGives
+            _status = .loaded
+            return .loaded
         }
     }
     func uninstall() throws {
@@ -507,22 +504,34 @@ final class FakeTime: @unchecked Sendable {
         #expect(c.pending == nil && c.problem == nil)
     }
 
-    /// Fix round 2 (4): an install Login Items refuses leaves the engine starting, not stopped for good: no owner's stop is
-    /// left behind it, and a service that did not come back by itself is started after the grace.
-    @Test func disabledInstallDoesNotLeaveTheEngineStopped() async throws {
+    /// Fix-check (10): nothing answers, but launchd has the job and is about to start the engine again: an action asks first, and
+    /// the wait looks for it (and its work) before it goes on. One the owner stopped, or with no job loaded, is not waited for.
+    @Test func anEngineAboutToComeBackIsAskedAbout() async throws {
         let (_, paths) = try makeHome()
         let client = FakeEngineClient(), installer = FakeInstaller(.loaded)
-        installer.installGives = .disabledByUser
-        installer.onInstall = { client.reachable = false }
-        installer.onLaunch = { client.reachable = true }
+        client.reachable = false
         let c = connection(paths, client: client, installer: installer)
-        c.start()
-        #expect(await until { c.status == .service })
         await c.install()
-        #expect(c.installerStatus == .disabledByUser && c.problem == nil)
-        #expect(await until { c.status == .starting })
-        #expect(await until { installer.calls.contains("launch") && c.status == .service })
-        await c.close()
+        #expect(c.pending == PendingEngineAction(action: .install, running: .unknown))
+        #expect(!installer.calls.contains("install brahma"))
+        client.holdError = EngineClientError.notListening(path: "/scratch/run/engine.sock")
+        let waiting = Task { await c.proceedWhenIdle() }
+        await time.parked()
+        #expect(!installer.calls.contains("install brahma"), "still in the gap")
+        (client.reachable, client.holdError) = (true, nil)
+        client.holdRunning = [2, 0]
+        time.advance()
+        await time.parked()
+        #expect(c.waitingForWork == 2, "it came back with work")
+        time.advance()
+        await waiting.value
+        #expect(installer.calls.contains("install brahma") && c.pending == nil)
+
+        let none = FakeInstaller(.notInstalled), gone = FakeEngineClient()
+        gone.reachable = false
+        let d = connection(paths, client: gone, installer: none)
+        await d.install()
+        #expect(none.calls.contains("install brahma") && d.pending == nil)
     }
 
     /// Fix round 2 (4): while the installer switches the program (its service stopped, with no owner's mark), the monitor
@@ -1200,13 +1209,16 @@ final class FakeTime: @unchecked Sendable {
         await model.refreshDisplayGates(force: true)
         defer { model.stopPolling() }
         let client = FakeEngineClient()
-        client.canary = CanaryLine(passed: true, detail: "claude 2.1.325")
+        let ended = Date(timeIntervalSince1970: 1_790_000_000)
+        client.canary = CanaryLine(passed: true, detail: "claude 2.1.325", at: ended)
         client.running = 2
         let c = connection(paths, client: client)
         model.engine = c
         #expect(await c.poll())
         let row = try #require(model.engineSettings?.rows.first { $0.label.text == "Sandbox canary" })
-        #expect(row.value.text == "passed: claude 2.1.325")
+        // The gate makes the time's narrow space a plain one.
+        let when = ended.formatted(.dateTime.month().day().hour().minute()).replacingOccurrences(of: "\u{202F}", with: " ")
+        #expect(row.value.text == "passed \(when): claude 2.1.325")
         await c.stopService()
         let settings = try #require(model.engineSettings)
         #expect(settings.pendingAction == .stop)

@@ -309,6 +309,42 @@ struct AutoWorld {
         let verdict = try #require(failing.world.orchestrator.gauges.canary)
         #expect(!verdict.passed && !verdict.detail.isEmpty)
         #expect(try failing.world.store.lastCanaryVerdict()?.passed == false)
+        #expect(verdict.at != nil)
+    }
+
+    /// SVC-9 fix-check N4: acknowledging a failed check's alert does not bring the older pass back: the newest run decides, and
+    /// the verdict says when it was.
+    @Test func anAcknowledgedFailureIsStillTheVerdict() throws {
+        let world = try World(), store = world.store
+        _ = try world.company("Open", profile: .workspace)
+        func at(_ seconds: Double) -> Date { Date(timeIntervalSince1970: 1_790_000_000 + seconds) }
+        func pass(_ build: String, _ seconds: Double, resolve: Bool = true) throws {
+            try store.recordCanary(SandboxCanaryKey(fingerprint: build, shape: "s", osVersion: "o", macOSBuild: "25C56", cliVersion: build),
+                                   cliKey: build, detail: "t", now: at(seconds), resolveAlert: resolve)
+        }
+        func fail(_ seconds: Double) throws {
+            try MeasureRecorder.recordCanary(store: store, passed: false, now: at(seconds))
+            try EngineAlerts.raise(store: store, text: "Sandbox check failed", now: at(seconds), reason: EngineAlerts.sandboxCheckReason,
+                                   scope: .allCompanies(.sandboxCheck))
+        }
+        func acknowledge() throws {
+            let open = try store.writer.read { db in try Ask.filter(Column("status") == AskStatus.pendingOwner.rawValue).fetchAll(db) }
+            for ask in open { _ = try store.acknowledge(askId: ask.id, now: at(1000), owner: .test) }
+        }
+        try pass("2.1.1", 0)
+        #expect(try store.lastCanaryVerdict() == .init(passed: true, detail: "claude 2.1.1", at: at(0)))
+        try fail(100)
+        #expect(try store.lastCanaryVerdict() == .init(passed: false, detail: "its alert is still open", at: at(100)))
+        try acknowledge()
+        #expect(try store.lastCanaryVerdict() == .init(passed: false, detail: "no check passed since", at: at(100)))
+        try pass("2.1.2", 200)
+        #expect(try store.lastCanaryVerdict() == .init(passed: true, detail: "claude 2.1.2", at: at(200)))
+        // Another key's pass while the alert is open, then the failing one again: its alert files no second ask.
+        try fail(300)
+        try pass("2.1.3", 400, resolve: false)
+        try fail(500)
+        try acknowledge()
+        #expect(try store.lastCanaryVerdict()?.at == at(500) && store.lastCanaryVerdict()?.passed == false)
     }
 
     // MARK: S7c fix round 1

@@ -71,6 +71,27 @@ import BrahmaCore
         #expect(try runBrahma(["engine", "stop"], env: env).status == 0)
     }
 
+    /// SVC-9 fix-check: a running engine that refuses the connection (its listen backlog is full) is tried again for a while,
+    /// then said to be busy; neither `--now` nor `kill` is suggested.
+    @Test func restartSaysABusyEngineIsBusy() async throws {
+        let owner = try OwnerTestHome(short: true)
+        let paths = ownerPaths(owner.url)
+        try FileManager.default.createDirectory(at: paths.runDir, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])   // exec-bit fixture: a directory mode
+        let start = try #require(ProcessTable.entry(getpid())?.start)
+        try ServiceLockRecord(pid: getpid(), startTime: start).encoded().write(to: paths.serviceLock)
+        let held = open(paths.serviceLock.path, O_RDONLY | O_CLOEXEC)
+        try #require(held >= 0 && flock(held, LOCK_EX | LOCK_NB) == 0)
+        defer { close(held) }
+        close(try LocalSocket.listen(runDir: paths.runDir.path, name: paths.serviceSocket.lastPathComponent))   // refuses every connect
+        let begun = AwakeTime.uptime()
+        let refused = try runBrahma(["engine", "restart"], env: cliEnvironment(home: owner.url))
+        #expect(refused.status != 0)
+        #expect(refused.stderr.contains("is busy (it refused the connection), so it was not restarted; try again in a moment"), "\(refused.stderr)")
+        #expect(!refused.stderr.contains("--now") && !refused.stderr.contains("kill"), "\(refused.stderr)")
+        #expect(AwakeTime.uptime() - begun >= EngineDrain.busyWait, "tried again first")
+    }
+
     /// Fix-check (review B3): the owner-stopped marker is written when the owner stops the service (IPC `Shutdown`, SIGTERM),
     /// cleared when a service starts, and never written by a death the service cannot see (SIGKILL): the app then starts it
     /// again instead of showing Stopped.

@@ -49,8 +49,9 @@ public struct DrainWait {
         case held(RunningWork)
         /// A live service did not take the hold.
         case refused(any Error)
-        /// No live service. `stopped`: its owner stopped it (`OwnerStopMarker`), so none comes back on its own.
-        case gone(stopped: Bool)
+        /// No live service. `stopped`: its owner stopped it (`OwnerStopMarker`), so none comes back on its own. `respawns`:
+        /// launchd has the job loaded, and starts it again.
+        case gone(stopped: Bool, respawns: Bool)
     }
 
     public enum Step {
@@ -67,11 +68,14 @@ public struct DrainWait {
     /// How long a service that went away during the wait may take to come back: launchd starts one that crashed, or restarted
     /// for an upgrade, again after its throttle.
     static let comeback = Double(LaunchAgentPlist.throttleInterval) + 5
+    /// How long a service may refuse every connection (its listen backlog is full) before the wait gives up on it.
+    static let busy: Double = 5
 
     let deadline: Double
     /// When the service was last known to be held, or (after a gap) to have been gone.
     private var known: Double?
     private var goneSince: Double?
+    private var busySince: Double?
 
     public init(now: Double, limit: Duration = EngineDrain.limit) { deadline = now + Double(limit.components.seconds) }
 
@@ -85,12 +89,16 @@ public struct DrainWait {
             (known, goneSince, running) = (now, nil, n)
         case .held(.unknown): return .notHeld(EngineDrainError.workNotSaid)
         case .refused(let error):
-            guard let known, now - known < Self.silence else { return .notHeld(error) }
+            let busy = EngineDrainError.isBusy(error)
+            if known == nil, busy { busySince = busySince ?? now }
+            guard known.map({ now - $0 < Self.silence }) ?? busySince.map({ busy && now - $0 < Self.busy }) ?? false else {
+                return .notHeld(busy ? EngineDrainError.busy : error)
+            }
             goneSince = nil
-        case .gone(let stopped):
-            // None ran when the wait began, or its owner stopped it. One that went away by itself may be starting again, with
-            // its work: looked for a while longer.
-            guard known != nil, !stopped else { return .done }
+        case .gone(let stopped, let respawns):
+            // Its owner stopped it, or none runs and none will. One that went away by itself (during the wait, or just before
+            // it: launchd has the job) may be starting again, with its work: looked for a while longer.
+            guard !stopped, known != nil || respawns else { return .done }
             let since = goneSince ?? now
             guard now - since < Self.comeback else { return .done }
             (goneSince, known) = (since, now)
@@ -109,6 +117,8 @@ public struct EngineDrain: Sendable {
     public static let limit: Duration = EngineServiceConfig.upgradeDrain
     /// The hold's lease: renewed at every look, so a waiter that dies leaves the engine held at most this long.
     public static let leaseSeconds = 60
+    /// How long (seconds) a service that refuses every connection is tried again (`DrainWait.busy`).
+    public static var busyWait: Double { DrainWait.busy }
 
     /// How a wait or a switch ended.
     public enum Outcome: Equatable, Sendable {
@@ -125,11 +135,14 @@ public struct EngineDrain: Sendable {
     /// Who asks: `.app` from the app, `.cli` from a shell.
     public let role: ClientRole
     let holder = HoldForUpgrade.newHolder()
+    /// Whether launchd has the service's job loaded (`ServiceInstaller.isLoaded`): a service that is gone then comes back.
+    let respawns: @Sendable () -> Bool
 
-    public init(paths: BrahmaPaths, build: BuildStamp? = nil, role: ClientRole) {
+    public init(paths: BrahmaPaths, build: BuildStamp? = nil, role: ClientRole, respawns: @escaping @Sendable () -> Bool = { false }) {
         self.paths = paths
         self.build = build
         self.role = role
+        self.respawns = respawns
     }
 
     /// The live service's status, or nil when no service answers.
@@ -202,10 +215,13 @@ public struct EngineDrain: Sendable {
     }
 
     private func look() -> DrainWait.Look {
-        guard ServiceLockRecord.live(paths) != nil else { return .gone(stopped: OwnerStopMarker.exists(paths)) }
-        do { return .held(try renew()) } catch {
-            return ServiceLockRecord.live(paths) == nil ? .gone(stopped: OwnerStopMarker.exists(paths)) : .refused(error)
-        }
+        guard ServiceLockRecord.live(paths) != nil else { return gone() }
+        do { return .held(try renew()) } catch { return ServiceLockRecord.live(paths) == nil ? gone() : .refused(error) }
+    }
+
+    private func gone() -> DrainWait.Look {
+        let stopped = OwnerStopMarker.exists(paths)
+        return .gone(stopped: stopped, respawns: !stopped && respawns())
     }
 
     /// Takes or renews the hold; what still runs.
@@ -238,7 +254,20 @@ public struct EngineDrain: Sendable {
 /// Why a service's answer to the hold was no use.
 public enum EngineDrainError: Error, Equatable, CustomStringConvertible {
     case workNotSaid
-    public var description: String { "it did not say what is running" }
+    /// It refused every connection for a while: more clients wait than it takes at once.
+    case busy
+
+    public var description: String {
+        switch self {
+        case .workNotSaid: "it did not say what is running"
+        case .busy: "it is busy and refused the connection"
+        }
+    }
+
+    /// Whether a live service refused the connection itself.
+    public static func isBusy(_ error: any Error) -> Bool {
+        if case EngineClientError.notAccepting? = error as? EngineClientError { true } else { false }
+    }
 }
 
 /// Why a switch did not happen.
@@ -252,6 +281,14 @@ public enum EngineSwitchError: Error, CustomStringConvertible {
         case .notHeld(let error): "the engine service was not held for the switch (\(error)); nothing was switched"
         case .install(let error): "\(error)"
         }
+    }
+
+    /// What `brahma engine <command>` says when its wait could not begin. A busy engine is tried again, not interrupted.
+    public func told(command: String) -> String {
+        if case .notHeld(EngineDrainError.busy) = self {
+            return "the engine is busy (it refused the connection); nothing was changed. Try again in a moment"
+        }
+        return "\(self), as its running work could not be waited for; 'brahma engine \(command) --now' goes ahead without waiting and interrupts it"
     }
 }
 

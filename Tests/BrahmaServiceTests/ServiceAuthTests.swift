@@ -322,22 +322,65 @@ struct ServiceAuthTests {
         h.start()
         try await h.waitFor { $0 == .running }
         var open: [WireConnection] = []
-        for _ in 0..<IPCServer.maxConnections { open.append(try WireConnection.connect(h.paths)) }
-        // The service may close the connection past the cap before `connect` reads its peer (ENOTCONN), or the listen
-        // backlog may refuse it outright (ECONNREFUSED): closed too.
-        let extra: WireConnection
-        do { extra = try WireConnection.connect(h.paths) } catch where "\(error)".contains("not connected") || "\(error)".contains("refused the connection") {
-            open.forEach { $0.close() }
-            await h.service.shutdown(exitCode: 0)
-            #expect(await h.exitCode == 0)
-            return
+        // The listen backlog (16) refuses a connect while that many wait to be accepted: that is not the cap, so it is tried
+        // again.
+        func connect() async throws -> WireConnection {
+            let deadline = AwakeTime.uptime() + 30
+            while true {
+                do { return try WireConnection.connect(h.paths) } catch EngineClientError.notAccepting where AwakeTime.uptime() < deadline {
+                    await Task.yield()
+                }
+            }
         }
-        let answer: Envelope? = try await onOwnThread { try extra.read(until: AwakeTime.deadline(after: .seconds(4))) }
-        #expect(answer == nil, "the connection past the cap was closed")
-        extra.close()
+        for _ in 0..<IPCServer.maxConnections { open.append(try await connect()) }
+        // The service may close the connection past the cap before `connect` reads its peer (ENOTCONN): closed too.
+        do {
+            let extra = try await connect()
+            defer { extra.close() }
+            let answer: Envelope? = try await onOwnThread { try extra.read(until: AwakeTime.deadline(after: .seconds(4))) }
+            #expect(answer == nil, "the connection past the cap was closed")
+        } catch EngineClientError.socket(let why) where why.contains("not connected") {}
+        // Those under it were admitted: one that says `Hello` is answered.
+        let first = open.removeFirst()
+        try first.write(try RequestCodec.envelope(Hello(role: .cli, build: nil, pid: getpid()), id: 1, ownerKey: nil, nonce: Data()))
+        let welcome: Envelope? = try await onOwnThread { try first.read(until: AwakeTime.deadline(after: .seconds(30))) }
+        #expect(welcome != nil)
+        first.close()
         open.forEach { $0.close() }
         await h.service.shutdown(exitCode: 0)
         #expect(await h.exitCode == 0)
+    }
+
+    /// Fix-check N2: clients that left before they were accepted cost no pause, so a live one behind them is served at once;
+    /// EINVAL from `accept` itself still pauses (that listener accepts nothing: retried at once, it would spin).
+    @Test func clientsThatLeftCostNoPause() async throws {
+        struct Mute: ServiceRequestHandling {
+            func hello(_ hello: Hello, envelope: Envelope, connection: ServiceConnection) async -> (answer: Envelope, keep: Bool) { (envelope, true) }
+            func handle(_ envelope: Envelope, connection: ServiceConnection) async -> Envelope? { nil }
+            func closed(_ connection: ServiceConnection) async {}
+        }
+        let home = try Scratch.homeDir(), run = home.appending(path: "run")
+        try FileManager.default.createDirectory(at: run, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])   // exec-bit fixture: a directory mode
+        func connect() throws -> Int32 { try LocalSocket.connect(runDir: run.path, name: "engine.sock", expectedServerPid: getpid()) }
+        let listener = try LocalSocket.listen(runDir: run.path, name: "engine.sock")
+        for _ in 0..<12 { close(try connect()) }
+        let pauses = Recorder<Void>()
+        let server = IPCServer(listener: listener, handler: Mute(), pause: { pauses.append(()) })
+        let live = WireConnection.accepted(try connect())
+        server.start()
+        try live.write(try RequestCodec.envelope(Hello(role: .cli, build: nil, pid: getpid()), id: 1, ownerKey: nil, nonce: Data()))
+        let answer: Envelope? = try await onOwnThread { try live.read(until: AwakeTime.deadline(after: .seconds(30))) }
+        #expect(answer != nil)
+        #expect(pauses.values.isEmpty, "\(pauses.values.count) pauses for clients that had left")
+        live.close()
+        server.stop()
+
+        #expect(IPCServer.retriesAtOnce(.system(operation: "SO_NOSIGPIPE", errno: EINVAL)))
+        #expect(!IPCServer.retriesAtOnce(.system(operation: "accept", errno: EINVAL)))
+        #expect(!IPCServer.retriesAtOnce(.system(operation: "SO_NOSIGPIPE", errno: EBADF)))
+        #expect(!IPCServer.retriesAtOnce(.system(operation: "accept", errno: EMFILE)))
+        #expect(IPCServer.retriesAtOnce(.system(operation: "accept", errno: ECONNABORTED)))
     }
 
     /// SVC-5 review fix 4: at most `IPCServer.maxInFlight` requests are handled at once on a connection; one more is refused.

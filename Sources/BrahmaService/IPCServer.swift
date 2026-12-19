@@ -147,11 +147,15 @@ final class IPCServer: @unchecked Sendable {
     /// SVC-5 fix-check: a greeted connection idle this long is closed (`EngineServiceConfig.connectionIdleTimeout`), so idle
     /// connections cannot fill `maxConnections` and lock the owner out.
     private let idleTimeout: Duration
+    /// The accept loop's pause after a failure that may last (tests count it).
+    private let pause: @Sendable () -> Void
 
-    init(listener: Int32, handler: any ServiceRequestHandling, idleTimeout: Duration = .seconds(60)) {
+    init(listener: Int32, handler: any ServiceRequestHandling, idleTimeout: Duration = .seconds(60),
+         pause: @escaping @Sendable () -> Void = { usleepOnThread(milliseconds: 50) }) {
         self.listener = listener
         self.handler = handler
         self.idleTimeout = idleTimeout
+        self.pause = pause
     }
 
     /// Looks at `connection` every `idleTimeout` while it is open, and closes it once it is idle that long.
@@ -192,6 +196,15 @@ final class IPCServer: @unchecked Sendable {
         close(listener)
     }
 
+    /// Whether a failed accept says nothing about the next one: EINTR, EAGAIN, and a client that left before it was taken
+    /// (ECONNABORTED, or EINVAL from the accepted socket's `SO_NOSIGPIPE`, SVC-9 fix-check N2: a pause for each client of a
+    /// burst that left would leave the live ones waiting, and refused, behind them). Anything else, EINVAL from `accept`
+    /// itself too, is retried after a pause, so a shortage of descriptors, or a listener gone bad, does not spin.
+    static func retriesAtOnce(_ error: LocalSocketError) -> Bool {
+        guard case .system(let operation, let code) = error else { return false }
+        return [EINTR, ECONNABORTED, EAGAIN, EWOULDBLOCK].contains(code) || (operation == "SO_NOSIGPIPE" && code == EINVAL)
+    }
+
     private var isStopping: Bool { lock.withLock { stopping } }
 
     private func acceptLoop() {
@@ -203,10 +216,7 @@ final class IPCServer: @unchecked Sendable {
             do throws(LocalSocketError) {
                 fd = try LocalSocket.accept(listener)
             } catch {
-                // EINTR, ECONNABORTED (the client gave up between the poll and the accept), EAGAIN: try again; anything
-                // else is retried too, after a pause, so a transient shortage of descriptors does not spin.
-                if case .system(_, let code) = error, code == EINTR || code == ECONNABORTED || code == EAGAIN || code == EWOULDBLOCK { continue }
-                usleepOnThread(milliseconds: 50)
+                if !Self.retriesAtOnce(error) { pause() }
                 continue
             }
             // The listener is blocking, so the accepted socket is too; reads go through `poll`.

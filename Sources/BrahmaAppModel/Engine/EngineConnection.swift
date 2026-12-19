@@ -513,7 +513,14 @@ public final class EngineConnection {
     /// work runs, or a live engine does not say, nothing is done and the owner is asked (`pending`).
     private func request(_ action: EngineAction) async {
         await act {
-            guard await self.isServiceLive() else { return await self.perform(action, nil) }
+            guard await self.isServiceLive() else {
+                // None runs. One launchd is about to start again (it crashed, or restarted) may have work by then: asked about.
+                guard !self.ownerStopped, !self.stoppedByOwner(self.paths), await self.isJobLoaded() else {
+                    return await self.perform(action, nil)
+                }
+                self.pending = PendingEngineAction(action: action, running: .unknown)
+                return
+            }
             guard let hold = self.newHold() else {
                 self.pending = PendingEngineAction(action: action, running: .unknown)
                 return
@@ -607,8 +614,16 @@ public final class EngineConnection {
 
     private func look(_ hold: Hold) async -> DrainWait.Look {
         do { return .held(try await renew(hold)) } catch {
-            return await isServiceLive() ? .refused(error) : .gone(stopped: stoppedByOwner(paths))
+            if await isServiceLive() { return .refused(error) }
+            let stopped = stoppedByOwner(paths)
+            return .gone(stopped: stopped, respawns: stopped ? false : await isJobLoaded())
         }
+    }
+
+    /// Whether launchd has the job loaded: a service that is gone then comes back (`DrainWait`).
+    private func isJobLoaded() async -> Bool {
+        guard let installer else { return false }
+        return await Self.offMain { installer.isLoaded }
     }
 
     /// Best effort: the lease ends on its own.

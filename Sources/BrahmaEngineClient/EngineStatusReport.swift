@@ -52,10 +52,13 @@ public struct HoldLine: Codable, Equatable, Sendable {
 public struct CanaryLine: Codable, Equatable, Sendable {
     public var passed: Bool
     public var detail: String
+    /// When that run ended, if known.
+    public var at: Date?
 
-    public init(passed: Bool, detail: String) {
+    public init(passed: Bool, detail: String, at: Date? = nil) {
         self.passed = passed
         self.detail = detail
+        self.at = at
     }
 }
 

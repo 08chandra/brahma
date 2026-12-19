@@ -472,7 +472,7 @@ extension Orchestrator {
             }
             attempt { try MeasureRecorder.recordCanary(store: store, passed: true, now: now) }   // Plan X6a: measure's counter
             // Another key that agents wait on still fails: the status goes on saying so.
-            if resolve { gauges.set(canary: .init(passed: true, detail: "claude \(key.cliVersion ?? "?")")) }
+            if resolve { gauges.set(canary: .init(passed: true, detail: "claude \(key.cliVersion ?? "?")", at: now)) }
             log("sandbox canary passed (claude \(key.cliVersion ?? "?"))")
             return
         }
@@ -509,7 +509,7 @@ extension Orchestrator {
         var bad = run.items.filter { $0.status != .pass }.map { "\($0.name): \($0.detail)" }
         if run.verified != key, !run.items.isEmpty { bad.append("canary shape differs from the turn's (nothing recorded)") }
         let detail = bad.isEmpty ? "the canary reported nothing" : bad.joined(separator: "; ")
-        gauges.set(canary: .init(passed: false, detail: Store.flat(detail, max: 400)))
+        gauges.set(canary: .init(passed: false, detail: Store.flat(detail, max: 400), at: now))
         log("sandbox canary did not pass: \(detail)")
         attempt { try MeasureRecorder.recordCanary(store: store, passed: false, now: now) }
         attempt {

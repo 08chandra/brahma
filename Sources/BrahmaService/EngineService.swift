@@ -1071,7 +1071,7 @@ actor ServiceCore: ServiceRequestHandling {
         return EngineStatusReport(state: machine.state, pid: getpid(), build: build, startedAt: startedAt, lastTickAt: gauges?.lastTickAt,
                                   runningByCompany: gauges?.byCompany ?? [:], drainable: gauges?.drainable ?? 0, holds: holdLines(),
                                   secretsHeldNames: store?.redactor.failedNames ?? [],
-                                  canary: gauges?.canary.map { CanaryLine(passed: $0.passed, detail: $0.detail) },
+                                  canary: gauges?.canary.map { CanaryLine(passed: $0.passed, detail: $0.detail, at: $0.at) },
                                   doctor: doctor, installer: config.installer)
     }
 

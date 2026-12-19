@@ -26,7 +26,17 @@ enum EngineCLI {
     static func say(_ line: String) { print(safe(line)) }
 
     /// The service's status, or why it could not be asked.
-    static func status(paths: BrahmaPaths, timeout: Duration = .seconds(3)) async -> Result<EngineStatusReport, any Error> {
+    /// With `retryBusy`, an engine that refuses the connection is tried again for a while.
+    static func status(paths: BrahmaPaths, timeout: Duration = .seconds(3), retryBusy: Bool = false) async -> Result<EngineStatusReport, any Error> {
+        let deadline = AwakeTime.uptime() + (retryBusy ? EngineDrain.busyWait : 0)
+        while true {
+            let read = await statusOnce(paths: paths, timeout: timeout)
+            guard case .failure(let error) = read, EngineDrainError.isBusy(error), AwakeTime.uptime() < deadline else { return read }
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return read }
+        }
+    }
+
+    private static func statusOnce(paths: BrahmaPaths, timeout: Duration) async -> Result<EngineStatusReport, any Error> {
         let client = EngineClient(paths: paths, role: .cli, build: build)
         defer { Task { await client.close() } }
         do { return .success(try await client.status(timeout: timeout)) } catch { return .failure(error) }
@@ -59,8 +69,7 @@ enum EngineCLI {
                 said = running
             })
         } catch {
-            throw fail(CLIMessage(fixed: "\(error), as its running work could not be waited for; "
-                                  + "'brahma engine \(command) --now' goes ahead without waiting and interrupts it"))
+            throw fail(CLIMessage(fixed: (error as? EngineSwitchError)?.told(command: command) ?? "\(error)"))
         }
         guard outcome == .done else {
             throw fail(CLIMessage(fixed: "the running turns or other work did not finish within \(EngineDrain.limit.components.seconds / 60) minutes; "
@@ -311,7 +320,8 @@ struct EngineRestart: AsyncParsableCommand {
         if let live = ServiceLockRecord.live(paths) {
             try await Self.checkState(live, paths: paths)
             if !now {
-                let drain = EngineDrain(paths: paths, build: EngineCLI.build, role: .cli)
+                let installer = EngineCLI.installer(paths: paths)
+                let drain = EngineDrain(paths: paths, build: EngineCLI.build, role: .cli, respawns: { installer.isLoaded })
                 try EngineCLI.waitForWork(drain, command: "restart")
                 // It may have been suspended, or stopped, during the wait.
                 if let still = ServiceLockRecord.live(paths) {
@@ -332,9 +342,11 @@ struct EngineRestart: AsyncParsableCommand {
 
     /// SVC-7 review m2: a status that cannot be read is no reason to go ahead (it may be suspended or draining).
     private static func checkState(_ live: ServiceLockRecord, paths: BrahmaPaths) async throws {
-        switch await EngineCLI.status(paths: paths) {
+        switch await EngineCLI.status(paths: paths, retryBusy: true) {
         case .success(let report):
             if let why = refusal(report.state) { throw fail(CLIMessage(fixed: why)) }
+        case .failure(let error) where EngineDrainError.isBusy(error):
+            throw fail("the engine service (pid \(live.pid)) is busy (it refused the connection), so it was not restarted; try again in a moment")
         case .failure(let error):
             throw fail(CLIMessage(fixed: "the engine service (pid \(live.pid)) did not answer its status (\(safe("\(error)"))), "
                 + "so it was not restarted; try again, or 'brahma engine stop' / 'brahma engine kill'"))
@@ -516,7 +528,7 @@ struct EngineInstall: AsyncParsableCommand {
         try EngineCLI.refuseUnderSwitch("install")
         let paths = EngineCLI.paths
         let installer = EngineCLI.installer(paths: paths)
-        let drain = EngineDrain(paths: paths, build: EngineCLI.build, role: .cli)
+        let drain = EngineDrain(paths: paths, build: EngineCLI.build, role: .cli, respawns: { installer.isLoaded })
         if !now { try EngineCLI.waitForWork(drain, command: "install") }
         let ran = ServiceLockRecord.live(paths) != nil
         let status: InstallerStatus
@@ -548,7 +560,7 @@ struct EngineUninstall: AsyncParsableCommand {
         try EngineCLI.refuseUnderSwitch("uninstall")
         let paths = EngineCLI.paths
         let installer = EngineCLI.installer(paths: paths)
-        let drain = EngineDrain(paths: paths, build: EngineCLI.build, role: .cli)
+        let drain = EngineDrain(paths: paths, build: EngineCLI.build, role: .cli, respawns: { installer.isLoaded })
         // Only a loaded job runs the engine that stops with it.
         let waits = !now && installer.isLoaded
         if waits { try EngineCLI.waitForWork(drain, command: "uninstall") }

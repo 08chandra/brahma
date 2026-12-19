@@ -108,16 +108,22 @@ extension Store {
     }
 
     /// The sandbox canary's last verdict as the Store remembers it (the service's status before this engine ran one): failed
-    /// while the sandbox-check alert is open, else the newest recorded pass; nil when there is neither.
+    /// while the sandbox-check alert is open, or when the last failure is newer than every pass (acknowledging its alert makes
+    /// no pass of it, SVC-9 fix-check N4), else the newest recorded pass; nil when there is neither.
     func lastCanaryVerdict() throws -> EngineGauges.Canary? {
         try writer.read { db in
-            let open = try Ask.filter(Column("kind") == AskKind.engineAlert && Column("status") == AskStatus.pendingOwner.rawValue
-                                      && Column("subjectId") == EngineAlerts.askSubject(reason: EngineAlerts.sandboxCheckReason)).fetchCount(db)
-            if open > 0 { return .init(passed: false, detail: "its alert is still open") }
-            guard let row = try Row.fetchOne(db, sql: "SELECT cliVersion FROM sandboxCanary ORDER BY passedAt DESC, rowid DESC LIMIT 1") else {
-                return nil
+            let alerts = Ask.filter(Column("kind") == AskKind.engineAlert
+                                    && Column("subjectId") == EngineAlerts.askSubject(reason: EngineAlerts.sandboxCheckReason))
+            // A failure with its alert already open files none, so its own time is noted too.
+            let raised = try alerts.order(Column("createdAt").desc).fetchOne(db)?.createdAt
+            let failed = [raised, try MeasureRecorder.canaryFailedAt(db)].compactMap { $0 }.max()
+            if try alerts.filter(Column("status") == AskStatus.pendingOwner.rawValue).fetchCount(db) > 0 {
+                return .init(passed: false, detail: "its alert is still open", at: failed)
             }
-            return .init(passed: true, detail: "claude \(row["cliVersion"] as String? ?? "?")")
+            let pass = try Row.fetchOne(db, sql: "SELECT cliVersion, passedAt FROM sandboxCanary ORDER BY passedAt DESC, rowid DESC LIMIT 1")
+            let passed: Date? = pass?["passedAt"]
+            if let failed, passed.map({ failed > $0 }) ?? true { return .init(passed: false, detail: "no check passed since", at: failed) }
+            return pass.map { .init(passed: true, detail: "claude \($0["cliVersion"] as String? ?? "?")", at: passed) }
         }
     }
 
