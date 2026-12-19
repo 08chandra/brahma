@@ -26,9 +26,9 @@ while [ $# -gt 0 ]; do
     --changed) changed=1 ;;
     --report) report=1 ;;
     --dry-run) dry=1 ;;
-    --deadline) deadline="${2:-}"; shift ;;
+    --deadline) deadline="${2:-none}"; shift ;;
     --) shift; extra=("$@"); break ;;
-    *) echo "scripts/test.sh: unknown argument '$1'. Use: scripts/test.sh [unit|process|all] [--changed] [--report] [-- args]" >&2; exit 64 ;;
+    *) echo "scripts/test.sh: unknown argument '$1'. Use: scripts/test.sh [unit|process|all] [--changed] [--report] [--deadline S] [-- args]" >&2; exit 64 ;;
   esac
   shift
 done

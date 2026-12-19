@@ -361,7 +361,7 @@ Under every autonomy preset only the owner decides (`isReservedKind`). The CLI `
 
 ## 6. Global constraints
 
-- **Commands.** Prefix every `swift`, `xcrun` and `codesign` command with `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`, and run every `swift test` under `timeout -k 30 <secs>` (focused runs: `timeout -k 30 900 swift test --filter …`).
+- **Commands.** Prefix every `swift`, `xcrun` and `codesign` command with `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`, and run every `swift test` under `scripts/deadline.sh <secs> -- …` (focused runs: `scripts/deadline.sh 900 -- swift test --filter …`).
 - **Tests.** Swift Testing, with one `@Suite struct <FileName>` per new test file.
 - **`BrahmaCheckKit`** uses Foundation only. It starts **no process**: no `Process`, no `Spawn`. It has no GRDB, no network and no Keychain.
 - **Processes and files.** Child processes run only through `Spawn`/`ToolPaths`. Files go only through `EngineFiles`/`Place`/`SafeRead`.

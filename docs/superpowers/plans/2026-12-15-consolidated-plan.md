@@ -743,7 +743,7 @@ The owner delegated these points from the PRE reports to the controller. Each is
 | P4 | REL | Resumes before SVC-10 (REL-1/2/3/4/6 on a branch that merges `planR`); REL-5 and REL-7 wait for SVC-7. |
 | P5 | Later-phase plans | CHAN-0 and CONT-0 full plans are written now and revisited after DOG-1 (each has a DOG-1 revisit list). |
 | P6 | Models | Opus for implementers; Fable for kernel/security and plan reviews. |
-| P7 | Tests | Every `swift test` run by an agent is wrapped in `timeout -k 30 <secs>` (focused runs `timeout -k 30 900 swift test --filter …`; a plain `timeout` only sends SIGTERM, which a busy `swift test` ignores); `scripts/test.sh` enforces its own deadline on the whole process tree (`--deadline`, `scripts/deadline.sh`: swift test's helper runs in a process group of its own, out of `timeout`'s reach); service suites carry `.timeLimit`. `ScriptDeadlineLintTests` fails on a script `timeout` without `-k`. |
+| P7 | Tests | Every `swift test` run by an agent is wrapped in `scripts/deadline.sh <secs> -- …` (focused runs `scripts/deadline.sh 900 -- swift test --filter …`), not `timeout`: swift test ignores SIGTERM when busy and its helper runs in a process group of its own, out of `timeout`'s reach, with `-k` too; `scripts/test.sh` runs under it already (`--deadline`); service suites carry `.timeLimit`. `ScriptDeadlineLintTests` fails on a script `timeout` without `-k`. |
 
 ## 11. Contradictions found in the owner's answers
 
