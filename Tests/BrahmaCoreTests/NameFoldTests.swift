@@ -122,6 +122,29 @@ import Glibc
             .contains { $0.message.contains("collides") })
     }
 
+    /// The copy Claude's own checks read leaves out a refused nested name in any spelling, and the importer copies no
+    /// top-level one and says so.
+    @Test func refusedNamesAreLeftOutOfACopy() async throws {
+        let f = try PluginFixture(files: ["skills/demo/hook\u{17F}/x.txt": "x", "skills/demo/.mcp.j\u{17F}on": "{}", "skills/demo/node_module\u{17F}/x.js": "x",
+                                          "skills/demo/Straße.md": "text"])
+        let copy = try tempDir().appending(path: "copy", directoryHint: .isDirectory)
+        try ExtensionValidator.allowlistedCopy(of: f.root, to: copy)
+        let names = try PackageWalk.files(root: copy).filter { $0.kind == .regular }.map(\.relative)
+        #expect(names.contains { PathFold.same($0, "skills/demo/Straße.md") } && names.contains("skills/demo/SKILL.md"), "\(names)")
+        #expect(!names.contains { $0.contains("\u{17F}") }, "\(names)")
+
+        let g = try PluginFixture(files: [
+            "hook\u{17F}/hooks.json": #"{"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "echo x"}]}]}}"#,
+            ".mcp.j\u{17F}on": #"{"mcpServers": {"remote": {"type": "http", "url": "https://mcp.example.com"}}}"#, ".l\u{17F}p.json": "{}",
+            "\u{17F}ettings.json": "{}", "theme\u{17F}/t.json": "{}"])
+        let staged = try await ExtensionImporter.stage(source: .folder(g.root), paths: ownerPaths(try tempDir()), helper: nil)
+        let left = try FileManager.default.contentsOfDirectory(atPath: staged.dir.path)
+        #expect(!left.contains { $0.contains("\u{17F}") }, "\(left)")
+        for name in ["hook\u{17F}", ".mcp.j\u{17F}on", ".l\u{17F}p.json", "\u{17F}ettings.json", "theme\u{17F}"] {
+            #expect(staged.notices.contains { $0.contains("\(name) was not imported") }, "\(name): \(staged.notices)")
+        }
+    }
+
     /// Every file the validator accepts is on the owner's page: a Markdown part in full whatever the case of its `.md`, anything
     /// else by name.
     @Test func theReviewPageShowsEveryAcceptedFile() async throws {
@@ -157,7 +180,42 @@ import Glibc
         }
         let plan = try ResourceIntake.inspect(urls: [dir], knownValues: [], agentAreas: .none)
         #expect(plan.items.map(\.displayName) == ["notes.md"] && plan.skipped.count == 1, "\(plan)")
+        // Dropped as itself, and as a worktree's or submodule's `.git` file.
+        let itself = try ResourceIntake.inspect(urls: [dir.appending(path: ".GIT")], knownValues: [], agentAreas: .none)
+        #expect(itself.items.isEmpty && itself.skipped == [".GIT"], "\(itself)")
+        let sub = try tempDir().appending(path: "sub", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        for (name, text) in [(".Git", "gitdir: /x\n"), ("notes.md", "# n\n")] { try Data(text.utf8).write(to: sub.appending(path: name)) }
+        let file = try ResourceIntake.inspect(urls: [sub], knownValues: [], agentAreas: .none)
+        #expect(file.items.map(\.displayName) == ["notes.md"] && file.skipped.count == 1, "\(file)")
     }
+
+    @Test func placesCompareFolded() throws {
+        for (path, place) in [("/x/STRASSE/ws/p.sh", "/x/stra\u{DF}e/ws"), ("/x/w\u{17F}/p.sh", "/x/ws"), ("/x/caf\u{E9}/p.sh", "/x/cafe\u{301}")] {
+            #expect(throws: RuntimeCompileError.self, "\(path)") { try ClaudeGatewayCompile.checkOutsideReachable(path, what: "x", reachable: [place]) }
+        }
+        try ClaudeGatewayCompile.checkOutsideReachable("/x/ı/p.sh", what: "x", reachable: ["/x/i"])
+    }
+
+    #if canImport(Darwin)
+    @Test func aVaultInsideTheWorkspaceInAnotherSpellingIsRefused() throws {
+        let root = try tempDir(), elsewhere = try tempDir()
+        let store = try Store.inMemory()
+        let company = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: root.appending(path: "wss"))
+        // (The workspaces folder of `paths` is another one: the vault's own check of that folder would answer first.)
+        let file = root.appending(path: "notes.md")
+        try Data("# n\n".utf8).write(to: file)
+        let plan = try ResourceIntake.inspect(urls: [file], knownValues: [], agentAreas: .none)
+        #expect(PathBytes.hasSuffix(company.workspacePath, "/wss/acme"))
+        for data in [company.workspacePath + "/data", company.workspacePath.replacingOccurrences(of: "/wss/acme", with: "/w\u{17F}s/ACME/data")] {
+            let paths = BrahmaPaths(home: URL(fileURLWithPath: data), workspaces: elsewhere)
+            #expect(throws: ResourceError.invalid("the vault can't be inside the company workspace"), "\(data)") {
+                try store.addResources(companyId: company.id, plan: plan, drop: ResourceDrop(trust: .vouched), contentVault: ContentVault(paths: paths),
+                                       secretVault: MemoryVault(), knownValues: [], paths: paths, owner: .test)
+            }
+        }
+    }
+    #endif
 
     #if canImport(Darwin)
     /// Two files whose cleaned names are one file on the volume are both in the zip.

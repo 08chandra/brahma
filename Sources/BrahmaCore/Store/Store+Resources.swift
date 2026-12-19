@@ -649,8 +649,10 @@ extension Store {
 
     /// The vault must not sit inside this company's workspace (agents can read that).
     private func refuseVaultInWorkspace(company: Company, paths: BrahmaPaths) throws {
-        let vault = paths.vaultDir.standardizedFileURL.resolvingSymlinksInPath().path
-        let ws = URL(fileURLWithPath: company.workspacePath).standardizedFileURL.resolvingSymlinksInPath().path
+        // `SandboxPath.resolve`, as `ContentVault.companyRoot`: `resolvingSymlinksInPath` treats a vault not made yet and the
+        // existing workspace differently (`/private`), and the two never compared equal there.
+        let vault = SandboxPath.resolve(paths.vaultDir.standardizedFileURL.path)
+        let ws = SandboxPath.resolve(URL(fileURLWithPath: company.workspacePath).standardizedFileURL.path)
         if SandboxPath.isInside(vault, ws) { throw ResourceError.invalid("the vault can't be inside the company workspace") }
     }
 
