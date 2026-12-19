@@ -705,7 +705,12 @@ extension BackupService {
         defer { if !closed { try? queue.close() } }
         try Migrations.migrator().migrate(queue)
         let notes = try queue.write { db in
-            try RestoreCarry.apply(live, to: db, snapshot: snapshot, now: now, gitTempRoot: gitTempRoot, redact: redact, redactorSkipped: redactorSkipped)
+            let notes = try RestoreCarry.apply(live, to: db, snapshot: snapshot, now: now, gitTempRoot: gitTempRoot, redact: redact,
+                                               redactorSkipped: redactorSkipped)
+            // Plan P (POL-1 review): the database is about to be replaced, so its change counters may go back; a new epoch,
+            // in the file renamed into place, makes every reader reload everything whatever a later step does.
+            try ChangeTopics.rotateEpoch(db)
+            return notes
         }
         let row = try queue.writeWithoutTransaction { db in try Row.fetchOne(db, sql: "PRAGMA wal_checkpoint(TRUNCATE)") }
         let busy: Int = row?[0] ?? 0
@@ -728,6 +733,10 @@ extension BackupService {
         let recorded = try db.columns(in: "company").contains { $0.name == "mainCommit" } ? "mainCommit" : "NULL"
         try db.execute(sql: "INSERT INTO restoreMain (nonce, companyId, mainCommit) SELECT ?, id, \(recorded) FROM company",
                        arguments: [nonce])
+        // Plan P (POL-1): the database was replaced, so its change counters may have gone back; a new epoch makes every reader
+        // (the service's change feed, the app) reload everything. `carryForward` already gave the renamed file one; this
+        // second one (harmless) covers a record written without it.
+        if try db.tableExists("changeEpoch") { try ChangeTopics.rotateEpoch(db) }
         return nonce
     }
 

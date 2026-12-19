@@ -46,6 +46,8 @@ struct WireTests {
         try roundTrip(ReleaseHold(), type: ReleaseHold.type)
         try roundTrip(Welcome(build: Self.stamp, schemaVersion: "v42", engineId: "e-1", state: .running, nonce: Self.nonce),
                       type: Welcome.type, kind: .response)
+        try roundTrip(Welcome(build: Self.stamp, schemaVersion: "v42", engineId: "e-1", state: .running, nonce: Self.nonce,
+                              capabilities: WireCapability.all), type: Welcome.type, kind: .response)
         try roundTrip(Self.report(), type: StatusRequest.type, kind: .response)
         try roundTrip(HoldStatus(held: true, leaseRemainingSeconds: 540, runningByCompany: ["c1": 1]), type: HoldForUpgrade.type, kind: .response)
         try roundTrip(Accepted(deferredUntilResume: true), type: RestartForUpgrade.type, kind: .response)
@@ -166,9 +168,10 @@ struct WireTests {
         for key in RequestPolicy.Key.allCases {
             #expect(RequestPolicy.table.filter { $0.key == key }.count == 1, "\(key)")
         }
-        // Every request that drives the engine needs the proof; only Hello, status, the state stream and the nudge do not.
+        // Every request that drives the engine needs the proof; only Hello, status, the state and changes streams and the nudge
+        // do not.
         let open = Set(RequestPolicy.table.filter { $0.proof != .required }.map(\.key))
-        #expect(open == [.hello, .status, .subscribeState, .nudge])
+        #expect(open == [.hello, .status, .subscribeState, .subscribeChanges, .nudge])
         // `OwnerRequest` (what `send(_:ownerKey:)` is meant to sign) is exactly the types every row of which needs the proof.
         let ownerTypes = Set(WireMessages.requestTypes.filter { $0 is any OwnerRequest.Type }.map { $0.type })
         let provedTypes = Set(WireMessages.requestTypes.map { $0.type }.filter { type in

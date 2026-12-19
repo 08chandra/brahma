@@ -5,8 +5,8 @@ import Foundation
 /// every row exactly once.
 public enum RequestPolicy {
     public enum Key: String, CaseIterable, Sendable {
-        case hello, status, subscribeState, subscribeLog, nudge, recheck, loadSecrets, suspend, resume, shutdown,
-             restartForUpgrade, holdForUpgrade, releaseHold
+        case hello, status, subscribeState, subscribeLog, subscribeChanges, nudge, recheck, loadSecrets, suspend, resume,
+             shutdown, restartForUpgrade, holdForUpgrade, releaseHold
     }
 
     public enum Proof: Equatable, Sendable {
@@ -45,6 +45,10 @@ public enum RequestPolicy {
             roles: all),
         Row(key: .subscribeLog, proof: .required, underBuildMismatch: .refused, whenUnhealthy: .served, whileSuspended: .served,
             roles: owner),
+        // Plan P Task 6 (POL-2): topic ids and counters only (no data), so no proof; served like the state stream, since a
+        // `[.state, .changes]` subscription falls under this row and must not lose the state stream to a build mismatch.
+        Row(key: .subscribeChanges, proof: .none, underBuildMismatch: .served, whenUnhealthy: .served, whileSuspended: .served,
+            roles: owner),
         Row(key: .nudge, proof: .noneRateLimited, underBuildMismatch: .refused, whenUnhealthy: .ignored, whileSuspended: .ignored,
             roles: owner),
         Row(key: .recheck, proof: .required, underBuildMismatch: .refused, whenUnhealthy: .served, whileSuspended: .refused,
@@ -67,12 +71,12 @@ public enum RequestPolicy {
             roles: owner),
     ]
 
-    /// The rows a request type can fall under (two for `Subscribe`: by stream).
+    /// The rows a request type can fall under (three for `Subscribe`: by stream).
     public static func keys(forType type: String) -> [Key] {
         switch type {
         case Hello.type: [.hello]
         case StatusRequest.type: [.status]
-        case Subscribe.type: [.subscribeState, .subscribeLog]
+        case Subscribe.type: [.subscribeState, .subscribeLog, .subscribeChanges]
         case Nudge.type: [.nudge]
         case Recheck.type: [.recheck]
         case LoadSecrets.type: [.loadSecrets]
@@ -86,14 +90,15 @@ public enum RequestPolicy {
         }
     }
 
-    /// The row a request falls under: a `Subscribe` that asks for the log is the log row. Nil for an unknown type or a
-    /// body that does not read.
+    /// The row a request falls under: a `Subscribe` that asks for the log is the log row, else one that asks for the changes
+    /// is the changes row. Nil for an unknown type or a body that does not read.
     public static func row(for envelope: Envelope) -> Row? {
         let key: Key?
         if envelope.type == Subscribe.type {
             let request: Subscribe
             do { request = try envelope.decodeStrict(Subscribe.self) } catch { return nil }
-            key = request.streams.contains(.log) ? .subscribeLog : .subscribeState
+            key = request.streams.contains(.log) ? .subscribeLog
+                : request.streams.contains(.changes) ? .subscribeChanges : .subscribeState
         } else {
             key = keys(forType: envelope.type).first
         }

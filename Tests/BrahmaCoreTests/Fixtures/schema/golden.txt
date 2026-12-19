@@ -114,6 +114,7 @@ vX6a-measure
 vS-canary-auto
 vS-engine-requests
 vS-ask-filed-taint
+vP-change-topics
 # objects
 index accessRefusal_agent accessRefusal CREATE INDEX "accessRefusal_agent" ON "accessRefusal"("agentId", "createdActive")
 index activityEvent_company_id activityEvent CREATE INDEX "activityEvent_company_id" ON "activityEvent"("companyId", "id")
@@ -225,6 +226,8 @@ table artifact artifact CREATE TABLE "artifact" ("id" TEXT PRIMARY KEY NOT NULL,
 table ask ask CREATE TABLE "ask" ("id" TEXT PRIMARY KEY NOT NULL, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "number" INTEGER NOT NULL, "kind" TEXT NOT NULL, "category" TEXT, "risk" TEXT NOT NULL, "requesterId" TEXT NOT NULL, "itemId" TEXT, "title" TEXT NOT NULL, "summary" TEXT NOT NULL DEFAULT '', "payload" TEXT, "detailsHash" TEXT, "proposedGrant" TEXT, "status" TEXT NOT NULL, "internalApproverId" TEXT, "internalNote" TEXT, "internalDecidedAt" DATETIME, "ownerNote" TEXT, "ownerAnswer" TEXT, "ownerDecidedAt" DATETIME, "decidedBy" TEXT, "fyi" BOOLEAN NOT NULL DEFAULT 0, "acknowledgedAt" DATETIME, "subjectId" TEXT, "supersedesId" TEXT, "escalatedAt" DATETIME, "rescindedAt" DATETIME, "createdActive" DOUBLE NOT NULL DEFAULT 0, "statusSinceActive" DOUBLE NOT NULL DEFAULT 0, "expiresActive" DOUBLE, "remindCount" INTEGER NOT NULL DEFAULT 0, "notifiedAt" DATETIME, "createdAt" DATETIME NOT NULL, "updatedAt" DATETIME NOT NULL, "requestId" TEXT, "decisionClass" TEXT NOT NULL DEFAULT 'taste', "pushedAt" DATETIME, viaClientId TEXT, taintedOrigin BOOLEAN NOT NULL DEFAULT 0, clientConfirmedAt DATETIME, clientUnauthenticated BOOLEAN NOT NULL DEFAULT 0, clientTaintSource TEXT, filedTaint TEXT, UNIQUE ("companyId", "number"))
 table branchFreshness branchFreshness CREATE TABLE "branchFreshness" ("itemId" TEXT PRIMARY KEY NOT NULL REFERENCES "workItem"("id") ON DELETE CASCADE, "mergeBase" TEXT NOT NULL, "behindSinceActive" DOUBLE NOT NULL, "notified" BOOLEAN NOT NULL DEFAULT 0)
 table broadcastLog broadcastLog CREATE TABLE "broadcastLog" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "senderId" TEXT NOT NULL, "createdAt" DATETIME NOT NULL)
+table changeEpoch changeEpoch CREATE TABLE changeEpoch (id INTEGER PRIMARY KEY CHECK (id = 1), epoch TEXT NOT NULL)
+table changeTopic changeTopic CREATE TABLE changeTopic (topic TEXT PRIMARY KEY NOT NULL, seq INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID
 table channel channel CREATE TABLE "channel" ("id" TEXT PRIMARY KEY NOT NULL, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "name" TEXT NOT NULL, "kind" TEXT NOT NULL, "createdAt" DATETIME NOT NULL, UNIQUE ("companyId", "name"))
 table channelMember channelMember CREATE TABLE "channelMember" ("channelId" TEXT NOT NULL REFERENCES "channel"("id") ON DELETE CASCADE, "member" TEXT NOT NULL, PRIMARY KEY ("channelId", "member"))
 table checkSnapshot checkSnapshot CREATE TABLE "checkSnapshot" ("itemId" TEXT NOT NULL REFERENCES "workItem"("id") ON DELETE CASCADE, "checkRevision" INTEGER NOT NULL, "dir" TEXT NOT NULL, "manifest" TEXT NOT NULL, PRIMARY KEY ("itemId", "checkRevision"))
@@ -367,6 +370,378 @@ table workItemEvent workItemEvent CREATE TABLE "workItemEvent" ("id" INTEGER PRI
 table workItemLink workItemLink CREATE TABLE workItemLink ( companyId TEXT NOT NULL REFERENCES company(id) ON DELETE CASCADE, itemId TEXT NOT NULL REFERENCES workItem(id) ON DELETE CASCADE, kind TEXT NOT NULL, targetId TEXT NOT NULL REFERENCES workItem(id) ON DELETE CASCADE, createdBy TEXT NOT NULL, createdAt DATETIME NOT NULL, PRIMARY KEY (itemId, kind, targetId) )
 table workLease workLease CREATE TABLE "workLease" ("itemId" TEXT PRIMARY KEY NOT NULL REFERENCES "workItem"("id") ON DELETE CASCADE, "companyId" TEXT NOT NULL REFERENCES "company"("id") ON DELETE CASCADE, "agentId" TEXT NOT NULL REFERENCES "agent"("id") ON DELETE CASCADE, "acquiredAt" DATETIME NOT NULL, "expiresActive" DOUBLE NOT NULL, "claimHead" TEXT)
 table workNotice workNotice CREATE TABLE "workNotice" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "agentId" TEXT NOT NULL REFERENCES "agent"("id") ON DELETE CASCADE, "eventId" INTEGER NOT NULL REFERENCES "workItemEvent"("id") ON DELETE CASCADE, "deliveredTurnId" TEXT, "wakes" BOOLEAN NOT NULL DEFAULT 0, "wakeAfterActive" DOUBLE)
+trigger ct_accessPreset_d accessPreset CREATE TRIGGER "ct_accessPreset_d" AFTER DELETE ON "accessPreset" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_accessPreset_i accessPreset CREATE TRIGGER "ct_accessPreset_i" AFTER INSERT ON "accessPreset" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_accessPreset_u accessPreset CREATE TRIGGER "ct_accessPreset_u" AFTER UPDATE ON "accessPreset" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_accessRefusal_d accessRefusal CREATE TRIGGER "ct_accessRefusal_d" AFTER DELETE ON "accessRefusal" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'inbox'; END
+trigger ct_accessRefusal_i accessRefusal CREATE TRIGGER "ct_accessRefusal_i" AFTER INSERT ON "accessRefusal" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'inbox'; END
+trigger ct_accessRefusal_u accessRefusal CREATE TRIGGER "ct_accessRefusal_u" AFTER UPDATE ON "accessRefusal" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'inbox'; END
+trigger ct_agentSession_d agentSession CREATE TRIGGER "ct_agentSession_d" AFTER DELETE ON "agentSession" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'agents'; END
+trigger ct_agentSession_i agentSession CREATE TRIGGER "ct_agentSession_i" AFTER INSERT ON "agentSession" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'agents'; END
+trigger ct_agentSession_u agentSession CREATE TRIGGER "ct_agentSession_u" AFTER UPDATE ON "agentSession" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'agents'; END
+trigger ct_agent_d agent CREATE TRIGGER "ct_agent_d" AFTER DELETE ON "agent" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'agents'; END
+trigger ct_agent_i agent CREATE TRIGGER "ct_agent_i" AFTER INSERT ON "agent" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'agents'; END
+trigger ct_agent_u agent CREATE TRIGGER "ct_agent_u" AFTER UPDATE ON "agent" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'agents'; END
+trigger ct_agingNotice_d agingNotice CREATE TRIGGER "ct_agingNotice_d" AFTER DELETE ON "agingNotice" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'inbox'; END
+trigger ct_agingNotice_i agingNotice CREATE TRIGGER "ct_agingNotice_i" AFTER INSERT ON "agingNotice" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'inbox'; END
+trigger ct_agingNotice_u agingNotice CREATE TRIGGER "ct_agingNotice_u" AFTER UPDATE ON "agingNotice" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'inbox'; END
+trigger ct_artifact_d artifact CREATE TRIGGER "ct_artifact_d" AFTER DELETE ON "artifact" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_artifact_i artifact CREATE TRIGGER "ct_artifact_i" AFTER INSERT ON "artifact" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_artifact_u artifact CREATE TRIGGER "ct_artifact_u" AFTER UPDATE ON "artifact" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_ask_d ask CREATE TRIGGER "ct_ask_d" AFTER DELETE ON "ask" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'inbox'; END
+trigger ct_ask_i ask CREATE TRIGGER "ct_ask_i" AFTER INSERT ON "ask" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'inbox'; END
+trigger ct_ask_u ask CREATE TRIGGER "ct_ask_u" AFTER UPDATE ON "ask" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'inbox'; END
+trigger ct_branchFreshness_d branchFreshness CREATE TRIGGER "ct_branchFreshness_d" AFTER DELETE ON "branchFreshness" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_branchFreshness_i branchFreshness CREATE TRIGGER "ct_branchFreshness_i" AFTER INSERT ON "branchFreshness" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_branchFreshness_u branchFreshness CREATE TRIGGER "ct_branchFreshness_u" AFTER UPDATE ON "branchFreshness" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_broadcastLog_d broadcastLog CREATE TRIGGER "ct_broadcastLog_d" AFTER DELETE ON "broadcastLog" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'messages'; END
+trigger ct_broadcastLog_i broadcastLog CREATE TRIGGER "ct_broadcastLog_i" AFTER INSERT ON "broadcastLog" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'messages'; END
+trigger ct_broadcastLog_u broadcastLog CREATE TRIGGER "ct_broadcastLog_u" AFTER UPDATE ON "broadcastLog" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'messages'; END
+trigger ct_channelMember_d channelMember CREATE TRIGGER "ct_channelMember_d" AFTER DELETE ON "channelMember" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'messages'; END
+trigger ct_channelMember_i channelMember CREATE TRIGGER "ct_channelMember_i" AFTER INSERT ON "channelMember" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'messages'; END
+trigger ct_channelMember_u channelMember CREATE TRIGGER "ct_channelMember_u" AFTER UPDATE ON "channelMember" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'messages'; END
+trigger ct_channel_d channel CREATE TRIGGER "ct_channel_d" AFTER DELETE ON "channel" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'messages'; END
+trigger ct_channel_i channel CREATE TRIGGER "ct_channel_i" AFTER INSERT ON "channel" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'messages'; END
+trigger ct_channel_u channel CREATE TRIGGER "ct_channel_u" AFTER UPDATE ON "channel" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'messages'; END
+trigger ct_checkSnapshot_d checkSnapshot CREATE TRIGGER "ct_checkSnapshot_d" AFTER DELETE ON "checkSnapshot" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_checkSnapshot_i checkSnapshot CREATE TRIGGER "ct_checkSnapshot_i" AFTER INSERT ON "checkSnapshot" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_checkSnapshot_u checkSnapshot CREATE TRIGGER "ct_checkSnapshot_u" AFTER UPDATE ON "checkSnapshot" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_clientConfigReview_d clientConfigReview CREATE TRIGGER "ct_clientConfigReview_d" AFTER DELETE ON "clientConfigReview" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_clientConfigReview_i clientConfigReview CREATE TRIGGER "ct_clientConfigReview_i" AFTER INSERT ON "clientConfigReview" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_clientConfigReview_u clientConfigReview CREATE TRIGGER "ct_clientConfigReview_u" AFTER UPDATE ON "clientConfigReview" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_companyExtension_d companyExtension CREATE TRIGGER "ct_companyExtension_d" AFTER DELETE ON "companyExtension" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_companyExtension_i companyExtension CREATE TRIGGER "ct_companyExtension_i" AFTER INSERT ON "companyExtension" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_companyExtension_u companyExtension CREATE TRIGGER "ct_companyExtension_u" AFTER UPDATE ON "companyExtension" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_companyTaint_d companyTaint CREATE TRIGGER "ct_companyTaint_d" AFTER DELETE ON "companyTaint" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_companyTaint_i companyTaint CREATE TRIGGER "ct_companyTaint_i" AFTER INSERT ON "companyTaint" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_companyTaint_u companyTaint CREATE TRIGGER "ct_companyTaint_u" AFTER UPDATE ON "companyTaint" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_company_d company CREATE TRIGGER "ct_company_d" AFTER DELETE ON "company" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_company_i company CREATE TRIGGER "ct_company_i" AFTER INSERT ON "company" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_company_u company CREATE TRIGGER "ct_company_u" AFTER UPDATE ON "company" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_conciergeRun_d conciergeRun CREATE TRIGGER "ct_conciergeRun_d" AFTER DELETE ON "conciergeRun" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'inbox'; END
+trigger ct_conciergeRun_i conciergeRun CREATE TRIGGER "ct_conciergeRun_i" AFTER INSERT ON "conciergeRun" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'inbox'; END
+trigger ct_conciergeRun_u conciergeRun CREATE TRIGGER "ct_conciergeRun_u" AFTER UPDATE ON "conciergeRun" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'inbox'; END
+trigger ct_dailyShareClosure_d dailyShareClosure CREATE TRIGGER "ct_dailyShareClosure_d" AFTER DELETE ON "dailyShareClosure" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'usage'; END
+trigger ct_dailyShareClosure_i dailyShareClosure CREATE TRIGGER "ct_dailyShareClosure_i" AFTER INSERT ON "dailyShareClosure" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'usage'; END
+trigger ct_dailyShareClosure_u dailyShareClosure CREATE TRIGGER "ct_dailyShareClosure_u" AFTER UPDATE ON "dailyShareClosure" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'usage'; END
+trigger ct_deadlock_d deadlock CREATE TRIGGER "ct_deadlock_d" AFTER DELETE ON "deadlock" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_deadlock_i deadlock CREATE TRIGGER "ct_deadlock_i" AFTER INSERT ON "deadlock" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_deadlock_u deadlock CREATE TRIGGER "ct_deadlock_u" AFTER UPDATE ON "deadlock" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_diffComment_d diffComment CREATE TRIGGER "ct_diffComment_d" AFTER DELETE ON "diffComment" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_diffComment_i diffComment CREATE TRIGGER "ct_diffComment_i" AFTER INSERT ON "diffComment" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_diffComment_u diffComment CREATE TRIGGER "ct_diffComment_u" AFTER UPDATE ON "diffComment" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_engineHold_d engineHold CREATE TRIGGER "ct_engineHold_d" AFTER DELETE ON "engineHold" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_engineHold_i engineHold CREATE TRIGGER "ct_engineHold_i" AFTER INSERT ON "engineHold" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_engineHold_u engineHold CREATE TRIGGER "ct_engineHold_u" AFTER UPDATE ON "engineHold" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_engineProbe_d engineProbe CREATE TRIGGER "ct_engineProbe_d" AFTER DELETE ON "engineProbe" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_engineProbe_i engineProbe CREATE TRIGGER "ct_engineProbe_i" AFTER INSERT ON "engineProbe" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_engineProbe_u engineProbe CREATE TRIGGER "ct_engineProbe_u" AFTER UPDATE ON "engineProbe" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_engineStop_d engineStop CREATE TRIGGER "ct_engineStop_d" AFTER DELETE ON "engineStop" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_engineStop_i engineStop CREATE TRIGGER "ct_engineStop_i" AFTER INSERT ON "engineStop" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_engineStop_u engineStop CREATE TRIGGER "ct_engineStop_u" AFTER UPDATE ON "engineStop" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_extensionBinding_d extensionBinding CREATE TRIGGER "ct_extensionBinding_d" AFTER DELETE ON "extensionBinding" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_extensionBinding_i extensionBinding CREATE TRIGGER "ct_extensionBinding_i" AFTER INSERT ON "extensionBinding" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_extensionBinding_u extensionBinding CREATE TRIGGER "ct_extensionBinding_u" AFTER UPDATE ON "extensionBinding" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_extensionEvent_d extensionEvent CREATE TRIGGER "ct_extensionEvent_d" AFTER DELETE ON "extensionEvent" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_extensionEvent_i extensionEvent CREATE TRIGGER "ct_extensionEvent_i" AFTER INSERT ON "extensionEvent" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_extensionEvent_u extensionEvent CREATE TRIGGER "ct_extensionEvent_u" AFTER UPDATE ON "extensionEvent" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_extensionPackage_d extensionPackage CREATE TRIGGER "ct_extensionPackage_d" AFTER DELETE ON "extensionPackage" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_extensionPackage_i extensionPackage CREATE TRIGGER "ct_extensionPackage_i" AFTER INSERT ON "extensionPackage" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_extensionPackage_u extensionPackage CREATE TRIGGER "ct_extensionPackage_u" AFTER UPDATE ON "extensionPackage" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_fileVouch_d fileVouch CREATE TRIGGER "ct_fileVouch_d" AFTER DELETE ON "fileVouch" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'resources'; END
+trigger ct_fileVouch_i fileVouch CREATE TRIGGER "ct_fileVouch_i" AFTER INSERT ON "fileVouch" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'resources'; END
+trigger ct_fileVouch_u fileVouch CREATE TRIGGER "ct_fileVouch_u" AFTER UPDATE ON "fileVouch" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'resources'; END
+trigger ct_gatewayCharge_d gatewayCharge CREATE TRIGGER "ct_gatewayCharge_d" AFTER DELETE ON "gatewayCharge" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'usage'; END
+trigger ct_gatewayCharge_i gatewayCharge CREATE TRIGGER "ct_gatewayCharge_i" AFTER INSERT ON "gatewayCharge" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'usage'; END
+trigger ct_gatewayCharge_u gatewayCharge CREATE TRIGGER "ct_gatewayCharge_u" AFTER UPDATE ON "gatewayCharge" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'usage'; END
+trigger ct_gatewayUnpriced_d gatewayUnpriced CREATE TRIGGER "ct_gatewayUnpriced_d" AFTER DELETE ON "gatewayUnpriced" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'usage'; END
+trigger ct_gatewayUnpriced_i gatewayUnpriced CREATE TRIGGER "ct_gatewayUnpriced_i" AFTER INSERT ON "gatewayUnpriced" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'usage'; END
+trigger ct_gatewayUnpriced_u gatewayUnpriced CREATE TRIGGER "ct_gatewayUnpriced_u" AFTER UPDATE ON "gatewayUnpriced" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'usage'; END
+trigger ct_githubCompanyLogin_d githubCompanyLogin CREATE TRIGGER "ct_githubCompanyLogin_d" AFTER DELETE ON "githubCompanyLogin" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_githubCompanyLogin_i githubCompanyLogin CREATE TRIGGER "ct_githubCompanyLogin_i" AFTER INSERT ON "githubCompanyLogin" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_githubCompanyLogin_u githubCompanyLogin CREATE TRIGGER "ct_githubCompanyLogin_u" AFTER UPDATE ON "githubCompanyLogin" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_githubCredentialGeneration_d githubCredentialGeneration CREATE TRIGGER "ct_githubCredentialGeneration_d" AFTER DELETE ON "githubCredentialGeneration" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_githubCredentialGeneration_i githubCredentialGeneration CREATE TRIGGER "ct_githubCredentialGeneration_i" AFTER INSERT ON "githubCredentialGeneration" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_githubCredentialGeneration_u githubCredentialGeneration CREATE TRIGGER "ct_githubCredentialGeneration_u" AFTER UPDATE ON "githubCredentialGeneration" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_githubLogin_d githubLogin CREATE TRIGGER "ct_githubLogin_d" AFTER DELETE ON "githubLogin" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_githubLogin_i githubLogin CREATE TRIGGER "ct_githubLogin_i" AFTER INSERT ON "githubLogin" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_githubLogin_u githubLogin CREATE TRIGGER "ct_githubLogin_u" AFTER UPDATE ON "githubLogin" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_grant_d grant CREATE TRIGGER "ct_grant_d" AFTER DELETE ON "grant" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'inbox'; END
+trigger ct_grant_i grant CREATE TRIGGER "ct_grant_i" AFTER INSERT ON "grant" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'inbox'; END
+trigger ct_grant_u grant CREATE TRIGGER "ct_grant_u" AFTER UPDATE ON "grant" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'inbox'; END
+trigger ct_handoff_d handoff CREATE TRIGGER "ct_handoff_d" AFTER DELETE ON "handoff" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_handoff_i handoff CREATE TRIGGER "ct_handoff_i" AFTER INSERT ON "handoff" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_handoff_u handoff CREATE TRIGGER "ct_handoff_u" AFTER UPDATE ON "handoff" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_hookGate_d hookGate CREATE TRIGGER "ct_hookGate_d" AFTER DELETE ON "hookGate" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_hookGate_i hookGate CREATE TRIGGER "ct_hookGate_i" AFTER INSERT ON "hookGate" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_hookGate_u hookGate CREATE TRIGGER "ct_hookGate_u" AFTER UPDATE ON "hookGate" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_hosting_d hosting CREATE TRIGGER "ct_hosting_d" AFTER DELETE ON "hosting" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'releases'; END
+trigger ct_hosting_i hosting CREATE TRIGGER "ct_hosting_i" AFTER INSERT ON "hosting" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'releases'; END
+trigger ct_hosting_u hosting CREATE TRIGGER "ct_hosting_u" AFTER UPDATE ON "hosting" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'releases'; END
+trigger ct_inboxItem_d inboxItem CREATE TRIGGER "ct_inboxItem_d" AFTER DELETE ON "inboxItem" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'messages'; END
+trigger ct_inboxItem_i inboxItem CREATE TRIGGER "ct_inboxItem_i" AFTER INSERT ON "inboxItem" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'messages'; END
+trigger ct_inboxItem_u inboxItem CREATE TRIGGER "ct_inboxItem_u" AFTER UPDATE ON "inboxItem" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'messages'; END
+trigger ct_issueComment_d issueComment CREATE TRIGGER "ct_issueComment_d" AFTER DELETE ON "issueComment" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_issueComment_i issueComment CREATE TRIGGER "ct_issueComment_i" AFTER INSERT ON "issueComment" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_issueComment_u issueComment CREATE TRIGGER "ct_issueComment_u" AFTER UPDATE ON "issueComment" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_issueLink_d issueLink CREATE TRIGGER "ct_issueLink_d" AFTER DELETE ON "issueLink" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_issueLink_i issueLink CREATE TRIGGER "ct_issueLink_i" AFTER INSERT ON "issueLink" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_issueLink_u issueLink CREATE TRIGGER "ct_issueLink_u" AFTER UPDATE ON "issueLink" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_itemFact_d itemFact CREATE TRIGGER "ct_itemFact_d" AFTER DELETE ON "itemFact" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_itemFact_i itemFact CREATE TRIGGER "ct_itemFact_i" AFTER INSERT ON "itemFact" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_itemFact_u itemFact CREATE TRIGGER "ct_itemFact_u" AFTER UPDATE ON "itemFact" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_itemMerge_d itemMerge CREATE TRIGGER "ct_itemMerge_d" AFTER DELETE ON "itemMerge" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_itemMerge_i itemMerge CREATE TRIGGER "ct_itemMerge_i" AFTER INSERT ON "itemMerge" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_itemMerge_u itemMerge CREATE TRIGGER "ct_itemMerge_u" AFTER UPDATE ON "itemMerge" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_kbLease_d kbLease CREATE TRIGGER "ct_kbLease_d" AFTER DELETE ON "kbLease" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'handbook'; END
+trigger ct_kbLease_i kbLease CREATE TRIGGER "ct_kbLease_i" AFTER INSERT ON "kbLease" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'handbook'; END
+trigger ct_kbLease_u kbLease CREATE TRIGGER "ct_kbLease_u" AFTER UPDATE ON "kbLease" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'handbook'; END
+trigger ct_kbLink_d kbLink CREATE TRIGGER "ct_kbLink_d" AFTER DELETE ON "kbLink" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'handbook'; END
+trigger ct_kbLink_i kbLink CREATE TRIGGER "ct_kbLink_i" AFTER INSERT ON "kbLink" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'handbook'; END
+trigger ct_kbLink_u kbLink CREATE TRIGGER "ct_kbLink_u" AFTER UPDATE ON "kbLink" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'handbook'; END
+trigger ct_kbPage_d kbPage CREATE TRIGGER "ct_kbPage_d" AFTER DELETE ON "kbPage" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'handbook'; END
+trigger ct_kbPage_i kbPage CREATE TRIGGER "ct_kbPage_i" AFTER INSERT ON "kbPage" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'handbook'; END
+trigger ct_kbPage_u kbPage CREATE TRIGGER "ct_kbPage_u" AFTER UPDATE ON "kbPage" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'handbook'; END
+trigger ct_kbRevision_d kbRevision CREATE TRIGGER "ct_kbRevision_d" AFTER DELETE ON "kbRevision" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'handbook'; END
+trigger ct_kbRevision_i kbRevision CREATE TRIGGER "ct_kbRevision_i" AFTER INSERT ON "kbRevision" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'handbook'; END
+trigger ct_kbRevision_u kbRevision CREATE TRIGGER "ct_kbRevision_u" AFTER UPDATE ON "kbRevision" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'handbook'; END
+trigger ct_labCommit_d labCommit CREATE TRIGGER "ct_labCommit_d" AFTER DELETE ON "labCommit" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'agents'; END
+trigger ct_labCommit_i labCommit CREATE TRIGGER "ct_labCommit_i" AFTER INSERT ON "labCommit" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'agents'; END
+trigger ct_labCommit_u labCommit CREATE TRIGGER "ct_labCommit_u" AFTER UPDATE ON "labCommit" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'agents'; END
+trigger ct_labTaint_d labTaint CREATE TRIGGER "ct_labTaint_d" AFTER DELETE ON "labTaint" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'agents'; END
+trigger ct_labTaint_i labTaint CREATE TRIGGER "ct_labTaint_i" AFTER INSERT ON "labTaint" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'agents'; END
+trigger ct_labTaint_u labTaint CREATE TRIGGER "ct_labTaint_u" AFTER UPDATE ON "labTaint" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'agents'; END
+trigger ct_leaseClaim_d leaseClaim CREATE TRIGGER "ct_leaseClaim_d" AFTER DELETE ON "leaseClaim" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_leaseClaim_i leaseClaim CREATE TRIGGER "ct_leaseClaim_i" AFTER INSERT ON "leaseClaim" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_leaseClaim_u leaseClaim CREATE TRIGGER "ct_leaseClaim_u" AFTER UPDATE ON "leaseClaim" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_machineTaint_d machineTaint CREATE TRIGGER "ct_machineTaint_d" AFTER DELETE ON "machineTaint" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_machineTaint_i machineTaint CREATE TRIGGER "ct_machineTaint_i" AFTER INSERT ON "machineTaint" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_machineTaint_u machineTaint CREATE TRIGGER "ct_machineTaint_u" AFTER UPDATE ON "machineTaint" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_mainAcceptance_d mainAcceptance CREATE TRIGGER "ct_mainAcceptance_d" AFTER DELETE ON "mainAcceptance" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_mainAcceptance_i mainAcceptance CREATE TRIGGER "ct_mainAcceptance_i" AFTER INSERT ON "mainAcceptance" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_mainAcceptance_u mainAcceptance CREATE TRIGGER "ct_mainAcceptance_u" AFTER UPDATE ON "mainAcceptance" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_mainSmokeRun_d mainSmokeRun CREATE TRIGGER "ct_mainSmokeRun_d" AFTER DELETE ON "mainSmokeRun" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'releases'; END
+trigger ct_mainSmokeRun_i mainSmokeRun CREATE TRIGGER "ct_mainSmokeRun_i" AFTER INSERT ON "mainSmokeRun" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'releases'; END
+trigger ct_mainSmokeRun_u mainSmokeRun CREATE TRIGGER "ct_mainSmokeRun_u" AFTER UPDATE ON "mainSmokeRun" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'releases'; END
+trigger ct_measureMeta_d measureMeta CREATE TRIGGER "ct_measureMeta_d" AFTER DELETE ON "measureMeta" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'usage'; END
+trigger ct_measureMeta_i measureMeta CREATE TRIGGER "ct_measureMeta_i" AFTER INSERT ON "measureMeta" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'usage'; END
+trigger ct_measureMeta_u measureMeta CREATE TRIGGER "ct_measureMeta_u" AFTER UPDATE ON "measureMeta" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'usage'; END
+trigger ct_memoryDoc_d memoryDoc CREATE TRIGGER "ct_memoryDoc_d" AFTER DELETE ON "memoryDoc" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'memory'; END
+trigger ct_memoryDoc_i memoryDoc CREATE TRIGGER "ct_memoryDoc_i" AFTER INSERT ON "memoryDoc" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'memory'; END
+trigger ct_memoryDoc_u memoryDoc CREATE TRIGGER "ct_memoryDoc_u" AFTER UPDATE ON "memoryDoc" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'memory'; END
+trigger ct_memoryEntry_d memoryEntry CREATE TRIGGER "ct_memoryEntry_d" AFTER DELETE ON "memoryEntry" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'memory'; END
+trigger ct_memoryEntry_i memoryEntry CREATE TRIGGER "ct_memoryEntry_i" AFTER INSERT ON "memoryEntry" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'memory'; END
+trigger ct_memoryEntry_u memoryEntry CREATE TRIGGER "ct_memoryEntry_u" AFTER UPDATE ON "memoryEntry" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'memory'; END
+trigger ct_memoryRead_d memoryRead CREATE TRIGGER "ct_memoryRead_d" AFTER DELETE ON "memoryRead" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'memory'; END
+trigger ct_memoryRead_i memoryRead CREATE TRIGGER "ct_memoryRead_i" AFTER INSERT ON "memoryRead" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'memory'; END
+trigger ct_memoryRead_u memoryRead CREATE TRIGGER "ct_memoryRead_u" AFTER UPDATE ON "memoryRead" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'memory'; END
+trigger ct_mergeBatch_d mergeBatch CREATE TRIGGER "ct_mergeBatch_d" AFTER DELETE ON "mergeBatch" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_mergeBatch_i mergeBatch CREATE TRIGGER "ct_mergeBatch_i" AFTER INSERT ON "mergeBatch" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_mergeBatch_u mergeBatch CREATE TRIGGER "ct_mergeBatch_u" AFTER UPDATE ON "mergeBatch" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_mergeRequest_d mergeRequest CREATE TRIGGER "ct_mergeRequest_d" AFTER DELETE ON "mergeRequest" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_mergeRequest_i mergeRequest CREATE TRIGGER "ct_mergeRequest_i" AFTER INSERT ON "mergeRequest" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_mergeRequest_u mergeRequest CREATE TRIGGER "ct_mergeRequest_u" AFTER UPDATE ON "mergeRequest" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_mergeRun_d mergeRun CREATE TRIGGER "ct_mergeRun_d" AFTER DELETE ON "mergeRun" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_mergeRun_i mergeRun CREATE TRIGGER "ct_mergeRun_i" AFTER INSERT ON "mergeRun" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_mergeRun_u mergeRun CREATE TRIGGER "ct_mergeRun_u" AFTER UPDATE ON "mergeRun" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_messageRef_d messageRef CREATE TRIGGER "ct_messageRef_d" AFTER DELETE ON "messageRef" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'messages'; END
+trigger ct_messageRef_i messageRef CREATE TRIGGER "ct_messageRef_i" AFTER INSERT ON "messageRef" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'messages'; END
+trigger ct_messageRef_u messageRef CREATE TRIGGER "ct_messageRef_u" AFTER UPDATE ON "messageRef" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'messages'; END
+trigger ct_message_d message CREATE TRIGGER "ct_message_d" AFTER DELETE ON "message" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'messages'; END
+trigger ct_message_i message CREATE TRIGGER "ct_message_i" AFTER INSERT ON "message" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'messages'; END
+trigger ct_message_u message CREATE TRIGGER "ct_message_u" AFTER UPDATE ON "message" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'messages'; END
+trigger ct_modeRequest_d modeRequest CREATE TRIGGER "ct_modeRequest_d" AFTER DELETE ON "modeRequest" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'inbox'; END
+trigger ct_modeRequest_i modeRequest CREATE TRIGGER "ct_modeRequest_i" AFTER INSERT ON "modeRequest" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'inbox'; END
+trigger ct_modeRequest_u modeRequest CREATE TRIGGER "ct_modeRequest_u" AFTER UPDATE ON "modeRequest" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'inbox'; END
+trigger ct_modelProbeRequest_d modelProbeRequest CREATE TRIGGER "ct_modelProbeRequest_d" AFTER DELETE ON "modelProbeRequest" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_modelProbeRequest_i modelProbeRequest CREATE TRIGGER "ct_modelProbeRequest_i" AFTER INSERT ON "modelProbeRequest" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_modelProbeRequest_u modelProbeRequest CREATE TRIGGER "ct_modelProbeRequest_u" AFTER UPDATE ON "modelProbeRequest" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_modelProbe_d modelProbe CREATE TRIGGER "ct_modelProbe_d" AFTER DELETE ON "modelProbe" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_modelProbe_i modelProbe CREATE TRIGGER "ct_modelProbe_i" AFTER INSERT ON "modelProbe" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_modelProbe_u modelProbe CREATE TRIGGER "ct_modelProbe_u" AFTER UPDATE ON "modelProbe" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_modelRoute_d modelRoute CREATE TRIGGER "ct_modelRoute_d" AFTER DELETE ON "modelRoute" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_modelRoute_i modelRoute CREATE TRIGGER "ct_modelRoute_i" AFTER INSERT ON "modelRoute" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_modelRoute_u modelRoute CREATE TRIGGER "ct_modelRoute_u" AFTER UPDATE ON "modelRoute" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_nextRequestDay_d nextRequestDay CREATE TRIGGER "ct_nextRequestDay_d" AFTER DELETE ON "nextRequestDay" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'usage'; END
+trigger ct_nextRequestDay_i nextRequestDay CREATE TRIGGER "ct_nextRequestDay_i" AFTER INSERT ON "nextRequestDay" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'usage'; END
+trigger ct_nextRequestDay_u nextRequestDay CREATE TRIGGER "ct_nextRequestDay_u" AFTER UPDATE ON "nextRequestDay" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'usage'; END
+trigger ct_orgIssue_d orgIssue CREATE TRIGGER "ct_orgIssue_d" AFTER DELETE ON "orgIssue" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'agents'; END
+trigger ct_orgIssue_i orgIssue CREATE TRIGGER "ct_orgIssue_i" AFTER INSERT ON "orgIssue" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'agents'; END
+trigger ct_orgIssue_u orgIssue CREATE TRIGGER "ct_orgIssue_u" AFTER UPDATE ON "orgIssue" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'agents'; END
+trigger ct_orgVacancy_d orgVacancy CREATE TRIGGER "ct_orgVacancy_d" AFTER DELETE ON "orgVacancy" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'agents'; END
+trigger ct_orgVacancy_i orgVacancy CREATE TRIGGER "ct_orgVacancy_i" AFTER INSERT ON "orgVacancy" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'agents'; END
+trigger ct_orgVacancy_u orgVacancy CREATE TRIGGER "ct_orgVacancy_u" AFTER UPDATE ON "orgVacancy" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'agents'; END
+trigger ct_ownerClientCall_d ownerClientCall CREATE TRIGGER "ct_ownerClientCall_d" AFTER DELETE ON "ownerClientCall" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_ownerClientCall_i ownerClientCall CREATE TRIGGER "ct_ownerClientCall_i" AFTER INSERT ON "ownerClientCall" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_ownerClientCall_u ownerClientCall CREATE TRIGGER "ct_ownerClientCall_u" AFTER UPDATE ON "ownerClientCall" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_ownerClientSession_d ownerClientSession CREATE TRIGGER "ct_ownerClientSession_d" AFTER DELETE ON "ownerClientSession" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_ownerClientSession_i ownerClientSession CREATE TRIGGER "ct_ownerClientSession_i" AFTER INSERT ON "ownerClientSession" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_ownerClientSession_u ownerClientSession CREATE TRIGGER "ct_ownerClientSession_u" AFTER UPDATE ON "ownerClientSession" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_ownerClient_d ownerClient CREATE TRIGGER "ct_ownerClient_d" AFTER DELETE ON "ownerClient" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_ownerClient_i ownerClient CREATE TRIGGER "ct_ownerClient_i" AFTER INSERT ON "ownerClient" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_ownerClient_u ownerClient CREATE TRIGGER "ct_ownerClient_u" AFTER UPDATE ON "ownerClient" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_ownerDigest_d ownerDigest CREATE TRIGGER "ct_ownerDigest_d" AFTER DELETE ON "ownerDigest" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'inbox'; END
+trigger ct_ownerDigest_i ownerDigest CREATE TRIGGER "ct_ownerDigest_i" AFTER INSERT ON "ownerDigest" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'inbox'; END
+trigger ct_ownerDigest_u ownerDigest CREATE TRIGGER "ct_ownerDigest_u" AFTER UPDATE ON "ownerDigest" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'inbox'; END
+trigger ct_ownerNotice_d ownerNotice CREATE TRIGGER "ct_ownerNotice_d" AFTER DELETE ON "ownerNotice" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'inbox'; END
+trigger ct_ownerNotice_i ownerNotice CREATE TRIGGER "ct_ownerNotice_i" AFTER INSERT ON "ownerNotice" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'inbox'; END
+trigger ct_ownerNotice_u ownerNotice CREATE TRIGGER "ct_ownerNotice_u" AFTER UPDATE ON "ownerNotice" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'inbox'; END
+trigger ct_ownerPrefs_d ownerPrefs CREATE TRIGGER "ct_ownerPrefs_d" AFTER DELETE ON "ownerPrefs" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_ownerPrefs_i ownerPrefs CREATE TRIGGER "ct_ownerPrefs_i" AFTER INSERT ON "ownerPrefs" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_ownerPrefs_u ownerPrefs CREATE TRIGGER "ct_ownerPrefs_u" AFTER UPDATE ON "ownerPrefs" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_ownerReadMark_d ownerReadMark CREATE TRIGGER "ct_ownerReadMark_d" AFTER DELETE ON "ownerReadMark" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'messages'; END
+trigger ct_ownerReadMark_i ownerReadMark CREATE TRIGGER "ct_ownerReadMark_i" AFTER INSERT ON "ownerReadMark" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'messages'; END
+trigger ct_ownerReadMark_u ownerReadMark CREATE TRIGGER "ct_ownerReadMark_u" AFTER UPDATE ON "ownerReadMark" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'messages'; END
+trigger ct_ownerSettingChange_d ownerSettingChange CREATE TRIGGER "ct_ownerSettingChange_d" AFTER DELETE ON "ownerSettingChange" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_ownerSettingChange_i ownerSettingChange CREATE TRIGGER "ct_ownerSettingChange_i" AFTER INSERT ON "ownerSettingChange" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_ownerSettingChange_u ownerSettingChange CREATE TRIGGER "ct_ownerSettingChange_u" AFTER UPDATE ON "ownerSettingChange" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_ownerSettings_d ownerSettings CREATE TRIGGER "ct_ownerSettings_d" AFTER DELETE ON "ownerSettings" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'usage'; END
+trigger ct_ownerSettings_i ownerSettings CREATE TRIGGER "ct_ownerSettings_i" AFTER INSERT ON "ownerSettings" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'usage'; END
+trigger ct_ownerSettings_u ownerSettings CREATE TRIGGER "ct_ownerSettings_u" AFTER UPDATE ON "ownerSettings" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'usage'; END
+trigger ct_prActionApproval_d prActionApproval CREATE TRIGGER "ct_prActionApproval_d" AFTER DELETE ON "prActionApproval" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'inbox'; END
+trigger ct_prActionApproval_i prActionApproval CREATE TRIGGER "ct_prActionApproval_i" AFTER INSERT ON "prActionApproval" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'inbox'; END
+trigger ct_prActionApproval_u prActionApproval CREATE TRIGGER "ct_prActionApproval_u" AFTER UPDATE ON "prActionApproval" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'inbox'; END
+trigger ct_prLanding_d prLanding CREATE TRIGGER "ct_prLanding_d" AFTER DELETE ON "prLanding" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_prLanding_i prLanding CREATE TRIGGER "ct_prLanding_i" AFTER INSERT ON "prLanding" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_prLanding_u prLanding CREATE TRIGGER "ct_prLanding_u" AFTER UPDATE ON "prLanding" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_previewDemo_d previewDemo CREATE TRIGGER "ct_previewDemo_d" AFTER DELETE ON "previewDemo" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'preview'; END
+trigger ct_previewDemo_i previewDemo CREATE TRIGGER "ct_previewDemo_i" AFTER INSERT ON "previewDemo" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'preview'; END
+trigger ct_previewDemo_u previewDemo CREATE TRIGGER "ct_previewDemo_u" AFTER UPDATE ON "previewDemo" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'preview'; END
+trigger ct_previewState_d previewState CREATE TRIGGER "ct_previewState_d" AFTER DELETE ON "previewState" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'preview'; END
+trigger ct_previewState_i previewState CREATE TRIGGER "ct_previewState_i" AFTER INSERT ON "previewState" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'preview'; END
+trigger ct_previewState_u previewState CREATE TRIGGER "ct_previewState_u" AFTER UPDATE ON "previewState" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'preview'; END
+trigger ct_previewSurface_d previewSurface CREATE TRIGGER "ct_previewSurface_d" AFTER DELETE ON "previewSurface" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'preview'; END
+trigger ct_previewSurface_i previewSurface CREATE TRIGGER "ct_previewSurface_i" AFTER INSERT ON "previewSurface" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'preview'; END
+trigger ct_previewSurface_u previewSurface CREATE TRIGGER "ct_previewSurface_u" AFTER UPDATE ON "previewSurface" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'preview'; END
+trigger ct_priceRow_d priceRow CREATE TRIGGER "ct_priceRow_d" AFTER DELETE ON "priceRow" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'usage'; END
+trigger ct_priceRow_i priceRow CREATE TRIGGER "ct_priceRow_i" AFTER INSERT ON "priceRow" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'usage'; END
+trigger ct_priceRow_u priceRow CREATE TRIGGER "ct_priceRow_u" AFTER UPDATE ON "priceRow" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'usage'; END
+trigger ct_probeGate_d probeGate CREATE TRIGGER "ct_probeGate_d" AFTER DELETE ON "probeGate" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_probeGate_i probeGate CREATE TRIGGER "ct_probeGate_i" AFTER INSERT ON "probeGate" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_probeGate_u probeGate CREATE TRIGGER "ct_probeGate_u" AFTER UPDATE ON "probeGate" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_providerCap_d providerCap CREATE TRIGGER "ct_providerCap_d" AFTER DELETE ON "providerCap" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'usage'; END
+trigger ct_providerCap_i providerCap CREATE TRIGGER "ct_providerCap_i" AFTER INSERT ON "providerCap" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'usage'; END
+trigger ct_providerCap_u providerCap CREATE TRIGGER "ct_providerCap_u" AFTER UPDATE ON "providerCap" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'usage'; END
+trigger ct_provider_d provider CREATE TRIGGER "ct_provider_d" AFTER DELETE ON "provider" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_provider_i provider CREATE TRIGGER "ct_provider_i" AFTER INSERT ON "provider" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_provider_u provider CREATE TRIGGER "ct_provider_u" AFTER UPDATE ON "provider" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_purgeLog_d purgeLog CREATE TRIGGER "ct_purgeLog_d" AFTER DELETE ON "purgeLog" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'resources'; END
+trigger ct_purgeLog_i purgeLog CREATE TRIGGER "ct_purgeLog_i" AFTER INSERT ON "purgeLog" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'resources'; END
+trigger ct_purgeLog_u purgeLog CREATE TRIGGER "ct_purgeLog_u" AFTER UPDATE ON "purgeLog" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'resources'; END
+trigger ct_pushLog_d pushLog CREATE TRIGGER "ct_pushLog_d" AFTER DELETE ON "pushLog" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_pushLog_i pushLog CREATE TRIGGER "ct_pushLog_i" AFTER INSERT ON "pushLog" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_pushLog_u pushLog CREATE TRIGGER "ct_pushLog_u" AFTER UPDATE ON "pushLog" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_refRead_d refRead CREATE TRIGGER "ct_refRead_d" AFTER DELETE ON "refRead" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'resources'; END
+trigger ct_refRead_i refRead CREATE TRIGGER "ct_refRead_i" AFTER INSERT ON "refRead" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'resources'; END
+trigger ct_refRead_u refRead CREATE TRIGGER "ct_refRead_u" AFTER UPDATE ON "refRead" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'resources'; END
+trigger ct_refSnapshot_d refSnapshot CREATE TRIGGER "ct_refSnapshot_d" AFTER DELETE ON "refSnapshot" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'resources'; END
+trigger ct_refSnapshot_i refSnapshot CREATE TRIGGER "ct_refSnapshot_i" AFTER INSERT ON "refSnapshot" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'resources'; END
+trigger ct_refSnapshot_u refSnapshot CREATE TRIGGER "ct_refSnapshot_u" AFTER UPDATE ON "refSnapshot" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'resources'; END
+trigger ct_release_d release CREATE TRIGGER "ct_release_d" AFTER DELETE ON "release" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'releases'; END
+trigger ct_release_i release CREATE TRIGGER "ct_release_i" AFTER INSERT ON "release" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'releases'; END
+trigger ct_release_u release CREATE TRIGGER "ct_release_u" AFTER UPDATE ON "release" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'releases'; END
+trigger ct_replayExport_d replayExport CREATE TRIGGER "ct_replayExport_d" AFTER DELETE ON "replayExport" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'resources'; END
+trigger ct_replayExport_i replayExport CREATE TRIGGER "ct_replayExport_i" AFTER INSERT ON "replayExport" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'resources'; END
+trigger ct_replayExport_u replayExport CREATE TRIGGER "ct_replayExport_u" AFTER UPDATE ON "replayExport" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'resources'; END
+trigger ct_resource_d resource CREATE TRIGGER "ct_resource_d" AFTER DELETE ON "resource" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'resources'; END
+trigger ct_resource_i resource CREATE TRIGGER "ct_resource_i" AFTER INSERT ON "resource" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'resources'; END
+trigger ct_resource_u resource CREATE TRIGGER "ct_resource_u" AFTER UPDATE ON "resource" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'resources'; END
+trigger ct_restoreEpoch_d restoreEpoch CREATE TRIGGER "ct_restoreEpoch_d" AFTER DELETE ON "restoreEpoch" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'resources'; END
+trigger ct_restoreEpoch_i restoreEpoch CREATE TRIGGER "ct_restoreEpoch_i" AFTER INSERT ON "restoreEpoch" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'resources'; END
+trigger ct_restoreEpoch_u restoreEpoch CREATE TRIGGER "ct_restoreEpoch_u" AFTER UPDATE ON "restoreEpoch" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'resources'; END
+trigger ct_restoreEvent_d restoreEvent CREATE TRIGGER "ct_restoreEvent_d" AFTER DELETE ON "restoreEvent" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_restoreEvent_i restoreEvent CREATE TRIGGER "ct_restoreEvent_i" AFTER INSERT ON "restoreEvent" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_restoreEvent_u restoreEvent CREATE TRIGGER "ct_restoreEvent_u" AFTER UPDATE ON "restoreEvent" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_restoreMain_d restoreMain CREATE TRIGGER "ct_restoreMain_d" AFTER DELETE ON "restoreMain" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_restoreMain_i restoreMain CREATE TRIGGER "ct_restoreMain_i" AFTER INSERT ON "restoreMain" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_restoreMain_u restoreMain CREATE TRIGGER "ct_restoreMain_u" AFTER UPDATE ON "restoreMain" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_reviewAudit_d reviewAudit CREATE TRIGGER "ct_reviewAudit_d" AFTER DELETE ON "reviewAudit" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_reviewAudit_i reviewAudit CREATE TRIGGER "ct_reviewAudit_i" AFTER INSERT ON "reviewAudit" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_reviewAudit_u reviewAudit CREATE TRIGGER "ct_reviewAudit_u" AFTER UPDATE ON "reviewAudit" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_sandboxCanary_d sandboxCanary CREATE TRIGGER "ct_sandboxCanary_d" AFTER DELETE ON "sandboxCanary" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_sandboxCanary_i sandboxCanary CREATE TRIGGER "ct_sandboxCanary_i" AFTER INSERT ON "sandboxCanary" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_sandboxCanary_u sandboxCanary CREATE TRIGGER "ct_sandboxCanary_u" AFTER UPDATE ON "sandboxCanary" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_secretUse_d secretUse CREATE TRIGGER "ct_secretUse_d" AFTER DELETE ON "secretUse" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_secretUse_i secretUse CREATE TRIGGER "ct_secretUse_i" AFTER INSERT ON "secretUse" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_secretUse_u secretUse CREATE TRIGGER "ct_secretUse_u" AFTER UPDATE ON "secretUse" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_secret_d secret CREATE TRIGGER "ct_secret_d" AFTER DELETE ON "secret" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_secret_i secret CREATE TRIGGER "ct_secret_i" AFTER INSERT ON "secret" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_secret_u secret CREATE TRIGGER "ct_secret_u" AFTER UPDATE ON "secret" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_setupDismissal_d setupDismissal CREATE TRIGGER "ct_setupDismissal_d" AFTER DELETE ON "setupDismissal" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_setupDismissal_i setupDismissal CREATE TRIGGER "ct_setupDismissal_i" AFTER INSERT ON "setupDismissal" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_setupDismissal_u setupDismissal CREATE TRIGGER "ct_setupDismissal_u" AFTER UPDATE ON "setupDismissal" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_shareLeaseItem_d shareLeaseItem CREATE TRIGGER "ct_shareLeaseItem_d" AFTER DELETE ON "shareLeaseItem" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'resources'; END
+trigger ct_shareLeaseItem_i shareLeaseItem CREATE TRIGGER "ct_shareLeaseItem_i" AFTER INSERT ON "shareLeaseItem" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'resources'; END
+trigger ct_shareLeaseItem_u shareLeaseItem CREATE TRIGGER "ct_shareLeaseItem_u" AFTER UPDATE ON "shareLeaseItem" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'resources'; END
+trigger ct_shareLease_d shareLease CREATE TRIGGER "ct_shareLease_d" AFTER DELETE ON "shareLease" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'resources'; END
+trigger ct_shareLease_i shareLease CREATE TRIGGER "ct_shareLease_i" AFTER INSERT ON "shareLease" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'resources'; END
+trigger ct_shareLease_u shareLease CREATE TRIGGER "ct_shareLease_u" AFTER UPDATE ON "shareLease" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'resources'; END
+trigger ct_showMiss_d showMiss CREATE TRIGGER "ct_showMiss_d" AFTER DELETE ON "showMiss" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'inbox'; END
+trigger ct_showMiss_i showMiss CREATE TRIGGER "ct_showMiss_i" AFTER INSERT ON "showMiss" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'inbox'; END
+trigger ct_showMiss_u showMiss CREATE TRIGGER "ct_showMiss_u" AFTER UPDATE ON "showMiss" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'inbox'; END
+trigger ct_showRequest_d showRequest CREATE TRIGGER "ct_showRequest_d" AFTER DELETE ON "showRequest" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'inbox'; END
+trigger ct_showRequest_i showRequest CREATE TRIGGER "ct_showRequest_i" AFTER INSERT ON "showRequest" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'inbox'; END
+trigger ct_showRequest_u showRequest CREATE TRIGGER "ct_showRequest_u" AFTER UPDATE ON "showRequest" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'inbox'; END
+trigger ct_sprint_d sprint CREATE TRIGGER "ct_sprint_d" AFTER DELETE ON "sprint" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_sprint_i sprint CREATE TRIGGER "ct_sprint_i" AFTER INSERT ON "sprint" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_sprint_u sprint CREATE TRIGGER "ct_sprint_u" AFTER UPDATE ON "sprint" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_taintHold_d taintHold CREATE TRIGGER "ct_taintHold_d" AFTER DELETE ON "taintHold" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'turns'; END
+trigger ct_taintHold_i taintHold CREATE TRIGGER "ct_taintHold_i" AFTER INSERT ON "taintHold" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'turns'; END
+trigger ct_taintHold_u taintHold CREATE TRIGGER "ct_taintHold_u" AFTER UPDATE ON "taintHold" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'turns'; END
+trigger ct_taintedCommit_d taintedCommit CREATE TRIGGER "ct_taintedCommit_d" AFTER DELETE ON "taintedCommit" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_taintedCommit_i taintedCommit CREATE TRIGGER "ct_taintedCommit_i" AFTER INSERT ON "taintedCommit" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_taintedCommit_u taintedCommit CREATE TRIGGER "ct_taintedCommit_u" AFTER UPDATE ON "taintedCommit" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_taintedLabCommit_d taintedLabCommit CREATE TRIGGER "ct_taintedLabCommit_d" AFTER DELETE ON "taintedLabCommit" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'agents'; END
+trigger ct_taintedLabCommit_i taintedLabCommit CREATE TRIGGER "ct_taintedLabCommit_i" AFTER INSERT ON "taintedLabCommit" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'agents'; END
+trigger ct_taintedLabCommit_u taintedLabCommit CREATE TRIGGER "ct_taintedLabCommit_u" AFTER UPDATE ON "taintedLabCommit" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'agents'; END
+trigger ct_threadStat_d threadStat CREATE TRIGGER "ct_threadStat_d" AFTER DELETE ON "threadStat" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'messages'; END
+trigger ct_threadStat_i threadStat CREATE TRIGGER "ct_threadStat_i" AFTER INSERT ON "threadStat" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'messages'; END
+trigger ct_threadStat_u threadStat CREATE TRIGGER "ct_threadStat_u" AFTER UPDATE ON "threadStat" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'messages'; END
+trigger ct_timer_d timer CREATE TRIGGER "ct_timer_d" AFTER DELETE ON "timer" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_timer_i timer CREATE TRIGGER "ct_timer_i" AFTER INSERT ON "timer" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_timer_u timer CREATE TRIGGER "ct_timer_u" AFTER UPDATE ON "timer" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'engine'; END
+trigger ct_trustedLogin_d trustedLogin CREATE TRIGGER "ct_trustedLogin_d" AFTER DELETE ON "trustedLogin" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_trustedLogin_i trustedLogin CREATE TRIGGER "ct_trustedLogin_i" AFTER INSERT ON "trustedLogin" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_trustedLogin_u trustedLogin CREATE TRIGGER "ct_trustedLogin_u" AFTER UPDATE ON "trustedLogin" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'companies'; END
+trigger ct_turnCommit_d turnCommit CREATE TRIGGER "ct_turnCommit_d" AFTER DELETE ON "turnCommit" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'turns'; END
+trigger ct_turnCommit_i turnCommit CREATE TRIGGER "ct_turnCommit_i" AFTER INSERT ON "turnCommit" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'turns'; END
+trigger ct_turnCommit_u turnCommit CREATE TRIGGER "ct_turnCommit_u" AFTER UPDATE ON "turnCommit" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'turns'; END
+trigger ct_turnQuotaUsage_d turnQuotaUsage CREATE TRIGGER "ct_turnQuotaUsage_d" AFTER DELETE ON "turnQuotaUsage" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'turns'; END
+trigger ct_turnQuotaUsage_i turnQuotaUsage CREATE TRIGGER "ct_turnQuotaUsage_i" AFTER INSERT ON "turnQuotaUsage" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'turns'; END
+trigger ct_turnQuotaUsage_u turnQuotaUsage CREATE TRIGGER "ct_turnQuotaUsage_u" AFTER UPDATE ON "turnQuotaUsage" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'turns'; END
+trigger ct_turnTranscript_d turnTranscript CREATE TRIGGER "ct_turnTranscript_d" AFTER DELETE ON "turnTranscript" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'turns'; END
+trigger ct_turnTranscript_i turnTranscript CREATE TRIGGER "ct_turnTranscript_i" AFTER INSERT ON "turnTranscript" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'turns'; END
+trigger ct_turnTranscript_u turnTranscript CREATE TRIGGER "ct_turnTranscript_u" AFTER UPDATE ON "turnTranscript" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'turns'; END
+trigger ct_turn_d turn CREATE TRIGGER "ct_turn_d" AFTER DELETE ON "turn" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'turns'; END
+trigger ct_turn_i turn CREATE TRIGGER "ct_turn_i" AFTER INSERT ON "turn" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'turns'; END
+trigger ct_turn_u turn CREATE TRIGGER "ct_turn_u" AFTER UPDATE ON "turn" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'turns'; END
+trigger ct_ultraReservation_d ultraReservation CREATE TRIGGER "ct_ultraReservation_d" AFTER DELETE ON "ultraReservation" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'usage'; END
+trigger ct_ultraReservation_i ultraReservation CREATE TRIGGER "ct_ultraReservation_i" AFTER INSERT ON "ultraReservation" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'usage'; END
+trigger ct_ultraReservation_u ultraReservation CREATE TRIGGER "ct_ultraReservation_u" AFTER UPDATE ON "ultraReservation" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'usage'; END
+trigger ct_usageState_d usageState CREATE TRIGGER "ct_usageState_d" AFTER DELETE ON "usageState" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'usage'; END
+trigger ct_usageState_i usageState CREATE TRIGGER "ct_usageState_i" AFTER INSERT ON "usageState" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'usage'; END
+trigger ct_usageState_u usageState CREATE TRIGGER "ct_usageState_u" AFTER UPDATE ON "usageState" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'usage'; END
+trigger ct_verificationRun_d verificationRun CREATE TRIGGER "ct_verificationRun_d" AFTER DELETE ON "verificationRun" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_verificationRun_i verificationRun CREATE TRIGGER "ct_verificationRun_i" AFTER INSERT ON "verificationRun" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_verificationRun_u verificationRun CREATE TRIGGER "ct_verificationRun_u" AFTER UPDATE ON "verificationRun" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_workItemDependency_d workItemDependency CREATE TRIGGER "ct_workItemDependency_d" AFTER DELETE ON "workItemDependency" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_workItemDependency_i workItemDependency CREATE TRIGGER "ct_workItemDependency_i" AFTER INSERT ON "workItemDependency" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_workItemDependency_u workItemDependency CREATE TRIGGER "ct_workItemDependency_u" AFTER UPDATE ON "workItemDependency" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_workItemEvent_d workItemEvent CREATE TRIGGER "ct_workItemEvent_d" AFTER DELETE ON "workItemEvent" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_workItemEvent_i workItemEvent CREATE TRIGGER "ct_workItemEvent_i" AFTER INSERT ON "workItemEvent" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_workItemEvent_u workItemEvent CREATE TRIGGER "ct_workItemEvent_u" AFTER UPDATE ON "workItemEvent" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_workItemLink_d workItemLink CREATE TRIGGER "ct_workItemLink_d" AFTER DELETE ON "workItemLink" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_workItemLink_i workItemLink CREATE TRIGGER "ct_workItemLink_i" AFTER INSERT ON "workItemLink" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_workItemLink_u workItemLink CREATE TRIGGER "ct_workItemLink_u" AFTER UPDATE ON "workItemLink" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_workItem_d workItem CREATE TRIGGER "ct_workItem_d" AFTER DELETE ON "workItem" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_workItem_i workItem CREATE TRIGGER "ct_workItem_i" AFTER INSERT ON "workItem" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_workItem_u workItem CREATE TRIGGER "ct_workItem_u" AFTER UPDATE ON "workItem" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_workLease_d workLease CREATE TRIGGER "ct_workLease_d" AFTER DELETE ON "workLease" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_workLease_i workLease CREATE TRIGGER "ct_workLease_i" AFTER INSERT ON "workLease" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_workLease_u workLease CREATE TRIGGER "ct_workLease_u" AFTER UPDATE ON "workLease" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_workNotice_d workNotice CREATE TRIGGER "ct_workNotice_d" AFTER DELETE ON "workNotice" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_workNotice_i workNotice CREATE TRIGGER "ct_workNotice_i" AFTER INSERT ON "workNotice" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
+trigger ct_workNotice_u workNotice CREATE TRIGGER "ct_workNotice_u" AFTER UPDATE ON "workNotice" BEGIN UPDATE changeTopic SET seq = seq + 1 WHERE topic = 'work'; END
 trigger measureCounter_companyDeleted company CREATE TRIGGER measureCounter_companyDeleted AFTER DELETE ON company BEGIN DELETE FROM measureCounter WHERE companyId = OLD.id; END
 trigger memoryDoc_ad memoryDoc CREATE TRIGGER memoryDoc_ad AFTER DELETE ON memoryDoc BEGIN INSERT INTO memoryFts(memoryFts,rowid,title,body) VALUES('delete',old.id,old.title,old.body); END
 trigger memoryDoc_ai memoryDoc CREATE TRIGGER memoryDoc_ai AFTER INSERT ON memoryDoc BEGIN INSERT INTO memoryFts(rowid,title,body) VALUES(new.id,new.title,new.body); END
@@ -389,3 +764,17 @@ provider: adapter="anthropic", baseURL="https://api.anthropic.com", builtin=1, c
 provider: adapter="openai-compatible", baseURL="https://api.openai.com/v1", builtin=1, createdAt="2026-11-21 00:00:00.000", host="api.openai.com", id="openai", keySecret="BRAHMA_KEY_OPENAI", lan=0
 provider: adapter="openai-compatible", baseURL="https://openrouter.ai/api/v1", builtin=1, createdAt="2026-11-21 00:00:00.000", host="openrouter.ai", id="openrouter", keySecret="BRAHMA_KEY_OPENROUTER", lan=0
 provider: adapter="openai-compatible", baseURL="https://api.groq.com/openai/v1", builtin=1, createdAt="2026-11-21 00:00:00.000", host="api.groq.com", id="groq", keySecret="BRAHMA_KEY_GROQ", lan=0
+changeTopic: seq=0, topic="agents"
+changeTopic: seq=0, topic="companies"
+changeTopic: seq=0, topic="engine"
+changeTopic: seq=0, topic="events"
+changeTopic: seq=0, topic="handbook"
+changeTopic: seq=0, topic="inbox"
+changeTopic: seq=0, topic="memory"
+changeTopic: seq=0, topic="messages"
+changeTopic: seq=0, topic="preview"
+changeTopic: seq=0, topic="releases"
+changeTopic: seq=0, topic="resources"
+changeTopic: seq=0, topic="turns"
+changeTopic: seq=0, topic="usage"
+changeTopic: seq=0, topic="work"

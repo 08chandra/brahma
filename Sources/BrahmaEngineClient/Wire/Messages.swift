@@ -6,9 +6,10 @@ public enum ClientRole: String, Codable, Sendable, CaseIterable {
     case app, cli, suspender
 }
 
-/// What `Subscribe` streams: the service's state, or its log (owner proof required).
+/// What `Subscribe` streams: the service's state, its log (owner proof required), or the database's change counters
+/// (`changes`, Plan P Task 6: topic ids and counters only, no data; no proof).
 public enum EventStream: String, Codable, Sendable, CaseIterable {
-    case state, log
+    case state, log, changes
 }
 
 /// How `Shutdown` stops the engine: within the shutdown bound, or at once.
@@ -64,14 +65,35 @@ public struct Welcome: Codable, Equatable, Sendable {
     public var state: ServiceState
     /// This connection's owner-proof nonce (`OwnerProof`).
     public var nonce: Data
+    /// What this engine serves beyond the protocol version (`WireCapability`); nil from an engine that predates the list
+    /// (an older client ignores the key). Plan P Task 6: a client subscribes to `changes` only when it is listed.
+    public var capabilities: [String]?
     public init(protocol: Int = WireProtocol.version, build: BuildStamp, schemaVersion: String, engineId: String,
-                state: ServiceState, nonce: Data) {
+                state: ServiceState, nonce: Data, capabilities: [String]? = nil) {
         self.protocol = `protocol`
         self.build = build
         self.schemaVersion = schemaVersion
         self.engineId = engineId
         self.state = state
         self.nonce = nonce
+        self.capabilities = capabilities
+    }
+}
+
+/// The names a `Welcome` lists in `capabilities`: what an engine serves that an older one, of the same protocol version, does
+/// not.
+public enum WireCapability {
+    /// The `changes` event stream (`EventStream.changes`, Plan P Task 6).
+    public static let changes = "changes"
+    /// Every capability this build serves.
+    public static let all = [changes]
+}
+
+extension Welcome {
+    /// Whether the engine listed `capability` (an engine that sent no list serves none).
+    public func serves(_ capability: String) -> Bool {
+        guard let capabilities else { return false }
+        return capabilities.contains(capability)
     }
 }
 
@@ -82,7 +104,8 @@ public struct StatusRequest: WireRequest, Equatable {
 }
 
 /// Opens the event streams on this connection (`ServiceEvent`). A log subscription needs an owner proof
-/// (`RequestPolicy`); a state subscription does not.
+/// (`RequestPolicy`); a state or changes subscription does not. A later `Subscribe` on the same connection replaces the
+/// streams it asked for.
 public struct Subscribe: WireRequest, Equatable {
     public typealias Response = Ack
     public static let type = "Subscribe"
@@ -189,11 +212,13 @@ public enum WireError: Error, Codable, Equatable, Sendable, CustomStringConverti
     }
 }
 
-/// What a subscription streams.
+/// What a subscription streams. `changed` (Plan P Task 6) carries the change counters (`ChangedEvent`); a client of an older
+/// build never subscribes to it, and drops an event it cannot read.
 public enum ServiceEvent: Codable, Equatable, Sendable {
     public static let type = "Event"
     case state(ServiceState)
     case log(String)
+    case changed(ChangedEvent)
 }
 
 /// Every request type on the wire (`WireTests.everyRequestHasPolicyRow`).
