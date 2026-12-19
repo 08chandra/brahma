@@ -1,0 +1,1 @@
+{"id":"chatcmpl-r1","type":"message","role":"assistant","model":"gpt-6.2-sol","content":[{"type":"text","text":"I can't help with that."}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":40,"output_tokens":6,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}

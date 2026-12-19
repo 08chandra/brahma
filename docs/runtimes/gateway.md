@@ -135,8 +135,10 @@ brahma settings model-price <provider>/<model> <usd-in> <usd-out> [--cache-read 
 - Pinned prices (as of 2026-10-06) cover the Anthropic models Brahma runs: `claude-opus-5-5` ($4 in, $20 out),
   `claude-sonnet-5-5` ($2 / $10) and `claude-haiku-5-5` ($0.50 / $2.50). They are upper bounds: cache writes at the 1-hour
   rate, Haiku at its long-prompt tier. No other provider's model is pinned: price each model you route.
-- A price you set replaces a pinned one. A cache rate you leave unset keeps the pinned rate, or is the input rate for a model
-  with no pinned price. Every price must be above zero.
+- A price you set replaces a pinned one. A cache rate you leave unset keeps the pinned rate; for a model with no pinned
+  price, an unset cache-read rate is the input price and an unset cache-write rate is 2.5× the input price (an upper bound:
+  OpenAI's 12-hour write). Every price must be above zero, and a cache-write price is never below the input price (refused
+  when set; a pinned write rate below an input price you set is metered at the input price).
 - Lookup is by the exact `<provider>/<model>` key: no aliases or wildcards.
 
 ## Model classes and routes

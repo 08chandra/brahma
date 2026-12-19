@@ -149,11 +149,11 @@ import Foundation
         #expect(GeneratedCanaryProbes.machClients["com.apple.coreservices.launchservicesd"]?.text
                 == #"/bin/sh -c '/usr/bin/lsappinfo metainfo | /usr/bin/grep -q "applicationCount=[0-9]"'"#)
         // The atoms that map to them.
-        let atoms = [DenyAtom(source: .seatbelt, operation: "process-info*", filter: "(target others)"),
+        let atoms = [DenyAtom(source: .seatbelt, operation: "process-info*", filter: DenyAtom.outsideAllowed),
                      DenyAtom(source: .seatbelt, operation: "process-exec", filter: "(literal \"/usr/bin/x\")"),
                      DenyAtom(source: .seatbelt, operation: "mach-lookup", filter: "(global-name \"com.apple.DiskArbitration.diskarbitrationd\")")]
         let generated = GeneratedCanaryProbes.derive(seatbelt: atoms, settings: ClaudeSettings(), context: canaryContextAllPresent(), planted: nil)
-        #expect(generated[0].1?.text == "/bin/ps -p \"$CANARY_ENGINE_PID\" -o pid=")
+        #expect(generated[0].1?.text == "\"$CANARY_PROCESS_PROBE\" --process-probe info \"$CANARY_PROCESS_PID\"")
         #expect(generated[1].1?.text == CanaryProbeText.execRefused("\"$CANARY_RULE_1\"", "--version >/dev/null"))
         #expect(generated[2].1?.text == "/usr/sbin/diskutil list >/dev/null")
         // The refusal matcher still names the executable with the redirection in the text (I1).

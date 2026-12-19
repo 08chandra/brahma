@@ -11,6 +11,7 @@ import Foundation
 /// - `floods`: reads its request, then writes 300 MB to standard output;
 /// - `empty`, `garbage`, `v2`, `exit3`, `ok`: reads its request and prints `{}`, `not json`, a protocol 2 response, an ok
 ///   response with exit status 3, an ok response;
+/// - `session`: an ok response, with exit status 3 unless it leads its own session;
 /// - `forks`: `fork()`s a `setsid` child that execs `/bin/sleep 1000`, says `straggler=<pid>` (or `fork=denied errno=<n>`)
 ///   on standard error, then prints an ok response;
 /// - `links`: links `out/x` to `/etc/hosts` and lists it.
@@ -46,6 +47,7 @@ enum HelperFake {
         if (!strcmp(mode, "garbage")) { printf("not json"); return 0; }
         if (!strcmp(mode, "v2")) { printf("{\"v\":2,\"result\":{\"ok\":{\"verdicts\":{}}},\"files\":[]}"); return 0; }
         if (!strcmp(mode, "exit3")) { printf("%s", ok); return 3; }
+        if (!strcmp(mode, "session")) { printf("%s", ok); return getsid(0) == getpid() ? 0 : 3; }
         if (!strcmp(mode, "ok")) { printf("%s", ok); return 0; }
         if (!strcmp(mode, "forks")) {
             pid_t p = fork();

@@ -8,8 +8,9 @@ import Glibc
 /// The live helper transport (Plan S Task S8, spec §6.4.5 steps 6–8): `sandbox-exec -p <profile> <helper> <op>`, the profile
 /// rendered from the call's `ValidatedPolicy` (re-checked against this run's baseline first, rendered without resolving
 /// anything) with a per-run mach marker; an `httpsProbe` call (S9b) with the egress proxy of its one host, no other.
-/// - The child leads its own process group, is recorded in `groups` (the emergency stop kills it), gets exactly
-///   `HelperEnv.make(callDir:)` and runs in the call dir; it sets its own rlimits before reading its request.
+/// - The child leads its own session (so its own process group; it cannot join another), is recorded in `groups` (the
+///   emergency stop kills it), gets exactly `HelperEnv.make(callDir:)` and runs in the call dir; it sets its own rlimits
+///   before reading its request.
 /// - The request goes to stdin; stdout is read up to `HelperLimits.responseBytes` (one byte more: SIGKILL, failed), stderr up
 ///   to 16 KiB for the log only (sanitized, never shown to an owner or a prompt).
 /// - Past the op's wall time (awake time): SIGTERM to the group, `killGrace` later SIGKILL.
@@ -133,7 +134,7 @@ public struct SeatbeltHelperTransport: HelperTransport {
         do {
             child = try ProcessGroupChild.start(executable: sandboxExec, arguments: argv, environment: HelperEnv.make(callDir: callDir.path),
                                                 cwd: callDir, cwdDescriptor: nil, stdin: .fd(input.read), stdout: .fd(output.write),
-                                                stderr: .fd(errors.write), leadership: .group)
+                                                stderr: .fd(errors.write), leadership: .session)
         } catch {
             for fd in [input.read, input.write, output.read, output.write, errors.read, errors.write] { close(fd) }
             return .failure(.failed("the helper could not be started: \(error)"))

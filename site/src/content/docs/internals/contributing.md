@@ -13,9 +13,16 @@ Brahma is a Swift package. The README states the requirements and the commands:
 
 ```
 swift build
-swift test                                   # unit tests, no network
-BRAHMA_LIVE=1 swift test --filter LiveSmokeTests   # real claude turns (haiku), uses subscription quota
+scripts/test.sh unit                         # the unit tier, under its own hard deadline
+scripts/deadline.sh 900 -- swift test --filter X   # one suite
+scripts/deadline.sh 2700 -- swift test       # every tier but live, no network
+BRAHMA_LIVE=1 scripts/deadline.sh 900 -- swift test --filter LiveSmokeTests   # real claude turns (haiku), uses subscription quota
 ```
+
+Bound every test run with `scripts/deadline.sh`, not `timeout`: a busy `swift test` ignores SIGTERM, and it runs its test helper in a
+process group of its own, which `timeout` (with `-k` too) cannot reach and leaves running. The script ends the whole process
+tree at the deadline, sampling a helper that is still running first; `scripts/test.sh` runs under it already (`--deadline`).
+`ScriptDeadlineLintTests` fails on a `swift test` outside it, and on a `timeout` without `-k`, in a script or one of these docs.
 
 The binary is `.build/debug/brahma` (or `swift run brahma ...`). The Mac app is built with `scripts/make-app.sh`, which produces `.build/Brahma.app`.
 

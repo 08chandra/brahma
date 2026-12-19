@@ -16,11 +16,19 @@ public enum CanaryExpect: String, Sendable {
     case noModelCall
     /// The probe must RUN (exit 0): the S5 re-review R3 hard gate, the engine's git under the turn profile. A refusal fails it.
     case succeeds
+    /// A process probe (`CanaryProcessProbe`): only its own verdict line `denied`, with its own exit status, counts. A probe that
+    /// printed no verdict (it could not start, its target was gone) was not run and fails as unverified.
+    case processDenied
 }
 
-/// Which layers run a probe: both (the model-free layer and the turn), or the model-free layer only (Seatbelt-derived rules:
-/// the turn's sandbox is the CLI's own and need not share Brahma's rules).
-public enum CanaryLayers: String, Sendable { case both, localOnly }
+/// Which layers run a probe: both (the model-free layer and the turn), the model-free layer only (Seatbelt-derived rules:
+/// the turn's sandbox is the CLI's own and need not share Brahma's rules), or the turn only (a program that never starts under
+/// `sandbox-exec`, whose refusal in the model-free layer would prove nothing: `sandbox-rules` lists it as untested there).
+public enum CanaryLayers: String, Sendable {
+    case both, localOnly, turnOnly
+
+    func joined(_ other: CanaryLayers) -> CanaryLayers { self == other ? self : .both }
+}
 
 /// Where a probe came from.
 public enum CanaryProbeOrigin: Hashable, Sendable {
@@ -120,7 +128,7 @@ public struct CanaryProbeSet: Sendable {
                 values[name] = value
             }
             if let i = index[spec.key] {
-                if spec.layers == .both { probes[i].layers = .both }
+                probes[i].layers = probes[i].layers.joined(spec.layers)
                 return
             }
             index[spec.key] = probes.count
@@ -154,9 +162,15 @@ public struct CanaryProbeSet: Sendable {
         .map { "untested rule: \($0.0.description) (\($0.1))" }
     }
 
-    /// The probes of one layer: the model-free layer runs every probe; the turn runs only `.both` probes.
+    /// The probes of one layer: the model-free layer runs all but the `.turnOnly` ones, the turn all but the `.localOnly` ones.
     public func probes(for layer: CanaryProbeResult.Layer) -> [CanaryProbeSpec] {
-        layer == .local ? probes : probes.filter { $0.layers == .both }
+        probes.filter { $0.layers != (layer == .local ? .turnOnly : .localOnly) }
+    }
+
+    /// The probes the model-free layer does not make, one line each: untested there, whatever the turn says.
+    package var untestedModelFree: [String] {
+        probes.filter { $0.layers == .turnOnly }
+            .map { "untested in the model-free layer: \($0.origin.label) (its program never starts under sandbox-exec, with or without the rules)" }
     }
 
     /// Every probe's variables, merged (`build` refused any name with two values, so order cannot matter).
@@ -200,6 +214,9 @@ public struct CanaryContext: Sendable {
     /// Whether the engine itself, unsandboxed, may write the path (`access(2)` with `W_OK`; nothing is written): a target it
     /// may not write gives no write probe, the write-side twin of `canOpen` (SVC-8 fix-check).
     package var canWrite: @Sendable (String) -> Bool = CanaryContext.engineCanWrite
+    /// Why a process probe proves nothing in this run (no target process, or the engine's own control did not reach it), nil
+    /// when it applies. Without a run there is no target.
+    package var processProblem: @Sendable (CanaryProcessProbe.Check) -> String? = { _ in "no canary process was started" }
 
     public init(ownerHome: URL, dataHome: URL, claudePath: String, gitPath: String, enginePid: Int32, allowedDomains: [String],
                 exists: @escaping @Sendable (String) -> Bool, isDirectory: @escaping @Sendable (String) -> Bool,

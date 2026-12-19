@@ -17,10 +17,10 @@ OUT=site/src/content/docs/docs/cli
 DUMP=site/.reports/cli-dump.json
 
 echo "site-cli-docs: building brahma (debug)"
-timeout 900 swift build --product brahma
+timeout -k 30 900 swift build --product brahma
 
 mkdir -p site/.reports
-timeout 60 .build/debug/brahma --experimental-dump-help > "$DUMP"
+timeout -k 30 60 .build/debug/brahma --experimental-dump-help > "$DUMP"
 
 rm -rf "$OUT"
 node site/scripts/gen-cli.mjs "$DUMP" "$OUT"

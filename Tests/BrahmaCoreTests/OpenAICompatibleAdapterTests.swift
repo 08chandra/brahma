@@ -188,14 +188,17 @@ enum OpenAIFixture {
 
     // MARK: Responses
 
-    /// Four whole-response goldens: text (cached prompt tokens are cache reads), tool calls (exact arguments; empty
-    /// arguments are `{}`), a length stop and a content filter; each usage is final.
+    /// Whole-response goldens: text (cached prompt tokens are cache reads), tool calls (exact arguments; empty arguments are
+    /// `{}`), a length stop, a content filter and a `refusal` (both stop with `refusal`, the refusal text a text block: R4),
+    /// and cache writes (R3: written prompt tokens are cache writes, not input); each usage is final.
     @Test func responseGoldens() async throws {
         let cases: [(String, GatewayUsage)] = [
             ("text", GatewayUsage(inputTokens: 20, outputTokens: 5, cacheReadTokens: 100, cacheWriteTokens: 0)),
             ("tool-call", GatewayUsage(inputTokens: 300, outputTokens: 40, cacheReadTokens: 0, cacheWriteTokens: 0)),
             ("length", GatewayUsage(inputTokens: 10, outputTokens: 3, cacheReadTokens: 0, cacheWriteTokens: 0)),
             ("content-filter", GatewayUsage(inputTokens: 10, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0)),
+            ("refusal", GatewayUsage(inputTokens: 40, outputTokens: 6, cacheReadTokens: 0, cacheWriteTokens: 0)),
+            ("cache-write", GatewayUsage(inputTokens: 1000, outputTokens: 5, cacheReadTokens: 4000, cacheWriteTokens: 7000)),
         ]
         for (name, usage) in cases {
             let (outcome, error, response) = try await Self.respond(try OpenAIFixture.data("response-\(name)", "json"))
@@ -204,6 +207,28 @@ enum OpenAIFixture {
             let expected = try OpenAIFixture.json("message-\(name)")
             #expect(response?.status == 200 && response?.text == expected, "\(name): \(response?.text ?? "")")
         }
+    }
+
+    /// R4 whole responses: `content` and `refusal` are one text block (as the stream sends them), tool calls alongside a
+    /// refusal are kept (`tool_use`), and a `content_filter` reply's tool calls are never read — not even one with a bad name.
+    @Test func wholeRefusalsAndFilteredToolCalls() async throws {
+        func reply(_ message: String, _ finish: String) -> Data {
+            Data(#"{"id":"c","model":"m","choices":[{"index":0,"message":\#(message),"finish_reason":"\#(finish)"}],"usage":{"prompt_tokens":4,"completion_tokens":2}}"#.utf8)
+        }
+        let usage = #""usage":{"input_tokens":4,"output_tokens":2,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}"#
+        let mixed = reply(#"{"role":"assistant","content":"Partly: ","refusal":"not that.","tool_calls":[{"id":"call_1","type":"function","function":{"name":"Read","arguments":"{\"p\":1}"}}]}"#, "tool_calls")
+        let filtered = reply(#"{"role":"assistant","content":"Part","refusal":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"Read","arguments":"{}"}},{"id":"x","type":"function","function":{"name":"bad name","arguments":"{"}}]}"#, "content_filter")
+        let cases: [(Data, String)] = [
+            (mixed, #"{"id":"c","type":"message","role":"assistant","model":"m","content":[{"type":"text","text":"Partly: not that."},{"type":"tool_use","id":"call_1","name":"Read","input":{"p":1}}],"stop_reason":"tool_use","stop_sequence":null,"#),
+            (filtered, #"{"id":"c","type":"message","role":"assistant","model":"m","content":[{"type":"text","text":"Part"}],"stop_reason":"end_turn","stop_sequence":null,"#),
+        ]
+        for (body, expected) in cases {
+            let (outcome, error, response) = try await Self.respond(body)
+            #expect(error == nil && outcome?.complete == true, "\(String(describing: error))")
+            #expect(response?.text == expected + usage, "\(response?.text ?? "")")
+        }
+        let bad = try await Self.respond(reply(#"{"role":"assistant","content":null,"refusal":["no"]}"#, "stop"))
+        #expect(bad.error == .upstream(status: 502, message: "Brahma: the provider sent a malformed response"))
     }
 
     /// The error golden: an OpenAI error body echoing the key. As a 401 it is relayed as a 400 (the turn ends at once); inside

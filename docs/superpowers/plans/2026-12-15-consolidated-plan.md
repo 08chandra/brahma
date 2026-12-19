@@ -721,6 +721,30 @@ All three are unreviewed. Each gets an independent Opus review as the first task
 | Q4 | Split layout under C13 | **The host-side `claude` harness always runs under the Sandboxed profile; Workspace/Full rights apply only inside the VM.** Ruled in VM-0/PROF-1. |
 | Q5 | Existing Workspace/Full companies on a Mac with no VM | **Turns wait with a clear notice and an ask to switch to Sandboxed; nothing changes silently.** |
 
+### 10.1 Pre-work rulings (2026-12-17, delegated by the owner: "do what is best")
+
+The owner delegated these points from the PRE reports to the controller. Each is the default its lane starts from; the lane's design review may revisit it with a reason.
+
+| # | Point | Ruling | Feeds |
+|---|---|---|---|
+| Q6 | Running with the lid closed (`docs/research/x7-0-lid.md`) | **Offer the clamshell route (AC power + external display) as the supported way; it needs no root.** Brahma never sets or asks the owner to set `pmset disablesleep`: it is global and blocks every sleep, battery included. If Brahma detects `SleepDisabled` already set, it shows a standing notice that the Mac cannot sleep on battery and must not be bagged while running. No privileged helper in REACH v1. Re-run probes P1–P4 on a macOS 26 Mac before REACH ships. | REACH-0 |
+| Q7 | Pack v2 fields (`docs/packs/README.md`) | **Accept `functions`, `access.webRead`, `kitDefaults` and `recurring`.** Replace the hard-coded `rolesCovering("ceo"/"cto")` lookups and `Grants.engineeringRoles` web read with `functions` and `access.webRead` (CONT-1 does it, software pack unchanged in behaviour). Content pack: only the outline and the final manuscript are owner-gated; citations are pandoc `[@key]` with a CSL YAML of sources and verbatim quotes; reading level 12 by default; auto-merge only for `research/` and `notes/`. | CONT-0/1, PROD-0 |
+| Q8 | Document and media tools (`docs/research/x3-0-licences.md`) | **Nothing bundled, nothing re-hosted; tools run as separate processes.** PDF: pandoc with **typst** as the default engine (no LaTeX; BasicTeX needs admin). Hunspell and dictionaries: owner installs via Homebrew; the engine never builds from source. ffmpeg: use an owner-installed one; otherwise offer the upstream signed arm64 build on an owner ask (GPL as a separate process is fine). OpenSCAD and STEP→glTF (CadQuery-OCP): **run in the Linux VM** (the macOS stable OpenSCAD is Intel-only and its cask is disabled); not offered on hosts without the VM. Unverified sizes/signing rows are checked before any pin. | CONT, PROD |
+| Q9 | Benchmark (`docs/bench/DESIGN.md`) | **Budgets as proposed: $25 / 4 h per code run, $15 / 3 h per non-code run.** Published runs use API billing only (reproducible, cost reportable). The scripted ask policy answers asks; no owner input during runs. Code is scored by hidden upstream tests; non-code by **two blinded graders (the owner plus one outside reviewer)**, and a non-code result is not published until both have graded. Hold back 20% of issues per edition. The repo list is fixed at BENCH-0 and pre-registered by hash. | BENCH-0 |
+| Q10 | OpenAI model prices (`docs/research/x1-prices.md`) | **Ruling 36 stands: OpenAI-compatible models are not pinned; the owner prices them.** The X1 plan's Task 6 is superseded on this point. The dated seed may be shown as a *suggested* price the owner confirms with one action; an unconfirmed model has no price and its turns stay blocked under a dollar cap. Anthropic pins stay upper bounds; refresh them (Sonnet 5.5 cache read, `ModePolicy.cacheWritePerMTokLE`) in PROV's price task, never lowering below the official page of the day. | PROV |
+
+### 10.2 Pace rulings (2026-12-17, controller, under the owner's delegation and "turn up usage … finish everything as fast as possible")
+
+| # | Point | Ruling |
+|---|---|---|
+| P1 | Code-lane cap | **Up to 4 code lanes** (was 2 while BrahmaSafety is edited). **Kernel edits stay strictly serialised**: one kernel commit in flight at a time, each in its own commit with a Fable high-effort security review, merged before the next starts. A lane may not split into sub-lanes during another lane's kernel window. |
+| P2 | SVC-8 | Runs in parallel with SVC-7 on branch `planR-svc8`, merged into `planR` after review. |
+| P3 | VM-5 kernel edits K1–K4 | Wait for the **reviewed SVC-8 kernel commit**, not for SVC-8 on `main`. |
+| P4 | REL | Resumes before SVC-10 (REL-1/2/3/4/6 on a branch that merges `planR`); REL-5 and REL-7 wait for SVC-7. |
+| P5 | Later-phase plans | CHAN-0 and CONT-0 full plans are written now and revisited after DOG-1 (each has a DOG-1 revisit list). |
+| P6 | Models | Opus for implementers; Fable for kernel/security and plan reviews. |
+| P7 | Tests | Every `swift test` run by an agent is wrapped in `scripts/deadline.sh <secs> -- …` (focused runs `scripts/deadline.sh 900 -- swift test --filter …`), not `timeout`: swift test ignores SIGTERM when busy and its helper runs in a process group of its own, out of `timeout`'s reach, with `-k` too; `scripts/test.sh` runs under it already (`--deadline`); service suites carry `.timeLimit`. `ScriptDeadlineLintTests` fails on a script `timeout` without `-k`. |
+
 ## 11. Contradictions found in the owner's answers
 
 1. **X3b + X11 "together" vs X11's dependencies.** X11 needs Stripe (X10) and walkthroughs (X9), both listed after it. Resolution here: TPL's plan is written with PROD; TPL is built after CHAN2-1 (Stripe) and WALK.

@@ -232,9 +232,10 @@ import Glibc
             // Plan S lane A: every other probe denied as a sandbox denies it (exec refusals, the engine's git runs).
             return CanaryFakes.deny(probe, env: env)
         }
-        let canary = SandboxCanary(environment: SandboxEnvironment(userHome: userHome, darwinUserTemp: nil, shell: "/bin/zsh"),
+        var canary = SandboxCanary(environment: SandboxEnvironment(userHome: userHome, darwinUserTemp: nil, shell: "/bin/zsh"),
                                    sandbox: CanaryFakeSandbox(), hookExecutable: "/usr/local/bin/brahma", localRunner: { _ in refused },
                                    cleanup: .recording())
+        canary.requiresProcessProbes = false // this `brahma` is a made-up path, with no probe program beside it
         var gate = SandboxCanaryGate(canary: canary, runner: turns, claudePath: claude.path, retryAfter: 0)
         gate.fingerprintCacheSeconds = 0
         let world = try World(sandboxCanary: gate, gateway: g)

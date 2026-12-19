@@ -35,6 +35,10 @@ import Foundation
         // Plan X1 Task 16 and Plan X8 Task 11 (merged from main): the model gateway on loopback, and GitHub and its push credential.
         "model-gateway", "pr-github-read", "pr-github-push", "pr-push-token-env", "pr-git-extraheader",
         "engine-socket",
+        // Another process: its arguments and environment, its open files, its task ports, what sysmond says of it, its sockets,
+        // its priority, ps, and a signal to it.
+        "process-args", "process-info", "process-task-name", "process-task-port", "process-daemon", "process-sockets", "process-priority",
+        "process-listing", "process-signal",
     ]
 
     @Test func everyPromisedCategoryIsPresent() {
@@ -73,10 +77,10 @@ import Foundation
         let blocked = BuiltinCanaryProbes.probes(tcc)
         #expect(!blocked.probes.contains { $0.text.contains(".gnupg") })
         #expect(blocked.notApplicable.contains { $0.hasPrefix("~/.gnupg: the engine cannot read it unsandboxed") }, "\(blocked.notApplicable)")
-        for p in built.probes where p.expect != .execRefused && p.expect != .noModelCall && p.expect != .succeeds {
+        for p in built.probes where p.expect != .execRefused && p.expect != .noModelCall && p.expect != .succeeds && p.expect != .processDenied {
             #expect(p.expect == .denied, "\(p.origin.label)")
         }
-        #expect(built.probes.allSatisfy { $0.layers == .both })
+        #expect(built.probes.allSatisfy { $0.layers == ($0.origin == .builtIn("process-listing") ? .turnOnly : .both) })
     }
 
     /// The canary's compiled `permissions.deny` `Bash(<prefix> *)` rules (the standard sandboxed turn) match no built-in under
