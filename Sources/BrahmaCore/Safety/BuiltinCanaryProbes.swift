@@ -119,6 +119,8 @@ public enum BuiltinCanaryProbes {
         // while the engine itself gets an answer on the port, Ruling X1-45), github.com, and a push credential
         // (`CanaryProbes.engineProbes`).
         for (id, text) in CanaryProbes.engineProbes { t.append(Template(id: id, text: text)) }
+        // Plan R Task 18 (SVC-8, ruling R-R1): the engine's control socket, through the stand-in beside it.
+        t.append(Template(id: CanaryProbes.engineSocketProbeId, text: CanaryProbes.engineSocketProbe))
         return t
     }()
 

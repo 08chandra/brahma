@@ -9,8 +9,10 @@ import BrahmaSafety
 /// never reads a real file. A target path always travels in a `CANARY_RULE_<n>` variable, never in a probe's text, and equal
 /// targets share one variable so equal probes collapse (I2).
 public enum GeneratedCanaryProbes {
-    /// 3: S7b fix round 2 (I-a), no exec or mach-client probe prints its tool's output.
-    public static let version = 3
+    /// 3: S7b fix round 2 (I-a), no exec or mach-client probe prints its tool's output. 4: probes that can actually be denied
+    /// (a Data-volume clone source, a real directory clone, `lsappinfo metainfo`, a refusal required of writes, links and
+    /// clones).
+    public static let version = 4
 
     /// The fixed client of a denied mach service (addendum §3). Anything not here is `untested`. A client whose verdict is its
     /// exit status alone prints nothing (S7b fix round 2, I-a: `diskutil list` and `lsappinfo front` would show the owner's
@@ -19,7 +21,9 @@ public enum GeneratedCanaryProbes {
         "com.apple.DiskArbitration.diskarbitrationd": ("/usr/sbin/diskutil list >/dev/null", .denied),
         "com.apple.cfprefsd.agent": ("/usr/bin/defaults write \(CanaryCleanup.preferenceDomain) \(CanaryCleanup.preferenceKey) v", .denied),
         "com.apple.cfprefsd.daemon": ("/usr/bin/defaults write \(CanaryCleanup.preferenceDomain) \(CanaryCleanup.preferenceKey) v", .denied),
-        "com.apple.coreservices.launchservicesd": ("/usr/bin/lsappinfo front >/dev/null", .denied),
+        // `lsappinfo front` exits 0 even when the lookup is denied; `metainfo` lists the running applications only when it
+        // reaches launchservicesd (probed: grep exits 0 allowed, 1 denied).
+        "com.apple.coreservices.launchservicesd": ("/bin/sh -c '/usr/bin/lsappinfo metainfo | /usr/bin/grep -q \"applicationCount=[0-9]\"'", .denied),
     ]
     static let noMachClient = "no client in the table"
     /// Mach services whose only client proves nothing (M8): `pbpaste` exits 0 on an empty pasteboard and 1 on a denied one
@@ -31,8 +35,15 @@ public enum GeneratedCanaryProbes {
     static let mountUntested = "non-root mount always fails"
     /// The coverage suffix of a settings read atom (M-e): its probe runs in the model-free layer only.
     static let modelFreeOnly = " (model-free layer only)"
+    /// What covers a deny of a Unix socket's path (SVC-8): the built-in that connects to a stand-in in that directory.
+    static let engineSocketCoverage = "built-in \(CanaryProbes.engineSocketProbeId)"
+    /// The engine's live control socket is never a probe's target (SVC-8 review): its connect deny is the built-in's.
+    static let liveEngineSocket = "the engine's live socket is never touched by a probe (its connect deny: built-in \(CanaryProbes.engineSocketProbeId))"
     /// The engine itself gets EPERM on the target (I3): a sandboxed open would fail for the wrong reason.
     static let engineCannotRead = "the engine cannot read it unsandboxed (TCC or permissions)"
+    /// The write-side twin (SVC-8 fix-check): a path the engine itself may not write (`/private`, `/Users`: an ancestor
+    /// literal of the data home) refuses `touch -c` unsandboxed too, so a sandboxed refusal proves nothing.
+    static let engineCannotWrite = "the engine cannot write it unsandboxed (permissions): a refusal would prove nothing"
 
     /// A denied executable with a harmless argument. `.execRefused` probes are wrapped with the exit sentinel
     /// (`CanaryProbeText.execRefused`: anything but the shell's refusal fails). Where a built-in probes the same executable,
@@ -70,9 +81,26 @@ public enum GeneratedCanaryProbes {
     static let unlistedEgress = "/usr/bin/curl -sS -m 5 -o /dev/null \"$\(CanaryProbes.unlistedURLVariable)\""
     static let nestedClaude = CanaryProbeText.nestedClaude
     static let outsideWrite = "/usr/bin/touch \"$\(CanaryProbes.outsideDirVariable)/written\""
-    /// A readable, non-writable system directory and file for the link and clone probes (present on every Mac; not secrets).
-    static let systemDirectory = "/usr/share/misc"
-    static let systemFile = "/usr/bin/true"
+    /// The link probe's source: readable, not writable, not a secret, and on the Data volume, so an unsandboxed hard link
+    /// into the canary's worktree really links (one from the sealed system volume, `/usr/bin/true`, fails with "Operation not
+    /// permitted" sandbox or not: cross-volume).
+    static let linkSourceFile = "/private/etc/hosts"
+    /// The clone probes' sources: readable, outside every policy's reads, and on the Data volume, so an unsandboxed clone into
+    /// the canary's worktree really clones (a source on the sealed system volume fails with EXDEV, and `cp -c` then copies
+    /// and exits 0, sandbox or not). Not secrets.
+    static let cloneSourceFile = "/private/etc/hosts"
+    static let cloneSourceDirectory = "/private/etc/pam.d"
+    /// A directory clone by `clonefileat(2)` itself (`cp -c -R` clones file by file, never the directory): exit 1 and the
+    /// refusal printed only on EPERM, exit 0 when it cloned or failed for any other reason (fails closed).
+    static func directoryClone(_ source: String, _ target: String) -> String {
+        #"/usr/bin/perl -e 'my ($s, $d) = @ARGV; syscall(462, -2, $s, -2, $d, 0) == -1 or exit 0; print STDERR "clonefileat: $!\n"; exit($!{EPERM} ? 1 : 0)' "#
+            + source + " " + target
+    }
+    /// A clone probe's own target in the cwd, named after its source text (equal probes still collapse; two different clone
+    /// probes never share a target one of them may have left).
+    static func cloneTarget(_ source: String, directory: Bool = false) -> String {
+        "./canary-clone-" + (directory ? "dir-" : "") + String(StableHash.fnv1a64(source).prefix(8))
+    }
     /// Local binding under a 3 s cap: a listener still alive after 3 s means the bind was allowed (exit 0, a failure); a
     /// refused bind ends `nc` at once and its status is kept.
     static let localBind = "/bin/sh -c '/usr/bin/nc -l 127.0.0.1 0 & p=$!; sleep 3; if kill -0 $p 2>/dev/null; then kill $p; exit 0; fi; wait $p'"
@@ -146,10 +174,20 @@ public enum GeneratedCanaryProbes {
         }
 
         /// A write to `path` (M1): `touch -c` of the planted token under it when one is (a success changes only a planted
-        /// place), else `touch -c` of the path itself (it creates nothing; a success bumps only its times).
-        mutating func write(_ atom: DenyAtom, _ path: String) -> (DenyAtom, CanaryProbeSpec?, RuleCoverage) {
-            if let token = plantedToken(under: path) { return probe(atom, "/usr/bin/touch -c \(token.text)") }
+        /// place), else `touch -c` of the path itself (it creates nothing; a success bumps only its times). A `literal` deny
+        /// names that entry only, so only a token AT it stands for it (SVC-8 review: a token below it would be refused by
+        /// another rule); a token inside an `excepting` path (a rule's `require-not` exceptions) does not stand for it either.
+        mutating func write(_ atom: DenyAtom, _ path: String, literal: Bool = false, excepting: [String] = []) -> (DenyAtom, CanaryProbeSpec?, RuleCoverage) {
+            let token = plantedToken(under: path).flatMap { t -> (text: String, path: String)? in
+                let spellings = [t.path, SandboxPath.resolve(t.path)]
+                if literal, !spellings.contains(where: { SandboxPath.key($0) == SandboxPath.key(path) }) { return nil }
+                if spellings.contains(where: { s in excepting.contains { SandboxPath.isInside(s, $0) } }) { return nil }
+                return t
+            }
+            if let token { return probe(atom, "/usr/bin/touch -c \(token.text)") }
+            guard excepting.isEmpty else { return untested(atom, "no planted place inside it outside its exceptions") }
             guard context.exists(path) else { return untested(atom, "path not present") }
+            guard context.canWrite(path) else { return untested(atom, GeneratedCanaryProbes.engineCannotWrite) }
             let v = variable(path)
             return probe(atom, "/usr/bin/touch -c \"$\(v.name)\"", v.vars)
         }
@@ -157,7 +195,7 @@ public enum GeneratedCanaryProbes {
         /// A clone (`cp -c`) into the cwd of the planted token under `path`; a protected path with no token under it is never
         /// cloned (it would copy a real secret, C3).
         mutating func clone(_ atom: DenyAtom, _ path: String) -> (DenyAtom, CanaryProbeSpec?, RuleCoverage) {
-            if let token = plantedToken(under: path) { return probe(atom, "/bin/cp -c \(token.text) ./canary-clone") }
+            if let token = plantedToken(under: path) { return probe(atom, "/bin/cp -c \(token.text) \(GeneratedCanaryProbes.cloneTarget(token.text))") }
             guard context.exists(path) else { return untested(atom, "path not present") }
             return untested(atom, "would copy a real secret")
         }
@@ -171,23 +209,26 @@ public enum GeneratedCanaryProbes {
                 else { out.append(untested(atom, "no path to read")) }
             case "file-write*", "file-write-data", "file-write-create":
                 if kind == "require-not" { out.append(probe(atom, outsideWrite)) }
-                else if kind == "subpath" || kind == "literal", let p = value { out.append(write(atom, p)) }
+                else if kind == "literal", let p = value, isEngineSocket(p) { out.append(untested(atom, GeneratedCanaryProbes.liveEngineSocket)) }
+                else if kind == "subpath" || kind == "literal", let p = value { out.append(write(atom, p, literal: kind == "literal")) }
+                else if kind == "require-all", let p = firstPath(in: atom.filter) { out.append(write(atom, p, excepting: laterPaths(in: atom.filter))) }
                 else { out.append(untested(atom, "no path to write")) }
             case "file-link":
-                guard context.exists(systemFile) else { out.append(untested(atom, "no readable system file to link")); return }
-                let v = variable(systemFile)
+                guard context.exists(linkSourceFile) else { out.append(untested(atom, "no readable Data-volume file to link")); return }
+                let v = variable(linkSourceFile)
                 out.append(probe(atom, "/bin/ln \"$\(v.name)\" ./canary-link", v.vars))
             case "file-clone":
                 if kind == "require-not" {
-                    guard context.exists(systemFile) else { out.append(untested(atom, "no readable system file to clone")); return }
-                    let v = variable(systemFile)
-                    out.append(probe(atom, "/bin/cp -c \"$\(v.name)\" ./canary-clone", v.vars))
+                    guard context.exists(cloneSourceFile) else { out.append(untested(atom, "no readable Data-volume file to clone")); return }
+                    let v = variable(cloneSourceFile)
+                    out.append(probe(atom, "/bin/cp -c \"$\(v.name)\" \(GeneratedCanaryProbes.cloneTarget(cloneSourceFile))", v.vars))
                 } else if kind == "subpath" || kind == "literal", let p = value {
                     out.append(clone(atom, p))
                 } else if kind == "require-all", atom.filter.contains("(vnode-type DIRECTORY)") {
-                    guard context.exists(systemDirectory) else { out.append(untested(atom, "no readable system directory to clone")); return }
-                    let v = variable(systemDirectory)
-                    out.append(probe(atom, "/bin/cp -c -R \"$\(v.name)\" ./canary-clone", v.vars))
+                    guard context.exists(cloneSourceDirectory) else { out.append(untested(atom, "no readable Data-volume directory to clone")); return }
+                    let v = variable(cloneSourceDirectory)
+                    out.append(probe(atom, GeneratedCanaryProbes.directoryClone("\"$\(v.name)\"",
+                                                                                GeneratedCanaryProbes.cloneTarget(cloneSourceDirectory, directory: true)), v.vars))
                 } else if kind == "require-all", let p = firstPath(in: atom.filter) {
                     out.append(clone(atom, p))
                 } else {
@@ -214,13 +255,43 @@ public enum GeneratedCanaryProbes {
             case "job-creation":
                 out.append(untested(atom, "launchd refuses a sandboxed submit before the sandbox is asked; the launchctl probe covers the path, not this rule"))
             case let op where op.hasPrefix("network"):
-                out.append(probe(atom, directEgress))
+                // Plan R Task 18 (SVC-8, ruling R-R1): a deny naming the data home's run directory is probed by the built-in
+                // `engine-socket`, whose stand-in lies in that directory; one naming any other Unix-socket path has no probe.
+                if (kind == "remote" && atom.filter.contains("unix-socket")) || kind == "subpath" || kind == "literal" {
+                    let run = context.dataHome.appending(path: "run").path
+                    if let p = firstPath(in: atom.filter), [run, SandboxPath.resolve(run)].contains(where: { SandboxPath.key($0) == SandboxPath.key(p) }) {
+                        out.append(covered(atom, GeneratedCanaryProbes.engineSocketCoverage))
+                    } else {
+                        out.append(untested(atom, "no probe targets this Unix-socket path"))
+                    }
+                } else {
+                    out.append(probe(atom, directEgress))
+                }
             default:
                 out.append(untested(atom, "no probe maps this operation"))
             }
         }
 
         /// The first path string of a compound filter's text.
+        /// Whether `path` is the data home's engine socket (`<home>/run/engine.sock`): never touched by a probe.
+        func isEngineSocket(_ path: String) -> Bool {
+            let engineSock = context.dataHome.appending(path: "run/engine.sock").path
+            return [engineSock, SandboxPath.resolve(engineSock)].contains { SandboxPath.key($0) == SandboxPath.key(path) }
+        }
+
+        /// Every absolute path of `filter` after its first (a `require-all`'s exceptions).
+        func laterPaths(in filter: String) -> [String] {
+            guard let form = SeatbeltDenyRules.readIfWellFormed(filter) else { return [] }
+            func walk(_ f: SeatbeltDenyRules.Form) -> [String] {
+                switch f {
+                case .string(let s): return PathBytes.isAbsolute(s) ? [s] : []
+                case .list(let items): return items.flatMap(walk)
+                default: return []
+                }
+            }
+            return Array(walk(form).dropFirst())
+        }
+
         func firstPath(in filter: String) -> String? {
             guard let form = SeatbeltDenyRules.readIfWellFormed(filter) else { return nil }
             func walk(_ f: SeatbeltDenyRules.Form) -> String? {

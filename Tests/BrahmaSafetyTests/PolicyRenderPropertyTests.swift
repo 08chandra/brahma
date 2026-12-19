@@ -140,6 +140,40 @@ import Foundation
         }
     }
 
+    /// Plan R Task 18 (SVC-8, ruling R-R1): whatever the factory decides, for every purpose and subject set, the profile
+    /// rendered over a baseline with the data home as its engine home either ends with the engine-socket denies of that
+    /// home's run directory, excepting only the policy's own writable entries there (an open profile: nothing after them),
+    /// or is deny-default with no Unix-socket allowance (a confined
+    /// helper or PDF reader).
+    @Test func everyPurposeDeniesEngineSocket() throws {
+        let t = try SandboxPolicyFactoryTests.Tree()
+        var baseline = Self.baseline
+        baseline.engineHomes = [t.root.appending(path: "home")]
+        let home = t.root.appending(path: "home").path
+        let ws = try t.place(t.workspace)
+        var rendered = 0
+        for purpose in SandboxPolicyFactoryTests.everyPurpose {
+            for (principals, reach) in [(SandboxPolicyFactoryTests.sandboxedSet, Reach.owner(workspace: ws)),
+                                        (SandboxPolicyFactoryTests.engineSet, nil)] as [(PrincipalSet, Reach?)] {
+                let decided = SandboxPolicyFactoryTests.decide(purpose, try SandboxPolicyFactoryTests.places(purpose, t),
+                                                               principals: principals, reach: reach)
+                guard case .sandboxed(let policy) = decided else { continue }
+                rendered += 1
+                let lines = SeatbeltProfile.render(policy, baseline: baseline, proxyPort: 47_001, marker: "dev.brahma.sandbox.run-x")
+                    .split(separator: "\n").map(String.init)
+                if policy.confined != nil {
+                    #expect(lines.prefix(2) == ["(version 1)", "(deny default)"], "\(purpose)")
+                    #expect(!lines.contains { $0.contains("unix-socket") || ($0.hasPrefix("(allow network") && !$0.contains("(remote ip \"localhost:")) },
+                            "\(purpose): \(lines)")
+                } else {
+                    #expect(Array(lines.suffix(2)) == SeatbeltProfileTests.expected(policy, home: home), "\(purpose)")
+                    #expect(!lines.contains { $0.hasPrefix("(allow network") && $0.contains("unix-socket") }, "\(purpose)")
+                }
+            }
+        }
+        #expect(rendered >= SandboxPolicyFactoryTests.everyPurpose.count, "\(rendered) profiles rendered")
+    }
+
     @Test func reachIsNeverExceeded() throws {
         var rng = FuzzConfig.generator()
         let root = try tempDir().resolvedForSandbox

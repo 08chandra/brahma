@@ -61,10 +61,22 @@ public struct SandboxPolicy: Equatable, Sendable {
     /// `<ws>/.git/worktrees`); the policy's own readable and writable entries inside one stay readable. Hidden like the
     /// private parts of `.brahma` (`SeatbeltProfile`): stat-able, never listable or readable. Each is already resolved.
     public internal(set) var hiddenReads: [URL] = []
+    /// Places strictly inside a writable entry that stay unwritable to a direct write (the canary's model-free layer mirroring
+    /// a turn's `SandboxScope.denyWrite` entries inside its writable places: `.git/objects/info`, `.claude`, `.mcp.json`, a
+    /// worktree's admin links). Rendered as a write and link deny after the write rule and every write allowance, so it wins
+    /// over the writable entry around it. Each is already resolved; refused with the toolchain and on a confined policy.
+    ///
+    /// The limit (SVC-8 fix-check): it refuses writes AT and under each place, not a rename of an ancestor inside the
+    /// writable entry: `mv W/.git W/.g2 && echo x > W/.g2/objects/info/f && mv W/.g2 W/.git` succeeds
+    /// (`SeatbeltDenyWriteProcessTests.ancestorRenameIsNotRefused`). That is enough for the canary, whose probes write at
+    /// the path, and NOT enough to guard a real run: one would also need `(deny file-write-unlink (literal <each ancestor
+    /// up to the writable root>))`. Canary only.
+    package internal(set) var denyWrite: [URL] = []
 
-    init(writable: [URL], readable: [URL], network: SandboxNetwork, toolchain: Bool, denyRead: [URL] = [], hiddenReads: [URL] = []) {
+    init(writable: [URL], readable: [URL], network: SandboxNetwork, toolchain: Bool, denyRead: [URL] = [], hiddenReads: [URL] = [],
+         denyWrite: [URL] = []) {
         self.writable = writable; self.readable = readable; self.network = network; self.toolchain = toolchain
-        self.denyRead = denyRead; self.hiddenReads = hiddenReads
+        self.denyRead = denyRead; self.hiddenReads = hiddenReads; self.denyWrite = denyWrite
     }
 
     /// The domains the egress proxy lets through, or nil for `.none`.
@@ -116,12 +128,15 @@ public struct ValidatedPolicy: Sendable, Equatable {
     public let denyRead: [String]
     /// `SandboxPolicy.hiddenReads`, as validated (C5b-8).
     public let hiddenReads: [String]
+    /// `SandboxPolicy.denyWrite`, as validated.
+    package let denyWrite: [String]
 
     /// Only `SandboxPolicyCheck.validate` calls this.
     init(writable: [String], readable: [String], network: SandboxNetwork, toolchain: Bool, memoryLimit: Int?,
-         confined: SandboxConfinement?, denyRead: [String] = [], hiddenReads: [String] = []) {
+         confined: SandboxConfinement?, denyRead: [String] = [], hiddenReads: [String] = [], denyWrite: [String] = []) {
         self.writable = writable; self.readable = readable; self.network = network; self.toolchain = toolchain
         self.memoryLimit = memoryLimit; self.confined = confined; self.denyRead = denyRead; self.hiddenReads = hiddenReads
+        self.denyWrite = denyWrite
     }
 
     /// The domains the egress proxy lets through, or nil for `.none`.
@@ -157,7 +172,7 @@ enum SandboxPolicyCheck {
         let validated = ValidatedPolicy(writable: policy.writable.map(\.path), readable: policy.readable.map(\.path),
                                         network: policy.network, toolchain: policy.toolchain, memoryLimit: policy.memoryLimit,
                                         confined: confined, denyRead: policy.denyRead.map(\.path),
-                                        hiddenReads: policy.hiddenReads.map(\.path))
+                                        hiddenReads: policy.hiddenReads.map(\.path), denyWrite: policy.denyWrite.map(\.path))
         try recheck(validated, baseline: baseline)
         return validated
     }
@@ -171,20 +186,29 @@ enum SandboxPolicyCheck {
         let baselinePaths = ([baseline.userHome] + baseline.protected + baseline.engineHomes + baseline.companyWorkspaces
             + [baseline.darwinUserTemp, baseline.darwinUserCache, baseline.darwinUserDir].compactMap { $0 }).map(\.path)
         let confined = (policy.confined?.all ?? []).map(\.path)
-        for path in policy.writable + policy.readable + policy.denyRead + policy.hiddenReads + baselinePaths + confined {
+        for path in policy.writable + policy.readable + policy.denyRead + policy.hiddenReads + policy.denyWrite + baselinePaths + confined {
             if SandboxPath.isUnsafe(path) { throw SandboxError.unsafePathCharacter(path) }
             if !PathBytes.isAbsolute(path) { throw SandboxError.invalidPath(path) }
         }
         // B19: a read deny is rendered as validated, never resolved, so it must already be the resolved path (a deny spelled
         // through a link would miss what it names); it never coexists with a confinement (a deny-default profile).
         // C5b-8: a hidden read likewise (rendered as validated).
-        for path in policy.denyRead + policy.hiddenReads {
+        for path in policy.denyRead + policy.hiddenReads + policy.denyWrite {
             if SandboxPath.resolve(path) != path || PathBytes.hasDotPart(path) {
                 throw SandboxError.linkedPath(path)
             }
         }
         if policy.confined != nil, !policy.denyRead.isEmpty || !policy.hiddenReads.isEmpty {
             throw SandboxError.invalidPath("a confined policy takes no read deny")
+        }
+        // A write deny narrows a writable entry: it lies strictly inside one (elsewhere nothing is writable to begin with), and
+        // never in a confined policy.
+        if policy.confined != nil, !policy.denyWrite.isEmpty { throw SandboxError.invalidPath("a confined policy takes no write deny") }
+        // The toolchain brings write allowances of its own (temp creation); a write deny is the canary's, which never asks for
+        // the toolchain, so the two together are refused rather than ordered.
+        if policy.toolchain, !policy.denyWrite.isEmpty { throw SandboxError.invalidPath("a toolchain policy takes no write deny") }
+        for path in policy.denyWrite where !policy.writable.contains(where: { SandboxPath.isInside(path, $0) && SandboxPath.key(path) != SandboxPath.key($0) }) {
+            throw SandboxError.invalidPath("the write deny \(path) lies inside no writable entry")
         }
         // A confined run's own paths are literals: each must already be resolved (no link on the way).
         for path in confined where SandboxPath.resolve(path) != path {
@@ -212,6 +236,17 @@ enum SandboxPolicyCheck {
         for path in policy.writable {
             if let hit = baseline.companyWorkspaces.first(where: { SandboxPath.isInside($0.path, path) }) {
                 throw SandboxError.overlapsProtected(path: path, protected: hit.path)
+            }
+        }
+        // Plan R Task 18 (SVC-8, ruling R-R1): the engine-socket rules name each engine home and its run directory as
+        // rendered; Seatbelt matches the real (firmlink-resolved) path, so an engine home spelled under an alias prefix
+        // (`/System/Volumes/Data/…`, which `realpath` keeps) would leave them inert: refuse it. No writable entry is, or
+        // contains, a run directory (the rules except the policy's own writable entries inside it).
+        for home in baseline.engineHomes.map(\.path) {
+            if let prefix = SandboxPath.alias(home) { throw SandboxError.aliasSpelling(path: home, alias: prefix) }
+            let run = home + "/" + SeatbeltProfile.engineRunDirectory
+            if let hit = policy.writable.first(where: { SandboxPath.isInside(run, $0) }) {
+                throw SandboxError.overlapsProtected(path: hit, protected: run)
             }
         }
         for domain in policy.allowedDomains ?? [] {

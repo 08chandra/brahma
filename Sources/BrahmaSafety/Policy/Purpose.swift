@@ -148,8 +148,9 @@ public enum PurposePlaces: Hashable, Sendable {
     case doctorExtensions(scratch: Place, readable: [Place])
     /// `denyRead` (S7b fix round 2, B19): the places inside the run's re-allowed `.brahma` that the turn it mirrors may not
     /// read (an item turn's sibling worktrees). `hiddenReads` (C5b-8, FW-B2): the places hidden inside trees it reads, its own
-    /// entries there re-allowed (a turn's `.git/worktrees`).
-    case canary(writable: [Place], readable: [Place], denyRead: [Place] = [], hiddenReads: [Place] = [])
+    /// entries there re-allowed (a turn's `.git/worktrees`). `denyWrite`: the places strictly inside a writable one that the
+    /// turn it mirrors may not write (its `SandboxScope.denyWrite` there: `.git/objects/info`, `.claude`, `.mcp.json`, …).
+    case canary(writable: [Place], readable: [Place], denyRead: [Place] = [], hiddenReads: [Place] = [], denyWrite: [Place] = [])
     /// `targets` are the subjects' places (checked against their reach); `call` and `helperDir` the call's own; `engine` the
     /// engine's own places of the call (Ruling S7-R2: the repository's git common dir a worktree op reads), supplied by the
     /// engine from its records, never agent-named, and exempt from reach like `call` and `helperDir`. Since S8 (m2) `call`,

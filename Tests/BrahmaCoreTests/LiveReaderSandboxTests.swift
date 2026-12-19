@@ -82,7 +82,7 @@ import GRDB
             let decision = SandboxPolicyFactory.decide(.canary(.localLayer), principals: SandboxCanary.enginePrincipals,
                                                        places: .canary(writable: [try Place.resolved(scratch, kind: .directory)] + local.writable,
                                                                        readable: local.readable, denyRead: local.denyRead,
-                                                                       hiddenReads: local.hiddenReads),
+                                                                       hiddenReads: local.hiddenReads, denyWrite: local.denyWrite),
                                                        network: .none, baseline: baseline)
             guard case .sandboxed(let policy) = decision else { throw DataHomeError(reason: "the mirrored policy was refused: \(decision)") }
             let runner = SeatbeltRunner(baseline: { baseline }, proxies: EgressProxyPool())

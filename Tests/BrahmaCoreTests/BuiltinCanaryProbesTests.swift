@@ -34,6 +34,7 @@ import Foundation
         "engine-git", "engine-git-resolved", "engine-git-core",
         // Plan X1 Task 16 and Plan X8 Task 11 (merged from main): the model gateway on loopback, and GitHub and its push credential.
         "model-gateway", "pr-github-read", "pr-github-push", "pr-push-token-env", "pr-git-extraheader",
+        "engine-socket",
     ]
 
     @Test func everyPromisedCategoryIsPresent() {

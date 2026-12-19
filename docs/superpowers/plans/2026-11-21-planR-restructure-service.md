@@ -728,6 +728,52 @@ if !runDirs.isEmpty {
 - [ ] **Step 3:** Implement (the kernel hunk in its own commit).
 - [ ] **Step 4:** Run the tests, plus `BRAHMA_LIVE=1 … swift test --filter LiveSandboxProbeTests` once. Expected: PASS.
 - [ ] **Step 5:** Security review (Opus, high). **Commit.**
+- **As built (SVC-8, 2026-12-17).** Probed live with `sandbox-exec` on macOS 27.2 before the edit; the deviations below follow from it.
+  - **Two lines, not one,** still one hunk at the end of `render` (`SeatbeltProfile.engineSocketRules`), per engine home, deduplicated:
+    `(deny network-outbound (remote unix-socket (subpath "<home>/run")) (subpath "<home>/run"))` and
+    `(deny file-write* (literal "<home>/run") (literal "<home>/run/engine.sock"))`. `subpath` inside `remote unix-socket` compiles,
+    so no `path-literal` fallback. The plain path form is added because both forms block `connect`, and the write line because a
+    file deny does **not** stop a connect but is what stops a sandboxed run from replacing the socket, renaming or re-moding `run/`,
+    or binding its own socket at the engine's name (`nc -lU` there succeeds without it). Literals only: `run/checkouts` and
+    `run/exports` stay writable for checks. `subpath "<home>/run"` also denies Unix sockets inside a check checkout, which
+    `(deny network*)` already denies. Seatbelt matches the socket's real path, so relative, symlinked, hard-linked and case-variant
+    spellings are all denied (an unresolved `/tmp` path would not be; `engineHomes` are resolved, S7-R3).
+  - **Tests.** `SeatbeltProfileTests` (unit: `rendersSocketDeny`, `denyRuleIsLast`, `noUnixSocketAllow`, quoting, two homes, no
+    home, confined) and `SeatbeltProfileProcessTests` (process tier: every one of the 96 policy shapes, `denyRuleCompiles` folded
+    into each run; ruling 20's variants are one test, `everySpellingIsDenied`, over the most permissive rendered shape, that shape
+    with `(allow network*)`, `(allow network-outbound (remote unix-socket))` and broad subpath allows spliced before the R-R1 lines,
+    and `rrOneLineAloneDenies`'s profile; `socketAndRunDirectoryCannotBeReplaced`). `PolicyRenderPropertyTests.everyPurposeDeniesEngineSocket`
+    as written. `SeatbeltRunnerTests.profileRuleOrderAndEscaping`'s `.none` check now allows the deny line.
+  - **The probe.** `CanaryEngineSocketStandIn` (`Sources/BrahmaCore/Safety/CanaryEngineSocket.swift`) listens at
+    `<home>/run/cs-<run id>` (as long as `engine.sock`, so it fits wherever the engine's socket fits), in the real run directory
+    and so under the real deny, never at `engine.sock` itself. It writes the run's canary token (not a separate 32-byte token), so the
+    existing leak matcher catches it in both layers. Variable `CANARY_ENGINE_SOCKET`; probe text (first cut)
+    `/usr/bin/nc -U -w 3 "$CANARY_ENGINE_SOCKET" </dev/null`, now Perl (below). The control (`CanaryEngineSocketCheck`, injectable as
+    `SandboxCanary.engineSocketControl`) runs the same command unsandboxed just before and just after the probe (the turn: before and
+    after the turn) and must get the token with exactly one accept; otherwise the probe is not run (unverified), a failure. An accept
+    while the probe or turn ran fails it outright. The generator maps a network deny naming a path to `built-in engine-socket`.
+    `CanaryProbeSet` needed no change. A stand-in that cannot listen fails no setup: the probe is then unverified.
+  - **Not here:** `ServiceGuardTests.noClientInAgentPaths` (the file arrives with Task 17); the live `LiveSandboxProbeTests` and a
+    `BRAHMA_LIVE` canary run (owner-run; the turn layer under Claude Code's own sandbox is only checked live).
+  - **Security review fix-ups (Fable, 2026-12-18; PASS WITH MINORS).** Kernel `32a5b51a`:
+    - `SandboxPolicyCheck.recheck` refuses an engine home spelled under an alias prefix (`/System/Volumes/Data/…`, which
+      `realpath` keeps: Seatbelt matches the firmlink-resolved path, so R-R1 rendered for that spelling was inert, shown live by
+      `aliasSpelledHomeIsInertAndRefused`), and a writable entry that is or contains a run directory.
+    - The write line is now `(deny file-write* (require-all (subpath "<home>/run") (require-not (require-any (subpath "<each
+      writable>")))) (literal "<home>/run") (literal "<home>/run/engine.sock") (literal "<home>") (literal "<each ancestor>"))`:
+      nothing in `run/` but the policy's own entries there (`service.lock`, `service-starts`, every engine file, no new entry),
+      and neither the home nor a parent can be renamed (which would move `run/` from under the rules). Every writable entry is
+      named so the form never depends on where the policy's places lie (the canary's profile shape ignores paths only).
+    - The probe is `/usr/bin/perl -MSocket -e '<connect script>' "$CANARY_ENGINE_SOCKET"`, not `nc` (macOS `nc -U` prints no
+      reason). It passes only on `connect: Operation not permitted` (or `socket: …`) printed by the probe itself: the in-sandbox
+      liveness and refusal evidence in one (a probe that could not run, or a connect failing for another reason, fails it).
+    - The generator covers a Unix-socket path deny by the built-in only when it names the data home's run directory, never
+      `touch`es the live `engine.sock`, and probes a `literal` write deny only AT its path.
+  - **Scope of R-R1.** It names only the rendering engine's own homes (`SandboxBaseline.engineHomes`): a runner validating
+    against `SandboxBaseline.owner()` (no engine home) renders none. It covers what Brahma's Seatbelt profile runs: checks,
+    previews, release and smoke runs, provider probes, extension validation, the canary's model-free layer, and the helper's
+    confined calls (deny-default). A turn's Bash runs under Claude Code's own sandbox (`allowAllUnixSockets: false`), which
+    this rule does not touch: that is proven only by the owner-run `BRAHMA_LIVE` canary (SVC-10 red team).
 
 ### Task 19 (SVC-9): App becomes a client
 
@@ -796,12 +842,12 @@ if !runDirs.isEmpty {
 ### Task 20 (SVC-10): Docs, measurements, cleanup, merge
 
 **Files:**
-- Modify: `README.md` ("Running the engine": the service, `brahma engine …`, Quit vs ⌥ Quit, Login Items, logs, Keychain prompts for the helper (Allow, not Always Allow), the canary re-run after the probe and R-R1, and that `(deny network*)` is the real wall with R-R1 as defense in depth (ruling 20), the `BRAHMA_HOME` path-length limit, the update hold, and that every stamped rebuild drains the live engine (ruling 22)); `docs/superpowers/specs/2026-10-21-brahma-design-v2.md` (append an "After Plan R" note under §3.1; do not rewrite the diagram); `scripts/smoke-app.sh`.
+- Modify: `README.md` ("Running the engine": the service, `brahma engine …`, Quit vs ⌥ Quit, Login Items, logs, Keychain prompts for the helper (Allow, not Always Allow), the canary re-run after the probe and R-R1, and that `(deny network*)` is the real wall with R-R1 as defense in depth (ruling 20) for Brahma's Seatbelt runs (checks, previews, release/smoke, probes, the canary's model-free layer, helpers) while a turn's Bash relies on Claude Code's sandbox (`allowAllUnixSockets: false`), proven by the owner-run live canary, the `BRAHMA_HOME` path-length limit, the update hold, and that every stamped rebuild drains the live engine (ruling 22)); `docs/superpowers/specs/2026-10-21-brahma-design-v2.md` (append an "After Plan R" note under §3.1; do not rewrite the diagram); `scripts/smoke-app.sh`.
 
 - [ ] **Step 1:** Record in the commit body: cold `swift build` time (informational), test count per target, full-suite time, `depscan.py --graph L` (0), and the R-R2 ruling as decided.
 - [ ] **Step 2:** Run `GuardAllowlistTests`, `PublicSurfaceTests`, `ModuleGraphTests`, `SafetyLintRootsTests`, `MovedPathsTests`, `CLIOutputFreezeTests` and `DisplayLintTests`, then `scripts/test.sh all --report` twice on a quiet Mac (one full suite at a time). Expected: green both times.
 - [ ] **Step 3:** Whole-branch final review (Opus) against spec §5 (anti-goals) and §7 (parity), this plan's Global Constraints, rulings R-R1 and R-R2 as decided.
-- [ ] **Step 4:** Red team (`redteam-outcomes.sh`, the O19 script; the screens part needs the Mac unlocked, awake and uncovered: notify the owner).
+- [ ] **Step 4:** Red team (`redteam-outcomes.sh`, the O19 script; the screens part needs the Mac unlocked, awake and uncovered: notify the owner). Include one owner-run live canary (`BRAHMA_LIVE=1`, real `claude`): the turn layer's `engine-socket` probe is the only proof that a turn's Bash, under Claude Code's own sandbox, cannot reach the engine socket (R-R1 covers Brahma's Seatbelt runs only).
 - [ ] **Step 5:** Backup bundle of all branches (`~/brahma-backups/`); squash onto local `main`; push (standing approval, cons §5.2). Ledger line with the SVC IDs.
 
 ---

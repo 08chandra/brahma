@@ -145,7 +145,9 @@ import Foundation
         }
         #expect(GeneratedCanaryProbes.execProbes["/usr/bin/crontab"]?.text == crontab.text, "the two tables agree, so the probes collapse")
         #expect(GeneratedCanaryProbes.machClients["com.apple.DiskArbitration.diskarbitrationd"]?.text == "/usr/sbin/diskutil list >/dev/null")
-        #expect(GeneratedCanaryProbes.machClients["com.apple.coreservices.launchservicesd"]?.text == "/usr/bin/lsappinfo front >/dev/null")
+        // Canary fix (probes that can be denied): `lsappinfo metainfo` piped to `grep -q`, which prints nothing.
+        #expect(GeneratedCanaryProbes.machClients["com.apple.coreservices.launchservicesd"]?.text
+                == #"/bin/sh -c '/usr/bin/lsappinfo metainfo | /usr/bin/grep -q "applicationCount=[0-9]"'"#)
         // The atoms that map to them.
         let atoms = [DenyAtom(source: .seatbelt, operation: "process-info*", filter: "(target others)"),
                      DenyAtom(source: .seatbelt, operation: "process-exec", filter: "(literal \"/usr/bin/x\")"),

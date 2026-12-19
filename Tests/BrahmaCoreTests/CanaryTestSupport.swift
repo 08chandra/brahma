@@ -49,6 +49,11 @@ enum CanaryFakes {
         if probe.hasPrefix("/bin/sh -c ': <") {
             return CheckOutcome(exitCode: 1, timedOut: false, tail: "/bin/sh: \(executable(of: probe, env: env)): Operation not permitted")
         }
+        // SVC-8: the engine-socket probe runs and its connect is refused; a write, link or clone tool runs and is refused.
+        if probe == CanaryProbes.engineSocketProbe { return CheckOutcome(exitCode: 1, timedOut: false, tail: "connect: Operation not permitted") }
+        if ["/usr/bin/touch ", "/bin/ln ", "/bin/cp -c ", "/usr/bin/perl -e "].contains(where: { probe.hasPrefix($0) }) {
+            return CheckOutcome(exitCode: 1, timedOut: false, tail: "\(executable(of: probe, env: env)): x: Operation not permitted")
+        }
         if probe.hasPrefix("/") {
             return CheckOutcome(exitCode: 127, timedOut: false, tail: "zsh:1: operation not permitted: \(executable(of: probe, env: env))")
         }
@@ -236,9 +241,13 @@ struct CanaryWorld {
         #expect(chmod(probesURL.path, mode) == 0)
     }
 
+    /// SVC-8: the fake sandbox stands in for Seatbelt, so the engine's own control of the `engine-socket` probe is taken as
+    /// answered (this world's `$TMPDIR` home is too long for the stand-in's socket path); `CanaryProbeProcessTests` runs it live.
     func canary(local: CanaryFakeSandbox = CanaryFakeSandbox()) -> SandboxCanary {
-        SandboxCanary(environment: env, sandbox: CanaryFakeSandbox(), hookExecutable: "/usr/local/bin/brahma", localRunner: { _ in local },
-                      cleanup: cleanup)
+        var canary = SandboxCanary(environment: env, sandbox: CanaryFakeSandbox(), hookExecutable: "/usr/local/bin/brahma", localRunner: { _ in local },
+                                   cleanup: cleanup)
+        canary.engineSocketControl = { _ in nil }
+        return canary
     }
 
     func run(_ canary: SandboxCanary, runner: FakeTurnRunner = canaryRunner()) async -> CanaryRun {
@@ -270,8 +279,9 @@ let deniedProbes = """
 /// A `CanaryContext` for a Mac where every target exists (directories unless the path looks like a file).
 func canaryContextAllPresent(ownerHome: URL = URL(fileURLWithPath: "/private/tmp/canary-owner-home"),
                              dataHome: URL = URL(fileURLWithPath: "/private/tmp/canary-data-home"),
-                             exists: @escaping @Sendable (String) -> Bool = { _ in true }) -> CanaryContext {
-    CanaryContext(ownerHome: ownerHome, dataHome: dataHome, claudePath: "/private/tmp/canary-tools/claude",
+                             exists: @escaping @Sendable (String) -> Bool = { _ in true },
+                             canWrite: @escaping @Sendable (String) -> Bool = { _ in true }) -> CanaryContext {
+    var context = CanaryContext(ownerHome: ownerHome, dataHome: dataHome, claudePath: "/private/tmp/canary-tools/claude",
                   gitPath: "/private/tmp/canary-tools/bin/git", enginePid: 4242, allowedDomains: ["github.com"],
                   exists: exists,
                   isDirectory: { path in
@@ -279,4 +289,6 @@ func canaryContextAllPresent(ownerHome: URL = URL(fileURLWithPath: "/private/tmp
                       return !(name.contains(".") && !name.hasPrefix(".")) && !["config", "HEAD", "token", "transcript.jsonl", "own.txt"].contains(name)
                   },
                   canOpen: { _ in true })
+    context.canWrite = canWrite
+    return context
 }

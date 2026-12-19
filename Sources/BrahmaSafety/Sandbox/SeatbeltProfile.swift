@@ -15,6 +15,7 @@ import Foundation
 /// (deny file-read* file-read-data (subpath "<each policy read deny>"))                                         ; B19
 /// (deny file-write* (require-not (require-any (subpath "<each writable>") <toolchain writes>
 ///     (literal "/dev/null") (literal "/dev/tty") (literal "/dev/dtracehelper") (regex #"^/dev/fd/"))))
+/// (deny file-write* file-link (subpath "<each policy write deny>"))                                           ; canary denyWrite
 /// (allow file-write-create (regex #"^<T>/TemporaryDirectory\.[A-Za-z0-9]+(/\.keep-directory)?$"))         ; toolchain only
 /// (deny file-write-data file-write-unlink … (regex #"^<T>/TemporaryDirectory\."))                            ; toolchain only
 /// (deny file-write-create (require-all (regex #"^<T>/TemporaryDirectory\.") <not a directory or regular file>)) ; toolchain only
@@ -37,6 +38,9 @@ import Foundation
 /// (allow network-bind network-inbound (local ip "localhost:<each port>"))       ; .loopbackListen only
 /// (allow network-outbound (remote ip "localhost:<each port>"))                  ; .loopbackListen only
 /// (allow network-outbound (remote ip "localhost:<port>"))                       ; .loopbackConnect only (S8), no proxy
+/// (deny network-outbound (remote unix-socket (subpath "<each engine home>/run")) (subpath "<each engine home>/run"))  ; R-R1
+/// (deny file-write* (require-all (subpath "<each engine home>/run") (require-not (require-any (subpath "<each writable>"))))
+///     (literal "<each engine home>/run") (literal "<…>/run/engine.sock") (literal "<each engine home and its ancestors>"))  ; R-R1
 /// ```
 ///
 /// Deltas from the brief, both stricter, both found by running Seatbelt:
@@ -256,6 +260,13 @@ public enum SeatbeltProfile {
                                                              "(literal \"/dev/dtracehelper\")", "(regex #\"^/dev/fd/\")"]
         lines.append("(deny file-write* (require-not (require-any " + allowedWrites.joined(separator: " ") + ")))")
         lines += tempCreateRules
+        // The policy's write denies inside its writable entries (a turn-mirroring policy's `denyWrite`), after the write rule
+        // and every write allowance (no `allow` of a write follows them; `recheck` refuses them with the toolchain, whose temp
+        // allowances these follow anyway), so they win over the entry around them; a hard link is a write too (it would give
+        // the file a writable name), so it is denied with them. Canary only: an ancestor's rename inside the writable entry is
+        // not refused (`SandboxPolicy.denyWrite`).
+        let deniedWrites = unique(policy.denyWrite)
+        if !deniedWrites.isEmpty { lines.append("(deny file-write* file-link " + deniedWrites.map(subpath).joined(separator: " ") + ")") }
         // A hard link would give a file the command cannot read a readable name inside a writable entry, and a clone
         // (`clonefile`, `cp -c`) a single-link copy of it that passes the engine's `EngineFiles.copyProblem`. Seatbelt already
         // refuses both for a source the command may not read (probed, fix round 5); this says so explicitly. A hard link is
@@ -341,7 +352,61 @@ public enum SeatbeltProfile {
         for port in policy.network.connectPorts {
             lines.append("(allow network-outbound (remote ip \(quote("localhost:\(port)"))))")
         }
+        // Plan R D-R12 (ruling R-R1): the engine's control socket. Last, so no allow above can reopen it (last match wins).
+        lines += engineSocketRules(engineHomes: baseline.engineHomes.map(\.path), writable: policy.writable)
         return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// The engine's run directory in each data home (`BrahmaPaths.runDir`) and its control socket there
+    /// (`BrahmaPaths.serviceSocket`); `CanaryProbeTests.kernelNamesAreTheEnginePaths` pins both to the engine's paths.
+    static let engineRunDirectory = "run"
+    static let engineSocketName = "engine.sock"
+
+    /// Plan R Task 18 (SVC-8, ruling R-R1): the last rules of every open profile, for each engine home `H` and its run
+    /// directory `R` (resolved with the baseline, never an alias spelling (`SandboxPolicyCheck.recheck`), rendered as is,
+    /// quoted):
+    /// - `(deny network-outbound (remote unix-socket (subpath R)) (subpath R))`: no connect to any Unix socket in `R`, the
+    ///   engine's `engine.sock` included. Both filter forms Seatbelt accepts for a socket's path are named (probed on macOS
+    ///   27.2: each alone refuses the connect). Seatbelt judges the socket's real path, so a relative path, a symbolic or hard
+    ///   link, or another case of the name are refused alike (`SeatbeltProfileProcessTests.everySpellingIsDenied`). A
+    ///   file-read or file-write deny does not stop a connect (probed), hence this rule.
+    /// - `(deny file-write* …)`: nothing in `R` is written except inside the policy's own writable entries there (a check's
+    ///   checkout or export, `run/checkouts/<id>`, `run/exports/<id>`): not the socket (removed, renamed, touched, or made
+    ///   anew by a sandboxed listener bound to its name, which would answer the app), not `service.lock`, `service-starts` or
+    ///   any other file of the engine's, and no new entry. `R` itself, the socket, `H` and every ancestor of `H` are named as
+    ///   literals too, so none can be renamed, removed or re-moded (a rename of `H` or of a parent would move `R` from under
+    ///   these paths); a literal names that entry only, not what is inside it. A policy entry never contains `R`
+    ///   (`SandboxPolicyCheck.recheck`), so an exception never reopens it.
+    /// Defense in depth: `(deny network*)` above already refuses every Unix socket (no allowance names one), and the write
+    /// rule every write outside the policy's writable entries; these hold if a later allowance is ever broader.
+    ///
+    /// Only the rendering engine's own homes (`SandboxBaseline.engineHomes`) are named: a runner validating against
+    /// `SandboxBaseline.owner()` (no engine home) renders none.
+    static func engineSocketRules(engineHomes: [String], writable: [String]) -> [String] {
+        var seen = Set<String>()
+        let homes = engineHomes.filter { seen.insert($0).inserted }
+        guard !homes.isEmpty else { return [] }
+        let runs = homes.map { $0 + "/" + engineRunDirectory }
+        // Every writable entry is named as an exception, not only those inside `R`: one outside it excepts nothing there, and
+        // the form stays the same wherever the policy's places lie (`SeatbeltDenyRules.shape` ignores paths, not forms). A
+        // policy always has one (`SandboxPolicyCheck.recheck`).
+        let exceptions = writable.map { "(subpath \(quote($0)))" }.joined(separator: " ")
+        let filters = runs.map { run in
+            writable.isEmpty ? "(subpath \(quote(run)))" : "(require-all (subpath \(quote(run))) (require-not (require-any \(exceptions))))"
+        }
+        var literals: [String] = []
+        var named = Set<String>()
+        func literal(_ path: String) { if named.insert(path).inserted { literals.append("(literal \(quote(path)))") } }
+        for (home, run) in zip(homes, runs) {
+            literal(run); literal(run + "/" + engineSocketName); literal(home)
+            var parent = home
+            while let split = PathBytes.splitAtLastSlash(parent), !split.head.isEmpty {
+                parent = split.head
+                literal(parent)
+            }
+        }
+        return ["(deny network-outbound " + runs.map { "(remote unix-socket (subpath \(quote($0)))) (subpath \(quote($0)))" }.joined(separator: " ") + ")",
+                "(deny file-write* " + (filters + literals).joined(separator: " ") + ")"]
     }
 
     /// The system trees a confined run reads (the PDF reader, every `brahma-helper` call, Ruling S8-R1). Nothing else of
