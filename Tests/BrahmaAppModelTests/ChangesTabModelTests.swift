@@ -555,22 +555,36 @@ func eventuallyAsync(timeout: Duration = .seconds(60), _ cond: () async throws -
     @Test func boardReloadsOffTheTick() async throws {
         #expect(ChangesTabModel.boardInterval == ChangesLimits.idleInterval)
         let cw = try await ChangesWorld.make()
+        try await cw.publish()
         let app = await cw.w.app()
-        let changes = try #require(app.changes)
+        // The app's model on the test's clock: its loop reloads when this clock moves by the interval, whatever the load.
+        let (changes, _) = try cw.model()
+        app.changes = changes
+        let clock = cw.live.modelClock
         #expect(changes.boardLoads == 0)
         app.apply(.changes(key: cw.key))
         try await eventually { changes.boardLoads == 1 && !changes.rows.isEmpty }
+        await clock.waitForSleepers(1)
         for _ in 0..<10 { await app.tick() }
+        // A reload a tick asked for (also one it started and did not wait for) would have run by now.
         try await Task.sleep(for: .milliseconds(300))
         #expect(changes.boardLoads == 1, "ten ticks reload nothing")
+        // The loop's own cadence: nothing before the interval, one reload at it.
+        clock.advance(by: ChangesTabModel.boardInterval - .milliseconds(1))
+        #expect(clock.sleepers == 1, "the loop sleeps the whole interval")
+        clock.advance(by: .milliseconds(1))
+        try await eventually { changes.boardLoads == 2 }
+        await clock.waitForSleepers(1)
         #expect(changes.rows.first?.key == cw.key)
         // An explicit refresh (an owner action) reloads once; stopping ends the loop.
         await changes.refresh()
-        #expect(changes.boardLoads == 2)
+        #expect(changes.boardLoads == 3)
         app.selectPreviewTab(nil)
         await app.tick()
+        try await eventually { clock.sleepers == 0 }
+        clock.advance(by: ChangesTabModel.boardInterval * 2)
         try await Task.sleep(for: .milliseconds(200))
-        #expect(changes.boardLoads == 2 && !changes.isRunning)
+        #expect(changes.boardLoads == 3 && !changes.isRunning)
     }
 
     /// I-4 / M-3 / M-4 / M-8: a tainted live diff shows a TAINTED chip whose reason is gated as a final string (a stored value or a

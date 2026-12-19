@@ -159,6 +159,7 @@ extension Orchestrator {
             return
         }
         var wanted: [String: SandboxCanaryKey] = [:]
+        var current: SandboxCanaryKey?
         let entries = SandboxCanary.shapes(of: companies)
         for entry in entries {
             guard let shape = await canarySpecShape(entry.spec) else { continue }
@@ -169,6 +170,7 @@ extension Orchestrator {
                 canaryWatchProblem = "\(error)"
                 return
             }
+            current = key
             let verified: Bool
             do { verified = try store.sandboxVerified(key) } catch {
                 log("sandbox canary watch: \(error)")
@@ -194,6 +196,13 @@ extension Orchestrator {
         let standardAsked = store.holdClaudeUpdatesForSpawn()
         canaryStaleSpecKeys = canaryStaleSpecKeys.filter { used.contains($0.key) || ($0.key == Self.specShapeCacheKey(.standard) && standardAsked) }
         pruneCanaryFailures()
+        // The look at the failures the Store remembers, also those of an earlier engine: of another CLI build, probe set or macOS
+        // than now, nobody asks any more; a key `brahma canary run` passed is settled with no agent waiting for it.
+        if let now = current {
+            settleCanaryFailures { key in
+                key.fingerprint != now.fingerprint || key.osVersion != now.osVersion || key.macOSBuild != now.macOSBuild
+            }
+        }
         let stopped: Bool
         do { stopped = try store.engineStopped() != nil } catch { stopped = true }
         guard !stopped, !engineStoppedNow else { return }
@@ -308,10 +317,7 @@ extension Orchestrator {
         buildWaiting = buildWaiting.filter { canaryWaiting[$0.key] != nil }
         pruneCanaryFailures()
         // The pinned alert is answered once no key that agents still wait on is failing (M2).
-        if freed, canaryFailedAt.isEmpty {
-            let now = clock()
-            attempt { try store.resolveSandboxCheckAlert(now: now) }
-        }
+        if freed { settleCanaryFailures() }
         let asked = Set(canaryWaiting.values)
         for key in asked.sorted(by: { $0.text < $1.text }) { scheduleCanary(key) }
         for key in canaryWanted.values.filter({ !asked.contains($0) }).sorted(by: { $0.text < $1.text }) { scheduleCanary(key) }
@@ -323,12 +329,36 @@ extension Orchestrator {
     /// A key whose run verified another shape keeps it while its stale-shape record lives (S7c fix round 2, I-new): the same
     /// key asked for again after a recompile is still in back-off.
     func pruneCanaryFailures() {
-        // The probe's smoke key (Task 13) keeps its back-off too, so its retries stay paced.
-        let live = Set(canaryWaiting.values.map(\.text)).union(canaryWanted.keys).union(canaryStaleSpecKeys.values.map(\.text))
-            .union([modelProbeCanaryWait?.text].compactMap { $0 })
+        let live = askedCanaryKeys
+        let gone = Set(canaryFailedAt.keys).subtracting(live)
         canaryFailedAt = canaryFailedAt.filter { live.contains($0.key) }
         canaryFailures = canaryFailures.filter { live.contains($0.key) }
         canaryGatewayRoutes = canaryGatewayRoutes.filter { live.contains($0.key) }
+        if !gone.isEmpty { settleCanaryFailures { gone.contains($0.text) } }
+    }
+
+    /// The keys an agent waits on or the engine wants, a stale-shape record's, and the probe's smoke key (Task 13: it keeps its
+    /// back-off too, so its retries stay paced).
+    private var askedCanaryKeys: Set<String> {
+        Set(canaryWaiting.values.map(\.text)).union(canaryWanted.keys).union(canaryStaleSpecKeys.values.map(\.text))
+            .union([modelProbeCanaryWait?.text].compactMap { $0 })
+    }
+
+    /// The Store's recorded failures, seen by the engine (`Store.settleCanaryFailures`); the alert is answered and the status
+    /// follows with them. `unasked`: the keys nobody asks for any more.
+    func settleCanaryFailures(unasked: (SandboxCanaryKey) -> Bool = { _ in false }) {
+        let now = clock(), asked = askedCanaryKeys, failing = Set(canaryFailedAt.keys)
+        attempt { try store.settleCanaryFailures(asked: asked, failing: failing, now: now, unasked: unasked) }
+        showCanaryVerdict()
+    }
+
+    /// The status shows what the Store remembers, so an engine started now would say the same. Never a pass while a key this
+    /// engine asks for is failing (a failure that could not be recorded).
+    private func showCanaryVerdict() {
+        attempt {
+            guard let verdict = try store.lastCanaryVerdict(), !verdict.passed || canaryFailedAt.isEmpty else { return }
+            gauges.set(canary: verdict)
+        }
     }
 
     /// Whether `agent` still waits for a canary (the backstop in `launch`): until its key passed, or its company no longer runs
@@ -471,19 +501,22 @@ extension Orchestrator {
                 try store.recordCanary(key, cliKey: cliKey, detail: run.detail, now: now, resolveAlert: resolve)
             }
             attempt { try MeasureRecorder.recordCanary(store: store, passed: true, now: now) }   // Plan X6a: measure's counter
-            // Another key that agents wait on still fails: the status goes on saying so.
-            if resolve { gauges.set(canary: .init(passed: true, detail: "claude \(key.cliVersion ?? "?")", at: now)) }
+            // While another key's failure stands the status goes on saying so.
+            settleCanaryFailures()
             log("sandbox canary passed (claude \(key.cliVersion ?? "?"))")
             return
         }
         canaryFailedAt[key.text] = AwakeTime.uptime()
         canaryFailures[key.text, default: 0] += 1
+        // The key may never be asked for again as it is (both cases below): after a restart another key's pass ends its failure.
+        var unasked = false
         // S7c fix round 1 (M5): an engine-wanted run built from a standard work turn (`canarySpecs`) that verified another shape:
         // the cached compiled shape of that turn is stale. It is forgotten and the key is no longer wanted, so the next watch
         // compiles the shape again and asks for the current key; agents waiting on the build with this key go back to their gate.
         // S7c fix round 2 (I-new): the key's failure state is kept (`canaryStaleSpecKeys`): a recompile to the same shape asks
         // for the same key text, which stays in back-off; a new shape is a new key and runs at once.
         if let verified = run.verified, verified.shape != key.shape, canarySettings[key.text] == nil, let spec = canarySpecs[key.text] {
+            unasked = true
             canarySpecShapes[Self.specShapeCacheKey(spec)] = nil
             canaryStaleSpecKeys[Self.specShapeCacheKey(spec)] = key
             canaryWanted[key.text] = nil
@@ -496,6 +529,7 @@ extension Orchestrator {
         // its agents go back to the gate, which asks for the current key, and the watch computes the engine's keys again.
         if let verified = run.verified,
            verified.fingerprint != key.fingerprint || verified.osVersion != key.osVersion || verified.macOSBuild != key.macOSBuild {
+            unasked = true
             canaryWaiting = canaryWaiting.filter { $0.value != key }
             buildWaiting = buildWaiting.filter { canaryWaiting[$0.key] != nil }
             canaryWanted[key.text] = nil
@@ -509,8 +543,11 @@ extension Orchestrator {
         var bad = run.items.filter { $0.status != .pass }.map { "\($0.name): \($0.detail)" }
         if run.verified != key, !run.items.isEmpty { bad.append("canary shape differs from the turn's (nothing recorded)") }
         let detail = bad.isEmpty ? "the canary reported nothing" : bad.joined(separator: "; ")
-        gauges.set(canary: .init(passed: false, detail: Store.flat(detail, max: 400), at: now))
         log("sandbox canary did not pass: \(detail)")
+        // Shown first as it is, in case it cannot be recorded; then as the Store has it.
+        gauges.set(canary: .init(passed: false, detail: "the last check failed", at: now))
+        attempt { try store.recordCanaryFailure(key, detail: Store.flat(detail, max: 400), unasked: unasked, now: now) }
+        showCanaryVerdict()
         attempt { try MeasureRecorder.recordCanary(store: store, passed: false, now: now) }
         attempt {
             try store.writer.write { db in

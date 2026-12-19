@@ -4225,7 +4225,6 @@ func Store.reserveTurnQuota
 func Store.resetItemSession
 func Store.resolveDiffComment
 func Store.resolveRef
-func Store.resolveSandboxCheckAlert
 func Store.resource
 func Store.resourceScopeLabel
 func Store.resources

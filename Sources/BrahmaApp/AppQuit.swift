@@ -67,11 +67,13 @@ final class AppQuit: NSObject {
 /// "Stop the engine and quit?", asked while work runs. It runs from a run-loop source, never inside a main-queue block: the
 /// main queue goes on being served, so signals are heard while it is open.
 @MainActor
-final class StopEngineAlert {
+final class StopEngineAlert: NSObject {
     private var open = false
     private var ended = false
+    /// The owner's click, kept here: an `end` right after it would replace the modal's own result.
+    private var answer: Bool?
 
-    /// True to stop the engine and quit; false when cancelled, or ended (`end`).
+    /// True to stop the engine and quit; false when cancelled, or ended (`end`) before a click.
     func ask(_ question: String) async -> Bool {
         ended = false
         return await withCheckedContinuation { continuation in
@@ -88,17 +90,28 @@ final class StopEngineAlert {
         alert.alertStyle = .warning
         alert.messageText = "Stop the engine and quit?"
         alert.informativeText = question
-        alert.addButton(withTitle: "Stop and Quit")
-        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Stop and Quit").action = #selector(stopAndQuit(_:))
+        alert.addButton(withTitle: "Cancel").action = #selector(cancel(_:))
+        for button in alert.buttons { button.target = self }
+        answer = nil
         open = true
         defer { open = false }
-        return alert.runModal() == .alertFirstButtonReturn
+        _ = alert.runModal()
+        return answer == true
     }
 
-    /// Closes the alert, if it is open or about to open, without an answer.
+    @objc private func stopAndQuit(_ sender: Any?) { close(with: true) }
+    @objc private func cancel(_ sender: Any?) { close(with: false) }
+
+    private func close(with yes: Bool) {
+        answer = yes
+        NSApp.stopModal()
+    }
+
+    /// Closes the alert, if it is open or about to open, without an answer. One already clicked closes with its answer.
     func end() {
         ended = true
-        guard open else { return }
+        guard open, answer == nil else { return }
         NSApp.stopModal(withCode: .abort)
         // The modal loop looks at the stop only after an event.
         if let wake = NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,

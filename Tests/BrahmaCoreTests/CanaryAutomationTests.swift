@@ -20,8 +20,11 @@ final class AutoCanary: SandboxCanaryRunning, @unchecked Sendable {
     private var _keys: [SandboxCanaryKey] = []
     private var _specs: [SandboxCanary.TurnSpec?] = []
     private var _verifiedShape: String?
+    private var _failing: Set<String> = []
     init(passes: Bool) { _passes = passes }
     var passes: Bool { get { lock.withLock { _passes } } set { lock.withLock { _passes = newValue } } }
+    /// The shapes whose runs fail whatever `passes` says.
+    var failing: Set<String> { get { lock.withLock { _failing } } set { lock.withLock { _failing = newValue } } }
     /// A shape the run reports verifying instead of the asked key's (a canary turn that compiled differently: S7c fix round 1, M5).
     var verifiedShape: String? { get { lock.withLock { _verifiedShape } } set { lock.withLock { _verifiedShape = newValue } } }
     var keys: [SandboxCanaryKey] { lock.withLock { _keys } }
@@ -29,7 +32,7 @@ final class AutoCanary: SandboxCanaryRunning, @unchecked Sendable {
     var specs: [SandboxCanary.TurnSpec?] { lock.withLock { _specs } }
 
     private func verdict(_ key: SandboxCanaryKey, spec: SandboxCanary.TurnSpec?) -> CanaryRun {
-        let (ok, shape) = lock.withLock { _keys.append(key); _specs.append(spec); return (_passes, _verifiedShape) }
+        let (ok, shape) = lock.withLock { _keys.append(key); _specs.append(spec); return (_passes && !_failing.contains(key.shape), _verifiedShape) }
         var verified = key
         if let shape { verified.shape = shape }
         return CanaryRun(items: [DoctorItem(name: "sandbox-backend", status: .pass, detail: "fake"),
@@ -82,6 +85,28 @@ struct AutoWorld {
             $0.kind == .engineAlert && $0.subjectId == EngineAlerts.askSubject(reason: EngineAlerts.sandboxCheckReason)
                 && (!open || $0.status == .pendingOwner)
         }
+    }
+    /// The running engine's verdict, after checking that an engine started now on this store says the same.
+    func verdict(_ comment: Comment? = nil) async throws -> EngineGauges.Canary? {
+        let running = world.orchestrator.gauges.canary
+        let restarted = try World(store: world.store)
+        await restarted.orchestrator.canaryPrewarm()   // the canary's part of an engine start; without a gate nothing runs
+        #expect(restarted.orchestrator.gauges.canary == running, comment)
+        return running
+    }
+    /// The owner acknowledges every open alert.
+    func acknowledge() throws {
+        let open = try world.store.writer.read { db in try Ask.filter(Column("status") == AskStatus.pendingOwner.rawValue).fetchAll(db) }
+        for ask in open { _ = try world.store.acknowledge(askId: ask.id, now: world.clock.now, owner: .test) }
+    }
+    /// What `brahma canary run` writes for `key`.
+    func passFromTheCLI(_ key: SandboxCanaryKey) throws {
+        try world.store.recordCanary(key, cliKey: cliKey, detail: "brahma canary run", now: world.clock.now, resolveAlert: false)
+    }
+    /// The engine's next look at its keys (`watchSeconds: 0`).
+    func look() async throws {
+        await world.orchestrator.canaryWatch()
+        try await idle()
     }
     func waitingEvents(_ c: Company) throws -> [String] {
         try world.store.events(afterId: 0, companyId: c.id).map(\.text).filter { $0.hasPrefix("sandbox not verified") }
@@ -312,39 +337,179 @@ struct AutoWorld {
         #expect(verdict.at != nil)
     }
 
-    /// SVC-9 fix-check N4: acknowledging a failed check's alert does not bring the older pass back: the newest run decides, and
-    /// the verdict says when it was.
-    @Test func anAcknowledgedFailureIsStillTheVerdict() throws {
+    // MARK: SVC-9 fix-check N4: a failure stands until what failed has passed
+
+    private static func key(_ shape: String, _ fingerprint: String = "fp", version: String? = "2.1.1") -> SandboxCanaryKey {
+        SandboxCanaryKey(fingerprint: fingerprint, shape: shape, osVersion: "o", macOSBuild: "25C56", cliVersion: version)
+    }
+
+    /// No two times are compared: a failure noted at the pass's own time, within its millisecond, or with an earlier clock reading
+    /// still stands, and another key's later pass does not end it. The failed key's own pass does, whatever its time.
+    @Test(arguments: [0, 0.0002, -5, 100] as [Double]) func aFailureStandsWhateverTheTimes(after: Double) throws {
+        let store = try Store.inMemory()
+        let (a, b) = (Self.key("a"), Self.key("b"))
+        let at = Date(timeIntervalSince1970: 1_790_000_000)
+        func pass(_ key: SandboxCanaryKey, _ now: Date, resolve: Bool = true) throws {
+            try store.recordCanary(key, cliKey: "cli", detail: "t", now: now, resolveAlert: resolve)
+        }
+        try pass(b, at)
+        #expect(try store.lastCanaryVerdict() == .init(passed: true, detail: "claude 2.1.1", at: at))
+        let failed = at.addingTimeInterval(after)
+        try store.recordCanaryFailure(a, detail: "a leak", now: failed)
+        let verdict = EngineGauges.Canary(passed: false, detail: "a leak", at: failed)
+        #expect(try store.lastCanaryVerdict() == verdict)
+        for resolve in [false, true] {
+            try pass(b, at.addingTimeInterval(1000), resolve: resolve)
+            #expect(try store.lastCanaryVerdict() == verdict, "another key's pass")
+        }
+        try pass(a, failed, resolve: false)
+        #expect(try store.lastCanaryVerdict()?.passed == true)
+        // The same key failing again after its own pass.
+        try store.recordCanaryFailure(a, detail: "again", now: failed)
+        #expect(try store.lastCanaryVerdict() == .init(passed: false, detail: "again", at: failed))
+    }
+
+    /// Key A fails and the owner acknowledges it; then key B passes: still failed, also after a restart. Then A passes: passed.
+    @Test func anAcknowledgedFailureStandsBesideAnotherKeysPass() async throws {
+        let w = try AutoWorld(passes: true, watchSeconds: 0, retryAfter: 0)
+        let alpha = try w.world.company("Alpha", profile: .sandboxed)
+        let beta = try w.world.company("Beta", profile: .sandboxed)
+        try w.world.store.updateSandbox(companyId: beta.id, SandboxPatch(allowLocalBinding: false), userHome: w.world.userHome)
+        var shapes: [(shape: String, company: Company)] = []
+        for company in [alpha, beta] {
+            let current = try #require(try w.world.store.company(id: company.id))
+            let spec = try #require(SandboxCanary.shapes(of: [current]).first?.spec)
+            shapes.append((try #require(await w.world.orchestrator.canarySpecShape(spec)), company))
+        }
+        // The engine runs the due keys in their order, and A is always due here: B is the one that comes first.
+        shapes.sort { $0.shape < $1.shape }
+        let (b, a) = (shapes[0], shapes[1])
+        #expect(a.shape != b.shape)
+        w.canary.failing = [a.shape]
+        func profile(_ company: Company, _ profile: PermissionProfile) throws {
+            try w.world.store.updateSandbox(companyId: company.id, SandboxPatch(profile: profile), userHome: w.world.userHome)
+        }
+        try profile(b.company, .workspace)
+        try await w.start()
+        #expect(try w.canary.shapes == [a.shape] && w.rows() == 0, "A failed, B is not asked for yet")
+        try w.acknowledge()
+        #expect(try w.sandboxCheckAlerts(alpha, open: true).isEmpty)
+        let failed = try #require(await w.verdict("acknowledged"))
+        #expect(!failed.passed && failed.detail.contains("fake leak"))
+        try profile(b.company, .sandboxed)
+        try await w.look()
+        #expect(try w.canary.shapes == [a.shape, b.shape] && w.rows() == 1, "B passed")
+        #expect(try await w.verdict("B passed") == failed)
+        w.canary.failing = []
+        try await w.look()
+        #expect(try w.canary.shapes == [a.shape, b.shape, a.shape] && w.rows() == 2)
+        #expect(try await w.verdict("A passed")?.passed == true)
+    }
+
+    /// A pass from `brahma canary run` alone, with no agent waiting: passed after the engine's next look (which answers the
+    /// alert) and after a restart. One of another key settles nothing.
+    @Test func aPassFromTheCLIAloneSettlesTheFailure() async throws {
+        let w = try AutoWorld(passes: false, watchSeconds: 0, retryAfter: 3600)
+        let company = try w.world.company("Open", profile: .workspace)
+        try await w.start()
+        let key = try #require(w.canary.keys.first)
+        #expect(await w.world.orchestrator.canaryWaiting.isEmpty)
+        #expect(try await w.verdict("failed")?.passed == false)
+        var other = key
+        other.shape = "another"
+        try w.passFromTheCLI(other)
+        try await w.look()
+        #expect(try await w.verdict("another key passed")?.passed == false)
+        #expect(try !w.sandboxCheckAlerts(company, open: true).isEmpty)
+        try w.passFromTheCLI(key)
+        try await w.look()
+        #expect(try await w.verdict("it passed")?.passed == true)
+        #expect(try w.sandboxCheckAlerts(company, open: true).isEmpty, "the look answers the alert")
+        #expect(w.canary.keys.count == 1, "no run of the engine's own")
+    }
+
+    /// A key nobody can pass any more (the CLI was updated) does not stand for ever: another check's pass ends it, the engine's
+    /// own or the CLI's, whichever engine recorded the failure.
+    @Test(arguments: [true, false]) func aFailureOfAnEarlierBuildEndsWithTheNextPass(byTheEngine: Bool) async throws {
+        let w = try AutoWorld(passes: byTheEngine, watchSeconds: 0, retryAfter: 3600)
+        let company = try w.world.company("Open", profile: .workspace)
+        let old = Self.key("standard", "an earlier build")
+        try w.world.store.recordCanaryFailure(old, detail: "leak", now: w.world.clock.now)
+        #expect(try w.world.store.lastCanaryVerdict()?.passed == false)
+        try await w.start()
+        if !byTheEngine {
+            let key = try #require(w.canary.keys.first)
+            #expect(try await w.verdict("both fail")?.passed == false)
+            try w.passFromTheCLI(key)
+            try await w.look()
+        }
+        #expect(try await w.verdict("the current build passed")?.passed == true)
+        #expect(try w.sandboxCheckAlerts(company, open: true).isEmpty)
+    }
+
+    /// The failing key's last agent leaves (its company is no longer sandboxed) after another key passed: nobody asks for it, so it
+    /// ends; without any pass since, it stands.
+    @Test(arguments: [true, false]) func aFailureNobodyAsksForEndsWithAnotherPass(anotherPassed: Bool) async throws {
+        let w = try AutoWorld(passes: true, retryAfter: 3600)
+        let company = try w.world.company("Vault", profile: .sandboxed)
+        let eng = try w.world.hire(company, "eng-1", role: "engineer")
+        try await w.start()
+        let standard = Set(w.canary.shapes)
+        // The company's turns change between two looks of the engine: only its agent asks for the new shape, which fails.
+        try w.world.store.updateSandbox(companyId: company.id, SandboxPatch(allowLocalBinding: false), userHome: w.world.userHome)
+        w.canary.passes = false
+        try w.world.dm(company, eng, "go")
+        try await w.world.cycle(); try await w.idle()
+        let asked = try #require(await w.world.orchestrator.canaryWaiting[eng.id])
+        #expect(!standard.contains(asked.shape))
+        #expect(try await w.verdict("the agent's shape fails")?.passed == false)
+        var other = asked
+        other.shape = "another"
+        if anotherPassed { try w.passFromTheCLI(other) }
+        #expect(try await w.verdict("still asked for")?.passed == false)
+        try w.world.store.updateSandbox(companyId: company.id, SandboxPatch(profile: .workspace), userHome: w.world.userHome)
+        try w.world.dm(company, eng, "go on")
+        try await w.world.cycle(); try await w.idle()
+        #expect(await w.world.orchestrator.canaryFailedAt.isEmpty)
+        #expect(try await w.verdict("nobody asks")?.passed == anotherPassed)
+    }
+
+    /// `brahma canary run` passes a key while the engine's own run of it is going, and that run then fails: the gate takes the pass
+    /// (the key is verified, so nothing runs it again), and from the engine's next look the status says the same.
+    @Test func aPassDuringTheFailingRunCountsAsItDoesForTheGate() async throws {
+        let w = try AutoWorld(passes: true, watchSeconds: 0)
+        _ = try w.world.company("Open", profile: .workspace)
+        try await w.start()
+        let key = try #require(w.canary.keys.first)
+        try w.world.store.recordCanaryFailure(key, detail: "leak", now: w.world.clock.now)
+        #expect(try w.world.store.lastCanaryVerdict()?.passed == false && w.world.store.sandboxVerified(key))
+        try await w.look()
+        #expect(try await w.verdict("after the look")?.passed == true)
+    }
+
+    /// A store written before the failures were kept knows only the alert: failed while it is open, and after that until a pass is
+    /// newer than it. The first failure or settling pass starts the record.
+    @Test func anEarlierStoreGoesByItsAlert() throws {
         let world = try World(), store = world.store
         _ = try world.company("Open", profile: .workspace)
         func at(_ seconds: Double) -> Date { Date(timeIntervalSince1970: 1_790_000_000 + seconds) }
-        func pass(_ build: String, _ seconds: Double, resolve: Bool = true) throws {
-            try store.recordCanary(SandboxCanaryKey(fingerprint: build, shape: "s", osVersion: "o", macOSBuild: "25C56", cliVersion: build),
-                                   cliKey: build, detail: "t", now: at(seconds), resolveAlert: resolve)
+        func pass(_ seconds: Double, resolve: Bool) throws {
+            try store.recordCanary(Self.key("s"), cliKey: "cli", detail: "t", now: at(seconds), resolveAlert: resolve)
         }
-        func fail(_ seconds: Double) throws {
-            try MeasureRecorder.recordCanary(store: store, passed: false, now: at(seconds))
-            try EngineAlerts.raise(store: store, text: "Sandbox check failed", now: at(seconds), reason: EngineAlerts.sandboxCheckReason,
-                                   scope: .allCompanies(.sandboxCheck))
-        }
-        func acknowledge() throws {
-            let open = try store.writer.read { db in try Ask.filter(Column("status") == AskStatus.pendingOwner.rawValue).fetchAll(db) }
-            for ask in open { _ = try store.acknowledge(askId: ask.id, now: at(1000), owner: .test) }
-        }
-        try pass("2.1.1", 0)
-        #expect(try store.lastCanaryVerdict() == .init(passed: true, detail: "claude 2.1.1", at: at(0)))
-        try fail(100)
+        try pass(0, resolve: false)
+        #expect(try store.lastCanaryVerdict()?.passed == true)
+        try EngineAlerts.raise(store: store, text: "Sandbox check failed", now: at(100), reason: EngineAlerts.sandboxCheckReason,
+                               scope: .allCompanies(.sandboxCheck))
+        try pass(150, resolve: false)
         #expect(try store.lastCanaryVerdict() == .init(passed: false, detail: "its alert is still open", at: at(100)))
-        try acknowledge()
-        #expect(try store.lastCanaryVerdict() == .init(passed: false, detail: "no check passed since", at: at(100)))
-        try pass("2.1.2", 200)
-        #expect(try store.lastCanaryVerdict() == .init(passed: true, detail: "claude 2.1.2", at: at(200)))
-        // Another key's pass while the alert is open, then the failing one again: its alert files no second ask.
-        try fail(300)
-        try pass("2.1.3", 400, resolve: false)
-        try fail(500)
-        try acknowledge()
-        #expect(try store.lastCanaryVerdict()?.at == at(500) && store.lastCanaryVerdict()?.passed == false)
+        try pass(100, resolve: false)
+        let open = try store.writer.read { db in try Ask.filter(Column("status") == AskStatus.pendingOwner.rawValue).fetchAll(db) }
+        for ask in open { _ = try store.acknowledge(askId: ask.id, now: at(1000), owner: .test) }
+        #expect(try store.lastCanaryVerdict() == .init(passed: false, detail: "no check passed since", at: at(100)), "equal times")
+        try pass(200, resolve: false)
+        #expect(try store.lastCanaryVerdict()?.passed == true)
+        try pass(50, resolve: true)
+        #expect(try store.lastCanaryVerdict()?.passed == true, "from here on the record decides")
     }
 
     // MARK: S7c fix round 1

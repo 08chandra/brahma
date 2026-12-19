@@ -13,6 +13,12 @@ struct BrahmaApp: App {
         // The ops-console chrome draws its own 40 pt top bar under the traffic lights.
         .windowStyle(.hiddenTitleBar)
         .commands {
+            // The standard item (same title, same ⌘Q) through the app's own quit. Its own action is AppKit's `terminate`, and a
+            // second one while the first quit reads what runs exits the app at once, the engine not told to stop.
+            CommandGroup(replacing: .appTermination) {
+                Button("Quit Brahma") { AppDelegate.requestQuit() }
+                    .keyboardShortcut("q", modifiers: .command)
+            }
             // Plan C C7a: the search-and-ask palette and the OPENED slot's history.
             CommandMenu("Go") {
                 Button("Search or Ask…") { delegate.model?.openShow(presentation: .overlay) }

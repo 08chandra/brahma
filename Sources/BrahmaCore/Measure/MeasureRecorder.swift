@@ -15,8 +15,6 @@ struct MeasureRecorder {
     /// Owner-wide counters of finished sandbox canary runs (controller ruling on T5): one per run, by outcome.
     static let canaryPassCounter = "canaryPasses"
     static let canaryFailCounter = "canaryFailures"
-    /// The `measureMeta` row with the last failed run's time (seconds since 1970).
-    static let canaryFailedAtKey = "canaryFailedAt"
     /// The `measureMeta` key holding whether the reserve is breached now ('1') or not ('0'), so a breach counts once per
     /// crossing, across restarts.
     static let breachStateKey = "reserveBreachActive"
@@ -109,20 +107,9 @@ struct MeasureRecorder {
         return now
     }
 
-    /// Counts one finished canary run, owner-wide, on the owner-calendar day of `now`; a failed one's time is kept too.
+    /// Counts one finished canary run, owner-wide, on the owner-calendar day of `now`.
     static func recordCanary(store: Store, passed: Bool, now: Date) throws {
         try store.addCounter(companyId: "", name: passed ? canaryPassCounter : canaryFailCounter, day: Store.day(now, store.ownerTimeZone()),
                              delta: 1)
-        guard !passed else { return }
-        try store.writer.write { db in
-            try db.execute(sql: "INSERT OR REPLACE INTO measureMeta (key, value) VALUES (?, ?)",
-                           arguments: [canaryFailedAtKey, String(now.timeIntervalSince1970)])
-        }
-    }
-
-    /// When a canary run last failed, as far as it was noted.
-    static func canaryFailedAt(_ db: Database) throws -> Date? {
-        try String.fetchOne(db, sql: "SELECT value FROM measureMeta WHERE key = ?", arguments: [canaryFailedAtKey])
-            .flatMap(Double.init).map(Date.init(timeIntervalSince1970:))
     }
 }
