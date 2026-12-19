@@ -2200,9 +2200,10 @@ public struct GitWorkspace: Sendable {
     /// (`tar -k` keeps the first): such a tree is refused. macOS volumes never tell Unicode normalization forms apart (NFC
     /// and NFD of one name are one file); a case-insensitive volume (the exports' own, asked of its descriptor) also folds
     /// case. Names are keyed as that volume folds them (`PathFold`) under Swift's canonical equivalence, and two names collide
-    /// when their keys match while their bytes differ (`utf8.elementsEqual`). Directories too: two spellings of one directory
-    /// name would be unpacked into one directory, where a file of one stands among the other's. A listing
-    /// too long to read whole is refused rather than exported unchecked.
+    /// when their keys match while their bytes differ (`utf8.elementsEqual`). Directories too, unless they differ only in the
+    /// case of ASCII letters: real repositories hold `Docs/` and `docs/`, whose files unpack side by side into one directory
+    /// (two files of one name in them still collide). Any other second spelling of a directory is refused. A listing too
+    /// long to read whole is refused rather than exported unchecked.
     private func refuseCollidingPaths(_ git: GitCommand, commit: String, on exports: EngineFiles.OpenDirectory) throws {
         #if canImport(Darwin)
         let foldsCase = fpathconf(exports.fd, _PC_CASE_SENSITIVE) != 1
@@ -2216,23 +2217,31 @@ public struct GitWorkspace: Sendable {
         guard !out.cut else {
             throw UnexportableTree(reason: "the tree of \(commit.prefix(7)) is too large to inspect for colliding paths (over \(collisionListingLimit) bytes listed)")
         }
-        var seen: [String: String] = [:]
+        var seen: [String: (path: String, tree: Bool)] = [:]
         var collisions: [String] = []
         for raw in out.stdout.split(separator: 0, omittingEmptySubsequences: true) {
             let entry = String(decoding: raw, as: UTF8.self)
             guard let tab = entry.firstIndex(of: "\t") else { continue }
             let path = String(entry[entry.index(after: tab)...])
+            let tree = entry[..<tab].split(separator: " ").dropFirst().first == "tree"
             let folded = foldsCase ? PathFold.fold(path) : path
-            if let other = seen[folded], !other.utf8.elementsEqual(path.utf8) {
-                collisions.append("\(Self.flatName(other)) and \(Self.flatName(path))")
+            if let other = seen[folded], !other.path.utf8.elementsEqual(path.utf8),
+               !(other.tree && tree && Self.differOnlyInASCIICase(other.path, path)) {
+                collisions.append("\(Self.flatName(other.path)) and \(Self.flatName(path))")
                 if collisions.count == 3 { break }
             } else if seen[folded] == nil {
-                seen[folded] = path
+                seen[folded] = (path, tree)
             }
         }
         guard collisions.isEmpty else {
             throw UnexportableTree(reason: "paths that differ only in case or Unicode form collide on this volume: \(collisions.joined(separator: "; "))")
         }
+    }
+
+    /// Whether the bytes of `a` and `b` are the same but for the case of ASCII letters.
+    private static func differOnlyInASCIICase(_ a: String, _ b: String) -> Bool {
+        func lower(_ byte: UInt8) -> UInt8 { (0x41...0x5A).contains(byte) ? byte | 0x20 : byte }
+        return a.utf8.elementsEqual(b.utf8) { lower($0) == lower($1) }
     }
 
     private static func oneLine(_ error: any Error) -> String { oneLine("\(error)") }

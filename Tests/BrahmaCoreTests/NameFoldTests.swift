@@ -49,10 +49,14 @@ import Glibc
         let scratch = try tempDir()
         let env = ["GIT_INDEX_FILE": scratch.appending(path: "index").path]
         try f.git(["read-tree", "refs/heads/main"], env: env)
+        var info = ""
         for (n, path) in paths.enumerated() {
-            let blob = try f.git(["hash-object", "-w", try f.write("blob-\(n)", "text \(n)\n", in: scratch).path])
-            try f.git(["-c", "core.precomposeunicode=false", "update-index", "--add", "--cacheinfo", "100644,\(blob),\(path)"], env: env)
+            info += "100644 \(try f.git(["hash-object", "-w", try f.write("blob-\(n)", "text \(n)\n", in: scratch).path]))\t\(path)\n"
         }
+        // By a file, not arguments: Foundation hands a process its arguments in one Unicode form.
+        let list = scratch.appending(path: "index-info")
+        try Data(info.utf8).write(to: list)
+        try f.git(["-c", "core.precomposeunicode=false", "update-index", "--index-info"], env: env, input: list)
         let commit = try f.git(["commit-tree", try f.git(["write-tree"], env: env), "-p", "refs/heads/main", "-m", "paths"])
         try f.git(["update-ref", "refs/heads/item/V-1", commit])
         return commit
@@ -63,9 +67,13 @@ import Glibc
         let home = try tempDir()
         let f = try GitFixture(files: ["a.txt": "one"])
         let ws = GitWorkspace(root: f.root, mergeDirectory: home.appending(path: "run/merge/c1"), exportHome: home)
-        // Two directories with nothing in common but their folded name; a directory deeper; two files; a file and a directory.
-        for (n, paths) in [["tests/a.py", "te\u{17F}ts/b.py"], ["Docs/a.md", "docs/b.md"], ["x/stra\u{DF}e/a", "x/strasse/b"],
-                           ["pytest.ini", "pyte\u{17F}t.ini"], ["tools", "tool\u{17F}/a"]].enumerated() {
+        // Two directories with nothing in common but their folded name (a lookalike letter, another Unicode form, with a case
+        // difference too, below two that differ only in case); two files, also in two such directories; a file and a directory.
+        for (n, paths) in [["tests/a.py", "te\u{17F}ts/b.py"], ["te\u{17F}ts/a.py", "tests/b.py"], ["x/stra\u{DF}e/a", "x/strasse/b"],
+                           ["caf\u{E9}/a", "cafe\u{301}/b"], ["Caf\u{E9}/a", "caf\u{C9}/b"], ["Tests/a", "te\u{17F}ts/b"],
+                           ["Docs/a", "docs/b", "doc\u{17F}/c"], ["Docs/tests/a", "docs/te\u{17F}ts/b"],
+                           ["pytest.ini", "pyte\u{17F}t.ini"], ["Docs/a.md", "docs/A.md"], ["docs/a.md", "Docs/a.md"], ["Docs/pytest.ini", "docs/pyte\u{17F}t.ini"],
+                           ["tools", "tool\u{17F}/a"], ["Docs", "docs/a"], ["docs", "Docs/a"]].enumerated() {
             let c = try commit(f, paths)
             let error = try #require(throws: UnexportableTree.self, "\(paths)") { try ws.addEngineExport(runId: "run-\(n)", commit: c) }
             #expect(error.reason.contains("collide"), "\(error)")
@@ -75,6 +83,19 @@ import Glibc
         let out = try ws.addEngineExport(runId: "run-ok", commit: try commit(f, paths))
         for (n, path) in paths.enumerated() {
             #expect(try String(contentsOf: out.appending(path: path), encoding: .utf8) == "text \(n)\n", "\(path)")
+        }
+    }
+
+    /// Two directories that differ only in ASCII case, as real repositories hold: exported as one directory with the files of both.
+    @Test func directoriesThatDifferOnlyInASCIICaseAreExported() throws {
+        let home = try tempDir()
+        let f = try GitFixture(files: ["a.txt": "one"])
+        let ws = GitWorkspace(root: f.root, mergeDirectory: home.appending(path: "run/merge/c1"), exportHome: home)
+        for (n, paths) in [["Docs/x", "docs/y"], ["docs/x", "Docs/y"], ["Docs/API/x", "docs/api/y", "DOCS/Api/z"], ["Straße/Img/x", "straße/img/y"]].enumerated() {
+            let out = try ws.addEngineExport(runId: "run-\(n)", commit: try commit(f, paths))
+            for (k, path) in paths.enumerated() {
+                #expect(try String(contentsOf: out.appending(path: path), encoding: .utf8) == "text \(k)\n", "\(path)")
+            }
         }
     }
 
