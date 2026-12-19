@@ -4914,9 +4914,15 @@ $ brahma engine install --help
 OVERVIEW: Install and load the engine's login service for this data home (owner
 only).
 
-USAGE: brahma engine install
+A running engine is stopped and started again by the login service. Its running
+turns finish first (nothing new starts meanwhile, for at most 10 minutes);
+--now interrupts them instead.
+
+USAGE: brahma engine install [--now]
 
 OPTIONS:
+  --now                   Interrupt running turns instead of waiting for them
+                          to finish.
   -h, --help              Show help information.
 
 [stderr]

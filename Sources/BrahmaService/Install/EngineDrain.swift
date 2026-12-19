@@ -112,10 +112,13 @@ public enum EngineDrain {
         }
     }
 
-    /// Releases the hold; best effort (the lease ends on its own).
+    /// Releases the hold. One that is not released ends with its lease: said, not thrown.
     static func release(paths: BrahmaPaths, build: BuildStamp?) {
         guard ServiceLockRecord.live(paths) != nil else { return }
-        _ = try? send(ReleaseHold(), paths: paths, build: build)
+        do { _ = try send(ReleaseHold(), paths: paths, build: build) } catch {
+            FileHandle.standardError.write(Data(("brahma: the engine's hold was not released (\(TerminalText.sanitize("\(error)"))); "
+                                                 + "it ends by itself within \(leaseSeconds) s\n").utf8))
+        }
     }
 
     /// Stops the live service now (`Shutdown(now)`: running turns are interrupted), owner proof from `<home>/owner.key`.
