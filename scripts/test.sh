@@ -162,6 +162,7 @@ watchdog=""
 if [ -n "$timeout_s" ]; then
   ( sleep "$timeout_s"; kill -USR1 $$ 2>/dev/null ) &
   watchdog=$!
+  disown "$watchdog" 2>/dev/null   # its end is not reported as a job
 fi
 while :; do
   wait "$runpid"; status=$?

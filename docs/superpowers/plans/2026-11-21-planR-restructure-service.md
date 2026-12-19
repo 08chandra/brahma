@@ -500,7 +500,7 @@ Tick participants 1–28, `TurnLauncher`, the test-target split and the optional
 | `Suspend`, `Resume` | yes | not compared (`.suspender` sends no stamp) | acknowledged at once (no engine running) | `Suspend` stacks; `Resume` only from the same `holderPid` | suspender |
 | `Shutdown` | yes | yes | yes | yes | app, cli |
 | `RestartForUpgrade` | yes | yes | yes | **deferred** until the last `Resume` (answered `accepted(deferredUntilResume: true)`) | app, cli |
-| `HoldForUpgrade`, `ReleaseHold` | yes | yes | yes | a new `HoldForUpgrade` **refused**, a renewal accepted; `ReleaseHold` yes | app |
+| `HoldForUpgrade`, `ReleaseHold` | yes | yes | yes | a new `HoldForUpgrade` **refused**, a renewal accepted; `ReleaseHold` yes | app, cli (SVC-9 fix-check) |
 - **`public enum LocalSocket`** (BrahmaSafety): `listen(runDir: String, name: String) throws(LocalSocketError) -> Int32` and `connect(runDir: String, name: String) throws(LocalSocketError) -> Int32`:
   - opens `runDir` with `O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC` and requires that descriptor to be owned by `getuid()` with mode 0700;
   - builds the **absolute** path `runDir + "/" + name` and refuses it with `.pathTooLong(bytes:)` (text names `BRAHMA_HOME` as the fix) if its UTF-8 length is **over 103 bytes**. No `bindat`/`connectat` (absent on macOS); no `fchdir` trick (process-wide);
@@ -780,6 +780,18 @@ if !runDirs.isEmpty {
     - m3: the parked plist is beside `LaunchAgents` only for the default home (`<home>/LaunchAgents-parked` otherwise).
     - m4: the capture log is trimmed during the run too (every 256 log lines).
   - C: tests keep defaults in memory (`DefaultsStore`, `MemoryDefaults`; no `UserDefaults` suite), and `scripts/test.sh` fails a run that makes new `brahma.tests.*`/`brahma.mapbench.*` plists in `~/Library/Preferences`. The ~4,000 left by earlier runs are the owner's to remove.
+- **Fix-check minors (2026-12-18).**
+  - **A switch over running turns is never silent** (`EngineDrain`, BrahmaService). Settings › Engine › Install and Use this app's engine, the boot's repoint choice and `brahma engine install` all wait by default: the engine is held (`HoldForUpgrade`, a 60 s lease renewed each second: nothing new starts) until no turn runs, then the program is switched under the hold. Past 10 min, on a cancel, or when the engine does not take the hold, nothing is switched, the hold is released and the owner chooses again. Interrupting is an explicit second choice ("Interrupt them"; `--now` in the CLI).
+    - The app asks first when turns run ("N turns are running: wait for them to finish, or interrupt them."); it counts them under the hold, so one that starts between the last status and the click is never cut. An engine that does not say how many it runs is asked about, not assumed idle (`RunningTurns.unknown`).
+    - `statusReport` now fills `runningByCompany` (it was always empty, so Settings › Engine showed 0 running turns), from a lock-held copy (`Orchestrator.runningTurnsNow`), so a busy engine still answers its status.
+    - `HoldForUpgrade` and `ReleaseHold` are open to the `cli` role too (owner proof as before; the CLI already has `Shutdown`).
+    - `ensureCurrent` no longer rewrites on its own a plist whose program is gone while its service runs turns: `needsOwner`, the same choice.
+  - **A failed install brings back what it stopped.** `ServiceInstaller.replace` loads the old plist again; when no job ends up loaded, the service it stopped (unmanaged, or the loaded job's) is started unmanaged with its own executable (`proc_pidpath`; this app's `brahma` when that is gone). The hold is released and the repoint offer stands.
+  - **Boot "Updating"** for 30 s (awake time, `StoreBoot.slowAfter`) offers Retry, Quit and Engine settings (the live engine's pid, build, state and running turns, and Stop the engine now). Retry while an older engine finishes: a new ask and a new wait. Retry while waiting for running turns before a repoint: that wait ends and the owner chooses again.
+  - `ClientStore`: under a service whose order cannot be told, the LaunchAgent is checked first (`needsOwner` → the repoint choice), so "restart it on this version" can never bring back the same other program.
+  - `StoreError.migrationPending` and the service's refusal speak service mode (the engine service migrates when it starts on this version).
+  - Tests: `TestReap.wait` replaces every bare `waitUntilExit` (an exit event, 10 s for a child already told to stop and 600 s for a command run, then SIGKILL and an issue naming the pid); `scripts/test.sh --timeout` samples the test process into the log before it stops a hung run; its prefs check also matches `brahma-test-drops-*`; `MemoryDefaults.bool` coerces like `UserDefaults`; a CLI test covers the owner-stopped marker (Shutdown and SIGTERM write it, a start clears it, SIGKILL leaves none).
+  - WebKit content rule lists compile into `<home>/cache/webkit-rule-lists`, never `~/Library/WebKit/<bundle id>`. A harness launch keeps the app's keys in memory (`AppDefaults.store`). The scratch user home launcher (`CFFIXED_USER_HOME`, `-ApplePersistenceIgnoreState`) stays behind `BRAHMA_HARNESS_SCRATCH_HOME=1`: a smoke run under it still made `~/Library/Preferences/<copy id>.plist` (AppKit's keys go through cfprefsd), removed by the cleanup as before. The existing `~/Library/WebKit/dev.brahma.harness.*` folders are the owner's to remove.
 
 ### Task 20 (SVC-10): Docs, measurements, cleanup, merge
 
