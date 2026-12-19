@@ -6,7 +6,8 @@ import Glibc
 #endif
 
 /// Runs a command as `/usr/bin/sandbox-exec -p <profile> /bin/sh -c <command>` (`SeatbeltProfile`), with 3a's process
-/// handling (`GroupRun`, `ProcessGroupChild`): its own process group, stdin `/dev/null`, a 1 MB output cap, SIGTERM then
+/// handling (`GroupRun`, `ProcessGroupChild`): its own session (so its own process group, and no way to join one of the
+/// engine's: `setpgid` across sessions fails; and no controlling terminal), stdin `/dev/null`, a 1 MB output cap, SIGTERM then
 /// `termGrace` (5 s of awake time) then SIGKILL to the group; never a signal to a group it has reaped.
 ///
 /// The environment is `environment` plus:
@@ -172,7 +173,7 @@ public struct SeatbeltRunner: SandboxedRunner {
             return GroupRun.fail("could not run the program in the sandbox: \(program) is not one its policy runs", outputURL: outputURL)
         }
         return runHere(program: arguments, cwd: cwd, environment: environment, timeout: timeout, outputURL: outputURL, policy: policy,
-                       port: nil, cancel: GroupRun.CancelFlag(), groups: ChildGroups.current, stdout: (stdoutURL, stdoutCap), newSession: true)
+                       port: nil, cancel: GroupRun.CancelFlag(), groups: ChildGroups.current, stdout: (stdoutURL, stdoutCap))
     }
 
     /// `command` as `sandbox-exec` runs it: through `/bin/sh -c`.
@@ -180,8 +181,7 @@ public struct SeatbeltRunner: SandboxedRunner {
 
     /// One run, start to end, on the current thread: `prepare`, the run, the B-I4 sweep, the temp removal.
     func runHere(program: [String], cwd: URL, environment: [String: String], timeout: Duration, outputURL: URL, policy: ValidatedPolicy,
-                 port: UInt16?, cancel: GroupRun.CancelFlag, groups: ChildGroups?, stdout: (url: URL, cap: Int)? = nil,
-                 newSession: Bool = false) -> CheckOutcome {
+                 port: UInt16?, cancel: GroupRun.CancelFlag, groups: ChildGroups?, stdout: (url: URL, cap: Int)? = nil) -> CheckOutcome {
         let (grace, clock) = (termGrace, self.clock)
         let seconds = Double(timeout.components.seconds) + Double(timeout.components.attoseconds) / 1e18
         // Everything the run starts is newer than this; it bounds the B-I4 sweep so a recycled pid is never killed.
@@ -196,7 +196,7 @@ public struct SeatbeltRunner: SandboxedRunner {
         var result = GroupRun.run(executable: Self.sandboxExec, arguments: prepared.arguments,
                                   workingDirectory: cwd, timeout: seconds, outputURL: outputURL,
                                   environment: prepared.environment, termGrace: grace, clock: clock, cancel: cancel,
-                                  groups: groups, memoryLimit: policy.memoryLimit, stdout: stdout, newSession: newSession)
+                                  groups: groups, memoryLimit: policy.memoryLimit, stdout: stdout, newSession: true)
         // B-I4: kill anything the run left behind, recognized by the run's marker (even if it deleted its
         // checkout). N2: killed stragglers leave the outcome as it is (tools that daemonize are normal) and are
         // reported; only ones that could not be killed or classified, or an unreadable process table, make the
@@ -226,7 +226,8 @@ public struct SeatbeltRunner: SandboxedRunner {
         let child: ProcessGroupChild
         do {
             child = try ProcessGroupChild.spawn(executable: Self.sandboxExec, arguments: prepared.arguments,
-                                                environment: prepared.environment, workingDirectory: cwd, output: fds[1])
+                                                environment: prepared.environment, workingDirectory: cwd, output: fds[1],
+                                                newSession: true)
         } catch {
             close(fds[0]); close(fds[1]); close(file)
             throw error
@@ -256,9 +257,9 @@ extension StragglerReport {
     public static let unreported = StragglerReport(checkout: nil, result: SweepResult(killed: [], survivors: [], tableUnreadable: true))
 }
 
-/// A process `SeatbeltRunner.spawn` started (the leader of its own group). A reaper thread waits for the leader without
-/// reaping it, sweeps what is left of its group, then reaps it; every signal goes through `ProcessGroupChild`, so none is
-/// ever sent after the reap.
+/// A process `SeatbeltRunner.spawn` started (the leader of its own session, so of its own group). A reaper
+/// thread waits for the leader without reaping it, sweeps what is left of its group, then reaps it; every signal goes
+/// through `ProcessGroupChild`, so none is ever sent after the reap.
 public final class SeatbeltProcess: SandboxedProcess, @unchecked Sendable {
     let child: ProcessGroupChild
     private let capture: OutputCapture

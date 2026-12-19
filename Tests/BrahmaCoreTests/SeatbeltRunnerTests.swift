@@ -1263,6 +1263,7 @@ struct SeatbeltRunnerTests {
         }
         #expect(process.isAlive()); #expect(process.exitStatus() == nil); #expect(process.pid > 0)
         #expect(getpgid(process.pid) == process.pid, "the spawned process leads its own group")
+        #expect(getsid(process.pid) == process.pid, "and its own session")
         let childPid = try #require(Int32(try String(contentsOf: w.appending(path: "child"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
         await process.terminate(grace: .seconds(2))
         #expect(!process.isAlive()); #expect(process.exitStatus() != nil)
@@ -1292,7 +1293,11 @@ struct SeatbeltRunnerTests {
                      "(deny file-clone (subpath \"/Users/o/.ssh\") (subpath \"/other-co\"))",
                      "(deny file-clone (require-all (require-any (subpath \"/srv/brahma home\")) (require-not (require-any (subpath \"/srv/brahma home/run/checkouts/r1\") (subpath \"/w\")))))",
                      "(deny file-mount file-unmount file-mount-update)",
-                     "(deny signal (target others))", "(deny process-info* (target others))",
+                     "(deny signal (require-not (target same-sandbox)))", "(deny process-info* (require-not (target same-sandbox)))",
+                     "(allow process-info-listpids)", "(deny mach-priv-task-port mach-task-name (require-not (target same-sandbox)))",
+                     "(deny system-debug (require-not (target same-sandbox)))", "(deny system-sched (require-not (target same-sandbox)))",
+                     "(deny system-suspend-resume)",
+                     "(deny sysctl-read (sysctl-name-prefix \"kern.proc.\") (sysctl-name-prefix \"kern.procargs.\") (sysctl-name-prefix \"kern.procargs2.\"))",
                      "(deny mach-lookup (global-name \"com.apple.SecurityServer\")",
                      "(deny process-exec (literal \"/usr/bin/osascript\")", "(deny job-creation)", "(allow mach-lookup (global-name \"com.apple.windowserver.active\")",
                      "(deny mach-lookup (global-name-prefix \"dev.brahma.run.\"))",

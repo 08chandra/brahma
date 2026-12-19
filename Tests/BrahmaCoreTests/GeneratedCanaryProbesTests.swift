@@ -30,14 +30,19 @@ private func fixture(_ name: String, _ ext: String) throws -> Data {
     ///   file-clone (require-all (require-any hidden) …)                                             1
     ///   file-clone (require-all (require-any engine home) …)                                        1
     ///   file-mount file-unmount file-mount-update                                                   3
-    ///   signal (target others)                                                                      1
-    ///   process-info* (target others)                                                               1
-    ///   mach-lookup × 12 services                                                                   12
+    ///   signal (require-not …)                                                                      1
+    ///   process-info* (require-not …)                                                               1
+    ///   mach-priv-task-port mach-task-name (require-not …)                                          2
+    ///   system-debug (require-not …)                                                                1
+    ///   system-sched (require-not …)                                                                1
+    ///   system-suspend-resume                                                                       1
+    ///   sysctl-read × 3 prefixes                                                                    3
+    ///   mach-lookup × 13 services                                                                   13
     ///   process-exec × 9 executables                                                                9
     ///   job-creation                                                                                1
     ///   network*                                                                                    1
-    ///                                                                                             = 157
-    static let fixtureAtomCount = 157
+    ///                                                                                             = 166
+    static let fixtureAtomCount = 166
 
     /// Today's unmapped rules: the mach services the client table leaves out, the pasteboard (M8: `pbpaste` proves nothing
     /// without a planted token, which would overwrite the owner's clipboard), the three mount operations (M8: a non-root mount
@@ -55,9 +60,18 @@ private func fixture(_ name: String, _ ext: String) throws -> Data {
         "untested rule: (deny mach-lookup (global-name \"com.apple.coreservices.appleevents\")) (no client in the table)",
         "untested rule: (deny mach-lookup (global-name \"com.apple.pasteboard.1\")) (pbpaste's exit status proves nothing, and a planted pasteboard token would overwrite the owner's clipboard)",
         "untested rule: (deny mach-lookup (global-name \"com.apple.securityd.xpc\")) (no client in the table)",
+        "untested rule: (deny mach-lookup (global-name \"com.apple.sysmond\")) (no client in the table)",
         "untested rule: (deny mach-lookup (global-name \"com.apple.tccd\")) (no client in the table)",
         "untested rule: (deny mach-lookup (global-name-prefix \"com.apple.accessibility\")) (no client in the table)",
         "untested rule: (deny mach-lookup (global-name-prefix \"com.apple.screencapture\")) (no client in the table)",
+        "untested rule: (deny mach-priv-task-port (require-not …)) (no probe maps this operation)",
+        "untested rule: (deny mach-task-name (require-not …)) (no probe maps this operation)",
+        "untested rule: (deny sysctl-read (sysctl-name-prefix \"kern.proc.\")) (no probe maps this operation)",
+        "untested rule: (deny sysctl-read (sysctl-name-prefix \"kern.procargs.\")) (no probe maps this operation)",
+        "untested rule: (deny sysctl-read (sysctl-name-prefix \"kern.procargs2.\")) (no probe maps this operation)",
+        "untested rule: (deny system-debug (require-not …)) (no probe maps this operation)",
+        "untested rule: (deny system-sched (require-not …)) (no probe maps this operation)",
+        "untested rule: (deny system-suspend-resume) (no probe maps this operation)",
     ]
 
     /// The clone atoms of the fixture that name a path (a `subpath`, or a `require-all` with a path and no `vnode-type`): with

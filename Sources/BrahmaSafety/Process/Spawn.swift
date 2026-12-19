@@ -38,7 +38,7 @@ public enum Spawn {
     }
 
     /// Whether the child leads a new process group (the default: what Foundation's `Process` did too), a new session (a
-    /// turn's `claude`), or stays in the engine's group (`group: false`).
+    /// turn's `claude`, every sandboxed run), or stays in the engine's group (`group: false`).
     enum Leadership: Sendable { case none, group, session }
 
     /// A bounded run's result.
