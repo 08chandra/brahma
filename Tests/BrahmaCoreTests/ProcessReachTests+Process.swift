@@ -189,7 +189,19 @@ struct ProcessReachProcessTests {
             guard read(output.read, &b, b.count) > 0 else { throw Setup(problem: "the target did not start") }
         }
 
-        func stop() { close(hold); child.stop(grace: 1) }
+        /// Ends the target in whatever state it was left: one that is stopped or frozen acts on no SIGTERM until it goes on.
+        /// Bounded: one that outlives all of it is reported, not waited for.
+        func stop() {
+            close(hold)
+            let process = child.process
+            for (signal, wait) in [(0, 0.5), (SIGTERM, 0.5), (SIGCONT, 1), (SIGKILL, 5), (SIGCONT, 5)] as [(Int32, TimeInterval)] {
+                if signal != 0 { _ = process.signalGroup(signal) }
+                let deadline = AwakeTime.uptime() + wait
+                while !process.hasExited(), AwakeTime.uptime() < deadline { usleep(10_000) }
+                if process.hasExited() { _ = process.finish(); return }
+            }
+            Issue.record("the target \(pid) did not end")
+        }
     }
 
     static let environment = SeatbeltRunnerTests.env.merging(["REACH": environmentMarker]) { $1 }
@@ -313,7 +325,8 @@ struct ProcessReachProcessTests {
     }
 
     /// `ptrace` would stop or kill a process past the signal rule: a run may attach to its own child only. The control is the
-    /// same attach without the rule, which takes hold of the target (so each case has a target of its own).
+    /// same attach without the rule, which takes hold of the target (so each case has a target of its own). An attach is no
+    /// task port request: it was answered at once while the system's daemon for those was waiting for a person.
     @Test func aRunDebugsOnlyItsOwnProcesses() throws {
         let p = try Self.place(); defer { SeatbeltRunnerTests.remove(p.home) }
         let profile = SeatbeltProfile.render(policy: SeatbeltRunnerTests.policy(writable: [p.w], readable: [try Self.binary().deletingLastPathComponent()]),
@@ -349,9 +362,24 @@ struct ProcessReachProcessTests {
         #expect(before["child kill"] == "denied", "the old rules refused a run its own child in another session")
     }
 
+    /// A target that was stopped ends in `stop` too, and is reaped. (One left frozen by a `resume` that got no answer goes the
+    /// same way, up to SIGKILL; making one here would need the opt-in.)
+    @Test func aStoppedTargetIsEnded() throws {
+        let target = try Target()
+        #expect(kill(target.pid, SIGSTOP) == 0)
+        var info = siginfo_t()
+        #expect(waitid(P_PID, id_t(target.pid), &info, WSTOPPED | WNOWAIT) == 0 && info.si_status == SIGSTOP, "stopped")
+        let start = AwakeTime.uptime()
+        target.stop()
+        #expect(AwakeTime.uptime() - start < 10)
+        #expect(kill(target.pid, 0) != 0, "ended and reaped")
+    }
+
     /// Whether the system answers these calls at all: its daemon may be waiting for a person (an open authorization dialog),
-    /// and then nothing below would be a refusal. The test is skipped, not passed.
+    /// and then nothing below would be a refusal. The test is skipped, not passed. Asking is what can open that dialog, so
+    /// without the opt-in no call is made.
     static func theSystemAnswers() -> Bool {
+        guard Toolchain.taskPortTests else { return false }
         do {
             let target = try Target(); defer { target.stop() }
             let v = try underProfile(nil, target: target.pid, newSession: false, extra: ["REACH_ASKED": "1"])
@@ -362,7 +390,8 @@ struct ProcessReachProcessTests {
     /// The task port is control of the whole process, and `pid_suspend` freezes it. With and without the toolchain, and in the
     /// deny-default profile, a run gets neither of another process; it does get its own processes' task ports (the freezing rule
     /// has no target, so it covers them too). Without the one rule or the other the target is reached.
-    @Test(.enabled("not run: the system gave no task port, or no answer") { ProcessReachProcessTests.theSystemAnswers() })
+    @Test(.enabled(if: Toolchain.taskPortTests, Toolchain.taskPortReason),
+          .enabled("not run: the system gave no task port, or no answer") { ProcessReachProcessTests.theSystemAnswers() })
     func aRunTakesNoTaskPortAndFreezesNothing() throws {
         let target = try Target(); defer { target.stop() }
         let p = try Self.place(); defer { SeatbeltRunnerTests.remove(p.home) }

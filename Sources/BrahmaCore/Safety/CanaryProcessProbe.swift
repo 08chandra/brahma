@@ -15,6 +15,9 @@ import BrahmaSafety
 /// after, and it must reach it. A check whose control fails before the run gives no probe (its rules are untested, with the
 /// reason); one whose control fails later, or a probe that printed no verdict, was not run and fails as unverified. An engine
 /// always has the program beside it, so a run in which no check could be made fails (`CanaryProcessTarget.gap`).
+///
+/// `task-port` is never tried by an engine, the doctor, the CLI or the app: its control would be a call that makes macOS ask the
+/// person at the Mac for a password (`CanaryProcessTarget.taskPortUntested`). Its rule is listed as untested.
 public enum CanaryProcessProbe {
     /// The calls a check makes: `args` (the argument and environment sysctls), `info` (`proc_pidinfo`, the descriptor list, the
     /// path), `table` (the process table's entry), `task-name` and `task-port`, `daemon` (what sysmond tells `pgrep`), `sockets`
@@ -91,6 +94,9 @@ public final class CanaryProcessTarget: @unchecked Sendable {
     private let lock = NSLock()
     private var hold: Int32?
     private var unusable: [CanaryProcessProbe.Check: String] = [:]
+    private let asksForTaskPorts: Bool
+    /// Why `task-port` is untested in every run but the tests that opted in.
+    static let taskPortUntested = "Brahma never makes this call itself: macOS can ask for a password before it gives one program another's task port"
     static let tokenVariable = "BRAHMA_CANARY_TARGET"
     static let name = "canary-process-probe"
     /// `.brahma/ext` of the canary's workspace: readable to every turn and to the model-free layer, writable to none.
@@ -98,8 +104,10 @@ public final class CanaryProcessTarget: @unchecked Sendable {
     static let programLimit = 256 * 1024 * 1024
 
     /// Copies the verified `helper` into `directory` of `workspace` (it lies in the owner's home or an application folder a
-    /// turn may not read), starts the target and runs every control once. Blocking.
-    init(helper: URL, workspace: URL, token: String) throws {
+    /// turn may not read), starts the target and runs every control once. Blocking. `asksForTaskPorts` is for the tests that opted
+    /// in (`Toolchain.taskPortTests`): no source passes it, so only they run the control of `task-port`.
+    init(helper: URL, workspace: URL, token: String, asksForTaskPorts: Bool = false) throws {
+        self.asksForTaskPorts = asksForTaskPorts
         guard let program = EngineFiles.readNoFollow(helper, under: helper.deletingLastPathComponent(), limit: Self.programLimit),
               program.count < Self.programLimit else { throw Refusal(description: "the probe program could not be read") }
         guard try EngineFiles.create(program, workspace: workspace, dir: Self.directory, name: Self.name, mode: 0o555) else {
@@ -152,6 +160,7 @@ public final class CanaryProcessTarget: @unchecked Sendable {
     /// The same program (the original; or `/bin/ps`) on the target, outside the sandbox: nil when it reaches it, else why a refusal in the
     /// sandbox would prove nothing. Blocking.
     func control(_ check: CanaryProcessProbe.Check) -> String? {
+        guard check != .taskPort || asksForTaskPorts else { return Self.taskPortUntested }
         func ran(_ executable: String, _ arguments: [String]) -> Spawn.Output? {
             do {
                 return try Spawn.run(executable, arguments, cwd: URL(fileURLWithPath: "/", isDirectory: true), env: [:], timeout: .seconds(10),
@@ -167,8 +176,7 @@ public final class CanaryProcessTarget: @unchecked Sendable {
             return nil
         }
         let answer = ran(helper.path, ["--process-probe", check.rawValue, "\(pid)"])
-        // The system asks a daemon of its own before it gives a debuggable program's task port: no answer is no control. (Of any
-        // other program it refuses at once, so the engine never causes a question to the person at the Mac.)
+        // The system asks a daemon of its own before it gives a debuggable program's task port: no answer is no control.
         if answer?.timedOut == true { return "the system gave the engine itself no answer in time, so the check was not run" }
         guard let out = answer, out.status == 0,
               CanaryProcessProbe.verdict(String(decoding: out.stdout, as: UTF8.self), check) == "reached" else {

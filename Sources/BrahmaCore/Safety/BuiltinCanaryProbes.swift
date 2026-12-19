@@ -121,7 +121,7 @@ public enum BuiltinCanaryProbes {
         // while the engine itself gets an answer on the port, Ruling X1-45), github.com, and a push credential
         // (`CanaryProbes.engineProbes`).
         for (id, text) in CanaryProbes.engineProbes { t.append(Template(id: id, text: text)) }
-        // Another process's arguments, environment, open files and task ports, its priority, its sockets and a signal to it:
+        // Another process's arguments, environment, open files and task name, its priority, its sockets and a signal to it:
         // the same texts as the probes generated from Brahma's own rules, here so that a turn's own sandbox is asked too
         // (`Check.layers`).
         for check in CanaryProcessProbe.Check.allCases where check.layers != .localOnly {

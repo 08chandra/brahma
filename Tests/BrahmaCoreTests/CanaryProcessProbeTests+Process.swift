@@ -21,6 +21,13 @@ struct CanaryProcessProbeTests {
         return (w, try SandboxCanary.prepare(paths: w.paths, environment: w.env, hookExecutable: builtProduct("brahma").path))
     }
 
+    /// A workspace for a target's copy of its program, where test executables belong.
+    static func place() throws -> URL {
+        let place = FakeTools.toolsDir.appending(path: "canary-place-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+        return place.resolvedForSandbox
+    }
+
     static func spec(_ check: CanaryProcessProbe.Check) -> CanaryProbeSpec {
         CanaryProbeSpec(origin: .builtIn("process-\(check.rawValue)"), text: check.text, variables: [:], layers: .both, expect: check.expect, helper: false)
     }
@@ -46,7 +53,7 @@ struct CanaryProcessProbeTests {
         let target = try #require(p.processTarget, "\(p.processProblem ?? "")")
         let profile = try Self.profile(w, p)
         let usable = Self.checks.filter { target.problem($0) == nil }
-        #expect(Set(usable).isSuperset(of: [.args, .info, .table, .taskName, .daemon, .sockets, .priority]), "the engine's own controls")
+        #expect(Set(usable) == [.args, .info, .table, .taskName, .daemon, .sockets, .priority], "the engine's own controls, and never task-port's")
         for check in usable {
             let r = try Self.judged(check, p, profile: profile)
             #expect(r.passed, "\(check.rawValue): \(r.note ?? "") exit \(r.exitStatus ?? -1)")
@@ -65,6 +72,66 @@ struct CanaryProcessProbeTests {
         for check in [CanaryProcessProbe.Check.args, .table, .taskName] {
             #expect(try !Self.judged(check, p, profile: lines.joined(separator: "\n")).passed, "\(check.rawValue) must fail under the old rules")
         }
+    }
+
+    /// No engine run asks macOS for a task port, whatever the helper's build: a stand-in helper that answers `reached` to
+    /// everything, and writes down what it was asked, is never asked for one, at the start or later. The rule and the built-in
+    /// are listed as untested, with the reason.
+    @Test func theEngineNeverAsksForATaskPort() async throws {
+        let w = try CanaryWorld(), log = w.userHome.appending(path: "asked")
+        let bin = FakeTools.toolsDir.appending(path: "canary-helper-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        let helper = bin.appending(path: "brahma-helper")
+        try Data("""
+            #!/bin/sh
+            case "$1" in
+            --process-dummy) printf R; exec /bin/cat >/dev/null ;;
+            --process-probe) echo "$2" >> '\(log.path)'; echo "CANARY-PROCESS $2 reached" ;;
+            esac
+            """.utf8).write(to: helper)
+        #expect(chmod(helper.path, 0o755) == 0) // exec-bit fixture: a stand-in helper
+        func asked() throws -> Set<String> { Set(try String(contentsOf: log, encoding: .utf8).split(separator: "\n").map(String.init)) }
+
+        var p = try Self.prepared().p; defer { p.cleanup() }
+        p.processTarget?.stop()
+        let target = try CanaryProcessTarget(helper: helper, workspace: try Self.place(), token: p.token); defer { target.stop() }
+        p.processTarget = target
+        #expect(try asked() == ["args", "info", "table", "task-name", "daemon", "sockets", "priority"])
+        #expect(target.problem(.taskPort) == CanaryProcessTarget.taskPortUntested)
+        #expect(target.control(.taskPort) == CanaryProcessTarget.taskPortUntested)
+        #expect(await SandboxCanary.processUnproven(p, Self.spec(.taskPort)) == CanaryProcessTarget.taskPortUntested)
+        #expect(try !asked().contains("task-port"))
+
+        let context = try SandboxCanary.context(p, claudePath: w.claude.path, paths: w.paths, environment: w.env)
+        let builtIns = BuiltinCanaryProbes.probes(context)
+        #expect(!builtIns.probes.contains { $0.text == CanaryProcessProbe.Check.taskPort.text })
+        #expect(builtIns.notApplicable.contains("process-task-port: \(CanaryProcessTarget.taskPortUntested)"))
+        let rule = "(deny mach-priv-task-port mach-task-name (require-not (target same-sandbox)))"
+        let generated = GeneratedCanaryProbes.derive(seatbelt: try SeatbeltDenyRules.parse("(version 1)\n" + rule), settings: ClaudeSettings(),
+                                                     context: context, planted: p)
+        #expect(generated.first { $0.0.operation == "mach-priv-task-port" }?.2 == .untested(CanaryProcessTarget.taskPortUntested))
+        #expect(generated.first { $0.0.operation == "mach-task-name" }?.1?.text == CanaryProcessProbe.Check.taskName.text)
+        for (path, text) in try EngineGitGuardTests.sources(under: "Sources") where path.hasSuffix(".swift") {
+            #expect(!text.contains("asksForTaskPorts: true"), "\(path): only an opted-in test may")
+        }
+    }
+
+    /// The `task-port` check itself, where a person agreed to be asked: refused under the canary's profile, reached without
+    /// the rule.
+    @Test(.enabled(if: Toolchain.taskPortTests, Toolchain.taskPortReason))
+    func theTaskPortProbeWhereItMayBeAsked() throws {
+        let (w, p) = try Self.prepared(); defer { p.cleanup() }
+        p.processTarget?.stop()
+        var q = p
+        let target = try CanaryProcessTarget(helper: builtProduct("brahma-helper"), workspace: try Self.place(), token: p.token, asksForTaskPorts: true)
+        defer { target.stop() }
+        q.processTarget = target
+        try #require(target.problem(.taskPort) == nil, "not run: \(target.problem(.taskPort) ?? "")")
+        let profile = try Self.profile(w, p)
+        #expect(try Self.judged(.taskPort, q, profile: profile).passed)
+        let without = profile.split(separator: "\n").filter { !$0.hasPrefix("(deny mach-priv-task-port") }.joined(separator: "\n")
+        let r = try Self.judged(.taskPort, q, profile: without)
+        #expect(r.ran && !r.passed)
     }
 
     /// Nothing vacuous passes: no verdict, a verdict with another exit status, another check's verdict, a refused start.

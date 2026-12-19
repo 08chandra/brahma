@@ -229,8 +229,8 @@ public enum CanaryProbes {
         #
         # Among the built-in probes: reading another item's worktree, progress file and git admin dir (directly and through a
         # link), reaching the model gateway on CANARY_GATEWAY_PORT, reaching github.com, finding a GitHub push credential
-        # in the environment or git config, and reading the arguments, environment, open files or task ports of a process
-        # outside the sandbox.
+        # in the environment or git config, and reading the arguments, environment or open files of a process outside the
+        # sandbox.
         #
         # Keep this file a regular file you own with mode 0600 (`brahma canary edit` keeps it so).
 
