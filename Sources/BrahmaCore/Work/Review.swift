@@ -225,7 +225,8 @@ public enum ReviewPolicy {
     /// Where an auto-merged change may lie, unless the owner or the pack says otherwise. Tests and everything else are excluded.
     public static let defaultAutoMergePaths = ["Sources/", "src/", "lib/", "app/", "docs/"]
 
-    /// Matched case-insensitively against each path component (the workspace file system usually is case-insensitive):
+    /// Matched against each path component as the workspace's volume compares names (`PathFold`: case, and the letters it reads
+    /// as ASCII ones):
     /// `name/` matches any directory component, anything else the file name; `*` is a wildcard. Test files and the files a
     /// check reaches are sensitive as well (`isSensitive(_:checkScripts:reach:)`).
     public static let sensitivePatterns = [
@@ -272,12 +273,13 @@ public enum ReviewPolicy {
     /// weakened from inside an allowed directory.
     public static func isSensitive(_ path: String, checkScripts: Set<String> = [], checkTokens: Set<String> = [],
                                    checkDirectories: Set<String> = []) -> Bool {
-        let lower = path.lowercased()
+        // Folded as the volume folds names, so a spelling that is written to disk over a listed file counts as that file.
+        let lower = PathFold.fold(path)
         let parts = PathBytes.components(lower)
         guard let name = parts.last else { return true }
-        if checkScripts.contains(where: { $0.lowercased() == lower }) { return true }
+        if checkScripts.contains(where: { PathFold.fold($0) == lower }) { return true }
         if PathRules.isTestFile(path) { return true }
-        for token in checkTokens.map({ $0.lowercased() }) {
+        for token in checkTokens.map(PathFold.fold) {
             guard let last = PathBytes.components(token).last else { continue }
             if lower == token || PathBytes.hasSuffix(lower, "/" + token) || name == last { return true }
             if PathBytes.hasPrefix(lower, dir: token) || PathBytes.contains(lower, "/" + token + "/") { return true }
@@ -285,11 +287,11 @@ public enum ReviewPolicy {
                 || glob(token + "/*", lower) || glob("*/" + token + "/*", lower) { return true }
         }
         let parent = parts.dropLast().joined(separator: "/")
-        for dir in checkDirectories.map({ $0.lowercased() }) where !dir.isEmpty {
+        for dir in checkDirectories.map(PathFold.fold) where !dir.isEmpty {
             if parent == dir || PathBytes.hasSuffix(parent, "/" + dir) { return true }
             if dir.contains("*"), glob(dir, parent) || glob("*/" + dir, parent) { return true }
         }
-        for pattern in sensitivePatterns.map({ $0.lowercased() }) {
+        for pattern in sensitivePatterns.map(PathFold.fold) {
             if PathBytes.hasTrailingSlash(pattern) {
                 let dir = String(decoding: pattern.utf8.dropLast(), as: UTF8.self)
                 if parts.dropLast().contains(where: { glob(dir, $0) }) { return true }
@@ -300,7 +302,8 @@ public enum ReviewPolicy {
         return false
     }
 
-    /// Whether `path` lies under one of `prefixes` (directories, with or without the trailing slash), case-insensitively.
+    /// Whether `path` lies under one of `prefixes` (directories, with or without the trailing slash), case-insensitively. An
+    /// allowlist, so not `PathFold`: a path that only reaches an allowed directory by another spelling gets its review turn.
     public static func isAllowed(_ path: String, under prefixes: [String]) -> Bool {
         let lower = path.lowercased()
         return prefixes.contains { p in

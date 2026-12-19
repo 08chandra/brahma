@@ -49,7 +49,8 @@ public enum TaintPolicy {
 
     public static let externalTools: Set<String> = ["WebFetch", "WebSearch"]
 
-    /// Shell commands that reach the network or run code fetched from it (ERE, matched anywhere in the command).
+    /// Shell commands that reach the network or run code fetched from it (ERE, matched anywhere in the command, and at the program
+    /// a command starts under any spelling the volume runs: `ProgramNames`).
     public static let bashPatterns: [String] = [
         "(^|[^A-Za-z0-9_])(curl|wget|nc|ncat|telnet|ssh|scp|sftp|rsync|ftp|nscurl|aria2c|socat)([^A-Za-z0-9_]|$)",
         "openssl[[:space:]]+s_client",
@@ -131,7 +132,12 @@ public enum TaintPolicy {
     public static func reachesNetwork(_ command: String) -> Bool {
         // Bash's own sockets (`exec 3<>/dev/tcp/host/80`, `cat </dev/tcp/…`) need no program at all.
         devSocket(command)
-            || bashPatterns.contains { command.range(of: $0, options: .regularExpression) != nil } || GitClassifier.reachesNetwork(command)
+            || [command, ProgramNames.foldedLookalikes(command)].compactMap({ $0 }).contains { text in
+                bashPatterns.contains { text.range(of: $0, options: .regularExpression) != nil }
+            }
+            || GitClassifier.reachesNetwork(command)
+            // The same programs by another spelling the volume runs (`CURL`, `/usr/bin/CURL`, `GIT fetch`).
+            || ProgramNames.reachNetwork(command)
     }
 
     /// A `/dev/tcp/` or `/dev/udp/` path, in the raw text or in a dequoted word (`/dev/t"cp"/host/80`).

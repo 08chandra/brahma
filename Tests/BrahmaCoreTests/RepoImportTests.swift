@@ -282,6 +282,9 @@ private final class HTTPSFixture {
         let lfs = try SourceRepo(files: ["README.md": "hi\n", ".gitattributes": "*.bin filter=lfs diff=lfs merge=lfs -text\n"])
         #expect(refusal { _ = try RepoImport.stage(try RepoSource.parse(lfs.root.path), paths: paths) } == RepoImport.lfsMessage)
         #expect(RepoImport.lfsMessage == "this repo uses Git LFS, which Brahma v1 does not support")
+        // The same file in a spelling the volume opens as `.gitattributes`.
+        let spelled = try SourceRepo(files: ["README.md": "hi\n", "a/.gitAttribute\u{17F}": "*.bin filter=lfs\n"])
+        #expect(refusal { _ = try RepoImport.stage(try RepoSource.parse(spelled.root.path), paths: paths) } == RepoImport.lfsMessage)
         // A pointer file with no attributes line is LFS all the same.
         let pointer = try SourceRepo(files: ["model.bin": "version https://git-lfs.github.com/spec/v1\noid sha256:\(String(repeating: "a", count: 64))\nsize 12345\n"])
         #expect(refusal { _ = try RepoImport.stage(try RepoSource.parse(pointer.root.path), paths: paths) } == RepoImport.lfsMessage)

@@ -649,9 +649,9 @@ extension Store {
 
     /// The vault must not sit inside this company's workspace (agents can read that).
     private func refuseVaultInWorkspace(company: Company, paths: BrahmaPaths) throws {
-        let vault = paths.vaultDir.standardizedFileURL.resolvingSymlinksInPath().path.lowercased()
-        let ws = URL(fileURLWithPath: company.workspacePath).standardizedFileURL.resolvingSymlinksInPath().path.lowercased()
-        if vault == ws || PathBytes.hasPrefix(vault, dir: ws) { throw ResourceError.invalid("the vault can't be inside the company workspace") }
+        let vault = paths.vaultDir.standardizedFileURL.resolvingSymlinksInPath().path
+        let ws = URL(fileURLWithPath: company.workspacePath).standardizedFileURL.resolvingSymlinksInPath().path
+        if SandboxPath.isInside(vault, ws) { throw ResourceError.invalid("the vault can't be inside the company workspace") }
     }
 
     /// The access level of a resource row for a reader.

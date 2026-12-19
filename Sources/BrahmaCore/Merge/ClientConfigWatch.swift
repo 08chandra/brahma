@@ -11,13 +11,13 @@ public enum ClientConfigWatch {
     public static let holdCategory = "prompt-change"
     static let subjectPrefix = "config-hold:"
 
-    /// The path as compared: hidden and format characters dropped (bidi, zero-width), NFKC, lowercased (macOS volumes are
-    /// case-insensitive by default, so `.Claude/x` is `.claude/x`).
+    /// The path as compared: hidden and format characters dropped (bidi, zero-width), NFKC, then folded as a macOS volume folds
+    /// names (`PathFold`), so `.Claude/x` is `.claude/x`.
     static func normalized(_ path: String) -> String {
         let kept = path.precomposedStringWithCompatibilityMapping.unicodeScalars.filter {
             !RefText.isHidden($0.value) && $0.properties.generalCategory != .format && $0.value != 0x00AD && $0.value != 0x180E
         }
-        return String(String.UnicodeScalarView(kept)).lowercased()
+        return PathFold.fold(String(String.UnicodeScalarView(kept)))
     }
 
     /// Names a client loads, compared per path component (normalized).

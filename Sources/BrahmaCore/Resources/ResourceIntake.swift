@@ -77,7 +77,7 @@ public enum ResourceIntake {
             inspectFile(root, [name], walked: st, shown: shown, inAgentArea: root.inAgentArea, knownValues: knownValues,
                         into: &plan)
         case S_IFDIR:
-            if name == ".git" { plan.skipped.append(shown); return }
+            if PathFold.fold(name) == ".git" { plan.skipped.append(shown); return }
             if ResourcePolicy.refusedExt.contains(ArtifactKind.ext(of: name)) { plan.refusals.append((shown, executableRefusal)); return }
             if iWorkPackageExt.contains(ArtifactKind.ext(of: name)) { plan.refusals.append((shown, iWorkPackage(shown))); return }
             let walked = inspectFolder(root, name, walked: st, shown: shown, areas: areas, knownValues: knownValues, into: &plan)
@@ -121,12 +121,12 @@ public enum ResourceIntake {
                 guard fstatat(dfd, n, &est, AT_SYMLINK_NOFOLLOW) == 0 else { skipped.append(shownPath(path)); continue }
                 switch est.st_mode & S_IFMT {
                 case S_IFREG:
-                    if n == ".git" { skipped.append(shownPath(path)); continue }
+                    if PathFold.fold(n) == ".git" { skipped.append(shownPath(path)); continue }
                     files.append((path, est, inArea))
                     bytes += Int64(est.st_size)
                     if files.count > ArtifactPolicy.maxFiles || bytes > Int64(ArtifactPolicy.maxFolderBytes) { over = true; return }
                 case S_IFDIR:
-                    if n == ".git" || depth + 1 > ResourcePolicy.maxDepth { skipped.append(shownPath(path)); continue }
+                    if PathFold.fold(n) == ".git" || depth + 1 > ResourcePolicy.maxDepth { skipped.append(shownPath(path)); continue }
                     if ResourcePolicy.refusedExt.contains(ArtifactKind.ext(of: n)) {
                         refusals.append((shownPath(path), executableRefusal)); continue
                     }

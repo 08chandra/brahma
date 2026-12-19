@@ -451,7 +451,6 @@ enum SafetyLint {
             "Sources/BrahmaCore/Extensions/ExtensionValidator.swift": [
                 "otherDirs.contains(name)": member,
                 "agentRefusedKeys.contains(key)": member,
-                "refusedNested.contains(String($0).lowercased())": member,
             ],
             "Sources/BrahmaCore/Git/GitWorkspace.swift": [
                 "wanted.contains(path)": member,
@@ -558,7 +557,6 @@ enum SafetyLint {
                 "words.dropFirst(program.count)": elements,
                 "directoryOptions.contains(previous)": member,
                 "directoryOptions.contains(key)": member,
-                "testDirs.contains($0.lowercased())": member,
             ],
             "Sources/BrahmaCore/Work/Liveness.swift": [
                 "onPath.contains(n)": member,

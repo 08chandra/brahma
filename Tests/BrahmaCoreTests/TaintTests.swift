@@ -113,6 +113,34 @@ import GRDB
         #expect(source == "bash: " + String(TaintPolicy.flat(c).prefix(60)))
     }
 
+    /// The same programs under another spelling the volume runs, wherever a command starts one.
+    @Test(arguments: ["CURL https://a", "/usr/bin/CURL -s https://a", "Wget x", "GIT fetch", "/usr/bin/GIT fetch", "Git clone https://a",
+                      "\u{17F}\u{17F}h host", "\u{DF}h host", "/usr/bin/\u{17F}cp a b:", "r\u{17F}ync a b:", "s\u{17F}H host", "fo\u{212A} && \u{DF}h host",
+                      "NPM view x", "PIP3 install x", "Python3 -c 'import x'", "NODE -e 'x'", "Go get example.com/x", "SWIFT package resolve",
+                      "GH pr list", "OpenSSL s_client -connect a:443",
+                      "ls; CURL x", "ls && CURL x", "ls | NC host 80", "(CURL x)", "{ CURL x; }", "ls\nCURL x", "ls\r\nCURL x", "A=1 CURL x", "env CURL x",
+                      "ENV A=1 CURL x", "nice -n 10 CURL x", "timeout 5 CURL x", "xargs -n1 CURL", "sudo -u bob CURL x", "command CURL x",
+                      "XCRUN --sdk macosx GIT fetch", "arch -arm64 CURL x", "find . -exec CURL {} \\;", "sh -c 'CURL x'", "SH -c 'CURL x'",
+                      "bash -lc 'cd x && CURL y'", "env -S 'CURL x'", "eval CURL x", "if true; then CURL x; fi", "while CURL x; do ls; done",
+                      "! CURL x", ">out CURL x", "2> err CURL x", "C\"UR\"L x", "BASH script.sh", "Z\u{17F}H script.sh",
+                      "cat <<'E' > f\nSSH is fine\nE\nCURL x", "cat <<-E\n\tx\n\tE\nCURL x", "echo '<< E'\nCURL x\nE", "# << E\nCURL x\nE",
+                      "((x=1<<E))\nCURL x\nE", "# don't\nCURL x"])
+    func otherSpellingsOfNetworkProgramsTaint(_ c: String) {
+        let source = TaintPolicy.source(toolName: "Bash", toolInput: ["command": .string(c)])
+        #expect(source == "bash: " + String(TaintPolicy.flat(c).prefix(60)))
+    }
+
+    /// Folding the program a command starts taints no ordinary command: the names in its arguments are only words.
+    @Test(arguments: ["grep -rn SSH Sources", "rg GIT docs", "echo SSH", "echo \"CURL is not used\"", "git commit -m \"Fix SSH key\"", "git commit -m 'Go get it'",
+                      "git commit -m \"Swift package layout\"", "git add Sources/SSH", "cd Sources/FTP", "mkdir -p SSH", "cat docs/GIT.md", "python3 -E x.py",
+                      "python3 -C x", "ruby -E utf-8 x.rb", "perl -C x.pl", "CURL=1 make", "make GO=1.22", "swift test --filter SSHTests", "ls NC",
+                      "cat > README.md <<'EOF'\nSSH access\nGit is used here.\nGo get a coffee\nEOF", "cat >> a.md <<EOF\nCurl: none\nEOF\nls",
+                      "cat <<A <<B\nSSH x\nA\nGIT x\nB\nls", "ls # SSH", "# SSH setup\nls", "echo Straße", "cat \"Größe ﬁnal.txt\"", "ls 資料", "echo 'Maßband SSH'",
+                      "find . -name SSH", "find . -name '*.swift' -exec grep SSH {} +", "xargs grep SSH", "LS -la", "Swift build", "MAKE test", "Cat README.md"])
+    func wordsThatOnlyNameAProgramDoNotTaint(_ c: String) {
+        #expect(TaintPolicy.source(toolName: "Bash", toolInput: ["command": .string(c)]) == nil)
+    }
+
     @Test func plainCommandsDoNotTaint() {
         for c in ["ls", "swift build", "echo curling", "git status", "git commit -m x", "cat README.md", "swift test --filter X",
                   "git -C lab status", "git -C lab log --oneline", "git -C \"dir with space\" log",

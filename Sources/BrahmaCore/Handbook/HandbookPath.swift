@@ -38,9 +38,10 @@ public enum HandbookPath {
         return (parts.joined(separator: "/"), section)
     }
 
-    /// What two paths compare as when looking for look-alikes: compatibility-normalized (NFKC) and case-folded.
+    /// What two paths compare as when looking for look-alikes: compatibility-normalized (NFKC), then folded as the
+    /// volume folds names (`PathFold`: the exporter's dedupe of file names uses it too).
     static func foldKey(_ path: String) -> String {
-        path.precomposedStringWithCompatibilityMapping.folding(options: [.caseInsensitive], locale: nil)
+        PathFold.fold(path.precomposedStringWithCompatibilityMapping)
     }
 
     /// The page's section: its first part.

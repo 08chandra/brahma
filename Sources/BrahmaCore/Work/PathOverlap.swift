@@ -16,7 +16,7 @@ public enum PathOverlap {
     public static func claimed(_ item: WorkItem) -> [String] {
         let all = ((item.checkSpec?.paths ?? []) + item.touchPaths).map(normalized)
         var seen = Set<String>(), out: [String] = []
-        for p in all where seen.insert(p).inserted { out.append(p) }
+        for p in all where seen.insert(PathFold.fold(p)).inserted { out.append(p) }
         return out.isEmpty ? [wholeRepo] : out
     }
 
@@ -37,9 +37,10 @@ public enum PathOverlap {
     }
 
     /// True when one path contains the other (component-wise), or when either has a glob and the literal parts before
-    /// the first glob component contain one another. Globs are compared conservatively: "maybe overlaps" counts.
+    /// the first glob component contain one another. Globs are compared conservatively: "maybe overlaps" counts. Compared folded
+    /// (`PathFold`): two spellings of one file on the volume overlap.
     public static func overlaps(path a: String, _ b: String) -> Bool {
-        let (x, y) = (normalized(a), normalized(b))
+        let (x, y) = (PathFold.fold(normalized(a)), PathFold.fold(normalized(b)))
         if x == wholeRepo || y == wholeRepo { return true }
         let px = hasGlob(x) ? literalPrefix(x) : PathBytes.components(x)
         let py = hasGlob(y) ? literalPrefix(y) : PathBytes.components(y)

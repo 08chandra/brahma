@@ -335,15 +335,11 @@ extension Orchestrator {
         }
         let ws = layout.workspace.resolvedForSandbox
         let roots = [layout.workspace, ws]
-        // `path` as a path under the resolved workspace, whichever spelling reported it. By bytes: the first `base` bytes of
-        // `path`, case-folded, are `base`, and the rest is `path`'s own spelling (a Character count is off by one when the `/`
-        // after the root is fused with a combining mark; a case fold that changes the byte length matches nothing).
-        let bytes = Array(path.utf8)
+        // `path` as a path under the resolved workspace, whichever spelling reported it: its first parts are the root's, compared
+        // folded, and the rest is `path`'s own spelling.
         guard let relative = roots.lazy.compactMap({ root -> String? in
-            let base = Array((PathBytes.trimmingTrailingSlashes(SandboxPath.key(root.path)) + "/").utf8)
-            guard bytes.count > base.count,
-                  SandboxPath.key(String(decoding: bytes[..<base.count], as: UTF8.self)).utf8.elementsEqual(base) else { return nil }
-            return String(decoding: bytes[base.count...], as: UTF8.self)
+            guard let parts = SandboxPath.components(of: path, under: root.path), !parts.isEmpty else { return nil }
+            return parts.joined(separator: "/")
         }).first else { return false }
         guard own.contains(where: { PathBytes.equal(relative, $0) || PathBytes.hasPrefix(relative, dir: $0) }) else { return false }
         let target = ws.appending(path: relative)

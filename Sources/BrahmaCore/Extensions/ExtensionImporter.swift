@@ -474,10 +474,10 @@ public enum ExtensionImporter {
         if object["author"] == nil { object["author"] = .object(["name": .string("unknown")]); notices.append("The manifest had no author; 'unknown' was set.") }
         try ExtensionJSON.encode(JSONValue.object(object)).write(to: dir.appending(path: ExtensionManifest.path))
 
-        // Files and directories Brahma does not run (compared lowercased).
+        // Files and directories Brahma does not run (compared folded, `PathFold`).
         for name in try fm.contentsOfDirectory(atPath: dir.path) {
             let url = dir.appending(path: name)
-            switch name.lowercased() {
+            switch PathFold.fold(name) {
             case "hooks", "hooks.json":
                 let json = SandboxPath.kind(url.path) == .directory ? url.appending(path: "hooks.json") : url
                 if let d = fm.contents(atPath: json.path), let v = try? JSONDecoder().decode(JSONValue.self, from: d) { notices += hookNotices(v, root: dir) }

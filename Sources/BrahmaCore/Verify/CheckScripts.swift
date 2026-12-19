@@ -245,9 +245,9 @@ public enum PathRules {
         pattern: "(?i)(^test_.*|.*[._-](test|spec)s?\\.[a-z0-9]+$|.*Tests?\\.swift$)")
 
     public static func isTestFile(_ path: String) -> Bool {
-        let parts = PathBytes.components(path)
+        let parts = PathBytes.components(PathFold.fold(path))
         guard let name = parts.last else { return false }
-        if parts.dropLast().contains(where: { testDirs.contains($0.lowercased()) }) { return true }
+        if parts.dropLast().contains(where: testDirs.contains) { return true }
         return testName.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil
     }
 }
