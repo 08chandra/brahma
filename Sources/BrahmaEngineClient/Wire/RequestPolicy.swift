@@ -59,10 +59,12 @@ public enum RequestPolicy {
             roles: owner),
         Row(key: .restartForUpgrade, proof: .required, underBuildMismatch: .served, whenUnhealthy: .served,
             whileSuspended: .deferredUntilResume, roles: owner),
+        // The CLI too (fix-check after the SVC-9 review): `brahma engine install` waits for running turns under the hold. It
+        // needs the same owner proof as `shutdown`, which the CLI already has.
         Row(key: .holdForUpgrade, proof: .required, underBuildMismatch: .served, whenUnhealthy: .served,
-            whileSuspended: .renewalOnly, roles: [.app]),
+            whileSuspended: .renewalOnly, roles: owner),
         Row(key: .releaseHold, proof: .required, underBuildMismatch: .served, whenUnhealthy: .served, whileSuspended: .served,
-            roles: [.app]),
+            roles: owner),
     ]
 
     /// The rows a request type can fall under (two for `Subscribe`: by stream).

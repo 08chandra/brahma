@@ -33,6 +33,22 @@ final class StubRunner: TurnRunning, @unchecked Sendable {
 
     var requestCount: Int { lock.withLock { _requestCount } }
 
+    private var hanging: [(AsyncThrowingStream<StreamEvent, Error>.Continuation, String)] = []
+
+    /// Ends every hanging turn as a success, as if it had finished its work.
+    func finishHanging() {
+        let turns = lock.withLock {
+            defer { hanging = [] }
+            return hanging
+        }
+        for (continuation, sid) in turns {
+            continuation.yield(.initialized(sessionId: sid, model: "stub"))
+            continuation.yield(.result(TurnResult(isError: false, subtype: "success", text: "ok", costUSD: 0,
+                                                  apiErrorStatus: nil, sessionId: sid)))
+            continuation.finish()
+        }
+    }
+
     /// Nothing of an earlier turn is ever left over here (the protocol's default fails closed).
     func waitForTurnProcesses(agentId: String, records: URL) async throws -> TurnLeftovers { TurnLeftovers() }
 
@@ -48,7 +64,8 @@ final class StubRunner: TurnRunning, @unchecked Sendable {
                                                       apiErrorStatus: nil, sessionId: sid)))
                 continuation.finish()
             case .hangUntilCancelled:
-                break  // yields nothing; the stream ends when the consumer is cancelled
+                // Yields nothing; the stream ends when the consumer is cancelled, or at `finishHanging`.
+                lock.withLock { hanging.append((continuation, sid)) }
             }
         }
     }

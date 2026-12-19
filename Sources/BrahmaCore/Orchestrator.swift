@@ -121,7 +121,11 @@ public actor Orchestrator {
     var conciergeUncheckedBuild: (cliKey: String, since: Int)?
 
     /// In-memory: turns this orchestrator has in flight, per company. The DB `running` state is the durable record.
-    var runningByCompany: [String: Int] = [:]
+    var runningByCompany: [String: Int] = [:] {
+        didSet { runningTurnsNow.set(runningByCompany) }
+    }
+    /// The same counts, readable off the actor: the service's status must answer while the engine is busy.
+    package nonisolated let runningTurnsNow = RunningTurnsSnapshot()
     /// Plan R Task 9: every task slot below (`tasks` … `releaseTasks`, `requestPump`) lives here; the properties forward to it
     /// and, as their `didSet`s did, wake the idle waiters after each change (all but `requestPump`, which is not in-flight work).
     let registry = TaskRegistry()
@@ -689,7 +693,7 @@ public actor Orchestrator {
         registry.drainable + healthTasks.keys.filter { PathBytes.hasPrefix($0, Self.modelProbeTaskPrefix) }.count
     }
 
-    /// The turns running now, per company (`HoldStatus.runningByCompany`, the service's status).
+    /// The turns running now, per company (`HoldStatus.runningByCompany`; the service's status reads `runningTurnsNow`).
     package func runningTurnsByCompany() -> [String: Int] { runningByCompany }
 
     /// This engine's limit on concurrently running blocking (git) bodies.
@@ -2966,4 +2970,13 @@ extension Orchestrator {
                                        log: log)
         return (helperBinary, client)
     }
+}
+
+/// The orchestrator's running turns per company, kept in step with its own count and read from any thread.
+package final class RunningTurnsSnapshot: @unchecked Sendable {
+    private let lock = NSLock()
+    private var counts: [String: Int] = [:]
+    package init() {}
+    package var byCompany: [String: Int] { lock.withLock { counts } }
+    func set(_ new: [String: Int]) { lock.withLock { counts = new } }
 }

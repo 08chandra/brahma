@@ -1053,7 +1053,8 @@ actor ServiceCore: ServiceRequestHandling {
             DoctorLine(passed: report.items.filter { $0.status == .pass }.count, warned: report.items.filter { $0.status == .warn }.count,
                        failed: report.items.filter { $0.status == .fail }.count, at: report.checkedAt)
         }
-        return EngineStatusReport(state: machine.state, pid: getpid(), build: build, startedAt: startedAt, holds: holdLines(),
+        return EngineStatusReport(state: machine.state, pid: getpid(), build: build, startedAt: startedAt,
+                                  runningByCompany: orchestrator?.runningTurnsNow.byCompany ?? [:], holds: holdLines(),
                                   secretsHeldNames: store?.redactor.failedNames ?? [], doctor: doctor, installer: config.installer)
     }
 

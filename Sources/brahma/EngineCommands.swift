@@ -447,14 +447,37 @@ struct EngineLogReader {
 struct EngineInstall: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "install",
-        abstract: "Install and load the engine's login service for this data home (owner only).")
+        abstract: "Install and load the engine's login service for this data home (owner only).",
+        discussion: "A running engine is stopped and started again by the login service. Its running turns finish first (nothing "
+            + "new starts meanwhile, for at most 10 minutes); --now interrupts them instead.")
 
+    @Flag(help: "Interrupt running turns instead of waiting for them to finish.") var now = false
+
+    /// Fix-check after the SVC-9 review: never over running turns silently. The wait holds the engine (`EngineDrain`); past
+    /// its bound, or when the engine does not take the hold, nothing is switched and the owner is told about `--now`.
     func run() async throws {
         try requireOwnerShell()
         try EngineCLI.refuseUnderSwitch("install")
-        let installer = EngineCLI.installer(paths: EngineCLI.paths)
-        let status: InstallerStatus
-        do { status = try installer.install(program: EngineCLI.program) } catch { throw fail(CLIMessage(fixed: "\(error)")) }
+        let paths = EngineCLI.paths
+        let installer = EngineCLI.installer(paths: paths)
+        var status = InstallerStatus.loaded
+        var said: Int?
+        let outcome: EngineDrain.Outcome
+        do {
+            outcome = try EngineDrain.switchProgram(paths: paths, build: EngineCLI.build, waitForTurns: !now, progress: { running in
+                if running > 0, running != said { EngineCLI.say(Self.waiting(running)) }
+                said = running
+            }, install: { status = try installer.install(program: EngineCLI.program) })
+        } catch EngineSwitchError.notHeld(let error) {
+            throw fail(CLIMessage(fixed: "\(EngineSwitchError.notHeld(error)), as its running turns could not be waited for; "
+                                  + "'brahma engine install --now' installs without waiting and interrupts them"))
+        } catch {
+            throw fail(CLIMessage(fixed: "\(error)"))
+        }
+        guard outcome == .done else {
+            throw fail("the running turns did not finish within \(Int(EngineDrain.limit.components.seconds / 60)) minutes; nothing was switched. "
+                       + "Try again later, or 'brahma engine install --now' to interrupt them")
+        }
         switch status {
         case .disabledByUser:
             EngineCLI.say("installed \(installer.plist.path), but the login service is disabled in System Settings › Login Items; "
@@ -462,6 +485,12 @@ struct EngineInstall: AsyncParsableCommand {
         default:
             EngineCLI.say("installed and loaded \(installer.label) (\(installer.plist.path))")
         }
+    }
+
+    /// Said while the install waits, at each new count.
+    static func waiting(_ running: Int) -> String {
+        "\(running) turn\(running == 1 ? " is" : "s are") running: waiting for \(running == 1 ? "it" : "them") to finish before the switch "
+            + "(nothing new starts meanwhile; Ctrl-C switches nothing, and --now interrupts them)"
     }
 }
 

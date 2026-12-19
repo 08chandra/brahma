@@ -159,4 +159,51 @@ struct UpgradeHoldTests {
         await app.close()
         #expect(try await h.stop() == 0, "a stop during the drain takes the stop's exit")
     }
+
+    /// Fix-check after the SVC-9 review: `EngineDrain` (the boot's repoint, `brahma engine install`) over a live service: the
+    /// engine is held while turns run and nothing is installed; a cancelled wait and one past its limit install nothing and
+    /// release the hold; an install that fails releases it too; once none runs, the install goes ahead under the hold.
+    @Test func drainWaitsForTurnsBeforeASwitch() async throws {
+        struct Refused: Error {}
+        let h = try ServiceHarness(), runner = StubRunner(mode: .hangUntilCancelled)
+        let (_, ceo) = try ServiceLifecycleTests.seed(h)
+        try await Self.start(h, runner: runner)
+        try await eventually { try h.store.agent(id: ceo.id)?.state == .running }
+        let paths = h.paths, service: EngineService = h.service
+        // The agent's row says running just before the engine counts the turn.
+        try await eventuallyAsync { await Task.detached { EngineDrain.running(paths: paths) }.value == .count(1) }
+
+        func drain(limit: Duration = .seconds(600), cancelled: Bool = false, install: @escaping @Sendable () throws -> Void = {}) async throws
+            -> (outcome: EngineDrain.Outcome, seen: [Int], installed: Bool) {
+            let seen = Recorder<Int>(), ran = Recorder<Bool>()
+            let outcome = try await Task.detached {
+                try EngineDrain.switchProgram(paths: paths, build: nil, waitForTurns: true, limit: limit, cancelled: { cancelled },
+                                              progress: { seen.append($0) }, install: { ran.append(true); try install() })
+            }.value
+            return (outcome, seen.values, !ran.values.isEmpty)
+        }
+        let dropped = try await drain(cancelled: true)
+        #expect(dropped.outcome == .cancelled && dropped.seen == [1] && !dropped.installed)
+        #expect(await service.engineHold == nil, "the hold was released")
+        let late = try await drain(limit: .zero)
+        #expect(late.outcome == .unfinished && late.seen == [1] && !late.installed)
+        #expect(await service.engineHold == nil)
+
+        let waiting = Task { try await drain() }
+        try await eventuallyAsync { await service.engineHold == "update waiting" }
+        runner.finishHanging()
+        let done = try await waiting.value
+        #expect(done.outcome == .done && done.installed)
+        #expect(done.seen.first == 1 && done.seen.last == 0)
+        #expect(await service.engineHold == "update waiting", "held through the switch")
+
+        await #expect(throws: EngineSwitchError.self) { _ = try await drain(install: { throw Refused() }) }
+        #expect(await service.engineHold == nil, "a failed install lets the engine go on")
+        #expect(try await h.stop() == 0)
+
+        // No service: nothing to wait for.
+        let none = try await drain()
+        #expect(none.outcome == .done && none.installed && none.seen.isEmpty)
+        #expect(EngineDrain.running(paths: paths) == .count(0))
+    }
 }

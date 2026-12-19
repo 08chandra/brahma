@@ -18,13 +18,16 @@ import BrahmaCore
         func installer(environment: [String: String] = ["BRAHMA_CLAUDE": "/opt/claude/bin/claude"], managed: Bool = true,
                        waitUntilGone: @escaping @Sendable (BrahmaPaths, Duration) -> Bool = { _, _ in true },
                        liveService: @escaping @Sendable (BrahmaPaths) -> Int32? = { _ in nil },
-                       stopService: @escaping @Sendable (BrahmaPaths) throws -> Void = { _ in Issue.record("no service to stop") }) -> ServiceInstaller {
+                       stopService: @escaping @Sendable (BrahmaPaths) throws -> Void = { _ in Issue.record("no service to stop") },
+                       programOf: @escaping @Sendable (Int32) -> String? = { _ in nil },
+                       runningTurns: @escaping @Sendable (BrahmaPaths) -> RunningTurns = { _ in .count(0) }) -> ServiceInstaller {
             let spawned = self.spawned
             return ServiceInstaller(paths: paths, launchAgents: agents, launchctl: launchctl, environment: environment, managed: managed,
                                     defaultHome: fallback, launchUnmanaged: { program, _, _ in
                                         spawned.append(program)
                                         return 4242
-                                    }, waitUntilGone: waitUntilGone, liveService: liveService, stopService: stopService)
+                                    }, waitUntilGone: waitUntilGone, liveService: liveService, stopService: stopService,
+                                    programOf: programOf, runningTurns: runningTurns)
         }
     }
 
@@ -261,6 +264,79 @@ import BrahmaCore
         #expect(launchctl.calls == [.bootstrap("\(fine.label).plist")])
     }
 
+    /// Fix-check: when the write or the load fails after an unmanaged service was stopped for the switch, the program it ran
+    /// is started again (unmanaged), so a failed install leaves the engine running as it found it.
+    @Test func failedInstallStartsTheStoppedServiceAgain() throws {
+        let s = try Self.setup()
+        let (program, old) = try Self.programs()
+        let launchctl = s.launchctl, oldPath = old.path
+        launchctl.bootstrapFailures = 1
+        let installer = s.installer(liveService: { _ in 77 }, stopService: { _ in }, programOf: { pid in pid == 77 ? oldPath : nil })
+        #expect(throws: LaunchctlError.self) { try installer.install(program: program) }
+        #expect(s.spawned.values.map(\.path) == [oldPath], "the stopped service's own program runs again")
+        #expect(!FileManager.default.fileExists(atPath: installer.plist.path), "no plist was left behind")
+
+        // Its executable unreadable, or gone from the disk: the program being installed runs instead.
+        for path in [nil, "/nonexistent/old/brahma"] as [String?] {
+            launchctl.bootstrapFailures = 1
+            let unread = s.installer(liveService: { _ in 77 }, stopService: { _ in }, programOf: { _ in path })
+            #expect(throws: LaunchctlError.self) { try unread.install(program: program) }
+            #expect(s.spawned.values.last == program)
+        }
+        // No service ran: nothing is started.
+        launchctl.bootstrapFailures = 1
+        let count = s.spawned.values.count
+        #expect(throws: LaunchctlError.self) { try s.installer().install(program: program) }
+        #expect(s.spawned.values.count == count)
+    }
+
+    /// Fix-check: the same for a loaded job: the old plist is loaded again; when launchd does not take it back either, the
+    /// service the replace stopped is started unmanaged. A job with no live service is not given one.
+    @Test func failedReplaceOfALoadedJobBringsItsServiceBack() throws {
+        let s = try Self.setup()
+        let (program, old) = try Self.programs()
+        let launchctl = s.launchctl, oldPath = old.path
+        let installer = s.installer(liveService: { _ in 77 }, stopService: { _ in Issue.record("launchd stops a loaded job") },
+                                    programOf: { _ in oldPath })
+        try s.installer().install(program: old)
+        launchctl.bootstrapFailures = 1
+        #expect(throws: LaunchctlError.self) { try installer.install(program: program) }
+        #expect(launchctl.isLoaded(label: installer.label), "the old job is loaded again")
+        #expect(installer.recordedProgram()?.path == oldPath)
+        #expect(s.spawned.values.isEmpty, "launchd runs it: no second one")
+
+        launchctl.bootstrapFailures = 2
+        #expect(throws: LaunchctlError.self) { try installer.install(program: program) }
+        #expect(!launchctl.isLoaded(label: installer.label))
+        #expect(installer.recordedProgram()?.path == oldPath, "the old plist is back for the next login")
+        #expect(s.spawned.values.map(\.path) == [oldPath])
+
+        try s.installer().install(program: old)
+        launchctl.bootstrapFailures = 2
+        #expect(throws: LaunchctlError.self) { try s.installer().install(program: program) }
+        #expect(s.spawned.values.count == 1, "no service ran under the job: none is started")
+    }
+
+    /// Fix-check: a plist whose program is gone is not rewritten on its own while its service runs turns (or may): the rewrite
+    /// would stop it. The owner chooses (`needsOwner`), and once none runs the rewrite goes ahead.
+    @Test func ensureCurrentNeverInterruptsRunningTurns() throws {
+        let s = try Self.setup()
+        let (program, _) = try Self.programs()
+        // A build of its own, deleted once installed (`FakeTools` files are shared between tests).
+        let gone = try tempDir().appending(path: "brahma")
+        try FileManager.default.copyItem(at: program, to: gone)
+        try s.installer().install(program: gone)
+        try FileManager.default.removeItem(at: gone)
+        let calls = s.launchctl.calls
+        for running in [RunningTurns.count(2), .unknown] {
+            let installer = s.installer(liveService: { _ in 77 }, runningTurns: { _ in running })
+            #expect(try installer.ensureCurrent(program: program).recordedPath == gone.path)
+            #expect(s.launchctl.calls == calls, "nothing unloaded")
+            #expect(installer.recordedProgram()?.path == gone.path)
+        }
+        #expect(try s.installer(runningTurns: { _ in .count(0) }).ensureCurrent(program: program) == .rewrote)
+    }
+
     /// SVC-7 review fix 2: an install over a loaded job unloads it, waits until the service is gone, and only then writes and
     /// loads the new plist; a service that does not go leaves the plist as it was.
     @Test func installOverARunningServiceWaitsForItToStop() throws {
@@ -322,4 +398,8 @@ import BrahmaCore
         #expect(s.launchctl.calls.suffix(3) == [.bootout(installer.label), .bootstrap("\(installer.label).plist"),
                                                  .bootstrap("\(installer.label).plist")])
     }
+}
+
+private extension EnsureOutcome {
+    var recordedPath: String? { if case .needsOwner(let recorded) = self { recorded.path } else { nil } }
 }
