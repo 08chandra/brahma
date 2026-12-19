@@ -555,7 +555,7 @@ final class FakeTime: @unchecked Sendable {
     /// held) or interrupt. Removing a job launchd has not loaded stops nothing, so it asks nothing.
     @Test func restartAndRemoveWaitForRunningWork() async throws {
         let (_, paths) = try makeHome()
-        try FileManager.default.createDirectory(at: paths.runDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try FileManager.default.createDirectory(at: paths.runDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])   // exec-bit fixture: a directory mode
         for action in [EngineAction.restart, .remove] {
             let client = FakeEngineClient(), installer = FakeInstaller(.loaded), time = FakeTime()
             let c = connection(paths, client: client, installer: installer, time: time)

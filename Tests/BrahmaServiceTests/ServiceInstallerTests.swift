@@ -413,7 +413,7 @@ import BrahmaCore
         let (program, old) = try Self.programs()
         let oldPath = old.path, paths = s.paths
         // The service marks its stop as it stops (`Shutdown`, or launchd's SIGTERM).
-        try FileManager.default.createDirectory(at: paths.runDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try FileManager.default.createDirectory(at: paths.runDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])   // exec-bit fixture: a directory mode
         func mark() throws { try Data().write(to: paths.runDir.appending(path: OwnerStopMarker.name)) }
         let installer = s.installer(liveService: { _ in 77 },
                                     stopService: { try Data().write(to: $0.runDir.appending(path: OwnerStopMarker.name)) },
@@ -430,7 +430,7 @@ import BrahmaCore
 
         // A failed switch's stop is not the owner's either.
         let failing = try Self.setup()
-        try FileManager.default.createDirectory(at: failing.paths.runDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try FileManager.default.createDirectory(at: failing.paths.runDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])   // exec-bit fixture: a directory mode
         failing.launchctl.bootstrapFailures = 1
         let refused = failing.installer(liveService: { _ in 77 },
                                         stopService: { try Data().write(to: $0.runDir.appending(path: OwnerStopMarker.name)) })
