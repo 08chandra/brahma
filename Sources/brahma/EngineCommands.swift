@@ -46,6 +46,34 @@ enum EngineCLI {
         }
     }
 
+    /// The default of every command that stops the engine to start it again or to change its login service (`install`,
+    /// `restart`, `uninstall`): never over running work silently. Holds the engine (nothing new starts) until none runs, at
+    /// most `EngineDrain.limit`; the hold then stands for the caller, who releases it when the engine goes on after all. Past
+    /// the bound, or when the engine does not take the hold, nothing is done and the owner is told about `--now`.
+    static func waitForWork(_ drain: EngineDrain, command: String) throws {
+        var said: Int?
+        let outcome: EngineDrain.Outcome
+        do {
+            outcome = try drain.waitForWork(progress: { running in
+                if running > 0, running != said { say(waiting(running)) }
+                said = running
+            })
+        } catch {
+            throw fail(CLIMessage(fixed: "\(error), as its running work could not be waited for; "
+                                  + "'brahma engine \(command) --now' goes ahead without waiting and interrupts it"))
+        }
+        guard outcome == .done else {
+            throw fail(CLIMessage(fixed: "the running turns or other work did not finish within \(EngineDrain.limit.components.seconds / 60) minutes; "
+                                  + "nothing was changed. Try again later, or 'brahma engine \(command) --now' to interrupt them"))
+        }
+    }
+
+    /// Said while a command waits, at each new count.
+    static func waiting(_ running: Int) -> String {
+        "\(RunningWork.phrase(running)) running: waiting for \(running == 1 ? "it" : "them") to finish "
+            + "(nothing new starts meanwhile; Ctrl-C changes nothing, and --now interrupts them)"
+    }
+
     /// Waits (awake time, at most `limit`) until no live service holds `service.lock`; true when it is gone.
     static func waitUntilGone(paths: BrahmaPaths, limit: Duration = .seconds(30)) async -> Bool {
         let deadline = AwakeTime.uptime() + Double(limit.components.seconds)
@@ -264,29 +292,59 @@ struct EngineStop: AsyncParsableCommand {
 }
 
 struct EngineRestart: AsyncParsableCommand {
-    static let configuration = CommandConfiguration(commandName: "restart", abstract: "Restart the engine service (owner only).")
+    static let configuration = CommandConfiguration(
+        commandName: "restart",
+        abstract: "Restart the engine service (owner only).",
+        discussion: "Its running turns and other work finish first (nothing new starts meanwhile, for at most 10 minutes); --now "
+            + "interrupts them instead.")
+
+    @Flag(help: "Interrupt running turns and other work instead of waiting for them to finish.") var now = false
 
     /// SVC-7 review fix 3: the running service is asked to stop over its socket (`Shutdown(now)`: the engine's own bounded
     /// stop, running turns recorded interrupted) and waited for, then started again the way this home runs it (launchd's
     /// `kickstart`, or an unmanaged run). Never a `kickstart -k` (a SIGTERM from launchd) under a pause the owner is waiting
-    /// on: refused while the engine is suspended for an owner command or draining for an upgrade.
+    /// on: refused while the engine is suspended for an owner command or draining for an upgrade. Running work finishes first,
+    /// under a hold, unless `--now`.
     func run() async throws {
         try requireOwnerShell()
         let paths = EngineCLI.paths
         if let live = ServiceLockRecord.live(paths) {
-            // SVC-7 review m2: a status that cannot be read is no reason to go ahead (it may be suspended or draining).
-            switch await EngineCLI.status(paths: paths) {
-            case .success(let report):
-                if let why = Self.refusal(report.state) { throw fail(CLIMessage(fixed: why)) }
-            case .failure(let error):
-                throw fail(CLIMessage(fixed: "the engine service (pid \(live.pid)) did not answer its status (\(safe("\(error)"))), "
-                    + "so it was not restarted; try again, or 'brahma engine stop' / 'brahma engine kill'"))
-            }
-            guard await EngineCLI.askToStop(paths: paths), await EngineCLI.waitUntilGone(paths: paths) else {
-                throw fail("the engine service (pid \(live.pid)) did not stop; try 'brahma engine kill'")
+            try await Self.checkState(live, paths: paths)
+            if !now {
+                let drain = EngineDrain(paths: paths, build: EngineCLI.build, role: .cli)
+                try EngineCLI.waitForWork(drain, command: "restart")
+                // It may have been suspended, or stopped, during the wait.
+                if let still = ServiceLockRecord.live(paths) {
+                    do {
+                        try await Self.checkState(still, paths: paths)
+                        try await Self.stop(still, paths: paths)
+                    } catch {
+                        drain.release()
+                        throw error
+                    }
+                }
+            } else {
+                try await Self.stop(live, paths: paths)
             }
         }
         try EngineCLI.start(paths: paths, restart: false)
+    }
+
+    /// SVC-7 review m2: a status that cannot be read is no reason to go ahead (it may be suspended or draining).
+    private static func checkState(_ live: ServiceLockRecord, paths: BrahmaPaths) async throws {
+        switch await EngineCLI.status(paths: paths) {
+        case .success(let report):
+            if let why = refusal(report.state) { throw fail(CLIMessage(fixed: why)) }
+        case .failure(let error):
+            throw fail(CLIMessage(fixed: "the engine service (pid \(live.pid)) did not answer its status (\(safe("\(error)"))), "
+                + "so it was not restarted; try again, or 'brahma engine stop' / 'brahma engine kill'"))
+        }
+    }
+
+    private static func stop(_ live: ServiceLockRecord, paths: BrahmaPaths) async throws {
+        guard await EngineCLI.askToStop(paths: paths), await EngineCLI.waitUntilGone(paths: paths) else {
+            throw fail("the engine service (pid \(live.pid)) did not stop; try 'brahma engine kill'")
+        }
     }
 
     /// Why a restart now would cut short something the owner waits on, or nil.
@@ -448,61 +506,54 @@ struct EngineInstall: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "install",
         abstract: "Install and load the engine's login service for this data home (owner only).",
-        discussion: "A running engine is stopped and started again by the login service. Its running turns finish first (nothing "
-            + "new starts meanwhile, for at most 10 minutes); --now interrupts them instead.")
+        discussion: "A running engine is stopped and started again by the login service. Its running turns and other work finish "
+            + "first (nothing new starts meanwhile, for at most 10 minutes); --now interrupts them instead.")
 
-    @Flag(help: "Interrupt running turns instead of waiting for them to finish.") var now = false
+    @Flag(help: "Interrupt running turns and other work instead of waiting for them to finish.") var now = false
 
-    /// Fix-check after the SVC-9 review: never over running turns silently. The wait holds the engine (`EngineDrain`); past
-    /// its bound, or when the engine does not take the hold, nothing is switched and the owner is told about `--now`.
     func run() async throws {
         try requireOwnerShell()
         try EngineCLI.refuseUnderSwitch("install")
         let paths = EngineCLI.paths
         let installer = EngineCLI.installer(paths: paths)
-        var status = InstallerStatus.loaded
-        var said: Int?
-        let outcome: EngineDrain.Outcome
-        do {
-            outcome = try EngineDrain.switchProgram(paths: paths, build: EngineCLI.build, waitForTurns: !now, progress: { running in
-                if running > 0, running != said { EngineCLI.say(Self.waiting(running)) }
-                said = running
-            }, install: { status = try installer.install(program: EngineCLI.program) })
-        } catch EngineSwitchError.notHeld(let error) {
-            throw fail(CLIMessage(fixed: "\(EngineSwitchError.notHeld(error)), as its running turns could not be waited for; "
-                                  + "'brahma engine install --now' installs without waiting and interrupts them"))
-        } catch {
+        let drain = EngineDrain(paths: paths, build: EngineCLI.build, role: .cli)
+        if !now { try EngineCLI.waitForWork(drain, command: "install") }
+        let ran = ServiceLockRecord.live(paths) != nil
+        let status: InstallerStatus
+        do { status = try installer.install(program: EngineCLI.program) } catch {
+            if !now { drain.release() }
             throw fail(CLIMessage(fixed: "\(error)"))
-        }
-        guard outcome == .done else {
-            throw fail("the running turns did not finish within \(Int(EngineDrain.limit.components.seconds / 60)) minutes; nothing was switched. "
-                       + "Try again later, or 'brahma engine install --now' to interrupt them")
         }
         switch status {
         case .disabledByUser:
             EngineCLI.say("installed \(installer.plist.path), but the login service is disabled in System Settings › Login Items; "
-                          + "'brahma engine start' runs the engine without it")
+                          + (ran ? "the engine that ran was started again without it" : "'brahma engine start' runs the engine without it"))
         default:
             EngineCLI.say("installed and loaded \(installer.label) (\(installer.plist.path))")
         }
-    }
-
-    /// Said while the install waits, at each new count.
-    static func waiting(_ running: Int) -> String {
-        "\(running) turn\(running == 1 ? " is" : "s are") running: waiting for \(running == 1 ? "it" : "them") to finish before the switch "
-            + "(nothing new starts meanwhile; Ctrl-C switches nothing, and --now interrupts them)"
     }
 }
 
 struct EngineUninstall: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "uninstall",
-        abstract: "Unload and remove the engine's login service for this data home (owner only).")
+        abstract: "Unload and remove the engine's login service for this data home (owner only).",
+        discussion: "The engine it runs stops. Its running turns and other work finish first (nothing new starts meanwhile, for at "
+            + "most 10 minutes); --now interrupts them instead.")
+
+    @Flag(help: "Interrupt running turns and other work instead of waiting for them to finish.") var now = false
 
     func run() async throws {
         try requireOwnerShell()
         try EngineCLI.refuseUnderSwitch("uninstall")
-        let installer = EngineCLI.installer(paths: EngineCLI.paths)
+        let paths = EngineCLI.paths
+        let installer = EngineCLI.installer(paths: paths)
+        let drain = EngineDrain(paths: paths, build: EngineCLI.build, role: .cli)
+        // Only a loaded job runs the engine that stops with it.
+        let waits = !now && installer.isLoaded
+        if waits { try EngineCLI.waitForWork(drain, command: "uninstall") }
+        // Released whatever happens: an engine the login service did not run goes on working.
+        defer { if waits { drain.release() } }
         do { try installer.uninstall() } catch { throw fail(CLIMessage(fixed: "\(error)")) }
         EngineCLI.say("uninstalled \(installer.label)")
     }

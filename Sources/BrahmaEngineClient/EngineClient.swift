@@ -79,14 +79,15 @@ public actor EngineClient {
     }
 
     /// Ruling R-R2 (for REL-5's `UpgradeHolding`): holds the engine (nothing new starts; running turns finish) while an update
-    /// waits, for `leaseSeconds` of awake time (clamped to 60–600 by the service); sent again, it renews the lease.
-    public func holdForUpgrade(ownerKey: Data, leaseSeconds: Int = 600, timeout: Duration = defaultTimeout) async throws -> HoldStatus {
-        try await send(HoldForUpgrade(leaseSeconds: leaseSeconds), ownerKey: ownerKey, timeout: timeout)
+    /// waits, for `leaseSeconds` of awake time (clamped to 60–600 by the service); sent again with the same `holder`
+    /// (`HoldForUpgrade.newHolder()`, one per hold), it renews the lease.
+    public func holdForUpgrade(ownerKey: Data, holder: String, leaseSeconds: Int = 600, timeout: Duration = defaultTimeout) async throws -> HoldStatus {
+        try await send(HoldForUpgrade(leaseSeconds: leaseSeconds, holder: holder), ownerKey: ownerKey, timeout: timeout)
     }
 
-    /// Ends the update hold (only that reason); no hold standing is not an error.
-    public func releaseHold(ownerKey: Data, timeout: Duration = defaultTimeout) async throws -> HoldStatus {
-        try await send(ReleaseHold(), ownerKey: ownerKey, timeout: timeout)
+    /// Ends `holder`'s update hold (no other holder's, no other reason); no hold standing is not an error.
+    public func releaseHold(ownerKey: Data, holder: String, timeout: Duration = defaultTimeout) async throws -> HoldStatus {
+        try await send(ReleaseHold(holder: holder), ownerKey: ownerKey, timeout: timeout)
     }
 
     /// Asks for a tick soon; nothing answers a nudge.

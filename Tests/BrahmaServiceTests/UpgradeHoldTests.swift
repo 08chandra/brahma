@@ -31,9 +31,10 @@ struct UpgradeHoldTests {
         try await Self.start(h, runner: StubRunner(mode: .hangUntilCancelled))
         try await eventually { try h.store.agent(id: ceo.id)?.state == .running }
         let app = h.client()
-        let status = try await app.holdForUpgrade(ownerKey: h.ownerKey, leaseSeconds: 600)
+        let status = try await app.holdForUpgrade(ownerKey: h.ownerKey, holder: "app", leaseSeconds: 600)
         #expect(status.held && status.leaseRemainingSeconds == 600)
         #expect(status.runningByCompany.values.reduce(0, +) == 1, "the running turn is reported: \(status.runningByCompany)")
+        #expect(status.drainable == 1)
         #expect(await h.service.state == .running, "the Store stays open, the state running")
         #expect(await h.service.engineHold == "update waiting", "nothing new starts")
         #expect(try await Self.holdKinds(h) == ["update"])
@@ -45,9 +46,9 @@ struct UpgradeHoldTests {
         let h = try ServiceHarness(), clock = ManualAwakeClock()
         try await Self.start(h, clock: clock)
         let app = h.client()
-        _ = try await app.holdForUpgrade(ownerKey: h.ownerKey, leaseSeconds: 600)
+        _ = try await app.holdForUpgrade(ownerKey: h.ownerKey, holder: "app", leaseSeconds: 600)
         clock.advance(by: .seconds(500))
-        let renewed = try await app.holdForUpgrade(ownerKey: h.ownerKey, leaseSeconds: 600)
+        let renewed = try await app.holdForUpgrade(ownerKey: h.ownerKey, holder: "app", leaseSeconds: 600)
         #expect(renewed.leaseRemainingSeconds == 600)
         clock.advance(by: .seconds(500))   // past the first lease, within the renewed one
         try await Task.sleep(for: .milliseconds(200))
@@ -62,7 +63,7 @@ struct UpgradeHoldTests {
         let h = try ServiceHarness(), clock = ManualAwakeClock()
         try await Self.start(h, clock: clock)
         let app = h.client()
-        _ = try await app.holdForUpgrade(ownerKey: h.ownerKey, leaseSeconds: 60)
+        _ = try await app.holdForUpgrade(ownerKey: h.ownerKey, holder: "app", leaseSeconds: 60)
         clock.advance(by: .seconds(59))
         try await Task.sleep(for: .milliseconds(200))
         #expect(await h.service.engineHold == "update waiting")
@@ -79,9 +80,10 @@ struct UpgradeHoldTests {
         let h = try ServiceHarness(), clock = ManualAwakeClock()
         try await Self.start(h, clock: clock)
         let app = h.client()
-        #expect(try await app.holdForUpgrade(ownerKey: h.ownerKey, leaseSeconds: 5).leaseRemainingSeconds == 60)
-        #expect(try await app.holdForUpgrade(ownerKey: h.ownerKey, leaseSeconds: 10_000).leaseRemainingSeconds == 600)
-        #expect(try await app.holdForUpgrade(ownerKey: h.ownerKey, leaseSeconds: -1).leaseRemainingSeconds == 60)
+        for (asked, given) in [(5, 60), (10_000, 600), (-1, 60)] {
+            #expect(try await app.holdForUpgrade(ownerKey: h.ownerKey, holder: "app", leaseSeconds: asked).leaseRemainingSeconds == given)
+            #expect(try await !app.releaseHold(ownerKey: h.ownerKey, holder: "app").held)
+        }
         await app.close()
         #expect(try await h.stop() == 0)
     }
@@ -91,14 +93,14 @@ struct UpgradeHoldTests {
         let h = try ServiceHarness()
         try await Self.start(h)
         let app = h.client(), suspender = ServiceSuspendTests.suspender(h)
-        _ = try await app.holdForUpgrade(ownerKey: h.ownerKey)
+        _ = try await app.holdForUpgrade(ownerKey: h.ownerKey, holder: "app")
         _ = try await suspender.send(Suspend(reason: "restore", holderPid: getpid()), ownerKey: h.ownerKey)
         #expect(Set(try await Self.holdKinds(h)) == ["update", "suspend"])
-        let released = try await app.releaseHold(ownerKey: h.ownerKey)
+        let released = try await app.releaseHold(ownerKey: h.ownerKey, holder: "app")
         #expect(!released.held)
         #expect(try await Self.holdKinds(h) == ["suspend"])
         #expect(ServiceSuspendTests.isSuspended(await h.service.state))
-        _ = try await app.releaseHold(ownerKey: h.ownerKey)   // idempotent
+        _ = try await app.releaseHold(ownerKey: h.ownerKey, holder: "app")   // idempotent
         _ = try await suspender.send(Resume(), ownerKey: h.ownerKey)
         try await h.waitFor { $0 == .running }
         #expect(await h.service.engineHold == nil, "the resumed engine is not held")
@@ -111,8 +113,8 @@ struct UpgradeHoldTests {
         let h = try ServiceHarness()
         try await Self.start(h)
         let app = h.client()
-        await #expect(throws: WireError.ownerProofRequired) { _ = try await app.send(HoldForUpgrade(leaseSeconds: 600)) }
-        await #expect(throws: WireError.ownerProofRequired) { _ = try await app.send(ReleaseHold()) }
+        await #expect(throws: WireError.ownerProofRequired) { _ = try await app.send(HoldForUpgrade(leaseSeconds: 600, holder: "app")) }
+        await #expect(throws: WireError.ownerProofRequired) { _ = try await app.send(ReleaseHold(holder: "app")) }
         #expect(await h.service.engineHold == nil)
         await app.close()
         #expect(try await h.stop() == 0)
@@ -123,7 +125,7 @@ struct UpgradeHoldTests {
         let h = try ServiceHarness()
         try await Self.start(h)
         let app = h.client()
-        _ = try await app.holdForUpgrade(ownerKey: h.ownerKey)
+        _ = try await app.holdForUpgrade(ownerKey: h.ownerKey, holder: "app")
         await app.close()
         #expect(try await Self.holdKinds(h) == ["update"])
         #expect(await h.service.engineHold == "update waiting")
@@ -135,9 +137,9 @@ struct UpgradeHoldTests {
         let h = try ServiceHarness()
         try await Self.start(h)
         let app = h.client(build: BuildStamp(version: "0.3.0", build: "next"))
-        #expect(try await app.holdForUpgrade(ownerKey: h.ownerKey).held)
+        #expect(try await app.holdForUpgrade(ownerKey: h.ownerKey, holder: "app").held)
         #expect(try await app.status().holds.map(\.kind) == ["update"])
-        #expect(!(try await app.releaseHold(ownerKey: h.ownerKey).held))
+        #expect(!(try await app.releaseHold(ownerKey: h.ownerKey, holder: "app").held))
         await app.close()
         #expect(try await h.stop() == 0)
     }
@@ -151,7 +153,7 @@ struct UpgradeHoldTests {
         try await Self.start(h, runner: StubRunner(mode: .hangUntilCancelled), config: config)
         try await eventually { try h.store.agent(id: ceo.id)?.state == .running }
         let app = h.client()
-        _ = try await app.holdForUpgrade(ownerKey: h.ownerKey)
+        _ = try await app.holdForUpgrade(ownerKey: h.ownerKey, holder: "app")
         #expect(try await app.send(RestartForUpgrade(), ownerKey: h.ownerKey) == Accepted(deferredUntilResume: false))
         try await h.waitFor { $0 == .draining }
         #expect(try await Self.holdKinds(h) == ["upgrade"])
@@ -171,14 +173,15 @@ struct UpgradeHoldTests {
         try await eventually { try h.store.agent(id: ceo.id)?.state == .running }
         let paths = h.paths, service: EngineService = h.service
         // The agent's row says running just before the engine counts the turn.
-        try await eventuallyAsync { await Task.detached { EngineDrain.running(paths: paths) }.value == .count(1) }
+        try await eventuallyAsync { await Task.detached { EngineDrain(paths: paths, role: .cli).running() }.value == .count(1) }
 
+        let held = EngineDrain(paths: paths, role: .cli)   // one hold throughout
         func drain(limit: Duration = .seconds(600), cancelled: Bool = false, install: @escaping @Sendable () throws -> Void = {}) async throws
             -> (outcome: EngineDrain.Outcome, seen: [Int], installed: Bool) {
             let seen = Recorder<Int>(), ran = Recorder<Bool>()
             let outcome = try await Task.detached {
-                try EngineDrain.switchProgram(paths: paths, build: nil, waitForTurns: true, limit: limit, cancelled: { cancelled },
-                                              progress: { seen.append($0) }, install: { ran.append(true); try install() })
+                try held.switchProgram(waitForWork: true, limit: limit, cancelled: { cancelled },
+                                       progress: { seen.append($0) }, install: { ran.append(true); try install() })
             }.value
             return (outcome, seen.values, !ran.values.isEmpty)
         }
@@ -204,6 +207,178 @@ struct UpgradeHoldTests {
         // No service: nothing to wait for.
         let none = try await drain()
         #expect(none.outcome == .done && none.installed && none.seen.isEmpty)
-        #expect(EngineDrain.running(paths: paths) == .count(0))
+        #expect(EngineDrain(paths: paths, role: .cli).running() == .count(0))
+    }
+
+    /// Fix round 2 (3): everything `RestartForUpgrade` lets finish counts, not only turns: while a concierge run, a release, a
+    /// merge, a check or a main smoke is in flight, the status and the hold say so, the switch waits, and nothing is installed.
+    @Test func everyDrainableWorkHoldsASwitch() async throws {
+        let h = try ServiceHarness()
+        try await Self.start(h)
+        let paths = h.paths, engine = try #require(await h.service.core.orchestrator)
+        let app = h.client()
+        for slot in [TaskRegistry.Slot.conciergeTasks, .releaseTasks, .mergeTasks, .checkTasks, .smokeTasks] {
+            let work = Task<Void, Never> { do { try await Task.sleep(for: .seconds(600)) } catch {} }
+            await engine.plantForHoldTest(slot, work)
+            #expect(try await app.status().drainable == 1, "\(slot)")
+            let held = try await app.holdForUpgrade(ownerKey: h.ownerKey, holder: "app")
+            #expect(held.drainable == 1 && held.runningByCompany.isEmpty, "\(slot)")
+            let ran = Recorder<Bool>(), seen = Recorder<Int>()
+            let outcome = try await Task.detached {
+                try EngineDrain(paths: paths, role: .cli).switchProgram(waitForWork: true, limit: .zero, progress: { seen.append($0) },
+                                                                        install: { ran.append(true) })
+            }.value
+            #expect(outcome == .unfinished && ran.values.isEmpty && seen.values == [1], "\(slot)")
+            work.cancel()
+            await engine.plantForHoldTest(slot, nil)
+            #expect(try await app.status().drainable == 0, "\(slot)")
+        }
+        await app.close()
+        #expect(try await h.stop() == 0)
+    }
+
+    /// An engine that does not say what runs (its answer has no count) is unknown, never none.
+    @Test func anUnsaidCountIsUnknown() throws {
+        let old = Data(#"{"held":true,"leaseRemainingSeconds":60,"runningByCompany":{}}"#.utf8)
+        let status = try JSONDecoder().decode(HoldStatus.self, from: old)
+        #expect(RunningWork(status.drainable) == .unknown && RunningWork(status.drainable).mayRun)
+        var wait = DrainWait(now: 0)
+        guard case .notHeld(EngineDrainError.workNotSaid) = wait.next(.held(.unknown), cancelled: false, now: 0) else {
+            Issue.record("an unknown count was taken as a number")
+            return
+        }
+        #expect(RunningWork.count(2).question == "2 turns or other work are running: wait for them to finish, or interrupt them.")
+    }
+
+    /// Fix round 2 (6): the owner's Cancel wins over a look that finds nothing running, and over an install about to begin.
+    @Test func cancelWinsOverAnIdleEngine() async throws {
+        let h = try ServiceHarness()
+        try await Self.start(h)
+        let paths = h.paths
+        // Cancelled from the first look on, and only after the wait's own look (right before the install).
+        for firstCancelled in [1, 2] {
+            let ran = Recorder<Bool>(), looks = Recorder<Bool>()
+            let outcome = try await Task.detached {
+                try EngineDrain(paths: paths, role: .cli).switchProgram(waitForWork: true, cancelled: {
+                    looks.append(true)
+                    return looks.values.count >= firstCancelled
+                }, install: { ran.append(true) })
+            }.value
+            #expect(outcome == .cancelled && ran.values.isEmpty, "cancelled at look \(firstCancelled)")
+            #expect(await h.service.engineHold == nil, "the hold was released")
+        }
+        #expect(try await h.stop() == 0)
+    }
+
+    /// Fix round 2 (5): a hold belongs to its holder: a switch that ends releases its own, never another client's; a shorter
+    /// lease beside a longer one (or renewing it) shortens nothing; the engine is held until the last lease ends.
+    @Test func holdsBelongToTheirHolders() async throws {
+        let h = try ServiceHarness(), clock = ManualAwakeClock()
+        try await Self.start(h, clock: clock)
+        let app = h.client(), cli = h.client(role: .cli)
+        #expect(try await app.holdForUpgrade(ownerKey: h.ownerKey, holder: "sparkle", leaseSeconds: 600).leaseRemainingSeconds == 600)
+        #expect(try await cli.holdForUpgrade(ownerKey: h.ownerKey, holder: "install", leaseSeconds: 60).leaseRemainingSeconds == 600)
+        #expect(try await app.holdForUpgrade(ownerKey: h.ownerKey, holder: "sparkle", leaseSeconds: 60).leaseRemainingSeconds == 600)
+        let released = try await cli.releaseHold(ownerKey: h.ownerKey, holder: "install")
+        #expect(released.held && released.leaseRemainingSeconds == 600)
+        #expect(await h.service.engineHold == "update waiting")
+        #expect(try await cli.releaseHold(ownerKey: h.ownerKey, holder: "nobody").held, "a stranger's release ends nothing")
+
+        // The short lease expires alone.
+        _ = try await cli.holdForUpgrade(ownerKey: h.ownerKey, holder: "install", leaseSeconds: 60)
+        clock.advance(by: .seconds(61))
+        try await eventuallyAsync { await h.service.core.leases.count == 1 }
+        #expect(await h.service.engineHold == "update waiting")
+        // The long one, shorter-leased holders gone, ends at its own time.
+        clock.advance(by: .seconds(540))
+        try await eventuallyAsync { await h.service.engineHold == nil }
+
+        // The last holder's release ends the hold.
+        _ = try await app.holdForUpgrade(ownerKey: h.ownerKey, holder: "sparkle")
+        #expect(try await !app.releaseHold(ownerKey: h.ownerKey, holder: "sparkle").held)
+        #expect(await h.service.engineHold == nil)
+        // A hold names its holder, within a bound.
+        for bad in ["", String(repeating: "x", count: 65)] {
+            await #expect(throws: WireError.refused("malformed request")) { _ = try await app.holdForUpgrade(ownerKey: h.ownerKey, holder: bad) }
+        }
+        await app.close()
+        await cli.close()
+        #expect(try await h.stop() == 0)
+    }
+
+    /// Fix round 2 (9): the drain asks as who it is: the app's as `app`, a shell's as `cli`.
+    @Test func theDrainAsksInItsOwnRole() async throws {
+        let h = try ServiceHarness()
+        try await Self.start(h)
+        let paths = h.paths
+        for role in [ClientRole.app, .cli] {
+            let held = await Task.detached {
+                let drain = EngineDrain(paths: paths, role: role)
+                defer { drain.release() }
+                return drain.hold()
+            }.value
+            #expect(held == .count(0))
+            let log = try String(contentsOf: h.paths.logsDir.appending(path: ServiceLog.fileName), encoding: .utf8)
+            #expect(log.split(separator: "\n").last { $0.contains(" update hold lease=") }?.hasSuffix("by=\(role.rawValue)") == true, "\(log)")
+        }
+        #expect(try await h.stop() == 0)
+    }
+
+    /// Fix round 2 (10): a service that goes away during the wait may be restarting (launchd's throttle): looked for a while
+    /// before the wait calls it done, and its work is waited for again when it is back. One its owner stopped does not come
+    /// back, and one that was never there is nothing to wait for.
+    @Test func aGapDuringTheWaitIsLookedAtAgain() {
+        struct NoAnswer: Error {}
+        func say(_ step: DrainWait.Step) -> String {
+            switch step {
+            case .done: "done"
+            case .again(let n): "again \(n.map(String.init) ?? "-")"
+            case .end(let outcome): "\(outcome)"
+            case .notHeld: "not held"
+            }
+        }
+        var wait = DrainWait(now: 0)
+        #expect(say(wait.next(.held(.count(2)), cancelled: false, now: 0)) == "again 2")
+        #expect(say(wait.next(.gone(stopped: false), cancelled: false, now: 1)) == "again -")
+        #expect(say(wait.next(.gone(stopped: false), cancelled: false, now: 11)) == "again -", "launchd's throttle is 10 s")
+        #expect(say(wait.next(.refused(NoAnswer()), cancelled: false, now: 12)) == "again -", "back, its socket not open yet")
+        #expect(say(wait.next(.held(.count(1)), cancelled: false, now: 13)) == "again 1", "its work counts again")
+        #expect(say(wait.next(.gone(stopped: false), cancelled: false, now: 20)) == "again -")
+        #expect(say(wait.next(.gone(stopped: false), cancelled: false, now: 34)) == "again -")
+        #expect(say(wait.next(.gone(stopped: false), cancelled: false, now: 35)) == "done", "it stays gone")
+
+        var stopped = DrainWait(now: 0)
+        #expect(say(stopped.next(.held(.count(2)), cancelled: false, now: 0)) == "again 2")
+        #expect(say(stopped.next(.gone(stopped: true), cancelled: false, now: 1)) == "done")
+        var none = DrainWait(now: 0)
+        #expect(say(none.next(.gone(stopped: false), cancelled: false, now: 0)) == "done")
+        var refused = DrainWait(now: 0)
+        #expect(say(refused.next(.refused(NoAnswer()), cancelled: false, now: 0)) == "not held")
+        var silent = DrainWait(now: 0)
+        _ = silent.next(.held(.count(2)), cancelled: false, now: 0)
+        #expect(say(silent.next(.refused(NoAnswer()), cancelled: false, now: 19)) == "again -")
+        #expect(say(silent.next(.refused(NoAnswer()), cancelled: false, now: 20)) == "not held")
+        var late = DrainWait(now: 0, limit: .seconds(30))
+        #expect(say(late.next(.held(.count(1)), cancelled: false, now: 30)) == "unfinished")
+        #expect(say(late.next(.held(.count(0)), cancelled: true, now: 30)) == "cancelled")
+    }
+
+    /// Ruling C: the status report carries the engine's last tick and the sandbox canary's last verdict.
+    @Test func statusCarriesTheLastTickAndTheCanary() async throws {
+        let h = try ServiceHarness()
+        try await Self.start(h)
+        let app = h.client()
+        try await eventuallyAsync { try await app.status().lastTickAt != nil }
+        #expect(try await app.status().canary == nil, "no canary gate: no verdict")
+        await h.service.core.orchestrator?.gauges.set(canary: .init(passed: false, detail: "read-home: leaked"))
+        #expect(try await app.status().canary == CanaryLine(passed: false, detail: "read-home: leaked"))
+        await app.close()
+        #expect(try await h.stop() == 0)
+    }
+}
+
+private extension Orchestrator {
+    func plantForHoldTest(_ slot: TaskRegistry.Slot, _ task: Task<Void, Never>?) {
+        if let task { registry.insert(task, owner: slot, key: "planted") } else { registry.remove(owner: slot, key: "planted") }
     }
 }

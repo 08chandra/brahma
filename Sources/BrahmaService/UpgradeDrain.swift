@@ -12,7 +12,7 @@ extension ServiceCore {
         do { _ = try envelope.decodeStrict(RestartForUpgrade.self) } catch { return IPCServer.refusal(to: envelope, .refused("malformed request")) }
         await settle()
         _ = allowance
-        endUpdateHold()
+        endUpdateHolds()
         switch machine.state {
         case .suspended:
             restartDeferred = true

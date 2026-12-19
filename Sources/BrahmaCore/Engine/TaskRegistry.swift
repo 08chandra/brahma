@@ -63,11 +63,15 @@ final class TaskRegistry {
     static let childSlots: [Slot] = [.checkTasks, .mergeTasks, .smokeTasks, .releaseTasks]
 
     /// What an upgrade drains before the service restarts the engine (Task 16): turns, checks, merges, releases, concierge runs
-    /// and main smokes (engine work an upgrade must not cut off; model probes are counted by `Orchestrator.drainableWork`).
+    /// and main smokes (engine work an upgrade must not cut off; `drainable` adds the model probes).
     static let drainableSlots: [Slot] = [.tasks, .checkTasks, .mergeTasks, .releaseTasks, .conciergeTasks, .smokeTasks]
 
     /// Slot → key → task. A single slot keeps its task under `singleKey`.
-    private var slots: [Slot: [String: Task<Void, Never>]] = [:]
+    private var slots: [Slot: [String: Task<Void, Never>]] = [:] {
+        didSet { gauges.set(drainable: drainable) }
+    }
+    /// Told the drainable count at every change of a slot, so the service's status reads it off the actor.
+    private let gauges: EngineGauges
     static let singleKey = ""
 
     /// Set by `cancelForShutdown`, never cleared (an engine is not restarted). From then on no new task joins a slot: a task
@@ -75,6 +79,9 @@ final class TaskRegistry {
     /// `lateSpawns`, which the shutdown awaits too (`takeLateSpawns`), so none runs on after the host closes the Store.
     private(set) var isShuttingDown = false
     private var lateSpawns: [(slot: Slot, key: String, task: Task<Void, Never>)] = []
+
+    init(gauges: EngineGauges = EngineGauges()) { self.gauges = gauges }
+
     /// How many tasks each slot has taken (tests: proof that a step started work, however fast it finished).
     private var accepted: [Slot: Int] = [:]
 
@@ -137,8 +144,12 @@ final class TaskRegistry {
     /// Checks, merges, main smokes and releases in flight (`Orchestrator.otherChildren`, and so the awake count).
     var otherChildren: Int { Self.childSlots.reduce(0) { $0 + count(owner: $1) } }
 
-    /// Turns, checks, merges and releases in flight (`Orchestrator.drainableWork`).
-    var drainable: Int { Self.drainableSlots.reduce(0) { $0 + count(owner: $1) } }
+    /// What an upgrade or a switch of the engine's program must let finish (`Orchestrator.drainableWork`): the drainable slots
+    /// and the model probes among the health tasks.
+    var drainable: Int {
+        Self.drainableSlots.reduce(0) { $0 + count(owner: $1) }
+            + (slots[.healthTasks] ?? [:]).keys.count { PathBytes.hasPrefix($0, Orchestrator.modelProbeTaskPrefix) }
+    }
 
     /// Cancels every task of the shutdown set and returns one step per task that waits for it, named by `stepName`. Synchronous
     /// on the actor: the caller runs these steps with its own (litestream, previews, the gateway) under one bound

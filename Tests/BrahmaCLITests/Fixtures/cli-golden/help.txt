@@ -4869,9 +4869,14 @@ $ brahma engine restart --help
 [stdout]
 OVERVIEW: Restart the engine service (owner only).
 
-USAGE: brahma engine restart
+Its running turns and other work finish first (nothing new starts meanwhile,
+for at most 10 minutes); --now interrupts them instead.
+
+USAGE: brahma engine restart [--now]
 
 OPTIONS:
+  --now                   Interrupt running turns and other work instead of
+                          waiting for them to finish.
   -h, --help              Show help information.
 
 [stderr]
@@ -4915,14 +4920,14 @@ OVERVIEW: Install and load the engine's login service for this data home (owner
 only).
 
 A running engine is stopped and started again by the login service. Its running
-turns finish first (nothing new starts meanwhile, for at most 10 minutes);
---now interrupts them instead.
+turns and other work finish first (nothing new starts meanwhile, for at most 10
+minutes); --now interrupts them instead.
 
 USAGE: brahma engine install [--now]
 
 OPTIONS:
-  --now                   Interrupt running turns instead of waiting for them
-                          to finish.
+  --now                   Interrupt running turns and other work instead of
+                          waiting for them to finish.
   -h, --help              Show help information.
 
 [stderr]
@@ -4934,9 +4939,15 @@ $ brahma engine uninstall --help
 OVERVIEW: Unload and remove the engine's login service for this data home
 (owner only).
 
-USAGE: brahma engine uninstall
+The engine it runs stops. Its running turns and other work finish first
+(nothing new starts meanwhile, for at most 10 minutes); --now interrupts them
+instead.
+
+USAGE: brahma engine uninstall [--now]
 
 OPTIONS:
+  --now                   Interrupt running turns and other work instead of
+                          waiting for them to finish.
   -h, --help              Show help information.
 
 [stderr]

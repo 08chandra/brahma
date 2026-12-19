@@ -27,9 +27,9 @@ public final class StoreBoot {
     public enum Answer: Equatable, Sendable {
         /// Not now: the boot ends with why.
         case decline
-        /// Take the offer; with running turns, after they finish (the engine held meanwhile: nothing new starts).
+        /// Take the offer; with running work, after it finishes (the engine held meanwhile: nothing new starts).
         case accept
-        /// Take the offer now, interrupting the running turns.
+        /// Take the offer now, interrupting the running work.
         case acceptInterrupting
     }
 
@@ -41,26 +41,26 @@ public final class StoreBoot {
     public static let slowAfter: Duration = .seconds(30)
     /// The live engine as last read (`refreshEngine`), for the window's engine line; nil when none answered.
     public private(set) var engine: EngineDrain.Info?
-    /// A switch waits for this many running turns to finish (nil: no such wait).
-    public private(set) var waitingForTurns: Int?
+    /// A switch waits for this much running work to finish (nil: no such wait).
+    public private(set) var waitingForWork: Int?
     /// That wait as drawn.
-    public var waitingForTurnsShown: Shown? {
-        waitingForTurns.map {
-            $0 == 1 ? .engine("Waiting for 1 running turn to finish before the engine switches to this version of Brahma…")
-                : .engine("Waiting for \($0) running turns to finish before the engine switches to this version of Brahma…")
+    public var waitingForWorkShown: Shown? {
+        waitingForWork.map {
+            $0 == 1 ? .engine("Waiting for 1 turn or other work to finish before the engine switches to this version of Brahma…")
+                : .engine("Waiting for \($0) turns or other work to finish before the engine switches to this version of Brahma…")
         }
     }
 
     /// Why the last engine action from the window did nothing.
     public enum Problem: Equatable, Sendable {
-        /// The running turns did not finish in time; the owner chooses again.
-        case turnsUnfinished
+        /// The running work did not finish in time; the owner chooses again.
+        case workUnfinished
         /// The engine did not take the request (the hold, the stop).
         case notTaken
 
         public var shown: Shown {
             switch self {
-            case .turnsUnfinished: .engine("The running turns did not finish within 10 minutes, so nothing was switched.")
+            case .workUnfinished: .engine("The running turns or other work did not finish within 10 minutes, so nothing was switched.")
             case .notTaken: .engine("The engine did not take that. Try again, or quit and run brahma engine status in Terminal.")
             }
         }
@@ -72,24 +72,28 @@ public final class StoreBoot {
     @ObservationIgnored let open: @Sendable (_ progress: @escaping @Sendable (ClientStore.Progress) -> Void,
                                              _ cancelled: @escaping @Sendable () -> Bool) throws -> ClientStore.Outcome
     /// Re-points the LaunchAgent at this app's `brahma` (`ServiceInstaller.install`), off the main actor; with
-    /// `waitForTurns`, after the running turns finish (`EngineDrain.switchProgram`: its count to `progress`, `cancelled`
+    /// `waitForWork`, after the running work finishes (`EngineDrain.switchProgram`: its count to `progress`, `cancelled`
     /// polled by the wait). Throws `EngineSwitchError`.
     @ObservationIgnored let repoint: Repoint
-    public typealias Repoint = @Sendable (_ waitForTurns: Bool, _ progress: @escaping @Sendable (Int) -> Void,
+    public typealias Repoint = @Sendable (_ waitForWork: Bool, _ progress: @escaping @Sendable (Int) -> Void,
                                           _ cancelled: @escaping @Sendable () -> Bool) throws -> EngineDrain.Outcome
     /// Asks the live service to restart on this version (`RestartForUpgrade`), off the main actor.
     @ObservationIgnored let restartOnThisVersion: @Sendable () -> Void
-    /// The live engine's state and running turns (`EngineDrain.info`), off the main actor.
+    /// The live engine's state and running work (`EngineDrain.info`), off the main actor.
     @ObservationIgnored let engineInfo: @Sendable () -> EngineDrain.Info?
     /// Stops the live engine now (`EngineDrain.stopNow`), off the main actor.
     @ObservationIgnored let stopEngine: @Sendable () throws -> Void
     @ObservationIgnored let databasePath: String
     @ObservationIgnored private var waiters: [CheckedContinuation<Void, Never>] = []
+    /// Ends the open or the wait that runs now; each has its own.
     @ObservationIgnored private var cancel = CancelFlag()
+    /// The open that runs now: never a second one beside it.
     @ObservationIgnored private var current: Task<Void, Never>?
     @ObservationIgnored private var slowTimer: Task<Void, Never>?
-    /// `choose` switches the engine's program (or waits for its turns) now.
+    /// `choose` switches the engine's program, waits for its work, or prepares the choice after a wait that ended.
     @ObservationIgnored private var switching = false
+    /// The switch's wait itself runs: its counts are shown.
+    @ObservationIgnored private var waitOpen = false
     @ObservationIgnored private var retrying = false
     /// Awake time; tests pass their own.
     @ObservationIgnored let sleep: @Sendable (Duration) async throws -> Void
@@ -111,9 +115,15 @@ public final class StoreBoot {
         self.sleep = sleep
     }
 
-    /// Opens the store (again after a choice or a Retry) until it opens, fails, or waits on the owner.
+    /// Opens the store (again after a choice or a Retry) until it opens, fails, or waits on the owner. While an open runs, this
+    /// waits for that one: two never run at once. Nothing once the boot ended.
     public func run() async {
-        let task = Task { await self.openOnce() }
+        if let current { return await current.value }
+        guard outcome == nil else { return }
+        let task = Task {
+            await self.openOnce()
+            self.current = nil
+        }
         current = task
         await task.value
     }
@@ -121,7 +131,8 @@ public final class StoreBoot {
     private func openOnce() async {
         phase = .starting
         let open = self.open
-        let cancel = self.cancel
+        let cancel = CancelFlag()
+        self.cancel = cancel
         let result: Result<ClientStore.Outcome, any Error> = await Task.detached {
             do {
                 return .success(try open({ progress in
@@ -160,11 +171,12 @@ public final class StoreBoot {
         }
     }
 
-    /// The repoint choice, with the turns running now. An engine just answered (`needsRepoint` comes of its build), so one
-    /// that does not say is `.unknown`, never "none".
-    private func askToRepoint(_ recorded: URL) async {
+    /// The repoint choice, with the work running now (`running` when that is already known). An engine just answered
+    /// (`needsRepoint` comes of its build), so one that does not say is `.unknown`, never "none".
+    private func askToRepoint(_ recorded: URL, running known: RunningWork? = nil) async {
         let info = self.engineInfo
-        let running = await Task.detached { info().map { RunningTurns.count($0.running) } ?? .unknown }.value
+        let running: RunningWork
+        if let known { running = known } else { running = await Task.detached { info()?.running ?? .unknown }.value }
         phase = .choice(.repoint(recorded: recorded, running: running))
     }
 
@@ -183,8 +195,8 @@ public final class StoreBoot {
     }
 
     /// The owner's answer to `choice`: `.accept` takes the offer (re-point the LaunchAgent at this app's engine, after its
-    /// running turns finish; or restart the other build on this version, whose drain lets them finish), then the open runs
-    /// again; `.acceptInterrupting` re-points at once, interrupting them; `.decline` ends the boot with why.
+    /// running work finishes; or restart the other build on this version, whose drain lets it finish), then the open runs
+    /// again; `.acceptInterrupting` re-points at once, interrupting it; `.decline` ends the boot with why.
     public func choose(_ answer: Answer) async {
         guard case .choice(let choice) = phase else { return }
         guard answer != .decline else {
@@ -203,58 +215,70 @@ public final class StoreBoot {
         await run()
     }
 
-    /// The repoint. `.accept` always waits: a turn may have started since the choice was drawn (none runs: no wait). False
+    /// The repoint. `.accept` always waits: work may have started since the choice was drawn (none runs: no wait). False
     /// when the program was not switched: the owner is asked again (a wait that ran out, was cancelled by Retry, or could
-    /// not hold the engine), or the boot ended (the install failed).
+    /// not hold the engine), or the boot ended (the install failed). `switching` stands until the choice is drawn: the phase
+    /// says "Updating" till then, and a Retry in between must not open the store.
     private func switchProgram(_ recorded: URL, wait: Bool) async -> Bool {
-        let repoint = self.repoint, cancel = self.cancel
+        let repoint = self.repoint, cancel = CancelFlag()
+        self.cancel = cancel
         switching = true
+        waitOpen = true
+        defer { switching = false }
         let result: Result<EngineDrain.Outcome, any Error> = await Task.detached { [weak self] in
             do {
                 return .success(try repoint(wait, { count in
                     Task { @MainActor in
-                        guard let self, self.switching else { return }
-                        self.waitingForTurns = count > 0 ? count : nil
+                        // A count read before the wait ended, arriving after it, is dropped.
+                        guard let self, self.waitOpen, self.cancel === cancel else { return }
+                        self.waitingForWork = count > 0 ? count : nil
                     }
                 }, { cancel.isSet }))
             } catch {
                 return .failure(error)
             }
         }.value
-        switching = false
-        waitingForTurns = nil
-        self.cancel = CancelFlag()
+        waitOpen = false
+        waitingForWork = nil
+        var known: RunningWork?
         switch result {
         case .success(.done): return true
         case .success(.cancelled): break
-        case .success(.unfinished): problem = .turnsUnfinished
+        case .success(.unfinished): problem = .workUnfinished
         case .failure(EngineSwitchError.notHeld(let error)):
             FileHandle.standardError.write(Data("brahma: \(TerminalText.sanitize("\(EngineSwitchError.notHeld(error))"))\n".utf8))
             problem = .notTaken
+            // Waiting did not work: what runs is unknown, so interrupting is offered whatever a status says.
+            known = .unknown
         case .failure(let error):
             finish(.failure(BootError(path: databasePath, message: "the login service was not re-pointed: \(error)", schemaMismatch: true)))
             return false
         }
-        await askToRepoint(recorded)
+        await askToRepoint(recorded, running: known)
         return false
     }
 
     /// Retry, offered once the wait is slow. Waiting for an older engine: this open ends, the service is asked again to
-    /// restart on this version, and a new open (and wait) begins. Waiting for running turns before a switch: that wait ends
-    /// (the engine goes on working) and the owner chooses again.
+    /// restart on this version, and a new open (and wait) begins. Waiting for running work before a switch: that wait ends
+    /// (the engine goes on working) and the owner chooses again. One Retry at a time; the new open can be slow and retried too.
     public func retry() async {
         guard outcome == nil, slow, phase == .updating, !retrying else { return }
-        retrying = true
-        defer { retrying = false }
         cancel.set()
         if switching { return }
+        guard await askAgain() else { return }
+        await run()
+    }
+
+    /// The Retry up to its new open (whose own Retry must work again): the open that runs ends, and the service is asked again.
+    /// False when that open ended on its own meanwhile (opened, failed, or a choice to make).
+    private func askAgain() async -> Bool {
+        retrying = true
+        defer { retrying = false }
         await current?.value
-        cancel = CancelFlag()
-        // The open may have ended on its own meanwhile (opened, failed, or a choice to make).
-        guard outcome == nil, !isChoice else { return }
+        guard outcome == nil, !isChoice else { return false }
         let restart = restartOnThisVersion
         await Task.detached { restart() }.value
-        await run()
+        return true
     }
 
     /// Reads the live engine's state for the window.
@@ -263,7 +287,7 @@ public final class StoreBoot {
         engine = await Task.detached { info() }.value
     }
 
-    /// Stops the live engine now, interrupting its running turns (the owner's choice from the slow wait); the open then
+    /// Stops the live engine now, interrupting its running work (the owner's choice from the slow wait); the open then
     /// finds no service, or a new one, and goes on.
     public func stopEngineNow() async {
         let stop = self.stopEngine
@@ -292,7 +316,9 @@ public final class StoreBoot {
 
     private var isChoice: Bool { if case .choice = phase { true } else { false } }
 
+    /// Ends the boot, once: a later end changes nothing.
     private func finish(_ result: Result<Store, BootError>) {
+        guard outcome == nil else { return }
         outcome = result
         phase = .finished
         slowTimer?.cancel()
@@ -317,9 +343,9 @@ public enum BootChoice: Equatable, Sendable {
     public var shown: Shown { DisplayGate.noStoredValues().line(question, max: 600) }
 
     /// The LaunchAgent runs another `brahma` (it exists) of an older build: this version's database update waits for the
-    /// owner to point the login service at this app's engine. `running`: the turns its engine runs now (the owner waits
-    /// for them, the default, or interrupts them).
-    case repoint(recorded: URL, running: RunningTurns)
+    /// owner to point the login service at this app's engine. `running`: the work its engine has in flight now (the owner
+    /// waits for it, the default, or interrupts it).
+    case repoint(recorded: URL, running: RunningWork)
     /// A service of a build whose order against this one cannot be told runs.
     case restartOtherBuild(BuildStamp)
 
@@ -336,7 +362,7 @@ public enum BootChoice: Equatable, Sendable {
         }
     }
 
-    /// Whether taking the offer at once may interrupt turns (never for a restart: its drain lets them finish).
+    /// Whether taking the offer at once may interrupt work (never for a restart: its drain lets it finish).
     public var mayInterrupt: Bool { if case .repoint(_, let running) = self { running.mayRun } else { false } }
 
     /// Why the boot ended when the owner declined.

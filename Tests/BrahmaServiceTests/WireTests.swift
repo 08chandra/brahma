@@ -14,7 +14,7 @@ struct WireTests {
 
     static func report() -> EngineStatusReport {
         EngineStatusReport(state: .suspended(reason: "restore"), pid: 4242, build: stamp, startedAt: Date(timeIntervalSince1970: 1_800_000_000),
-                           lastTickAt: Date(timeIntervalSince1970: 1_800_000_100), runningByCompany: ["c1": 2],
+                           lastTickAt: Date(timeIntervalSince1970: 1_800_000_100), runningByCompany: ["c1": 2], drainable: 3,
                            holds: [HoldLine(kind: "upgrade", detail: "update waiting", since: Date(timeIntervalSince1970: 1_800_000_050))],
                            secretsHeldNames: ["API_TOKEN"], canary: CanaryLine(passed: true, detail: "claude 2.1"),
                            doctor: DoctorLine(passed: 9, warned: 1, failed: 0), installer: .loaded)
@@ -42,14 +42,15 @@ struct WireTests {
         try roundTrip(Resume(), type: Resume.type)
         try roundTrip(Shutdown(mode: .graceful), type: Shutdown.type)
         try roundTrip(RestartForUpgrade(), type: RestartForUpgrade.type)
-        try roundTrip(HoldForUpgrade(leaseSeconds: 600), type: HoldForUpgrade.type)
-        try roundTrip(ReleaseHold(), type: ReleaseHold.type)
+        try roundTrip(HoldForUpgrade(leaseSeconds: 600, holder: "h-1"), type: HoldForUpgrade.type)
+        try roundTrip(ReleaseHold(holder: "h-1"), type: ReleaseHold.type)
         try roundTrip(Welcome(build: Self.stamp, schemaVersion: "v42", engineId: "e-1", state: .running, nonce: Self.nonce),
                       type: Welcome.type, kind: .response)
         try roundTrip(Welcome(build: Self.stamp, schemaVersion: "v42", engineId: "e-1", state: .running, nonce: Self.nonce,
                               capabilities: WireCapability.all), type: Welcome.type, kind: .response)
         try roundTrip(Self.report(), type: StatusRequest.type, kind: .response)
-        try roundTrip(HoldStatus(held: true, leaseRemainingSeconds: 540, runningByCompany: ["c1": 1]), type: HoldForUpgrade.type, kind: .response)
+        try roundTrip(HoldStatus(held: true, leaseRemainingSeconds: 540, runningByCompany: ["c1": 1], drainable: 2), type: HoldForUpgrade.type,
+                      kind: .response)
         try roundTrip(Accepted(deferredUntilResume: true), type: RestartForUpgrade.type, kind: .response)
         try roundTrip(Ack(), type: Recheck.type, kind: .response)
         for error in [WireError.ownerProofRequired, .buildMismatch(engine: Self.stamp, client: BuildStamp(version: "0.2.1", build: "x")),

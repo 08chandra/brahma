@@ -11,6 +11,7 @@ import BrahmaEngineClient
 /// - `state`: the state's case name only, never the text a `failed` or `suspended` carries.
 /// - `error`: the error's type name, and a database error's SQLite code (`ErrorText.code`), never its description.
 /// - `request`: a request's policy key.
+/// - `role`: a client's role (engine-defined names).
 public enum LogField: Sendable {
     case id(String)
     case int(Int64)
@@ -20,6 +21,7 @@ public enum LogField: Sendable {
     case error(any Error)
     /// A request's policy key (engine-defined names).
     case request(RequestPolicy.Key)
+    case role(ClientRole)
 
     /// The value as written, and whether it is free text (an id): free text is written only through the secret gate.
     var rendered: (text: String, free: Bool) {
@@ -30,6 +32,7 @@ public enum LogField: Sendable {
         case .errno(let code): (String(code), false)
         case .state(let state): (Self.caseName(state), false)
         case .request(let key): (key.rawValue, false)
+        case .role(let role): (role.rawValue, false)
         case .error(let error): (String(describing: type(of: error)) + (ErrorText.code(error).map { " (\($0))" } ?? ""), false)
         }
     }

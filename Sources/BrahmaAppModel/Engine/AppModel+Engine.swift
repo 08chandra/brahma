@@ -27,10 +27,12 @@ public struct ShownEngineSettings: Equatable, Sendable {
     public var canInstall: Bool { installer == .notInstalled }
     public var canUninstall: Bool { installer == .installed || installer == .loaded || installer == .disabledByUser }
     public var logLines: [Shown]
-    /// Fix-check: a switch asked while turns run: "wait for them to finish, or interrupt them".
-    public var switchQuestion: Shown? = nil
-    /// A switch waiting for running turns to finish.
-    public var switchWaiting: Shown? = nil
+    /// Fix-check: an action asked while work runs: "wait for them to finish, or interrupt them" (a stop: what it interrupts).
+    public var question: Shown? = nil
+    /// The action `question` is about.
+    public var pendingAction: EngineAction? = nil
+    /// An action waiting for running work to finish.
+    public var waiting: Shown? = nil
 }
 
 extension EngineStatus {
@@ -110,10 +112,10 @@ extension AppModel {
             repoint: engine.repointCandidate.map { gate.line("The login service runs \($0.path). Use this app's engine instead?", max: 600) },
             installer: engine.installerStatus, autostart: engine.autostart, working: engine.working,
             isRunning: engine.status == .service, logLines: engineLogLines.map { gate.line($0, max: 400) },
-            switchQuestion: engine.switchPending?.question.map { gate.line($0, max: 200) },
-            switchWaiting: engine.switchWaitingFor.map {
-                $0 == 1 ? .engine("Waiting for 1 running turn to finish before the switch; nothing new starts meanwhile.")
-                    : .engine("Waiting for \($0) running turns to finish before the switch; nothing new starts meanwhile.")
+            question: engine.pending?.question.map { gate.line($0, max: 200) }, pendingAction: engine.pending?.action,
+            waiting: engine.waitingForWork.map {
+                $0 == 1 ? .engine("Waiting for 1 turn or other work to finish first; nothing new starts meanwhile.")
+                    : .engine("Waiting for \($0) turns or other work to finish first; nothing new starts meanwhile.")
             })
     }
 

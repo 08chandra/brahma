@@ -16,6 +16,8 @@ final class FakeLaunchctl: Launchctl, @unchecked Sendable {
     private var paths: [URL] = []
     /// SVC-7 review fix 2: the next bootouts answer launchd's "36: Operation now in progress" (the job is unloaded anyway).
     var bootoutsInProgress = 0
+    /// The next bootouts are refused: the job stays loaded.
+    var bootoutRefusals = 0
     /// The next bootstraps fail (not as a disabled job: launchd refused the plist).
     var bootstrapFailures = 0
 
@@ -47,6 +49,10 @@ final class FakeLaunchctl: Launchctl, @unchecked Sendable {
     func bootout(label: String) throws {
         try lock.withLock {
             recorded.append(.bootout(label))
+            if bootoutRefusals > 0 {
+                bootoutRefusals -= 1
+                throw LaunchctlError(command: "bootout", status: 5, detail: "Boot-out failed: 5: Input/output error")
+            }
             if bootoutsInProgress > 0 {
                 bootoutsInProgress -= 1
                 loaded.remove(label)

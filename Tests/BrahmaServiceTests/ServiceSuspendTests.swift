@@ -523,7 +523,7 @@ struct ServiceSuspendTests {
         let c = Self.suspender(h), app = h.client()
         _ = try await c.send(Suspend(reason: "test", holderPid: getpid()), ownerKey: h.ownerKey)
         await #expect(throws: WireError.refused("engine suspended (pid \(getpid()))")) {
-            _ = try await app.send(HoldForUpgrade(leaseSeconds: 600), ownerKey: h.ownerKey)
+            _ = try await app.send(HoldForUpgrade(leaseSeconds: 600, holder: "app"), ownerKey: h.ownerKey)
         }
         _ = try await c.send(Resume(), ownerKey: h.ownerKey)
         try await h.waitFor { $0 == .running }
@@ -585,13 +585,13 @@ struct ServiceSuspendTests {
         h.start()
         try await h.waitFor { $0 == .running }
         let c = Self.suspender(h), app = h.client()
-        _ = try await app.send(HoldForUpgrade(leaseSeconds: 600), ownerKey: h.ownerKey)
+        _ = try await app.send(HoldForUpgrade(leaseSeconds: 600, holder: "app"), ownerKey: h.ownerKey)
         #expect(await h.service.engineHold == "update waiting")
         _ = try await c.send(Suspend(reason: "test", holderPid: getpid()), ownerKey: h.ownerKey)
         _ = try await c.send(Resume(), ownerKey: h.ownerKey)
         try await h.waitFor { $0 == .running }
         #expect(await h.service.engineHold == "update waiting", "the resumed engine was built held")
-        _ = try await app.send(ReleaseHold(), ownerKey: h.ownerKey)
+        _ = try await app.send(ReleaseHold(holder: "app"), ownerKey: h.ownerKey)
         #expect(await h.service.engineHold == nil)
         await c.close()
         await app.close()

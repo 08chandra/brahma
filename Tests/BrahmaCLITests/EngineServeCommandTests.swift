@@ -52,6 +52,22 @@ import BrahmaCore
         #expect(await serve.exitCode(within: .seconds(30)) == 0, "the old service stopped cleanly: \(serve.output())")
         let report = try #require(await serviceStatus(paths, within: .seconds(30)), "the new service never answered")
         #expect(report.pid == pid)
+
+        // SVC-9 ruling B: by default it held the engine first (nothing new starts until running work is done), as a shell;
+        // `--now` asks for no hold.
+        func holds() throws -> [Substring] {
+            try String(contentsOf: paths.logsDir.appending(path: ServiceLog.fileName), encoding: .utf8).split(separator: "\n")
+                .filter { $0.contains(" update hold lease=") }
+        }
+        #expect(try holds().count == 1)
+        #expect(try holds().first?.hasSuffix("by=cli") == true)
+        let now = try runBrahma(["engine", "restart", "--now"], env: env)
+        #expect(now.status == 0, "\(now.stderr)")
+        let next = try #require(Int32(now.stdout.firstMatch(of: /\(pid (\d+)\)/).map { String($0.1) } ?? ""), "\(now.stdout)")
+        defer { if kill(next, 0) == 0 { kill(next, SIGKILL) } }
+        #expect(next != pid)
+        #expect(try holds().count == 1)
+        _ = try #require(await serviceStatus(paths, within: .seconds(30)), "the newest service never answered")
         #expect(try runBrahma(["engine", "stop"], env: env).status == 0)
     }
 

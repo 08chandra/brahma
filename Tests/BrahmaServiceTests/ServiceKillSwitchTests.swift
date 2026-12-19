@@ -76,11 +76,11 @@ struct ServiceKillSwitchTests {
         h.start(h.deps(runner: StubRunner(mode: .hangUntilCancelled)))
         try await eventually { try h.store.agent(id: ceo.id)?.state == .running }
         let app = h.client()
-        _ = try await app.holdForUpgrade(ownerKey: h.ownerKey)
+        _ = try await app.holdForUpgrade(ownerKey: h.ownerKey, holder: "app")
         let store = h.store
         _ = try await onOwnThread { try Self.stop(h, store: store) }
         try await eventually { try h.store.lastTurn(agentId: ceo.id)?.outcome == .interrupted }
-        _ = try await app.releaseHold(ownerKey: h.ownerKey)
+        _ = try await app.releaseHold(ownerKey: h.ownerKey, holder: "app")
         #expect(await h.service.engineHold == nil)
         #expect(try h.store.engineStopped() != nil, "the stop still holds")
         // Nothing starts again while stopped: the agent's message waits.

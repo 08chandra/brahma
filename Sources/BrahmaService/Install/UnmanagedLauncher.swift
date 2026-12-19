@@ -1,5 +1,6 @@
 import Foundation
 import BrahmaCore
+import BrahmaEngineClient
 
 /// The service without launchd (Plan R Task 17, spec §6.4.2): `brahma engine serve --unmanaged`, started by the app (or
 /// `brahma engine start`) when launchd is unavailable or the owner disabled the job, and by scripts on a non-default home
@@ -48,8 +49,9 @@ public enum UnmanagedLauncher {
     /// The installer of a shell under the unmanaged switch: it never reads the owner's `~/Library/LaunchAgents` (its
     /// directory is the data home's run dir, which holds no plist) and never runs `launchctl` (`NoLaunchctl`); its status is
     /// `.unmanaged` and `start` spawns the unmanaged service.
-    public static func noLaunchd(paths: BrahmaPaths, environment: [String: String] = ProcessInfo.processInfo.environment) -> ServiceInstaller {
-        ServiceInstaller(paths: paths, launchAgents: paths.runDir, launchctl: NoLaunchctl(), environment: environment, managed: false)
+    public static func noLaunchd(paths: BrahmaPaths, environment: [String: String] = ProcessInfo.processInfo.environment,
+                                 role: ClientRole = .cli) -> ServiceInstaller {
+        ServiceInstaller(paths: paths, launchAgents: paths.runDir, launchctl: NoLaunchctl(), environment: environment, managed: false, role: role)
     }
 
     /// Why the unmanaged switch may not be used with `paths` (ruling 9), or nil: never for the default home, and never while

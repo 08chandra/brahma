@@ -24,11 +24,24 @@ public enum EnsureOutcome: Equatable, Sendable {
     case current
     /// The program the plist named was missing, so the plist now names this one (and the job was loaded again).
     case rewrote
-    /// The plist names another program that exists (another build), or one that is gone while its service still runs (or may
-    /// run) turns the rewrite would interrupt: only the owner may re-point it (Settings › Engine, the boot's choice).
+    /// The plist names another program that exists (another build), or one that is gone (or the plist does not read) while its
+    /// service still has work (or may) that the rewrite would interrupt: only the owner may re-point it (Settings › Engine,
+    /// the boot's choice). `recorded`: the program the plist names; of one that does not read, the program its service runs,
+    /// else the plist itself.
     case needsOwner(recorded: URL)
     /// No plist: nothing to keep current (the first install is the owner's: the app's first launch, `brahma engine install`).
     case notInstalled
+}
+
+/// The live service held for a rewrite of its plist: what it still runs, and how to let it go on.
+public struct HeldService: Sendable {
+    let running: RunningWork
+    let release: @Sendable () -> Void
+
+    init(running: RunningWork, release: @escaping @Sendable () -> Void = {}) {
+        self.running = running
+        self.release = release
+    }
 }
 
 /// How `start` got the service going.
@@ -80,8 +93,8 @@ public struct ServiceInstaller: Sendable {
     let stopService: @Sendable (BrahmaPaths) throws -> Void
     /// The executable a pid runs (`proc_pidpath`; tests hand one in).
     let programOf: @Sendable (Int32) -> String?
-    /// The turns the live service runs (`EngineDrain.running`): a rewrite of the plist never interrupts them on its own.
-    let runningTurns: @Sendable (BrahmaPaths) -> RunningTurns
+    /// Holds the live service and says what it runs (`EngineDrain.hold`): a rewrite of the plist never interrupts it on its own.
+    let holdService: @Sendable (BrahmaPaths) -> HeldService
     /// How long an unload waits for launchd to let the job go and for the service to exit: launchd's `ExitTimeOut` (30 s,
     /// past the service's 15 s stop bound) and a margin.
     public static let settleBound: Duration = .seconds(LaunchAgentPlist.exitTimeOut + 15)
@@ -96,17 +109,21 @@ public struct ServiceInstaller: Sendable {
                 },
                 waitUntilGone: @escaping @Sendable (BrahmaPaths, Duration) -> Bool = ServiceInstaller.waitUntilGone,
                 liveService: @escaping @Sendable (BrahmaPaths) -> Int32? = ServiceInstaller.livePid,
-                stopService: @escaping @Sendable (BrahmaPaths) throws -> Void = ServiceInstaller.askToStop,
+                stopService: (@Sendable (BrahmaPaths) throws -> Void)? = nil,
                 programOf: @escaping @Sendable (Int32) -> String? = ServiceInstaller.programPath,
-                runningTurns: @escaping @Sendable (BrahmaPaths) -> RunningTurns = EngineDrain.running) {
+                role: ClientRole = .cli, holdService: (@Sendable (BrahmaPaths) -> HeldService)? = nil) {
         self.paths = paths
         self.launchAgents = launchAgents
         self.parkedAgents = parkedAgents ?? (LaunchAgentPlist.isDefault(home: LaunchAgentPlist.canonicalHome(paths.home), defaultHome: defaultHome)
             ? Self.parked(beside: launchAgents) : Self.parked(home: paths.home))
         self.liveService = liveService
-        self.stopService = stopService
+        // `role`: who asks the live service (`.app` from the app).
+        self.stopService = stopService ?? { try EngineDrain(paths: $0, role: role).stopNow() }
         self.programOf = programOf
-        self.runningTurns = runningTurns
+        self.holdService = holdService ?? { paths in
+            let drain = EngineDrain(paths: paths, role: role)
+            return HeldService(running: drain.hold(), release: { drain.release() })
+        }
         self.waitUntilGone = waitUntilGone
         self.launchctl = launchctl
         self.environment = environment
@@ -134,13 +151,6 @@ public struct ServiceInstaller: Sendable {
     /// `<home>/LaunchAgents-parked`: a non-default home's own parking place.
     static func parked(home: URL) -> URL { home.appending(path: "LaunchAgents-parked", directoryHint: .isDirectory) }
 
-    /// `Shutdown(now)` to the home's live service, proven with `<home>/owner.key`.
-    @Sendable public static func askToStop(paths: BrahmaPaths) throws {
-        let client = try SyncEngineClient(paths: paths, role: .cli, build: nil, timeout: .seconds(2))
-        defer { client.close() }
-        _ = try client.send(Shutdown(mode: .now), ownerKey: try OwnerProofKey.fromFile(paths: paths), timeout: .seconds(5))
-    }
-
     /// The executable `pid` runs (`proc_pidpath`), or nil.
     @Sendable public static func programPath(of pid: Int32) -> String? { executablePath(of: pid) }
 
@@ -166,7 +176,7 @@ public struct ServiceInstaller: Sendable {
 
     /// Writes the plist for `program` (pinning claude's absolute path, ruling 23) and loads it (a loaded job runs at once:
     /// `KeepAlive` implies `RunAtLoad`). A loaded job is unloaded first and the service waited for (`replace`). A bootstrap
-    /// the owner's Login Items setting refuses is `.disabledByUser`.
+    /// the owner's Login Items setting refuses is `.disabledByUser`; a service stopped for it runs again, unmanaged.
     @discardableResult
     public func install(program: URL) throws -> InstallerStatus {
         try requireManaged()
@@ -182,6 +192,9 @@ public struct ServiceInstaller: Sendable {
         }
     }
 
+    /// Whether launchd has the job loaded: then an uninstall stops its service.
+    public var isLoaded: Bool { managed && launchctl.isLoaded(label: label) }
+
     /// Not installed (no plist), disabled by the owner, loaded, or installed but not loaded.
     public func status() -> InstallerStatus {
         guard managed else { return .unmanaged }
@@ -190,31 +203,42 @@ public struct ServiceInstaller: Sendable {
         return launchctl.isLoaded(label: label) ? .loaded : .installed
     }
 
-    /// Ruling 9: the plist is rewritten on its own only when the program it records is missing; a different program that
-    /// exists is the owner's call. Nor is it rewritten on its own under running turns (fix-check: the rewrite stops the
-    /// service): a service whose program was moved or deleted under it finishes them, and the owner chooses.
+    /// Ruling 9: the plist is rewritten on its own only when the program it records is missing (or it does not read); a
+    /// different program that exists is the owner's call. Nor is it rewritten on its own under running work (fix-check: the
+    /// rewrite stops the service): the service is held while it is asked what runs, so nothing starts in between, and one
+    /// with work (or that does not say) is let go on, and the owner chooses.
     public func ensureCurrent(program: URL) throws -> EnsureOutcome {
         try requireManaged()
-        guard let recorded = recordedProgram() else {
-            guard installedPlist != nil else { return .notInstalled }
-            _ = try replace(program: program)
-            return .rewrote
+        let recorded = recordedProgram()
+        if let recorded {
+            if PathBytes.equal(recorded.standardizedFileURL.path.lowercased(), program.standardizedFileURL.path.lowercased()) {
+                return .current
+            }
+            guard !isExecutable(recorded.path) else { return .needsOwner(recorded: recorded) }
         }
-        if PathBytes.equal(recorded.standardizedFileURL.path.lowercased(), program.standardizedFileURL.path.lowercased()) {
-            return .current
+        guard let installed = installedPlist else { return .notInstalled }
+        let held = holdService(paths)
+        guard !held.running.mayRun else {
+            held.release()
+            let serving = liveService(paths).flatMap(programOf).map { URL(fileURLWithPath: $0) }
+            return .needsOwner(recorded: recorded ?? serving ?? installed)
         }
-        guard !isExecutable(recorded.path), !runningTurns(paths).mayRun else { return .needsOwner(recorded: recorded) }
-        _ = try replace(program: program)
+        do { _ = try replace(program: program) } catch {
+            held.release()
+            throw error
+        }
         return .rewrote
     }
 
     /// The plist replaced by one for `program`, over a running service (SVC-7 review fix 2):
-    /// 1. a loaded job is unloaded and the service waited for (`unload`); a failure here throws with nothing written;
+    /// 1. a loaded job is unloaded and the service waited for (`unload`); a failure here throws with nothing written, the job
+    ///    loaded again;
     /// 2. the new plist is written to the active location (the other one removed);
-    /// 3. it is loaded.
+    /// 3. it is loaded; when the owner's Login Items setting refuses that and a service was stopped, `program` runs unmanaged.
     /// A failure at 2 or 3 puts the old plist back where it was and loads it again (when it was loaded), so no error leaves a
     /// rewritten plist with the job unloaded. Fix-check: `restore` brings back what the replace stopped: an unmanaged service
-    /// is started again, and so is a loaded job's service when launchd does not take the old plist back.
+    /// is started again, and so is a loaded job's service when launchd does not take the old plist back. The stop is this
+    /// switch's, not the owner's: the mark the service leaves as it stops (`OwnerStopMarker`) is removed.
     func replace(program: URL) throws -> InstallerStatus {
         let previous = installedPlist.flatMap { url in
             EngineFiles.readNoFollow(url, under: url.deletingLastPathComponent(), limit: 256 * 1024).map { (url: url, data: $0) }
@@ -223,13 +247,25 @@ public struct ServiceInstaller: Sendable {
         let live = liveService(paths)
         // The program the live service runs (its executable, else `program`), so a failed replace can start it again.
         let stopped = live.map { pid in programOf(pid).flatMap { isExecutable($0) ? URL(fileURLWithPath: $0) : nil } ?? program }
-        if wasLoaded { try unload() } else if let live { try stopUnmanaged(pid: live) }
+        do {
+            // Whether or not the stop went through: a service that stops late must not read as the owner's stop either.
+            defer { if live != nil { clearOwnerStop() } }
+            if wasLoaded { try unload() } else if let live { try stopUnmanaged(pid: live) }
+        }
         do {
             try write(program: program)
-            return try load()
+            let status = try load()
+            if status == .disabledByUser, stopped != nil { _ = try launchUnmanaged(program, paths, pinnedEnvironment()) }
+            return status
         } catch {
             restore(previous, load: wasLoaded, relaunch: stopped)
             throw error
+        }
+    }
+
+    private func clearOwnerStop() {
+        do { try OwnerStopMarker.clear(paths) } catch {
+            FileHandle.standardError.write(Data("brahma: the mark of the engine's stop was left: \(TerminalText.sanitize("\(error)"))\n".utf8))
         }
     }
 
@@ -240,16 +276,24 @@ public struct ServiceInstaller: Sendable {
             throw ServiceInstallerError.invalid("the running engine service (pid \(pid)) did not take the stop: \(error); stop it ('brahma engine stop') and try again")
         }
         guard waitUntilGone(paths, Self.settleBound) else {
-            throw ServiceInstallerError.invalid("the running engine service (pid \(pid)) did not stop in time; try again, or 'brahma engine kill'")
+            throw ServiceInstallerError.invalid("the running engine service (pid \(pid)) was asked to stop and is still stopping after "
+                                                + "\(Self.settleBound.components.seconds) s; its login service was not changed; try again, or 'brahma engine kill'")
         }
     }
 
-    /// The old plist back in its place (the new one removed), loaded again when it was loaded; then, when launchd has no job
-    /// loaded, `relaunch` (the program of the service the replace stopped, nil when none ran) started again unmanaged. Best
-    /// effort: the error being thrown is the caller's.
+    /// The old plist back in its place (the new one removed), loaded again when it was loaded (a job the replace loaded is
+    /// unloaded and its service waited for first, or launchd would refuse the load and the old service exit `busy`); then, when
+    /// launchd has no job loaded, `relaunch` (the program of the service the replace stopped, nil when none ran) started again
+    /// unmanaged. Best effort: the error being thrown is the caller's.
     func restore(_ previous: (url: URL, data: Data)?, load: Bool, relaunch: URL?) {
+        func say(_ problem: String, _ error: any Error) {
+            FileHandle.standardError.write(Data("brahma: \(problem): \(TerminalText.sanitize("\(error)"))\n".utf8))
+        }
+        do { if launchctl.isLoaded(label: label) { try bootoutAndWait() } } catch {
+            say("the login service that was just loaded did not go", error)   // the old plist goes back all the same
+        }
+        if relaunch != nil { clearOwnerStop() }
         do {
-            if launchctl.isLoaded(label: label) { try launchctl.bootout(label: label) }
             for url in [plist, parkedPlist] where Self.exists(url) && url != previous?.url {
                 try EngineFiles.removeNoFollow(url, under: url.deletingLastPathComponent())
             }
@@ -259,28 +303,49 @@ public struct ServiceInstaller: Sendable {
                 if load { try launchctl.bootstrap(plist: previous.url) }
             }
         } catch {
-            FileHandle.standardError.write(Data("brahma: the engine's login service could not be put back: \(TerminalText.sanitize("\(error)"))\n".utf8))
+            say("the engine's login service could not be put back", error)
         }
         guard let relaunch, !launchctl.isLoaded(label: label) else { return }
         do { _ = try launchUnmanaged(relaunch, paths, pinnedEnvironment()) } catch {
-            FileHandle.standardError.write(Data("brahma: the engine service that was stopped could not be started again: \(TerminalText.sanitize("\(error)"))\n".utf8))
+            say("the engine service that was stopped could not be started again", error)
         }
     }
 
-    /// The job unloaded and the service gone (SVC-7 review fix 2): `bootout` (its "Operation now in progress", status 36, is
-    /// launchd still stopping the job: waited for like a success), then until launchd no longer lists the job and no live
-    /// service holds `service.lock`, each at most `settleBound`. Throws when either does not happen in time.
+    /// The job unloaded and the service gone (`bootoutAndWait`), or, when that fails, the job loaded again from the plist that
+    /// is there (nothing was written yet), and an error that says what state the job is in.
     func unload() throws {
+        do { try bootoutAndWait() } catch {
+            let state: String
+            if launchctl.isLoaded(label: label) {
+                state = "\(label) is still loaded, its file unchanged"
+            } else if let installed = installedPlist {
+                do {
+                    try launchctl.bootstrap(plist: installed)
+                    state = "\(label) was loaded again, its file unchanged"
+                } catch let again {
+                    state = "\(label) is now unloaded, its file unchanged, and could not be loaded again (\(again)); 'brahma engine start' loads it"
+                }
+            } else {
+                state = "\(label) is now unloaded and has no file; 'brahma engine install' installs it"
+            }
+            throw ServiceInstallerError.invalid("\(error); \(state)")
+        }
+    }
+
+    /// `bootout` (its "Operation now in progress", status 36, is launchd still stopping the job: waited for like a success),
+    /// then until launchd no longer lists the job and no live service holds `service.lock` (SVC-7 review fix 2), each at most
+    /// `settleBound`. Throws when either does not happen in time.
+    func bootoutAndWait() throws {
         do { try launchctl.bootout(label: label) } catch let error as LaunchctlError {
             guard error.status == Self.bootoutInProgress else { throw error }   // still stopping: waited for below
         }
         guard Self.poll(limit: Self.settleBound, { !launchctl.isLoaded(label: label) }) else {
-            throw ServiceInstallerError.invalid("launchd did not unload \(label) within \(Self.settleBound.components.seconds) s; nothing was changed")
+            throw ServiceInstallerError.invalid("launchd did not unload \(label) within \(Self.settleBound.components.seconds) s")
         }
         guard waitUntilGone(paths, Self.settleBound) else {
             let pid = ServiceLockRecord.read(paths).map { " (pid \($0.pid))" } ?? ""
             throw ServiceInstallerError.invalid("the engine service\(pid) did not stop within \(Self.settleBound.components.seconds) s "
-                                                + "after its login service was unloaded; nothing was changed")
+                                                + "after its login service was unloaded")
         }
     }
 

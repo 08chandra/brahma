@@ -10,27 +10,31 @@ extension EngineDrain {
         public var pid: Int32
         public var build: BuildStamp
         public var state: ServiceState
-        public var running: Int
+        public var running: RunningWork
 
         /// The line the boot window draws (engine words, the build stamp and numbers: the no-values gate, line-capped).
         public var shown: Shown {
             DisplayGate.noStoredValues().line("The engine (pid \(pid), Brahma \(build.version), build \(build.build)) is \(state.word)"
-                                              + " with \(running) running turn\(running == 1 ? "" : "s").", max: 400)
+                                              + (running == .unknown ? "; it did not say what it runs."
+                                                  : " with \(RunningWork.phrase(count)) running."), max: 400)
         }
+
+        private var count: Int { if case .count(let n) = running { n } else { 0 } }
 
         /// What stopping it now does, as drawn (the count may have changed since it was read).
         public var stopHint: Shown {
             switch running {
-            case 0: .engine("Stopping it now lets this version's engine start; a turn it starts by then is interrupted.")
-            case 1: .engine("Stopping it now interrupts its running turn; this version's engine then starts.")
-            default: .engine("Stopping it now interrupts its \(running) running turns; this version's engine then starts.")
+            case .count(0): .engine("Stopping it now lets this version's engine start; work it starts by then is interrupted.")
+            case .count(1): .engine("Stopping it now interrupts its 1 turn or other work; this version's engine then starts.")
+            case .count(let n): .engine("Stopping it now interrupts its \(n) turns or other work; this version's engine then starts.")
+            case .unknown: .engine("Stopping it now interrupts any turns or other work it runs; this version's engine then starts.")
             }
         }
     }
 
-    /// The live service's state and running turns, or nil when none answers.
-    public static func info(paths: BrahmaPaths, build: BuildStamp) -> Info? {
-        status(paths: paths, build: build).map { Info(pid: $0.pid, build: $0.build, state: $0.state, running: $0.runningTurns) }
+    /// The live service's state and running work, or nil when none answers.
+    public var info: Info? {
+        status().map { Info(pid: $0.pid, build: $0.build, state: $0.state, running: RunningWork($0.drainable)) }
     }
 }
 

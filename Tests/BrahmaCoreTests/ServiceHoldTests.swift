@@ -135,11 +135,13 @@ struct ServiceHoldTests {
         tasks.append(probe)
         await o.plantForTest(.healthTasks, key: Orchestrator.modelProbeTaskName("r1"), probe)
         #expect(await o.drainableWork() == 7, "a model probe is")
+        #expect(o.gauges.drainable == 7, "the same count, read off the engine's actor (the service's status)")
         await o.clearForTest(.checkTasks)
         #expect(await o.drainableWork() == 6)
         await o.clearForTest(.healthTasks, key: Orchestrator.modelProbeTaskName("r1"))
         for slot in planted { await o.clearForTest(slot) }
         #expect(await o.drainableWork() == 0)
+        #expect(o.gauges.drainable == 0)
         gate.open()
         for t in tasks { await t.value }
     }

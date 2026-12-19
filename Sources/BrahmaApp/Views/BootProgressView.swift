@@ -3,7 +3,7 @@ import AppKit
 import BrahmaAppModel
 
 /// The window while the store opens (review B2): what the boot waits for, and the owner's choice when it needs one
-/// (review B1: re-point the login service at this app's engine, waiting for its running turns or interrupting them;
+/// (review B1: re-point the login service at this app's engine, waiting for its running work or interrupting it;
 /// restart another build on this version). An "Updating" that goes on past `StoreBoot.slowAfter` offers
 /// Retry, Quit and the engine's state, with a way to stop it now (fix-check: the owner is never stuck on "Updating").
 struct BootProgressView: View {
@@ -18,7 +18,7 @@ struct BootProgressView: View {
                 case .starting, .finished:
                     progress(.engine("Starting Brahma…"))
                 case .updating:
-                    if let waiting = boot?.waitingForTurnsShown {
+                    if let waiting = boot?.waitingForWorkShown {
                         progress(waiting)
                     } else {
                         progress(.engine("Updating the engine: its running work finishes first, then it restarts on this version of Brahma…"))
@@ -46,7 +46,7 @@ struct BootProgressView: View {
     }
 
     @ViewBuilder private var slowControls: some View {
-        Text(shown: .engine("This is taking a while. The engine may still be finishing long turns."))
+        Text(shown: .engine("This is taking a while. The engine may still be finishing long turns or other work."))
             .font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1)
         HStack {
             Button("Quit") { NSApp.terminate(nil) }.buttonStyle(.brahma)
@@ -87,8 +87,8 @@ struct BootProgressView: View {
             Button("Not now") { Task { await boot?.choose(.decline) } }.buttonStyle(.brahma)
             switch choice {
             case .repoint where choice.mayInterrupt:
-                Button("Interrupt them") { Task { await boot?.choose(.acceptInterrupting) } }.buttonStyle(.brahma)
-                Button("Wait for them") { Task { await boot?.choose(.accept) } }
+                Button("Interrupt") { Task { await boot?.choose(.acceptInterrupting) } }.buttonStyle(.brahma)
+                Button("Wait") { Task { await boot?.choose(.accept) } }
                     .buttonStyle(.brahmaPrimary).keyboardShortcut(.defaultAction)
             case .repoint:
                 Button("Use this app's engine") { Task { await boot?.choose(.accept) } }

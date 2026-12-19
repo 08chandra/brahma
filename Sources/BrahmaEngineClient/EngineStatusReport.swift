@@ -9,6 +9,8 @@ public struct EngineStatusReport: Codable, Equatable, Sendable {
     public var startedAt: Date
     public var lastTickAt: Date?
     public var runningByCompany: [String: Int]
+    /// Everything a stop now would cut short (`HoldStatus.drainable`); nil from a service that does not say: unknown.
+    public var drainable: Int?
     public var holds: [HoldLine]
     public var secretsHeldNames: [String]
     public var canary: CanaryLine?
@@ -16,7 +18,7 @@ public struct EngineStatusReport: Codable, Equatable, Sendable {
     public var installer: InstallerStatus
 
     public init(state: ServiceState, pid: Int32, build: BuildStamp, startedAt: Date, lastTickAt: Date? = nil,
-                runningByCompany: [String: Int] = [:], holds: [HoldLine] = [], secretsHeldNames: [String] = [],
+                runningByCompany: [String: Int] = [:], drainable: Int? = nil, holds: [HoldLine] = [], secretsHeldNames: [String] = [],
                 canary: CanaryLine? = nil, doctor: DoctorLine? = nil, installer: InstallerStatus) {
         self.state = state
         self.pid = pid
@@ -24,6 +26,7 @@ public struct EngineStatusReport: Codable, Equatable, Sendable {
         self.startedAt = startedAt
         self.lastTickAt = lastTickAt
         self.runningByCompany = runningByCompany
+        self.drainable = drainable
         self.holds = holds
         self.secretsHeldNames = secretsHeldNames
         self.canary = canary

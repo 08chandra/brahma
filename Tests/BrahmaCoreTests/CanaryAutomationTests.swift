@@ -288,6 +288,29 @@ struct AutoWorld {
         try exported.close()
     }
 
+    /// SVC-9 ruling C: the last verdict is kept for the service's status: a run's own, and at a start what the Store remembers
+    /// (the newest pass, or a failure whose alert is still open).
+    @Test func lastVerdictIsKeptForTheStatus() async throws {
+        let w = try AutoWorld(passes: true)
+        _ = try w.world.company("Open", profile: .workspace)
+        #expect(w.world.orchestrator.gauges.canary == nil)
+        #expect(w.world.orchestrator.gauges.lastTickAt == nil)
+        try await w.start()
+        #expect(w.world.orchestrator.gauges.canary?.passed == true)
+        #expect(try w.world.store.lastCanaryVerdict()?.passed == true)
+        await w.world.orchestrator.tick()
+        #expect(w.world.orchestrator.gauges.lastTickAt != nil)
+        try await w.idle()
+
+        let failing = try AutoWorld(passes: false)
+        _ = try failing.world.company("Open", profile: .workspace)
+        #expect(try failing.world.store.lastCanaryVerdict() == nil)
+        try await failing.start()
+        let verdict = try #require(failing.world.orchestrator.gauges.canary)
+        #expect(!verdict.passed && !verdict.detail.isEmpty)
+        #expect(try failing.world.store.lastCanaryVerdict()?.passed == false)
+    }
+
     // MARK: S7c fix round 1
 
     /// M5: a spec run that verified another shape than its key's (the cached compiled shape went stale) forgets that spec's

@@ -54,8 +54,9 @@ public protocol EngineClientProtocol: Sendable {
     func shutdown(ownerKey: Data, timeout: Duration) async throws
     func restartForUpgrade(ownerKey: Data) async throws -> Accepted
     /// Holds the engine for a switch (nothing new starts; the lease renewed at every call) and says what still runs.
-    func holdForUpgrade(ownerKey: Data, leaseSeconds: Int) async throws -> HoldStatus
-    func releaseHold(ownerKey: Data) async throws
+    /// `holder`: one token per hold (`HoldForUpgrade.newHolder`); a release ends only that hold.
+    func holdForUpgrade(ownerKey: Data, holder: String, leaseSeconds: Int) async throws -> HoldStatus
+    func releaseHold(ownerKey: Data, holder: String) async throws
     /// Send-only and bounded (`EngineSuspension.nudge`, on a thread of its own): never waits on the service.
     func nudge()
     func close() async
@@ -85,10 +86,12 @@ public final class LiveEngineClient: EngineClientProtocol {
     public func restartForUpgrade(ownerKey: Data) async throws -> Accepted {
         try await client.send(RestartForUpgrade(), ownerKey: ownerKey)
     }
-    public func holdForUpgrade(ownerKey: Data, leaseSeconds: Int) async throws -> HoldStatus {
-        try await client.holdForUpgrade(ownerKey: ownerKey, leaseSeconds: leaseSeconds)
+    public func holdForUpgrade(ownerKey: Data, holder: String, leaseSeconds: Int) async throws -> HoldStatus {
+        try await client.holdForUpgrade(ownerKey: ownerKey, holder: holder, leaseSeconds: leaseSeconds)
     }
-    public func releaseHold(ownerKey: Data) async throws { _ = try await client.releaseHold(ownerKey: ownerKey) }
+    public func releaseHold(ownerKey: Data, holder: String) async throws {
+        _ = try await client.releaseHold(ownerKey: ownerKey, holder: holder)
+    }
     public func nudge() {
         let paths = self.paths, build = self.build
         Thread.detachNewThread { _ = EngineSuspension.nudge(paths: paths, build: build) }
@@ -101,6 +104,8 @@ public final class LiveEngineClient: EngineClientProtocol {
 public protocol ServiceInstalling: Sendable {
     func status() -> InstallerStatus
     var autostart: Bool { get }
+    /// Whether launchd has the job loaded: then `uninstall` stops its service.
+    var isLoaded: Bool { get }
     func ensureCurrent(program: URL) throws -> EnsureOutcome
     @discardableResult func install(program: URL) throws -> InstallerStatus
     func uninstall() throws
@@ -110,6 +115,25 @@ public protocol ServiceInstalling: Sendable {
 }
 
 extension ServiceInstaller: ServiceInstalling {}
+
+/// What Settings › Engine asks for that stops the live service.
+public enum EngineAction: Equatable, Sendable {
+    /// Install (or Use this app's engine).
+    case install
+    case restart
+    /// Remove the LaunchAgent.
+    case remove
+    case stop
+}
+
+/// An action that waits for the owner's word, as `running` would be cut short by it.
+public struct PendingEngineAction: Equatable, Sendable {
+    public var action: EngineAction
+    public var running: RunningWork
+
+    /// What the owner is asked.
+    var question: String? { action == .stop ? running.stopQuestion : running.question }
+}
 
 /// The app's side of the engine service (Plan R Task 19, spec §6.4): the app never runs an engine of its own. It connects
 /// first (ruling 8), checks the LaunchAgent names this app's `brahma` (`ensureCurrent`; a different program that exists is the
@@ -132,14 +156,15 @@ public final class EngineConnection {
     public private(set) var working = false
     /// The last action's failure (raw: drawn through the app-wide gate, `AppModel.shownEngineProblem`).
     var problem: String?
-    /// Fix-check: Install (or Use this app's engine) asked while these turns run: the owner chooses to wait for them
-    /// (`installAfterRunningTurns`, the default) or interrupt them (`installInterrupting`); nil when nothing is asked.
-    public private(set) var switchPending: RunningTurns?
-    /// The switch waits for this many running turns to finish (the engine held: nothing new starts).
-    public private(set) var switchWaitingFor: Int?
+    /// Fix-check: an install, a restart or a removal asked while work runs: the owner chooses to wait for it (`proceedWhenIdle`,
+    /// the default) or interrupt it (`proceedNow`); a stop asked then only waits for their word (`proceedNow`). Nil when
+    /// nothing is asked.
+    public private(set) var pending: PendingEngineAction?
+    /// The action waits for this much running work to finish (the engine held: nothing new starts).
+    public private(set) var waitingForWork: Int?
 
-    /// The owner cancelled the switch that waits.
-    @ObservationIgnored private var switchCancelled = false
+    /// The owner cancelled the action that waits.
+    @ObservationIgnored private var actionCancelled = false
     @ObservationIgnored public let paths: BrahmaPaths
     @ObservationIgnored let client: any EngineClientProtocol
     @ObservationIgnored let installer: (any ServiceInstalling)?
@@ -301,6 +326,11 @@ public final class EngineConnection {
             status = .stopped
             return
         }
+        // An install, a restart or a removal runs: it stopped the service and starts the next one itself.
+        if working {
+            status = .starting
+            return
+        }
         // This connection's own start (Start, Restart, Install) is given its grace first: the marker it may still find is
         // the stop that start undoes (the service removes it when it starts).
         if let lastLaunch, now() - lastLaunch < Self.launchGrace {
@@ -442,129 +472,167 @@ public final class EngineConnection {
         await poll()
     }
 
-    /// Stops the service (`Shutdown(now)`, 15 s for the reply); it stays stopped until the owner starts it.
+    /// Stops the service (`Shutdown(now)`, 15 s for the reply); it stays stopped until the owner starts it. At once when
+    /// nothing runs; otherwise the owner is asked first (`pending`), as a stop interrupts it.
     public func stopService() async {
-        await act { _ = await self.shutdown(timeout: .seconds(15)) }
-    }
-
-    /// Stops the service, waits for it to go (at most 30 s), and starts it again.
-    public func restartService() async {
         await act {
+            let running = await self.runningWork()
+            guard !running.mayRun else {
+                self.pending = PendingEngineAction(action: .stop, running: running)
+                return
+            }
             _ = await self.shutdown(timeout: .seconds(15))
-            let paths = self.paths
-            let deadline = self.now() + 30
-            while self.now() < deadline, ServiceLockRecord.live(paths) != nil {
-                do { try await self.sleep(.milliseconds(200)) } catch { return }
-            }
-            self.ownerStopped = false
-            self.lastLaunch = nil
-            await self.launch()
         }
-        await poll()
     }
 
-    /// Installs the LaunchAgent for this app's `brahma` (a running service is stopped and started again by launchd). Never
-    /// over running turns silently (fix-check): the engine is held while the install looks (so none starts under it), and
-    /// while turns run, or a live engine does not say, nothing is switched and the owner is asked (`switchPending`).
+    /// What the live service runs now, as its status says (nothing is held): none without one.
+    public func runningWork() async -> RunningWork {
+        if let read = try? await client.status(timeout: Self.statusTimeout) { return RunningWork(read.drainable) }
+        return await isLockHeld() ? .unknown : .count(0)
+    }
+
+    /// Stops the service, waits for it to go (at most 30 s), and starts it again; never over running work silently.
+    public func restartService() async { await request(.restart) }
+
+    /// Installs the LaunchAgent for this app's `brahma` (a running service is stopped and started again by launchd); never
+    /// over running work silently.
     public func install() async {
-        guard installer != nil, program != nil, !working else { return }
-        switchPending = nil
+        guard installer != nil, program != nil else { return }
+        await request(.install)
+    }
+
+    /// Removes the LaunchAgent (its service stops; the app then runs the service unmanaged); never over running work silently.
+    /// A job launchd has not loaded runs no service, so nothing is interrupted.
+    public func uninstall() async {
+        guard let installer else { return }
+        guard await Self.offMain({ installer.isLoaded }) else { return await act { await self.performRemove(nil) } }
+        await request(.remove)
+    }
+
+    /// Fix-check: `action` at once when nothing runs. The engine is held while this looks (so nothing starts under it); while
+    /// work runs, or a live engine does not say, nothing is done and the owner is asked (`pending`).
+    private func request(_ action: EngineAction) async {
         await act {
-            guard await self.isServiceLive() else { return await self.performInstall(held: nil) }
-            guard let key = self.ownerKey() else {
-                self.switchPending = .unknown
+            guard await self.isServiceLive() else { return await self.perform(action, nil) }
+            guard let hold = self.newHold() else {
+                self.pending = PendingEngineAction(action: action, running: .unknown)
                 return
             }
-            do {
-                let running = try await self.hold(key)
-                guard running == 0 else {
-                    await self.release(key)
-                    self.switchPending = .count(running)
-                    return
-                }
-            } catch {
-                self.switchPending = .unknown
+            let running = (try? await self.renew(hold)) ?? .unknown
+            guard !running.mayRun else {
+                await self.release(hold)
+                self.pending = PendingEngineAction(action: action, running: running)
                 return
             }
-            await self.performInstall(held: key)
+            await self.perform(action, hold)
         }
     }
 
-    /// The owner's default for a switch over running turns: the engine is held (nothing new starts) until none runs, then
-    /// the install; past `EngineDrain.limit`, when the hold is refused or the owner cancels (`cancelSwitch`), nothing is
-    /// switched and the hold is released.
-    public func installAfterRunningTurns() async {
-        guard !working else { return }
-        switchPending = nil
-        switchCancelled = false
+    /// The owner's default for an action over running work: the engine is held (nothing new starts) until none runs, then the
+    /// action (`DrainWait`, as `EngineDrain`'s). Past `EngineDrain.limit`, or when the owner cancels (`cancelPending`), nothing
+    /// is done and the hold is released; when the hold is refused, so is it, and the owner is asked again, with
+    /// interrupting offered.
+    public func proceedWhenIdle() async {
+        guard let pending, pending.action != .stop else { return }
+        let action = pending.action
         await act {
-            defer { self.switchWaitingFor = nil }
-            guard let key = self.ownerKey() else {
-                self.problem = "the owner key could not be read, so the engine was not held for the switch; nothing was switched"
-                return
+            defer { self.waitingForWork = nil }
+            @MainActor func refused(_ why: String) {
+                self.problem = why
+                self.pending = PendingEngineAction(action: action, running: .unknown)
             }
-            let deadline = self.now() + Double(EngineDrain.limit.components.seconds)
+            guard let hold = self.newHold() else {
+                return refused("the owner key could not be read, so the engine was not held for the switch; nothing was switched")
+            }
+            var wait = DrainWait(now: self.now())
             while true {
-                let running: Int
-                do { running = try await self.hold(key) } catch {
-                    await self.release(key)
-                    self.problem = "\(EngineSwitchError.notHeld(error))"
+                let look = await self.look(hold)
+                switch wait.next(look, cancelled: self.actionCancelled, now: self.now()) {
+                case .done:
+                    self.waitingForWork = nil
+                    return await self.perform(action, hold)
+                case .again(let running):
+                    if let running { self.waitingForWork = running }
+                    do { try await self.sleep(.seconds(1)) } catch { return await self.release(hold) }
+                case .end(let outcome):
+                    await self.release(hold)
+                    if outcome == .unfinished {
+                        self.problem = "the running turns or other work did not finish within \(EngineDrain.limit.components.seconds / 60) minutes; nothing was switched"
+                    }
                     return
-                }
-                if running == 0 { break }
-                self.switchWaitingFor = running
-                if self.switchCancelled {
-                    await self.release(key)
-                    return
-                }
-                if self.now() >= deadline {
-                    await self.release(key)
-                    self.problem = "the running turns did not finish within \(EngineDrain.limit.components.seconds / 60) minutes; nothing was switched"
-                    return
-                }
-                do { try await self.sleep(.seconds(1)) } catch {
-                    await self.release(key)
-                    return
+                case .notHeld(let error):
+                    await self.release(hold)
+                    return refused("\(EngineSwitchError.notHeld(error))")
                 }
             }
-            self.switchWaitingFor = nil
-            await self.performInstall(held: key)
         }
     }
 
-    /// The owner chose to interrupt the running turns: the install at once.
-    public func installInterrupting() async {
-        guard !working else { return }
-        switchPending = nil
-        await act { await self.performInstall(held: nil) }
+    /// The owner chose to interrupt the running work: the pending action at once.
+    public func proceedNow() async {
+        guard let action = pending?.action else { return }
+        await act { await self.perform(action, nil) }
     }
 
-    /// The owner dropped the switch: the question goes, and a wait for running turns ends at its next look.
-    public func cancelSwitch() {
-        switchPending = nil
-        switchCancelled = true
+    /// The owner dropped the action: the question goes, and a wait for running work ends at its next look.
+    public func cancelPending() {
+        pending = nil
+        actionCancelled = true
     }
 
     /// Whether a service answers, or its lock names a live one that does not.
     private func isServiceLive() async -> Bool {
         if (try? await client.status(timeout: Self.statusTimeout)) != nil { return true }
+        return await isLockHeld()
+    }
+
+    private func isLockHeld() async -> Bool {
         let paths = self.paths
         return await Self.offMain { ServiceLockRecord.live(paths) != nil }
     }
 
-    /// Holds the engine (or renews the hold); the turns still running.
-    private func hold(_ key: Data) async throws -> Int {
-        try await client.holdForUpgrade(ownerKey: key, leaseSeconds: EngineDrain.leaseSeconds).runningByCompany.values.reduce(0, +)
+    /// One hold on the engine: the owner's proof and the hold's own token.
+    private struct Hold {
+        let key: Data
+        let holder = HoldForUpgrade.newHolder()
+    }
+
+    /// A hold not taken yet; nil without an owner key.
+    private func newHold() -> Hold? { ownerKey().map { Hold(key: $0) } }
+
+    /// Holds the engine (or renews the hold); the work still running.
+    private func renew(_ hold: Hold) async throws -> RunningWork {
+        RunningWork(try await client.holdForUpgrade(ownerKey: hold.key, holder: hold.holder, leaseSeconds: EngineDrain.leaseSeconds).drainable)
+    }
+
+    private func look(_ hold: Hold) async -> DrainWait.Look {
+        do { return .held(try await renew(hold)) } catch {
+            return await isServiceLive() ? .refused(error) : .gone(stopped: stoppedByOwner(paths))
+        }
     }
 
     /// Best effort: the lease ends on its own.
-    private func release(_ key: Data) async {
-        try? await client.releaseHold(ownerKey: key)
+    private func release(_ hold: Hold) async {
+        try? await client.releaseHold(ownerKey: hold.key, holder: hold.holder)
+    }
+
+    /// The action itself, under `hold` when it waited. The owner's Cancel is looked at once more, right before it.
+    private func perform(_ action: EngineAction, _ hold: Hold?) async {
+        guard !actionCancelled else {
+            if let hold { await release(hold) }
+            return
+        }
+        switch action {
+        case .install: await performInstall(hold)
+        case .restart: await performRestart(hold)
+        case .remove: await performRemove(hold)
+        case .stop: _ = await shutdown(timeout: .seconds(15))
+        }
     }
 
     /// The install. One that fails changes nothing here (the repoint offer and the owner's stop stand), and the hold taken
-    /// with `held` is released, so a service it did not stop goes on working.
-    private func performInstall(held key: Data?) async {
+    /// for it is released, so a service it did not stop goes on working.
+    private func performInstall(_ hold: Hold?) async {
         guard let installer, let program else { return }
         do {
             _ = try await Self.offMain { try installer.install(program: program) }
@@ -572,10 +640,53 @@ public final class EngineConnection {
             ownerStopped = false
         } catch {
             problem = "the login service was not installed: \(error)"
-            if let key { await release(key) }
+            if let hold { await release(hold) }
         }
         lastLaunch = now()
         await readInstaller()
+    }
+
+    /// The restart. A service that did not stop in time is not started beside: it goes on (its hold released), and the owner is
+    /// told. The stop is the restart's, so its mark is removed: a start that fails is tried again.
+    private func performRestart(_ hold: Hold?) async {
+        _ = await shutdown(timeout: .seconds(15))
+        let deadline = now() + 30
+        while now() < deadline, await isLockHeld() {
+            do { try await sleep(.milliseconds(200)) } catch { return }
+        }
+        ownerStopped = false
+        lastLaunch = nil
+        clearStopMark()   // also of a stop still under way: it was not the owner's
+        guard await !isLockHeld() else {
+            if let hold { await release(hold) }
+            problem = problem ?? "the engine service did not stop within 30 seconds, so it was not restarted; try again, or run brahma engine kill"
+            return
+        }
+        await launch()
+        await poll()
+    }
+
+    /// The mark a service leaves as it stops, removed after a stop that was an action's and not the owner's.
+    private func clearStopMark() {
+        do { try OwnerStopMarker.clear(paths) } catch {
+            FileHandle.standardError.write(Data("brahma: the mark of the engine's stop was left: \(TerminalText.sanitize("\(error)"))\n".utf8))
+        }
+    }
+
+    /// The removal. The hold is released whatever happened: a service it did not stop goes on working.
+    private func performRemove(_ hold: Hold?) async {
+        guard let installer else { return }
+        do { try await Self.offMain { try installer.uninstall() } } catch {
+            problem = "the login service was not removed: \(error)"
+        }
+        if let hold { await release(hold) }
+        await readInstaller()
+        lastState = nil
+        lastLaunch = nil
+        if !ownerStopped {
+            clearStopMark()
+            await launch()
+        }
     }
 
     /// Ruling 9: the owner chose this app's `brahma` over the one the LaunchAgent names.
@@ -583,20 +694,6 @@ public final class EngineConnection {
 
     /// The owner keeps the LaunchAgent's program.
     public func keepRecordedProgram() { repointCandidate = nil }
-
-    /// Removes the LaunchAgent (its service stops); the app then runs the service unmanaged.
-    public func uninstall() async {
-        guard let installer else { return }
-        await act {
-            do { try await Self.offMain { try installer.uninstall() } } catch {
-                self.problem = "the login service was not removed: \(error)"
-            }
-            await self.readInstaller()
-            self.lastState = nil
-            self.lastLaunch = nil
-            if !self.ownerStopped { await self.launch() }
-        }
-    }
 
     /// Whether the service starts at login.
     public func setAutostart(_ on: Bool) async {
@@ -613,6 +710,8 @@ public final class EngineConnection {
         guard !working else { return }
         working = true
         problem = nil
+        pending = nil
+        actionCancelled = false
         await body()
         working = false
     }

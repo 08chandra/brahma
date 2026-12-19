@@ -216,8 +216,8 @@ actor ServiceCore: ServiceRequestHandling {
     /// The processes that hold a suspend, by pid (ruling 13), and the order they came in.
     var suspenders: [Int32: Suspender] = [:]
     var suspendOrder: [Int32] = []
-    /// When the update hold's lease ends (awake time, `deps.awake`), while one stands.
-    var leaseDeadline: Duration?
+    /// When each holder's update hold ends (awake time, `deps.awake`), by its token.
+    var leases: [String: Duration] = [:]
     var leaseTask: Task<Void, Never>?
     /// A `RestartForUpgrade` answered while suspended (or recovering): its drain starts once the engine runs again.
     var restartDeferred = false
@@ -741,12 +741,7 @@ actor ServiceCore: ServiceRequestHandling {
 
     /// Review B3: `OwnerStopMarker` removed at start (under `service.lock`): this run was started, so it is not stopped.
     func clearOwnerStop() {
-        do {
-            let run = try EngineFiles.openAnchored(paths.runDir)
-            guard run.status(of: OwnerStopMarker.name) != nil else { return }
-            try BoundedRemoval.check(paths.runDir.appending(path: OwnerStopMarker.name), strictlyUnder: paths.runDir)
-            try run.remove(OwnerStopMarker.name)
-        } catch {
+        do { try OwnerStopMarker.clear(paths) } catch {
             log.write("owner stop marker left", ["error": .error(error)])
         }
     }
@@ -968,7 +963,7 @@ actor ServiceCore: ServiceRequestHandling {
         case .restartForUpgrade:
             return await restartForUpgrade(envelope, connection, under: allowance)
         case .holdForUpgrade:
-            return await holdForUpgrade(envelope, under: allowance)
+            return await holdForUpgrade(envelope, from: greeted.role, under: allowance)
         case .releaseHold:
             return await releaseHold(envelope)
         }
@@ -1071,9 +1066,13 @@ actor ServiceCore: ServiceRequestHandling {
             DoctorLine(passed: report.items.filter { $0.status == .pass }.count, warned: report.items.filter { $0.status == .warn }.count,
                        failed: report.items.filter { $0.status == .fail }.count, at: report.checkedAt)
         }
-        return EngineStatusReport(state: machine.state, pid: getpid(), build: build, startedAt: startedAt,
-                                  runningByCompany: orchestrator?.runningTurnsNow.byCompany ?? [:], holds: holdLines(),
-                                  secretsHeldNames: store?.redactor.failedNames ?? [], doctor: doctor, installer: config.installer)
+        // Read off the engine's actor, which may be busy (`EngineGauges`). Without an engine nothing runs.
+        let gauges = orchestrator?.gauges
+        return EngineStatusReport(state: machine.state, pid: getpid(), build: build, startedAt: startedAt, lastTickAt: gauges?.lastTickAt,
+                                  runningByCompany: gauges?.byCompany ?? [:], drainable: gauges?.drainable ?? 0, holds: holdLines(),
+                                  secretsHeldNames: store?.redactor.failedNames ?? [],
+                                  canary: gauges?.canary.map { CanaryLine(passed: $0.passed, detail: $0.detail) },
+                                  doctor: doctor, installer: config.installer)
     }
 
     static func answer(to request: Envelope, _ message: some Encodable) -> Envelope {

@@ -20,14 +20,14 @@ import BrahmaCore
                        liveService: @escaping @Sendable (BrahmaPaths) -> Int32? = { _ in nil },
                        stopService: @escaping @Sendable (BrahmaPaths) throws -> Void = { _ in Issue.record("no service to stop") },
                        programOf: @escaping @Sendable (Int32) -> String? = { _ in nil },
-                       runningTurns: @escaping @Sendable (BrahmaPaths) -> RunningTurns = { _ in .count(0) }) -> ServiceInstaller {
+                       holdService: @escaping @Sendable (BrahmaPaths) -> HeldService = { _ in HeldService(running: .count(0)) }) -> ServiceInstaller {
             let spawned = self.spawned
             return ServiceInstaller(paths: paths, launchAgents: agents, launchctl: launchctl, environment: environment, managed: managed,
                                     defaultHome: fallback, launchUnmanaged: { program, _, _ in
                                         spawned.append(program)
                                         return 4242
                                     }, waitUntilGone: waitUntilGone, liveService: liveService, stopService: stopService,
-                                    programOf: programOf, runningTurns: runningTurns)
+                                    programOf: programOf, holdService: holdService)
         }
     }
 
@@ -328,13 +328,18 @@ import BrahmaCore
         try s.installer().install(program: gone)
         try FileManager.default.removeItem(at: gone)
         let calls = s.launchctl.calls
-        for running in [RunningTurns.count(2), .unknown] {
-            let installer = s.installer(liveService: { _ in 77 }, runningTurns: { _ in running })
+        let released = Recorder<Bool>()
+        for running in [RunningWork.count(2), .unknown] {
+            let installer = s.installer(liveService: { _ in 77 },
+                                        holdService: { _ in HeldService(running: running) { released.append(true) } })
             #expect(try installer.ensureCurrent(program: program).recordedPath == gone.path)
             #expect(s.launchctl.calls == calls, "nothing unloaded")
             #expect(installer.recordedProgram()?.path == gone.path)
         }
-        #expect(try s.installer(runningTurns: { _ in .count(0) }).ensureCurrent(program: program) == .rewrote)
+        #expect(released.values.count == 2, "a service that goes on is not left held")
+        #expect(try s.installer(holdService: { _ in HeldService(running: .count(0)) { released.append(true) } })
+            .ensureCurrent(program: program) == .rewrote)
+        #expect(released.values.count == 2, "held through the rewrite")
     }
 
     /// SVC-7 review fix 2: an install over a loaded job unloads it, waits until the service is gone, and only then writes and
@@ -350,11 +355,12 @@ import BrahmaCore
         #expect(throws: ServiceInstallerError.self) { try stuck.install(program: program) }
         #expect(waited.values == [ServiceInstaller.settleBound])
         #expect(try Data(contentsOf: stuck.plist) == before, "nothing written while the old service runs")
-        #expect(Array(s.launchctl.calls.dropFirst(calls)) == [.bootout(stuck.label)])
+        #expect(Array(s.launchctl.calls.dropFirst(calls)) == [.bootout(stuck.label), .bootstrap("\(stuck.label).plist")])
 
         // The service goes: bootout, the wait (the job already unloaded, the old plist still in place), then write and load.
         let seen = Recorder<String>()
         let launchctl = s.launchctl, label = stuck.label, plistURL = stuck.plist, oldPath = other.path
+        try s.launchctl.bootout(label: label)
         let fine = s.installer(waitUntilGone: { _, _ in
             let recorded = (try? Data(contentsOf: plistURL)).flatMap(LaunchAgentPlist.decode).flatMap(LaunchAgentPlist.program(of:))
             seen.append("loaded=\(launchctl.isLoaded(label: label)) program=\(recorded?.path == oldPath ? "old" : "new")")
@@ -398,6 +404,111 @@ import BrahmaCore
         #expect(s.launchctl.calls.suffix(3) == [.bootout(installer.label), .bootstrap("\(installer.label).plist"),
                                                  .bootstrap("\(installer.label).plist")])
     }
+
+    /// Fix round 2 (4): an install the owner's Login Items setting refuses has stopped the service all the same: it runs again,
+    /// unmanaged, on the new program, and the mark of its stop is gone (the owner asked for no stop). With no service there is
+    /// none to start, and a stop of the owner's keeps its mark.
+    @Test func disabledInstallStartsTheStoppedServiceAgain() throws {
+        let s = try Self.setup(disabled: true)
+        let (program, old) = try Self.programs()
+        let oldPath = old.path, paths = s.paths
+        // The service marks its stop as it stops (`Shutdown`, or launchd's SIGTERM).
+        try FileManager.default.createDirectory(at: paths.runDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        func mark() throws { try Data().write(to: paths.runDir.appending(path: OwnerStopMarker.name)) }
+        let installer = s.installer(liveService: { _ in 77 },
+                                    stopService: { try Data().write(to: $0.runDir.appending(path: OwnerStopMarker.name)) },
+                                    programOf: { _ in oldPath })
+        #expect(try installer.install(program: program) == .disabledByUser)
+        #expect(s.spawned.values == [program])
+        #expect(!OwnerStopMarker.exists(paths), "not the owner's stop")
+        #expect(installer.recordedProgram()?.path == program.path)
+
+        try mark()
+        #expect(try s.installer().install(program: program) == .disabledByUser)
+        #expect(s.spawned.values.count == 1, "no service ran: none is started")
+        #expect(OwnerStopMarker.exists(paths), "the owner's own stop stands")
+
+        // A failed switch's stop is not the owner's either.
+        let failing = try Self.setup()
+        try FileManager.default.createDirectory(at: failing.paths.runDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        failing.launchctl.bootstrapFailures = 1
+        let refused = failing.installer(liveService: { _ in 77 },
+                                        stopService: { try Data().write(to: $0.runDir.appending(path: OwnerStopMarker.name)) })
+        #expect(throws: LaunchctlError.self) { try refused.install(program: program) }
+        #expect(!OwnerStopMarker.exists(failing.paths))
+    }
+
+    /// Fix round 2 (7): an unload that fails loads the job again from its unchanged plist and says so; one that cannot be
+    /// loaded again is said to be unloaded; one launchd still lists is said to be loaded.
+    @Test func failedUnloadLoadsTheJobAgainOrSaysItsState() throws {
+        let s = try Self.setup()
+        let (program, old) = try Self.programs()
+        try s.installer().install(program: old)
+        let stuck = s.installer(waitUntilGone: { _, _ in false }, liveService: { _ in 77 })
+        func problem() -> String {
+            do { try stuck.install(program: program) } catch { return "\(error)" }
+            return "no error"
+        }
+        let again = problem()
+        #expect(again.contains("was loaded again, its file unchanged"), "\(again)")
+        #expect(s.launchctl.isLoaded(label: stuck.label))
+        #expect(stuck.recordedProgram()?.path == old.path)
+        #expect(throws: ServiceInstallerError.self) { try stuck.uninstall() }
+        #expect(s.launchctl.isLoaded(label: stuck.label), "a failed removal leaves the job loaded too")
+
+        s.launchctl.bootstrapFailures = 1
+        let left = problem()
+        #expect(left.contains("is now unloaded, its file unchanged, and could not be loaded again"), "\(left)")
+        #expect(!s.launchctl.isLoaded(label: stuck.label))
+        #expect(!left.contains("nothing was changed") && !again.contains("nothing was changed"))
+
+        try s.launchctl.bootstrap(plist: stuck.plist)
+        s.launchctl.bootoutRefusals = 1
+        let refused = problem()
+        #expect(refused.contains("is still loaded, its file unchanged"), "\(refused)")
+    }
+
+    /// Fix round 2 (8): a plist that does not read is not rewritten over running work either: the owner is asked, about the
+    /// program its service runs. Nothing running, it is rewritten.
+    @Test func unreadablePlistIsNotRewrittenOverRunningWork() throws {
+        let s = try Self.setup()
+        let (program, old) = try Self.programs()
+        try s.installer().install(program: old)
+        let oldPath = old.path, broken = Data("not a plist".utf8)
+        try broken.write(to: s.installer().plist)
+        let calls = s.launchctl.calls, released = Recorder<Bool>()
+        for running in [RunningWork.count(1), .unknown] {
+            let busy = s.installer(liveService: { _ in 77 }, programOf: { _ in oldPath },
+                                   holdService: { _ in HeldService(running: running) { released.append(true) } })
+            #expect(try busy.ensureCurrent(program: program).recordedPath == oldPath)
+            #expect(s.launchctl.calls == calls, "nothing unloaded")
+            #expect(try Data(contentsOf: busy.plist) == broken)
+        }
+        #expect(released.values.count == 2)
+        #expect(try s.installer().ensureCurrent(program: program) == .rewrote)
+        #expect(s.installer().recordedProgram()?.path == program.path)
+    }
+
+    /// Fix round 2 (10): putting the old plist back unloads what the failed switch loaded and waits until its service is gone
+    /// before the old job is loaded (launchd would refuse it, and its service would exit `busy`).
+    @Test func restoreWaitsForTheServiceToGo() throws {
+        let s = try Self.setup()
+        let (program, old) = try Self.programs()
+        try s.installer().install(program: old)
+        let plist = s.installer().plist, before = try Data(contentsOf: plist)
+        try s.installer().install(program: program)   // the switch that will be undone: its job is loaded
+        let launchctl = s.launchctl, order = Recorder<String>(), mark = launchctl.calls.count
+        let installer = s.installer(waitUntilGone: { _, _ in
+            order.append("wait after \(launchctl.calls.count - mark) calls, loaded=\(launchctl.isLoaded(label: ServiceInstallerTests.label(s)))")
+            return true
+        })
+        installer.restore((url: plist, data: before), load: true, relaunch: nil)
+        #expect(order.values == ["wait after 1 calls, loaded=false"])
+        #expect(Array(launchctl.calls.dropFirst(mark)) == [.bootout(installer.label), .bootstrap("\(installer.label).plist")])
+        #expect(installer.recordedProgram()?.path == old.path)
+    }
+
+    static func label(_ s: Setup) -> String { s.installer().label }
 }
 
 private extension EnsureOutcome {

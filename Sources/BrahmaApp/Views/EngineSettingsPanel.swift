@@ -52,6 +52,7 @@ struct EngineSettingsPanel: View {
                 GatedText(settings.state).font(BrahmaTheme.body)
                     .foregroundStyle(settings.isProblem ? BrahmaTheme.danger : BrahmaTheme.text0)
                 KeyValueGrid(rows: settings.rows.map { KeyValueRow(label: $0.label, value: $0.value, mono: true) })
+                actionPrompt(settings)
                 if let problem = settings.problem {
                     GatedText(problem).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.danger).textSelection(.enabled)
                 }
@@ -59,6 +60,32 @@ struct EngineSettingsPanel: View {
                     .font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.text2)
             }
         })
+    }
+
+    /// Install, Restart, Remove or Stop asked while work runs: what it would interrupt, and the wait for it.
+    @ViewBuilder private func actionPrompt(_ settings: ShownEngineSettings) -> some View {
+        if let question = settings.question {
+            HStack(spacing: BrahmaTheme.spaceS) {
+                Text(shown: question).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.warning)
+                Spacer(minLength: BrahmaTheme.spaceS)
+                Button("Cancel") { model.engine?.cancelPending() }.buttonStyle(.brahma)
+                if settings.pendingAction == .stop {
+                    Button("Stop now") { Task { await model.engine?.proceedNow() } }.buttonStyle(.brahma)
+                } else {
+                    Button("Interrupt") { Task { await model.engine?.proceedNow() } }.buttonStyle(.brahma)
+                    Button("Wait") { Task { await model.engine?.proceedWhenIdle() } }
+                        .buttonStyle(.brahmaPrimary).keyboardShortcut(.defaultAction)
+                }
+            }
+        }
+        if let waiting = settings.waiting {
+            HStack(spacing: BrahmaTheme.spaceS) {
+                ProgressView().controlSize(.small)
+                Text(shown: waiting).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1)
+                Spacer(minLength: BrahmaTheme.spaceS)
+                Button("Cancel") { model.engine?.cancelPending() }.buttonStyle(.brahma)
+            }
+        }
     }
 
     private func holdsPanel(_ settings: ShownEngineSettings) -> some View {
@@ -87,24 +114,6 @@ struct EngineSettingsPanel: View {
                         get: { settings.autostart },
                         set: { on in Task { await model.engine?.setAutostart(on) } }))
                     .disabled(settings.working)
-                }
-                if let question = settings.switchQuestion {
-                    HStack(spacing: BrahmaTheme.spaceS) {
-                        Text(shown: question).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.warning)
-                        Spacer(minLength: BrahmaTheme.spaceS)
-                        Button("Cancel") { model.engine?.cancelSwitch() }.buttonStyle(.brahma)
-                        Button("Interrupt them") { Task { await model.engine?.installInterrupting() } }.buttonStyle(.brahma)
-                        Button("Wait for them") { Task { await model.engine?.installAfterRunningTurns() } }
-                            .buttonStyle(.brahmaPrimary).keyboardShortcut(.defaultAction)
-                    }
-                }
-                if let waiting = settings.switchWaiting {
-                    HStack(spacing: BrahmaTheme.spaceS) {
-                        ProgressView().controlSize(.small)
-                        Text(shown: waiting).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text1)
-                        Spacer(minLength: BrahmaTheme.spaceS)
-                        Button("Cancel") { model.engine?.cancelSwitch() }.buttonStyle(.brahma)
-                    }
                 }
                 if let repoint = settings.repoint {
                     HStack(spacing: BrahmaTheme.spaceS) {

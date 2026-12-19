@@ -107,6 +107,20 @@ extension Store {
         }
     }
 
+    /// The sandbox canary's last verdict as the Store remembers it (the service's status before this engine ran one): failed
+    /// while the sandbox-check alert is open, else the newest recorded pass; nil when there is neither.
+    func lastCanaryVerdict() throws -> EngineGauges.Canary? {
+        try writer.read { db in
+            let open = try Ask.filter(Column("kind") == AskKind.engineAlert && Column("status") == AskStatus.pendingOwner.rawValue
+                                      && Column("subjectId") == EngineAlerts.askSubject(reason: EngineAlerts.sandboxCheckReason)).fetchCount(db)
+            if open > 0 { return .init(passed: false, detail: "its alert is still open") }
+            guard let row = try Row.fetchOne(db, sql: "SELECT cliVersion FROM sandboxCanary ORDER BY passedAt DESC, rowid DESC LIMIT 1") else {
+                return nil
+            }
+            return .init(passed: true, detail: "claude \(row["cliVersion"] as String? ?? "?")")
+        }
+    }
+
     /// Whether this CLI build has any canary pass (any shape, any key): with the hold on, no turn of any profile runs on a
     /// build without one (`Orchestrator.requireBuildTested`). A failed read is untested (fail closed: the turn waits).
     public func claudeBuildTested(cliKey: String) -> Bool {

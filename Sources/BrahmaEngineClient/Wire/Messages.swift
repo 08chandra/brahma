@@ -167,28 +167,43 @@ public struct RestartForUpgrade: OwnerRequest, Equatable {
     public init() {}
 }
 
-/// Ruling R-R2: holds the engine (nothing new starts) while an update waits, for a lease the client renews.
+/// Ruling R-R2: holds the engine (nothing new starts) while an update waits, for a lease the client renews. `holder` names
+/// this hold (a token the client mints per hold, 1 to 64 characters): sent again with the same one it renews that lease, and
+/// holds of several holders stand side by side, the engine held until the longest ends.
 public struct HoldForUpgrade: OwnerRequest, Equatable {
     public typealias Response = HoldStatus
     public static let type = "HoldForUpgrade"
     public var leaseSeconds: Int
-    public init(leaseSeconds: Int) { self.leaseSeconds = leaseSeconds }
+    public var holder: String
+    public init(leaseSeconds: Int, holder: String) {
+        self.leaseSeconds = leaseSeconds
+        self.holder = holder
+    }
+    /// A token for a new hold.
+    public static func newHolder() -> String { UUID().uuidString }
 }
 
+/// Ends `holder`'s hold, and only that one.
 public struct ReleaseHold: OwnerRequest, Equatable {
     public typealias Response = HoldStatus
     public static let type = "ReleaseHold"
-    public init() {}
+    public var holder: String
+    public init(holder: String) { self.holder = holder }
 }
 
 public struct HoldStatus: Codable, Equatable, Sendable {
+    /// Whether any holder's hold stands, and how long the longest has left.
     public var held: Bool
     public var leaseRemainingSeconds: Int
     public var runningByCompany: [String: Int]
-    public init(held: Bool, leaseRemainingSeconds: Int, runningByCompany: [String: Int]) {
+    /// Everything a stop now would cut short: turns, checks, merges, releases, concierge runs, main smokes and model probes
+    /// (what `RestartForUpgrade` waits for). Nil from a service that does not say: unknown, never none.
+    public var drainable: Int?
+    public init(held: Bool, leaseRemainingSeconds: Int, runningByCompany: [String: Int], drainable: Int? = nil) {
         self.held = held
         self.leaseRemainingSeconds = leaseRemainingSeconds
         self.runningByCompany = runningByCompany
+        self.drainable = drainable
     }
 }
 

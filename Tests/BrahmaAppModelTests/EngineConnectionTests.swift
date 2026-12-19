@@ -21,14 +21,23 @@ final class FakeEngineClient: EngineClientProtocol, @unchecked Sendable {
     /// What `Recheck` sets the doctor to.
     var recheckGives: DoctorLine?
     var loadSecretsError: (any Error)?
+    /// The sandbox canary's verdict the status carries.
+    var canary: CanaryLine? { get { lock.withLock { _canary } } set { lock.withLock { _canary = newValue } } }
+    private var _canary: CanaryLine?
     /// A Load secrets that waits (the owner's Keychain dialog) until this is cleared.
     var loadHolds: Bool { get { lock.withLock { _loadHolds } } set { lock.withLock { _loadHolds = newValue } } }
     private var _loadHolds = false
 
     var reachable: Bool { get { lock.withLock { _reachable } } set { lock.withLock { _reachable = newValue } } }
-    /// The turns the status reports running.
-    var running: Int { get { lock.withLock { _running } } set { lock.withLock { _running = newValue } } }
-    private var _running = 0
+    /// The work the status reports running (nil: it does not say).
+    var running: Int? { get { lock.withLock { _running } } set { lock.withLock { _running = newValue } } }
+    private var _running: Int? = 0
+    /// The next holds throw this (an engine that does not take them).
+    var holdError: (any Error)? { get { lock.withLock { _holdError } } set { lock.withLock { _holdError = newValue } } }
+    private var _holdError: (any Error)?
+    /// The holders' tokens, one per request: holds and releases.
+    var holders: [String] { lock.withLock { _holders } }
+    private var _holders: [String] = []
     /// What each `HoldForUpgrade` says runs, in turn (the last repeats).
     var holdRunning: [Int] { get { lock.withLock { _holdRunning } } set { lock.withLock { _holdRunning = newValue } } }
     private var _holdRunning: [Int] = [0]
@@ -54,8 +63,8 @@ final class FakeEngineClient: EngineClientProtocol, @unchecked Sendable {
     func status(timeout: Duration) async throws -> EngineStatusReport {
         guard reachable else { throw EngineClientError.notListening(path: "/scratch/run/engine.sock") }
         return EngineStatusReport(state: state, pid: 4242, build: build, startedAt: Date(timeIntervalSince1970: 0),
-                                  runningByCompany: running > 0 ? ["acme": running] : [:],
-                                  secretsHeldNames: secretsHeld, doctor: doctor, installer: .unmanaged)
+                                  drainable: running,
+                                  secretsHeldNames: secretsHeld, canary: canary, doctor: doctor, installer: .unmanaged)
     }
 
     func recheck(ownerKey: Data) async throws {
@@ -81,13 +90,18 @@ final class FakeEngineClient: EngineClientProtocol, @unchecked Sendable {
         return Accepted(deferredUntilResume: false)
     }
 
-    func holdForUpgrade(ownerKey: Data, leaseSeconds: Int) async throws -> HoldStatus {
+    func holdForUpgrade(ownerKey: Data, holder: String, leaseSeconds: Int) async throws -> HoldStatus {
         record("Hold")
+        lock.withLock { _holders.append(holder) }
+        if let holdError { throw holdError }
         let n: Int = lock.withLock { _holdRunning.count > 1 ? _holdRunning.removeFirst() : (_holdRunning.first ?? 0) }
-        return HoldStatus(held: true, leaseRemainingSeconds: leaseSeconds, runningByCompany: n > 0 ? ["acme": n] : [:])
+        return HoldStatus(held: true, leaseRemainingSeconds: leaseSeconds, runningByCompany: [:], drainable: n)
     }
 
-    func releaseHold(ownerKey: Data) async throws { record("ReleaseHold") }
+    func releaseHold(ownerKey: Data, holder: String) async throws {
+        record("ReleaseHold")
+        lock.withLock { _holders.append(holder) }
+    }
 
     func nudge() { record("Nudge") }
 
@@ -101,6 +115,12 @@ final class FakeInstaller: ServiceInstalling, @unchecked Sendable {
     private var _calls: [String] = []
     var ensure: EnsureOutcome = .current
     var autostart: Bool { lock.withLock { _autostart } }
+    var isLoaded: Bool { status() == .loaded }
+    /// What an install ends with (`.disabledByUser`: Login Items refused it).
+    var installGives: InstallerStatus { get { lock.withLock { _installGives } } set { lock.withLock { _installGives = newValue } } }
+    private var _installGives: InstallerStatus = .loaded
+    /// Runs at each install (what stopping the service does to the fake client).
+    var onInstall: @Sendable () -> Void = {}
     private var _autostart = true
     /// Runs at each launch (a test makes the fake service reachable there).
     var onLaunch: @Sendable () -> Void = {}
@@ -118,8 +138,11 @@ final class FakeInstaller: ServiceInstalling, @unchecked Sendable {
     func install(program: URL) throws -> InstallerStatus {
         record("install \(program.lastPathComponent)")
         if let installError { throw installError }
-        lock.withLock { _status = .loaded }
-        return .loaded
+        onInstall()
+        return lock.withLock {
+            _status = _installGives
+            return _installGives
+        }
     }
     func uninstall() throws {
         record("uninstall")
@@ -401,44 +424,195 @@ final class FakeTime: @unchecked Sendable {
         #expect(await c.poll())
 
         await c.install()
-        #expect(c.switchPending == .count(2))
+        #expect(c.pending == PendingEngineAction(action: .install, running: .count(2)))
         #expect(installs() == 0, "nothing switched before the owner chose")
         #expect(client.requests.last == "ReleaseHold", "the engine goes on working while the owner thinks")
-        c.cancelSwitch()
-        #expect(c.switchPending == nil)
+        #expect(Set(client.holders).count == 1 && client.holders.count == 2, "a release names its own hold")
+        c.cancelPending()
+        #expect(c.pending == nil)
 
         await c.install()
         client.holdRunning = [2, 1, 0]
         var before = holds()
-        let waiting = Task { await c.installAfterRunningTurns() }
+        let waiting = Task { await c.proceedWhenIdle() }
         #expect(await drive { installs() == 1 })
         await waiting.value
         #expect(holds() - before == 3)
-        #expect(c.switchPending == nil && c.switchWaitingFor == nil && c.problem == nil)
+        #expect(Set(client.holders.suffix(3)).count == 1, "one hold, renewed")
+        #expect(c.pending == nil && c.waitingForWork == nil && c.problem == nil)
 
         client.holdRunning = [2]
         await c.install()
-        #expect(c.switchPending == .count(2))
+        #expect(c.pending?.running == .count(2))
         before = holds()
-        await c.installInterrupting()
+        await c.proceedNow()
         #expect(installs() == 2)
         #expect(holds() == before, "interrupting holds nothing")
 
         client.holdRunning = [3]
-        let stuck = Task { await c.installAfterRunningTurns() }
+        await c.install()
+        let stuck = Task { await c.proceedWhenIdle() }
         #expect(await drive { c.problem != nil })
         await stuck.value
         #expect(c.problem?.contains("did not finish within 10 minutes; nothing was switched") == true)
         #expect(client.requests.last == "ReleaseHold")
         #expect(installs() == 2)
 
-        let dropped = Task { await c.installAfterRunningTurns() }
-        #expect(await drive { c.switchWaitingFor == 3 })
-        c.cancelSwitch()
+        await c.install()
+        let dropped = Task { await c.proceedWhenIdle() }
+        #expect(await drive { c.waitingForWork == 3 })
+        c.cancelPending()
         #expect(await drive { !c.working })
         await dropped.value
         #expect(client.requests.last == "ReleaseHold")
-        #expect(installs() == 2 && c.problem == nil && c.switchWaitingFor == nil)
+        #expect(installs() == 2 && c.problem == nil && c.waitingForWork == nil)
+    }
+
+    /// Fix round 2 (6): a Cancel while the switch waits wins, though the next look finds nothing running.
+    @Test func cancelWinsOverAnIdleLook() async throws {
+        let (_, paths) = try makeHome()
+        let client = FakeEngineClient(), installer = FakeInstaller(.loaded)
+        let c = connection(paths, client: client, installer: installer)
+        #expect(await c.poll())
+        client.holdRunning = [1]
+        await c.install()
+        client.holdRunning = [1, 0]
+        let waiting = Task { await c.proceedWhenIdle() }
+        await time.parked()
+        #expect(c.waitingForWork == 1)
+        c.cancelPending()
+        time.advance()
+        await waiting.value
+        #expect(!installer.calls.contains("install brahma"))
+        #expect(client.requests.last == "ReleaseHold")
+    }
+
+    /// Fix round 2 (9): an engine that does not take the hold is not switched: the owner is told why and asked again, with what
+    /// runs unknown, so interrupting is offered; so is one whose answer has no count.
+    @Test func refusedHoldAsksAgainWithInterruptOffered() async throws {
+        let (_, paths) = try makeHome()
+        let client = FakeEngineClient(), installer = FakeInstaller(.loaded)
+        let c = connection(paths, client: client, installer: installer)
+        #expect(await c.poll())
+        client.holdError = WireError.refused("engine suspended (pid 7)")
+        await c.install()
+        let asked = PendingEngineAction(action: .install, running: .unknown)
+        #expect(c.pending == asked)
+        await c.proceedWhenIdle()
+        #expect(c.pending == asked, "asked again, not left without a way on")
+        #expect(c.problem?.contains("engine suspended (pid 7)") == true)
+        #expect(!installer.calls.contains("install brahma"))
+        await c.proceedNow()
+        #expect(installer.calls.contains("install brahma"))
+        #expect(c.pending == nil && c.problem == nil)
+    }
+
+    /// Fix round 2 (4): an install Login Items refuses leaves the engine starting, not stopped for good: no owner's stop is
+    /// left behind it, and a service that did not come back by itself is started after the grace.
+    @Test func disabledInstallDoesNotLeaveTheEngineStopped() async throws {
+        let (_, paths) = try makeHome()
+        let client = FakeEngineClient(), installer = FakeInstaller(.loaded)
+        installer.installGives = .disabledByUser
+        installer.onInstall = { client.reachable = false }
+        installer.onLaunch = { client.reachable = true }
+        let c = connection(paths, client: client, installer: installer)
+        c.start()
+        #expect(await until { c.status == .service })
+        await c.install()
+        #expect(c.installerStatus == .disabledByUser && c.problem == nil)
+        #expect(await until { c.status == .starting })
+        #expect(await until { installer.calls.contains("launch") && c.status == .service })
+        await c.close()
+    }
+
+    /// Fix round 2 (4): while the installer switches the program (its service stopped, with no owner's mark), the monitor
+    /// starts no service of its own beside it.
+    @Test func monitorStartsNothingDuringAnInstall() async throws {
+        let (_, paths) = try makeHome()
+        let client = FakeEngineClient(), installer = FakeInstaller(.loaded), goOn = StopFlag(), stopped = StopFlag()
+        installer.onInstall = {
+            client.reachable = false
+            stopped.value = true
+            let idle = DispatchSemaphore(value: 0)
+            while !goOn.value { _ = idle.wait(timeout: .now() + .milliseconds(5)) }
+            client.reachable = true
+        }
+        let c = connection(paths, client: client, installer: installer)
+        c.start()
+        #expect(await until { c.status == .service })
+        let install = Task { await c.install() }
+        while !stopped.value { await Task.yield() }
+        let start = time.now
+        #expect(await until { time.now - start > 60 })
+        #expect(c.status == .starting && !installer.calls.contains("launch"), "\(installer.calls)")
+        goOn.value = true
+        await install.value
+        #expect(await until { c.status == .service })
+        await c.close()
+    }
+
+    /// Ruling B: Restart and Remove follow Install: at once when nothing runs, otherwise the owner chooses to wait (the engine
+    /// held) or interrupt. Removing a job launchd has not loaded stops nothing, so it asks nothing.
+    @Test func restartAndRemoveWaitForRunningWork() async throws {
+        let (_, paths) = try makeHome()
+        try FileManager.default.createDirectory(at: paths.runDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        for action in [EngineAction.restart, .remove] {
+            let client = FakeEngineClient(), installer = FakeInstaller(.loaded), time = FakeTime()
+            let c = connection(paths, client: client, installer: installer, time: time)
+            func ask() async { if action == .restart { await c.restartService() } else { await c.uninstall() } }
+            func done() -> Bool { action == .restart ? client.requests.contains("Shutdown(now)") : installer.calls.contains("uninstall") }
+            #expect(await c.poll())
+            client.holdRunning = [2]
+            await ask()
+            #expect(c.pending == PendingEngineAction(action: action, running: .count(2)))
+            #expect(!done(), "\(action): nothing stopped before the owner chose")
+            client.holdRunning = [1, 0]
+            // What the service leaves as it stops: an action's stop is not the owner's, so it goes.
+            try Data().write(to: paths.runDir.appending(path: OwnerStopMarker.name))
+            let waiting = Task { await c.proceedWhenIdle() }
+            #expect(await drive(time) { done() })
+            await waiting.value
+            #expect(!OwnerStopMarker.exists(paths), "\(action)")
+            #expect(installer.calls.contains("launch"), "\(action): the engine runs again")
+            #expect(c.pending == nil && c.waitingForWork == nil)
+
+            client.holdRunning = [2]
+            let other = FakeInstaller(.loaded), d = connection(paths, client: client, installer: other, time: FakeTime())
+            if action == .restart { await d.restartService() } else { await d.uninstall() }
+            #expect(d.pending?.running == .count(2))
+            await d.proceedNow()
+            #expect(other.calls.contains("launch"), "\(action): interrupted at once")
+        }
+        let client = FakeEngineClient(), unloaded = FakeInstaller(.installed)
+        client.holdRunning = [2]
+        let c = connection(paths, client: client, installer: unloaded)
+        await c.uninstall()
+        #expect(unloaded.calls.contains("uninstall") && c.pending == nil)
+    }
+
+    /// Ruling B: Stop is immediate, but asks first when work runs (or may), and never holds or waits.
+    @Test func stopAsksFirstWhenWorkRuns() async throws {
+        let (_, paths) = try makeHome()
+        let client = FakeEngineClient()
+        let c = connection(paths, client: client)
+        for running in [3, nil] as [Int?] {
+            client.running = running
+            await c.stopService()
+            #expect(c.pending == PendingEngineAction(action: .stop, running: RunningWork(running)))
+            #expect(c.pending?.question?.contains("turns or other work") == true)
+            #expect(!client.requests.contains("Shutdown(now)"))
+            await c.proceedWhenIdle()
+            #expect(c.pending != nil, "a stop does not wait")
+            c.cancelPending()
+            #expect(!client.requests.contains("Shutdown(now)"))
+        }
+        await c.stopService()
+        await c.proceedNow()
+        #expect(client.requests == ["Shutdown(now)"], "nothing held")
+        #expect(c.pending == nil)
+        client.running = 0
+        await c.stopService()
+        #expect(client.requests == ["Shutdown(now)", "Shutdown(now)"], "nothing runs: at once")
     }
 
     /// Fix-check: an install that fails releases the hold (a service it did not stop goes on working), says why, and keeps
@@ -458,7 +632,7 @@ final class FakeTime: @unchecked Sendable {
         #expect(c.repointCandidate == recorded)
         installer.installError = nil
         await c.repoint()
-        #expect(c.problem == nil && c.repointCandidate == nil && c.switchPending == nil)
+        #expect(c.problem == nil && c.repointCandidate == nil && c.pending == nil)
         #expect(client.requests.last(where: { $0.hasSuffix("Hold") }) == "Hold", "held through the switch")
         await c.close()
     }
@@ -784,7 +958,7 @@ final class FakeTime: @unchecked Sendable {
     }
 
     nonisolated static func engine(running: Int) -> EngineDrain.Info {
-        EngineDrain.Info(pid: 41, build: BuildStamp(version: "1.1.0", build: "9.old"), state: .running, running: running)
+        EngineDrain.Info(pid: 41, build: BuildStamp(version: "1.1.0", build: "9.old"), state: .running, running: .count(running))
     }
 
     /// Fix-check: the boot's repoint never interrupts running turns silently: the choice says how many run; "Wait for them"
@@ -806,7 +980,7 @@ final class FakeTime: @unchecked Sendable {
             guard case .choice(let choice) = boot.phase else { Issue.record("\(boot.phase)"); return }
             #expect(choice == .repoint(recorded: recorded, running: .count(2)))
             #expect(choice.mayInterrupt)
-            #expect(choice.shown.text.contains("2 turns are running: wait for them to finish, or interrupt them."))
+            #expect(choice.shown.text.contains("2 turns or other work are running: wait for them to finish, or interrupt them."))
             await boot.choose(answer)
             #expect(waited.values == [answer == .accept])
             guard case .success? = boot.outcome else { Issue.record("\(answer): \(String(describing: boot.outcome))"); continue }
@@ -817,7 +991,7 @@ final class FakeTime: @unchecked Sendable {
         await silent.run()
         guard case .choice(let choice) = silent.phase else { Issue.record("\(silent.phase)"); return }
         #expect(choice == .repoint(recorded: recorded, running: .unknown) && choice.mayInterrupt)
-        #expect(choice.shown.text.contains("did not say whether turns are running"))
+        #expect(choice.shown.text.contains("did not say whether turns or other work are running"))
     }
 
     /// Fix-check: a wait that ran out, or an engine that did not take the hold, switches nothing: the owner is told and asked
@@ -828,14 +1002,15 @@ final class FakeTime: @unchecked Sendable {
         func boot(_ repoint: @escaping @Sendable () throws -> EngineDrain.Outcome) -> StoreBoot {
             StoreBoot(databasePath: "/scratch/brahma.sqlite", open: { _, _ in .needsRepoint(recorded: recorded) },
                       repoint: { _, _, _ in try repoint() }, restartOnThisVersion: { Issue.record("not this choice") },
-                      engineInfo: { Self.engine(running: 2) })
+                      engineInfo: { Self.engine(running: 0) })
         }
-        let cases: [(StoreBoot, StoreBoot.Problem)] = [(boot { .unfinished }, .turnsUnfinished),
-                                                       (boot { throw EngineSwitchError.notHeld(Refused()) }, .notTaken)]
-        for (boot, problem) in cases {
+        // Fix round 2 (9): after a refused hold what runs is unknown, whatever the status says, so Interrupt is offered.
+        let cases: [(StoreBoot, StoreBoot.Problem, RunningWork)] = [
+            (boot { .unfinished }, .workUnfinished, .count(0)), (boot { throw EngineSwitchError.notHeld(Refused()) }, .notTaken, .unknown)]
+        for (boot, problem, running) in cases {
             await boot.run()
             await boot.choose(.accept)
-            #expect(boot.phase == .choice(.repoint(recorded: recorded, running: .count(2))))
+            #expect(boot.phase == .choice(.repoint(recorded: recorded, running: running)))
             #expect(boot.problem == problem)
             #expect(boot.outcome == nil)
         }
@@ -910,17 +1085,128 @@ final class FakeTime: @unchecked Sendable {
         await boot.run()
         let waiting = Task { await boot.choose(.accept) }
         await clock.parked()
-        while boot.waitingForTurns != 2 { await Task.yield() }
-        #expect(boot.waitingForTurnsShown?.text.contains("Waiting for 2 running turns") == true)
+        while boot.waitingForWork != 2 { await Task.yield() }
+        #expect(boot.waitingForWorkShown?.text.contains("Waiting for 2 turns or other work") == true)
         clock.advance()
         while !boot.slow { await Task.yield() }
         await boot.retry()
         await waiting.value
         #expect(boot.phase == .choice(.repoint(recorded: recorded, running: .count(2))))
-        #expect(boot.problem == nil && boot.waitingForTurns == nil && !switched.value)
+        #expect(boot.problem == nil && boot.waitingForWork == nil && !switched.value)
         // The choice still works after a Retry (its cancel is spent).
         await boot.choose(.acceptInterrupting)
         guard case .success? = boot.outcome else { Issue.record("\(String(describing: boot.outcome))"); return }
+    }
+
+    /// Fix round 2 (2): each new open can be slow again, and its Retry works as the first did.
+    @Test func retryWorksEveryTime() async throws {
+        let (store, _) = try makeHome()
+        let opens = Recorder<Int>(), asked = Recorder<Int>(), clock = FakeTime()
+        let boot = StoreBoot(databasePath: "/scratch/brahma.sqlite", open: { progress, cancelled in
+            opens.append(1)
+            if opens.values.count > 3 { return .opened(store) }
+            progress(.waitingForUpgrade)
+            let idle = DispatchSemaphore(value: 0)
+            while !cancelled() { _ = idle.wait(timeout: .now() + .milliseconds(5)) }
+            throw ClientStoreError.cancelled
+        }, repoint: { _, _, _ in .done }, restartOnThisVersion: { asked.append(1) }, sleep: { try await clock.sleep($0) })
+        let running = Task { await boot.run() }
+        var retries: [Task<Void, Never>] = []
+        for round in 1...3 {
+            await clock.parked()
+            #expect(opens.values.count == round && !boot.slow)
+            clock.advance()
+            #expect(await drive(FakeTime()) { boot.slow }, "round \(round): the new wait is slow too")
+            retries.append(Task { await boot.retry() })
+            let reopened = await drive(FakeTime()) { opens.values.count == round + 1 }
+            #expect(reopened, "round \(round): Retry opened again")
+            guard reopened else { return }
+        }
+        for retry in retries { await retry.value }
+        await running.value
+        #expect(asked.values.count == 3)
+        guard case .success? = boot.outcome else { Issue.record("\(String(describing: boot.outcome))"); return }
+    }
+
+    /// Fix round 2 (1): while the choice is prepared after a wait that ended (the engine is asked what runs, which can take
+    /// seconds), Retry opens nothing: two opens would run at once. A run beside a live open waits for that one, and an end
+    /// after the end changes nothing.
+    @Test func onlyOneOpenRunsAtATime() async throws {
+        struct Refused: Error {}
+        let (store, _) = try makeHome()
+        let recorded = URL(fileURLWithPath: "/Applications/Old Brahma.app/Contents/Helpers/brahma")
+        let clock = FakeTime(), opens = Recorder<Int>(), infos = Recorder<Int>(), live = Recorder<Int>()
+        let endWait = StopFlag(), infoGate = StopFlag(), openGate = StopFlag()
+        @Sendable func block(_ flag: StopFlag) {
+            let idle = DispatchSemaphore(value: 0)
+            while !flag.value { _ = idle.wait(timeout: .now() + .milliseconds(5)) }
+        }
+        let boot = StoreBoot(databasePath: "/scratch/brahma.sqlite", open: { _, _ in
+            opens.append(1)
+            if opens.values.count == 1 { return .needsRepoint(recorded: recorded) }
+            live.append(1)
+            defer { live.append(-1) }
+            block(openGate)
+            return .opened(store)
+        }, repoint: { wait, turns, _ in
+            if wait { turns(2); block(endWait); return .unfinished }
+            return .done
+        }, restartOnThisVersion: { Issue.record("Retry asked for a restart while the choice was prepared") }, engineInfo: {
+            infos.append(1)
+            if infos.values.count == 2 { block(infoGate) }
+            return Self.engine(running: 2)
+        }, sleep: { try await clock.sleep($0) })
+        await boot.run()
+        let waiting = Task { await boot.choose(.accept) }
+        await clock.parked()
+        clock.advance()
+        #expect(await drive(FakeTime()) { boot.slow })
+        endWait.value = true
+        while infos.values.count < 2 { await Task.yield() }
+        #expect(boot.phase == .updating)
+        let retry = Task { await boot.retry() }
+        _ = await drive(FakeTime(), max: 2_000) { opens.values.count > 1 }
+        #expect(opens.values.count == 1, "no open beside the choice being prepared")
+        infoGate.value = true
+        await waiting.value
+        await retry.value
+        #expect(boot.phase == .choice(.repoint(recorded: recorded, running: .count(2))))
+
+        // The choice works, its open's cancel not spent by that Retry; two more runs share it.
+        let answered = Task { await boot.choose(.acceptInterrupting) }
+        while live.values.isEmpty { await Task.yield() }
+        let beside = [Task { await boot.run() }, Task { await boot.run() }]
+        for _ in 0..<200 { await Task.yield() }
+        #expect(live.values == [1], "one open runs")
+        openGate.value = true
+        await answered.value
+        for run in beside { await run.value }
+        #expect(opens.values.count == 2)
+        guard case .success(let opened)? = boot.outcome, opened === store else { Issue.record("\(String(describing: boot.outcome))"); return }
+        await boot.run()
+        #expect(opens.values.count == 2, "nothing opens once the boot ended")
+        #expect(boot.phase == .finished)
+    }
+
+    /// Ruling C: the sandbox canary's row appears from what the status says, gated like every text of the service's.
+    @Test func settingsShowTheCanaryAndTheQuestion() async throws {
+        let (store, paths) = try makeHome()
+        let model = AppModel(store: store, paths: paths)
+        await model.load()
+        await model.refreshDisplayGates(force: true)
+        defer { model.stopPolling() }
+        let client = FakeEngineClient()
+        client.canary = CanaryLine(passed: true, detail: "claude 2.1.325")
+        client.running = 2
+        let c = connection(paths, client: client)
+        model.engine = c
+        #expect(await c.poll())
+        let row = try #require(model.engineSettings?.rows.first { $0.label.text == "Sandbox canary" })
+        #expect(row.value.text == "passed: claude 2.1.325")
+        await c.stopService()
+        let settings = try #require(model.engineSettings)
+        #expect(settings.pendingAction == .stop)
+        #expect(settings.question?.text == "2 turns or other work are running. Stopping the engine interrupts them.")
     }
 
     /// Ruling 11: the restore runs off the main actor (the suspension's socket I/O and the restore itself), and the model's

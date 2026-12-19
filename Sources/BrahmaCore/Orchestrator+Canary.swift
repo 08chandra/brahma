@@ -121,6 +121,8 @@ extension Orchestrator {
     /// keys not yet verified. Nothing starts under the owner's stop.
     func canaryPrewarm() async {
         canaryWatchedAt = AwakeTime.uptime()
+        // The status shows a verdict from the start: the last one the Store remembers, until a run of this engine gives its own.
+        attempt { if let last = try store.lastCanaryVerdict() { gauges.seed(canary: last) } }
         await refreshCanaryWants()
     }
 
@@ -469,6 +471,8 @@ extension Orchestrator {
                 try store.recordCanary(key, cliKey: cliKey, detail: run.detail, now: now, resolveAlert: resolve)
             }
             attempt { try MeasureRecorder.recordCanary(store: store, passed: true, now: now) }   // Plan X6a: measure's counter
+            // Another key that agents wait on still fails: the status goes on saying so.
+            if resolve { gauges.set(canary: .init(passed: true, detail: "claude \(key.cliVersion ?? "?")")) }
             log("sandbox canary passed (claude \(key.cliVersion ?? "?"))")
             return
         }
@@ -505,6 +509,7 @@ extension Orchestrator {
         var bad = run.items.filter { $0.status != .pass }.map { "\($0.name): \($0.detail)" }
         if run.verified != key, !run.items.isEmpty { bad.append("canary shape differs from the turn's (nothing recorded)") }
         let detail = bad.isEmpty ? "the canary reported nothing" : bad.joined(separator: "; ")
+        gauges.set(canary: .init(passed: false, detail: Store.flat(detail, max: 400)))
         log("sandbox canary did not pass: \(detail)")
         attempt { try MeasureRecorder.recordCanary(store: store, passed: false, now: now) }
         attempt {

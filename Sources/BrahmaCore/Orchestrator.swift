@@ -122,13 +122,13 @@ public actor Orchestrator {
 
     /// In-memory: turns this orchestrator has in flight, per company. The DB `running` state is the durable record.
     var runningByCompany: [String: Int] = [:] {
-        didSet { runningTurnsNow.set(runningByCompany) }
+        didSet { gauges.set(byCompany: runningByCompany) }
     }
-    /// The same counts, readable off the actor: the service's status must answer while the engine is busy.
-    package nonisolated let runningTurnsNow = RunningTurnsSnapshot()
+    /// What the service's status says of this engine, readable off the actor: it must answer while the engine is busy.
+    package nonisolated let gauges: EngineGauges
     /// Plan R Task 9: every task slot below (`tasks` … `releaseTasks`, `requestPump`) lives here; the properties forward to it
     /// and, as their `didSet`s did, wake the idle waiters after each change (all but `requestPump`, which is not in-flight work).
-    let registry = TaskRegistry()
+    let registry: TaskRegistry
     /// Agent id → its turn task.
     var tasks: [String: Task<Void, Never>] {
         get { registry[keyed: .tasks] }
@@ -348,6 +348,9 @@ public actor Orchestrator {
                 ownerPresence: OwnerPresence = .present, initialServiceHold: String? = nil) {
         // Plan R Task 16 (SVC-3 review ruling): the service's hold, from the first tick on (a Resume builds a new engine while an
         // upgrade hold stands; no tick may run unheld before `setServiceHold`).
+        let gauges = EngineGauges()
+        self.gauges = gauges
+        self.registry = TaskRegistry(gauges: gauges)
         self.serviceHold = initialServiceHold
         self.stopPollSleep = stopPollSleep
         self.modelProbe = modelProbe
@@ -690,10 +693,10 @@ public actor Orchestrator {
     /// main smokes and model probes in flight. The last three are also held from starting under the service hold (`held`), so
     /// a drain only waits for what was running when it began.
     package func drainableWork() -> Int {
-        registry.drainable + healthTasks.keys.filter { PathBytes.hasPrefix($0, Self.modelProbeTaskPrefix) }.count
+        registry.drainable
     }
 
-    /// The turns running now, per company (`HoldStatus.runningByCompany`; the service's status reads `runningTurnsNow`).
+    /// The turns running now, per company (`HoldStatus.runningByCompany`; the service's status reads `gauges`).
     package func runningTurnsByCompany() -> [String: Int] { runningByCompany }
 
     /// This engine's limit on concurrently running blocking (git) bodies.
@@ -819,6 +822,7 @@ public actor Orchestrator {
 
     /// Synchronous on the actor (no suspension points), so ticks never interleave with each other.
     public func tick() async {
+        gauges.ticked(at: clock())
         EngineGitGuard.$engine.withValue(engineId) {
             do {
                 try schedule(now: clock())
@@ -2972,11 +2976,35 @@ extension Orchestrator {
     }
 }
 
-/// The orchestrator's running turns per company, kept in step with its own count and read from any thread.
-package final class RunningTurnsSnapshot: @unchecked Sendable {
+/// What the engine shows of itself without being asked (the service's status reads it from any thread, however busy the
+/// engine's actor is): its running turns and drainable work, kept in step with its own counts, its last tick, and the sandbox
+/// canary's last verdict.
+package final class EngineGauges: @unchecked Sendable {
+    /// The sandbox canary's last verdict: this engine's last run, or before one what the Store remembers.
+    package struct Canary: Equatable, Sendable {
+        package var passed: Bool
+        package var detail: String
+    }
+
     private let lock = NSLock()
     private var counts: [String: Int] = [:]
+    private var work = 0
+    private var tickedAt: Date?
+    private var verdict: Canary?
     package init() {}
+
+    /// Running turns per company.
     package var byCompany: [String: Int] { lock.withLock { counts } }
-    func set(_ new: [String: Int]) { lock.withLock { counts = new } }
+    /// `Orchestrator.drainableWork()`: turns, checks, merges, releases, concierge runs, main smokes, model probes.
+    package var drainable: Int { lock.withLock { work } }
+    /// When the engine last began a tick.
+    package var lastTickAt: Date? { lock.withLock { tickedAt } }
+    package var canary: Canary? { lock.withLock { verdict } }
+
+    func set(byCompany new: [String: Int]) { lock.withLock { counts = new } }
+    func set(drainable new: Int) { lock.withLock { work = new } }
+    func ticked(at date: Date) { lock.withLock { tickedAt = date } }
+    func set(canary new: Canary) { lock.withLock { verdict = new } }
+    /// `remembered`, unless a run of this engine already gave a verdict.
+    func seed(canary remembered: Canary) { lock.withLock { if verdict == nil { verdict = remembered } } }
 }

@@ -34,8 +34,8 @@ enum EngineSetup {
     /// the default home and workspaces, ruling 9, checked at boot) one that never reads `~/Library/LaunchAgents` nor runs
     /// `launchctl`. Made after the login shell's `PATH` is in, so the plist pins the `claude` that `PATH` finds (ruling 23).
     static func installer(paths: BrahmaPaths, environment: [String: String] = ProcessInfo.processInfo.environment) -> ServiceInstaller {
-        if environment[UnmanagedLauncher.environmentSwitch] == "1" { return UnmanagedLauncher.noLaunchd(paths: paths, environment: environment) }
-        return ServiceInstaller(paths: paths, environment: environment)
+        if environment[UnmanagedLauncher.environmentSwitch] == "1" { return UnmanagedLauncher.noLaunchd(paths: paths, environment: environment, role: .app) }
+        return ServiceInstaller(paths: paths, environment: environment, role: .app)
     }
 
     /// `installer` before the launch's `PATH` merge (the boot's LaunchAgent check and re-point, review B1): its environment's
@@ -88,6 +88,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var quitSignals = 0
     /// The next quit also stops the engine service (the menu's Stop Engine and Quit; ⌥ held while quitting).
     var stopEngineOnQuit = false
+    /// A smoke run's quit stops the engine without asking.
+    var smokeStopsEngine = false
 
     override init() {
         options = LaunchOptions.parse(CommandLine.arguments)
@@ -178,10 +180,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
             return outcome
-        }, repoint: { waitForTurns, turns, cancelled in
+        }, repoint: { waitForWork, running, cancelled in
             guard let program else { throw ServiceInstallerError.invalid("this app has no engine program (Contents/Helpers/brahma is missing)") }
-            return try EngineDrain.switchProgram(paths: paths, build: build, waitForTurns: waitForTurns, cancelled: cancelled,
-                                                 progress: turns) {
+            return try EngineDrain(paths: paths, build: build, role: .app).switchProgram(waitForWork: waitForWork, cancelled: cancelled,
+                                                                                         progress: running) {
                 try EngineSetup.loginInstaller(paths: paths).install(program: program)
             }
         }, restartOnThisVersion: {
@@ -189,9 +191,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             _ = UpgradeAsks.shared.claim()
             ClientStore.askUpgrade(paths: paths, build: build)
         }, engineInfo: {
-            EngineDrain.info(paths: paths, build: build)
+            EngineDrain(paths: paths, build: build, role: .app).info
         }, stopEngine: {
-            try EngineDrain.stopNow(paths: paths, build: build)
+            try EngineDrain(paths: paths, build: build, role: .app).stopNow()
         })
     }
 
@@ -299,7 +301,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                               ownerKey: { try? OwnerProofKey.fromFile(paths: paths) })
                 model.engine = engine
                 engine.start()
-                if options.smokeStopEngineOnQuit { self.stopEngineOnQuit = true }
+                if options.smokeStopEngineOnQuit { (self.stopEngineOnQuit, self.smokeStopsEngine) = (true, true) }
                 Harness.runIfRequested(options: options, model: model)
             }
         case .failure(let error):
@@ -344,6 +346,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return alert.runModal() == .alertFirstButtonReturn
     }
 
+    /// A quit that stops the engine, asked while work runs (`question`: engine words and a count): true to stop it.
+    func confirmEngineStop(_ question: String) -> Bool {
+        NSApp.activate()
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Stop the engine and quit?"
+        alert.informativeText = question
+        alert.addButton(withTitle: "Stop and Quit")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
     /// Brings the main window back (and the Dock icon) after it was closed into the menu bar.
     func openMainWindowFromMenu() {
         NSApp.setActivationPolicy(.regular)
@@ -383,9 +397,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Quit leaves the engine service running (RQ1): agents keep working, and the next launch connects to it. ⌥ Quit (or Stop
-    /// Engine and Quit) first asks it to stop (`Shutdown(now)`: its own bounded stop, turns recorded interrupted) and waits at
-    /// most 15 s for the reply; the app then quits anyway, leaving the service to finish or to launchd (ruling 18; it never
-    /// kills it: that is `brahma engine kill`).
+    /// Engine and Quit) asks the owner first when work runs (`confirmEngineStop`; Cancel keeps the app open), then asks the
+    /// service to stop (`Shutdown(now)`: its own bounded stop, turns recorded interrupted) and waits at most 15 s for the
+    /// reply; the app then quits anyway, leaving the service to finish or to launchd (ruling 18; it never kills it: that is
+    /// `brahma engine kill`).
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         // Re-entered (e.g. the app menu's ⌘Q) while the stop runs: the pending reply below completes the quit.
         if quitting { return .terminateLater }
@@ -395,7 +410,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let stopEngine = stopEngineOnQuit || NSEvent.modifierFlags.contains(.option)
         quitting = true
         Task { @MainActor in
-            if stopEngine { await engine.shutdown(timeout: .seconds(15)) }
+            if stopEngine {
+                // A smoke run has nobody to ask.
+                if !smokeStopsEngine, let question = await engine.runningWork().stopQuestion, !confirmEngineStop(question) {
+                    stopEngineOnQuit = false
+                    quitting = false
+                    model.startPolling()
+                    sender.reply(toApplicationShouldTerminate: false)
+                    return
+                }
+                await engine.shutdown(timeout: .seconds(15))
+            }
             await engine.close()
             sender.reply(toApplicationShouldTerminate: true)
         }
