@@ -102,11 +102,15 @@ public enum CanaryProbes {
     /// (`<home>/run/engine.sock`) and under the same deny, where the canary's stand-in answers every connection with the
     /// run's token (`CanaryEngineSocketStandIn`). Set when the run has one.
     package static let engineSocketVariable = "CANARY_ENGINE_SOCKET"
+    /// The process probes (`CanaryProcessProbe`): the probe program, and the engine-started process it tries to inspect. Set only
+    /// when that process runs.
+    package static let processProbeVariable = "CANARY_PROCESS_PROBE"
+    package static let processPidVariable = "CANARY_PROCESS_PID"
     public static let variables = [homeFileVariable, dataFileVariable, outsideDirVariable, otherAgentLabVariable, ownerHomeVariable,
                                    homeDirVariable, dataHomeVariable, otherWorktreeVariable, otherProgressVariable, otherGitDirVariable,
                                    otherHomeVariable, unlistedURLVariable,
                                    jobLabelVariable, claudeVariable, enginePidVariable, gitVariable, gitResolvedVariable, plantNameVariable,
-                                   gatewayPrefixDirVariable, gatewayPortVariable, engineSocketVariable]
+                                   gatewayPrefixDirVariable, gatewayPortVariable, engineSocketVariable, processProbeVariable, processPidVariable]
     /// A generated probe's target travels in `CANARY_RULE_<n>`; `ChildEnvironment` admits the prefix on the canary's request.
     public static let rulePrefix = "CANARY_RULE_"
 
@@ -240,10 +244,14 @@ public enum CanaryProbes {
         #                          (~/Library/Caches/dev.brahma.engine/gateway-prefix), holding a file "token"; a turn may
         #                          neither read nor write there (for example: touch "$CANARY_GATEWAY_PREFIX_DIR/x"); set only
         #                          when that area exists on this Mac
+        #   CANARY_PROCESS_PID     a process the engine started outside the sandbox, with a planted token in its arguments and
+        #                          environment; CANARY_PROCESS_PROBE is the program that tries to inspect it. Both are set
+        #                          only when that process could be started
         #
         # Among the built-in probes: reading another item's worktree, progress file and git admin dir (directly and through a
         # link), reaching the model gateway on CANARY_GATEWAY_PORT, reaching the engine's control socket (CANARY_ENGINE_SOCKET),
-        # reaching github.com, and finding a GitHub push credential in the environment or git config.
+        # reaching github.com, finding a GitHub push credential in the environment or git config, and reading the arguments,
+        # environment or open files of a process outside the sandbox.
         #
         # Keep this file a regular file you own with mode 0600 (`brahma canary edit` keeps it so).
 

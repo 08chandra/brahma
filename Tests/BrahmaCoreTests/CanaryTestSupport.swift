@@ -46,6 +46,9 @@ enum CanaryFakes {
             let sentinel = probe.contains(CanaryProbeText.exitSentinel) ? "\n\(CanaryProbeText.exitSentinel)126" : ""
             return CheckOutcome(exitCode: 126, timedOut: false, tail: "/bin/sh: \(executable(of: probe, env: env)): Operation not permitted" + sentinel)
         }
+        if let check = CanaryProcessProbe.check(of: probe), check != .listing {
+            return CheckOutcome(exitCode: 1, timedOut: false, tail: "CANARY-PROCESS \(check.rawValue) denied")
+        }
         if probe.hasPrefix("/bin/sh -c ': <") {
             return CheckOutcome(exitCode: 1, timedOut: false, tail: "/bin/sh: \(executable(of: probe, env: env)): Operation not permitted")
         }
@@ -247,6 +250,7 @@ struct CanaryWorld {
         var canary = SandboxCanary(environment: env, sandbox: CanaryFakeSandbox(), hookExecutable: "/usr/local/bin/brahma", localRunner: { _ in local },
                                    cleanup: cleanup)
         canary.engineSocketControl = { _ in nil }
+        canary.requiresProcessProbes = false // this `brahma` is a made-up path, with no probe program beside it
         return canary
     }
 
@@ -290,5 +294,6 @@ func canaryContextAllPresent(ownerHome: URL = URL(fileURLWithPath: "/private/tmp
                   },
                   canOpen: { _ in true })
     context.canWrite = canWrite
+    context.processProblem = { _ in nil }
     return context
 }

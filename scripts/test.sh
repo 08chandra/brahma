@@ -9,31 +9,42 @@
 #              told (no git, no main, or a change outside Sources/ and Tests/, such as Package.swift) the whole tier runs
 #   --report   the 15 slowest suites, and the test count per tier
 #   --dry-run  prints the swift test command it would run (and checks the sleep detector), runs nothing
-#   --timeout SECONDS  (or BRAHMA_TEST_TIMEOUT) past it, the test process is sampled into the log (`sample <pid> 3`), then
-#              stopped (exit 124): a hung run leaves its stacks behind. Run it inside an outer `timeout` a little longer
-#              (`timeout 7200 scripts/test.sh all --timeout 7000`): the outer one signals the whole group at once, too late
-#              to sample. A TERM or INT to this script samples and stops the same way.
-# Exits with swift test's status. Keeps the Mac awake (caffeinate -i) and warns when it slept anyway.
+#   --deadline S  ends the run after S seconds (default: unit 900, process 1800, all 2700; or BRAHMA_TEST_DEADLINE)
+#   --timeout SECONDS  (or BRAHMA_TEST_TIMEOUT) past it, the run is stopped (exit 124), as it is on a TERM or INT to this
+#              script. With BRAHMA_TASKPORT_TESTS=1 the test process is first sampled into the log (`sample <pid> 3`): a hung
+#              run then leaves its stacks behind (looking into another process can open a macOS password dialog, hence the
+#              opt-in). Without --deadline the deadline is 120 s later, so that the sample comes first.
+# Exits with swift test's status, or 124 when the deadline or the timeout ended it. Keeps the Mac awake (caffeinate -i) and
+# warns when it slept anyway. The deadline is hard (scripts/deadline.sh): SIGTERM to swift test and every process it started,
+# then after 30 s (with BRAHMA_TASKPORT_TESTS=1) a `sample` of each test helper still running into the log, then SIGKILL of
+# them all. `timeout` alone cannot do it: swift test starts swiftpm-testing-helper in a process group of its own, which `timeout` never signals.
 set -uo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 
-tier=all changed=0 report=0 dry=0 extra=() timeout_s="${BRAHMA_TEST_TIMEOUT:-}"
+tier=all changed=0 report=0 dry=0 extra=() deadline="${BRAHMA_TEST_DEADLINE:-}" timeout_s="${BRAHMA_TEST_TIMEOUT:-}"
 while [ $# -gt 0 ]; do
   case "$1" in
     unit|process|all) tier="$1" ;;
     --changed) changed=1 ;;
     --report) report=1 ;;
     --dry-run) dry=1 ;;
-    --timeout) shift; timeout_s="${1:-}" ;;
+    --deadline) deadline="${2:-none}"; shift ;;
+    --timeout) timeout_s="${2:-none}"; shift ;;
     --) shift; extra=("$@"); break ;;
-    *) echo "scripts/test.sh: unknown argument '$1'. Use: scripts/test.sh [unit|process|all] [--changed] [--report] [--timeout s] [-- args]" >&2; exit 64 ;;
+    *) echo "scripts/test.sh: unknown argument '$1'. Use: scripts/test.sh [unit|process|all] [--changed] [--report] [--deadline S] [--timeout S] [-- args]" >&2; exit 64 ;;
   esac
   shift
 done
 case "$timeout_s" in ''|*[!0-9]*) [ -n "$timeout_s" ] && { echo "scripts/test.sh: --timeout takes whole seconds, not '$timeout_s'" >&2; exit 64; } ;; esac
 export BRAHMA_TEST_TIER="$tier"
+if [ -z "$deadline" ] && [ -n "$timeout_s" ]; then
+  deadline=$((10#$timeout_s + 120))
+elif [ -z "$deadline" ]; then
+  case "$tier" in unit) deadline=900 ;; process) deadline=1800 ;; *) deadline=2700 ;; esac
+fi
+if ! [[ "$deadline" =~ ^[1-9][0-9]*$ ]]; then echo "scripts/test.sh: --deadline needs a number of seconds" >&2; exit 64; fi
 
 filters=()
 if [ "$tier" = process ]; then
@@ -125,21 +136,27 @@ mkdir -p .build/test-logs
 log=".build/test-logs/$tier-$(date +%Y%m%d-%H%M%S).log"
 echo "scripts/test.sh: tier $tier, log $log"
 if [ "$dry" = 1 ]; then
-  echo "BRAHMA_TEST_TIER=$tier caffeinate -i swift test ${filters[*]+"${filters[*]}"} ${extra[*]+"${extra[*]}"}"
+  echo "BRAHMA_TEST_TIER=$tier scripts/deadline.sh --log $log $deadline -- caffeinate -i swift test ${filters[*]+"${filters[*]}"} ${extra[*]+"${extra[*]}"}"
   echo "sleep detector: awake ${awake0:-?}s, wall ${wall0}s, last wake ${woke0:-?}"
   rm -f "$prefs0"
   exit 0
 fi
 # The run in the background (a trap runs only while the script waits), watched by --timeout; on a timeout or a TERM/INT the
-# test process is sampled into the log before it is stopped. Only this run's own processes are signalled.
+# test process is sampled into the log (with BRAHMA_TASKPORT_TESTS=1) before it is stopped. deadline.sh then ends every process of the run (it knows them
+# all, an orphan included) and its exit is waited for.
 descendants() { local c; for c in $(pgrep -P "$1" 2>/dev/null); do echo "$c"; descendants "$c"; done; }
 stopped=""
 stop_run() {
   [ -n "$stopped" ] && return
   stopped="$1"
-  echo "scripts/test.sh: $1: sampling the test process into $log, then stopping the run" >&2
-  local pid cmd out
-  for pid in $(descendants "$runpid"); do
+  local pid cmd out pids=""
+  if [ "${BRAHMA_TASKPORT_TESTS:-}" = 1 ]; then
+    echo "scripts/test.sh: $1: sampling the test process into $log, then stopping the run" >&2
+    pids=$(descendants "$runpid")
+  else
+    echo "scripts/test.sh: $1: stopping the run (BRAHMA_TASKPORT_TESTS=1 samples the test process first)" >&2
+  fi
+  for pid in $pids; do
     cmd=$(ps -o command= -p "$pid" 2>/dev/null)
     case "$cmd" in
       *PackageTests*|*xctest*|*swiftpm-testing-helper*)
@@ -152,11 +169,13 @@ stop_run() {
         rm -f "$out" ;;
     esac
   done
-  kill -TERM $(descendants "$runpid") "$runpid" 2>/dev/null
+  kill -TERM "$runpid" 2>/dev/null
 }
 trap 'stop_run "timed out after ${timeout_s} s"' USR1
 trap 'stop_run "stopped by a signal"' TERM INT
-caffeinate -i swift test ${filters[@]+"${filters[@]}"} ${extra[@]+"${extra[@]}"} > >(tee "$log") 2>&1 &
+# tee appends (-a) so the samples and the deadline's own lines, appended to the same log, are not overwritten.
+: > "$log"
+scripts/deadline.sh --log "$log" "$deadline" -- caffeinate -i swift test ${filters[@]+"${filters[@]}"} ${extra[@]+"${extra[@]}"} > >(tee -a "$log") 2>&1 &
 runpid=$!
 watchdog=""
 if [ -n "$timeout_s" ]; then

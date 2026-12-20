@@ -73,9 +73,7 @@ enum SafetyLint {
             // took is still counted: lookbehind), `Untrusted(…, taint: .clean)` and
             // `.optional(…, taint: .clean)`), owner text (`Untrusted.owner(`, always spelled out) and `EnumSpelling(`.
             case .promptEscape:
-                return #"\\\(\s*(?:engine|shown)\s*:|\bUntrusted\.(?:engine|agent|owner)\(|\bPromptJSON\.engine\(|(?<![\w.])\.engine\(|"#
-                    + #"(?<![\w.])\.agent\([^()\n:]*,|\bengineLines\(|\bToolError\(\s*engineText\s*:|"#
-                    + #"\btaint:\s*\.clean\b|(?<=,)\s*\.clean\s*\)|\bTaintState\.clean\b|\bEnumSpelling\("#
+                return Self.promptEscapeAlternatives.joined(separator: "|")
             // A path split on Swift Character (`split(separator: "/")` on a String, Substring or its scalars,
             // `Character("/")`, a `whereSeparator` closure naming `"/"`, `components(separatedBy: "/")`): `/`
             // followed by a combining mark is one Character, so `../\u{301}y` stays one name. Every split is on the byte
@@ -143,6 +141,21 @@ enum SafetyLint {
                 return #"\bresolve\(\s*\.(?:preview\(\s*surfaceId\s*:|mainSmoke\(\s*companyId\s*:|release\(\s*releaseId\s*:|verificationRun\(|mergeRun\()"#
             }
         }
+
+        /// `promptEscape`'s alternatives, in order (`pattern` joins them). `promptEscapeHits` scans a file with no
+        /// `commaClean` site without that alternative: it starts after a comma at any run of white space, and over a file whose
+        /// comments are blanked into long runs of spaces ICU retried it at every space of the run (quadratic: minutes a scan).
+        static let promptEscapeAlternatives = [
+            #"\\\(\s*(?:engine|shown)\s*:"#, #"\bUntrusted\.(?:engine|agent|owner)\("#, #"\bPromptJSON\.engine\("#, #"(?<![\w.])\.engine\("#,
+            #"(?<![\w.])\.agent\([^()\n:]*,"#, #"\bengineLines\("#, #"\bToolError\(\s*engineText\s*:"#,
+            #"\btaint:\s*\.clean\b"#, commaClean, #"\bTaintState\.clean\b"#, #"\bEnumSpelling\("#,
+        ]
+
+        /// A trailing positional `.clean` (`promptEscape`), matched from just after its comma.
+        static let commaClean = #"(?<=,)\s*\.clean\s*\)"#
+        /// Where `commaClean` can match: its comma and its match (`commaClean` matches at an offset exactly when this
+        /// matches one before it).
+        static let commaCleanSite = #",\s*\.clean\s*\)"#
 
         /// The only directories a rule scans, when it is scoped (nil: every scanned root). A scoped rule is a zero rule there
         /// and has no baseline entries. Plan R (SVC-1): each scope is followed through `MovedPaths.expanded`, so code moved out
@@ -375,6 +388,12 @@ enum SafetyLint {
             "Sources/BrahmaSafety/Process/Spawn.swift": [
                 #"\bdlsym\(\s*\w+\s*,\s*"posix_spawn_file_actions_addclosefrom_np"\s*\)"#:
                     "the lookup of posix_spawn's addclosefrom_np (absent on older macOS), no socket call",
+            ],
+            // No SDK header declares pid_shutdown_sockets, so it can only be looked up. It opens no socket, and it is there only
+            // for the canary's process probe, which shows that the sandbox refuses it.
+            "Sources/brahma-helper/ProcessProbe.swift": [
+                #"\bguard let found = dlsym\(UnsafeMutableRawPointer\(bitPattern: -2\), "pid_shutdown_sockets"\) else \{ return \.unknown \}"#:
+                    "the canary process probe's lookup of pid_shutdown_sockets, no socket call",
             ],
         ]
 
@@ -692,33 +711,45 @@ enum SafetyLint {
         }
     }
 
+    typealias RawHit = (rule: Rule, path: String, hit: Hit, snippet: String?)
+
     /// Every hit of every rule before the per-match `siteExempt` exemptions, with the matched call (`siteSnippet`) where the
-    /// rule reads one.
-    static func rawHits(root: URL) throws -> [Rule: [(rule: Rule, path: String, hit: Hit, snippet: String?)]] {
-        var out: [Rule: [(rule: Rule, path: String, hit: Hit, snippet: String?)]] = [:]
+    /// rule reads one. Scanned once per process and root (the sources do not change while the tests run; every test of the
+    /// suite reads the same result), over the shared `SourceCorpus`.
+    static func rawHits(root: URL) throws -> [Rule: [RawHit]] {
+        try rawHitsMemo.value(root.standardizedFileURL.path) { try scanRawHits(root: root) }
+    }
+
+    private static let rawHitsMemo = LintMemo<String, [Rule: [RawHit]]>()
+
+    /// `rawHits`, scanned now: each file's comment-blanked code is made once and shared by every rule.
+    static func scanRawHits(root: URL) throws -> [Rule: [RawHit]] {
+        var out: [Rule: [RawHit]] = [:]
         for rule in Rule.allCases { out[rule] = [] }
-        func scan(_ rule: Rule, _ path: String, _ text: String) {
+        func scan(_ rule: Rule, _ file: SourceCorpus.File) {
+            let path = file.path
             if let only = rule.only, !only.contains(where: { path.hasPrefix($0) }) { return }
             let found: [(line: Int, text: String, snippet: String?)]
             switch rule {
-            case .alertScope: found = alertScopeHits(in: EngineGitGuardTests.code(text)).map { ($0.line, $0.text, nil) }
-            case .companyWorkspace: found = companyWorkspaceHits(in: EngineGitGuardTests.code(text)).map { ($0.line, $0.text, nil) }
-            case .slashLiteral: found = slashLiteralHits(in: slashLiteralCode(text)).map { ($0.line, $0.text, Optional($0.snippet)) }
-            case .pathPrefix: found = pathPrefixHits(in: slashLiteralCode(text)).map { ($0.line, $0.text, Optional($0.snippet)) }
-            case .unixSocket: found = unixSocketHits(in: text, path: path).map { ($0.line, $0.text, nil) }
-            default: found = regexHits(in: EngineGitGuardTests.code(text), pattern: rule.pattern).map { ($0.line, $0.text, nil) }
+            case .alertScope: found = alertScopeHits(in: file.code).map { ($0.line, $0.text, nil) }
+            case .companyWorkspace: found = companyWorkspaceHits(in: file.code).map { ($0.line, $0.text, nil) }
+            case .slashLiteral: found = slashLiteralHits(in: file.slashCode).map { ($0.line, $0.text, Optional($0.snippet)) }
+            case .pathPrefix: found = pathPrefixHits(in: file.slashCode).map { ($0.line, $0.text, Optional($0.snippet)) }
+            case .promptEscape: found = promptEscapeHits(in: file.code).map { ($0.line, $0.text, nil) }
+            case .unixSocket: found = unixSocketHits(in: file.text, path: path).map { ($0.line, $0.text, nil) }
+            default: found = regexHits(in: file.code, pattern: rule.pattern).map { ($0.line, $0.text, nil) }
             }
             out[rule, default: []] += found.map { (rule, path, Hit(path: path, line: $0.line, text: $0.text), $0.snippet) }
         }
         for dir in scanned {
-            for (path, text) in try sources(under: dir, root: root) {
-                for rule in Rule.allCases { scan(rule, path, text) }
+            for file in try SourceCorpus.files(under: dir, root: root) {
+                for rule in Rule.allCases { scan(rule, file) }
             }
         }
         // The roots a rule scans alone (`alsoScanned`), for that rule's pattern only.
         for rule in Rule.allCases {
             for dir in rule.alsoScanned {
-                for (path, text) in try sources(under: dir, root: root) { scan(rule, path, text) }
+                for file in try SourceCorpus.files(under: dir, root: root) { scan(rule, file) }
             }
         }
         return out
@@ -794,51 +825,49 @@ enum SafetyLint {
 
     enum LintError: Error { case unknownRule(String) }
 
-    /// The Swift sources under `dir` (repo-relative path, text), sorted by path. Same shape as `EngineGitGuardTests.sources`.
+    /// The Swift sources under `dir` (repo-relative path, text), sorted by path, read once per process (`SourceCorpus`).
+    /// Same shape as `EngineGitGuardTests.sources`.
     static func sources(under dir: String, root: URL) throws -> [(path: String, text: String)] {
-        let base = root.appending(path: dir)
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: base.path, isDirectory: &isDirectory) else { throw MissingSourcePath(path: dir) }
-        // A scope may name one file (a file `MovedPaths.expanded` moved out of a scanned directory).
-        if !isDirectory.boolValue {
-            return base.pathExtension == "swift" ? [(dir.hasSuffix("/") ? String(dir.dropLast()) : dir, try String(contentsOf: base, encoding: .utf8))] : []
-        }
-        let walker = FileManager.default.enumerator(at: base, includingPropertiesForKeys: nil)
-        var out: [(String, String)] = []
-        while let url = walker?.nextObject() as? URL {
-            guard url.pathExtension == "swift" else { continue }
-            let relative = String(url.standardizedFileURL.path.dropFirst(root.standardizedFileURL.path.count + 1))
-            out.append((relative, try String(contentsOf: url, encoding: .utf8)))
-        }
-        return out.sorted { $0.0 < $1.0 }
+        try SourceCorpus.files(under: dir, root: root).map { ($0.path, $0.text) }
     }
 
     // MARK: Matching
 
-    /// The hits of `rule` in `code` (comments already blanked).
+    /// The hits of `rule` in `code` (comments already blanked). Each matcher below takes the code as a `String` (tests, one
+    /// snippet) or as a prepared `ScanText` (the scan: one per file, shared by every rule).
     static func ruleHits(_ rule: Rule, in code: String) -> [(line: Int, text: String)] {
         switch rule {
         case .alertScope: return alertScopeHits(in: code)
         case .companyWorkspace: return companyWorkspaceHits(in: code)
+        case .promptEscape: return promptEscapeHits(in: ScanText(code))
         default: return regexHits(in: code, pattern: rule.pattern)
         }
+    }
+
+    /// `promptEscape`'s hits: exactly `regexHits(in: code, pattern: Rule.promptEscape.pattern)`. An alternation with an
+    /// alternative that matches nowhere in the text finds what the alternation without it finds, so a file where
+    /// `,\s*\.clean\s*\)` (the comma `commaClean` follows, and its match) occurs nowhere is scanned without `commaClean`; the
+    /// few files with such a site are scanned with the whole pattern.
+    static func promptEscapeHits(in code: ScanText) -> [(line: Int, text: String)] {
+        if code.matches(Rule.commaCleanSite).isEmpty {
+            return regexHits(in: code, pattern: Rule.promptEscapeAlternatives.filter { $0 != Rule.commaClean }.joined(separator: "|"))
+        }
+        return regexHits(in: code, pattern: Rule.promptEscape.pattern)
     }
 
     /// S9b fix round 1: the `companyWorkspace` pattern's hits, and each argument list opened by `(companyId:` that carries a
     /// `, place:` label (its matching `)` found by `argumentList`, so a first value nested any depth, or a `(` in a string,
     /// cannot hide it), unless that `(` is a pattern hit's own (`CompanyWorkspace(companyId:…` counts once).
-    static func companyWorkspaceHits(in code: String) -> [(line: Int, text: String)] {
-        let ns = code as NSString
-        let typed = try! NSRegularExpression(pattern: Rule.companyWorkspace.pattern)
-            .matches(in: code, range: NSRange(location: 0, length: ns.length)).map(\.range)
-        var out = typed.map { (offset: $0.location, line: line(of: $0.location, in: ns), text: lineText(at: $0.location, in: ns)) }
-        let chars = Array(code.utf16)
-        let opener = try! NSRegularExpression(pattern: #"\(\s*companyId\s*:"#)
-        for m in opener.matches(in: code, range: NSRange(location: 0, length: ns.length)) {
+    static func companyWorkspaceHits(in code: String) -> [(line: Int, text: String)] { companyWorkspaceHits(in: ScanText(code)) }
+
+    static func companyWorkspaceHits(in code: ScanText) -> [(line: Int, text: String)] {
+        let typed = code.matches(Rule.companyWorkspace.pattern).map(\.range)
+        var out = typed.map { (offset: $0.location, line: code.line(of: $0.location), text: code.lineText(at: $0.location)) }
+        for m in code.matches(#"\(\s*companyId\s*:"#) {
             let open = m.range.location
             if typed.contains(where: { NSLocationInRange(open, $0) }) { continue }
-            guard argumentList(from: open, chars: chars).range(of: #",\s*place\s*:"#, options: .regularExpression) != nil else { continue }
-            out.append((offset: open, line: line(of: open, in: ns), text: lineText(at: open, in: ns)))
+            guard LintRegex.found(#",\s*place\s*:"#, in: argumentList(from: open, chars: code.units)) else { continue }
+            out.append((offset: open, line: code.line(of: open), text: code.lineText(at: open)))
         }
         return out.sorted { $0.offset < $1.offset }.map { ($0.line, $0.text) }
     }
@@ -933,20 +962,19 @@ enum SafetyLint {
         return String(s)
     }
 
-    static func regexHits(in code: String, pattern: String) -> [(line: Int, text: String)] {
-        let regex = try! NSRegularExpression(pattern: pattern)
-        let ns = code as NSString
-        return regex.matches(in: code, range: NSRange(location: 0, length: ns.length)).map { m in
-            (line(of: m.range.location, in: ns), lineText(at: m.range.location, in: ns))
-        }
+    static func regexHits(in code: String, pattern: String) -> [(line: Int, text: String)] { regexHits(in: ScanText(code), pattern: pattern) }
+
+    static func regexHits(in code: ScanText, pattern: String) -> [(line: Int, text: String)] {
+        code.matches(pattern).map { m in (code.line(of: m.range.location), code.lineText(at: m.range.location)) }
     }
 
     /// `slashLiteral` hits less the exempt ones (a URL-scheme literal; a call whose own argument list asks for a regular
     /// expression), each with its call (`siteSnippet`) for `siteExempt`.
-    static func slashLiteralHits(in code: String) -> [(line: Int, text: String, snippet: String)] {
-        let regex = try! NSRegularExpression(pattern: Rule.slashLiteral.pattern)
-        let ns = code as NSString
-        return regex.matches(in: code, range: NSRange(location: 0, length: ns.length)).compactMap { m in
+    static func slashLiteralHits(in code: String) -> [(line: Int, text: String, snippet: String)] { slashLiteralHits(in: ScanText(code)) }
+
+    static func slashLiteralHits(in code: ScanText) -> [(line: Int, text: String, snippet: String)] {
+        let ns = code.ns
+        return code.matches(Rule.slashLiteral.pattern).compactMap { m in
             let literal = (0..<m.numberOfRanges).dropFirst().compactMap { i -> String? in
                 m.range(at: i).location == NSNotFound ? nil : ns.substring(with: m.range(at: i))
             }.first ?? ""
@@ -961,20 +989,21 @@ enum SafetyLint {
                 end = close + 1
             }
             let snippet = siteSnippet(ns.substring(with: NSRange(location: m.range.location, length: end - m.range.location)))
-            return (line(of: m.range.location, in: ns), lineText(at: m.range.location, in: ns), snippet)
+            return (code.line(of: m.range.location), code.lineText(at: m.range.location), snippet)
         }
     }
 
     /// `pathPrefix` hits (`Rule.pathPrefix`), each with its call (`siteSnippet`): a Character `hasPrefix`, `hasSuffix`,
     /// `contains` or `starts(with:)` with a non-literal argument, where the receiver or the argument is named like a path
     /// (`pathPrefixName`), and a `dropFirst`/`dropLast` by a Character `.count`.
-    static func pathPrefixHits(in code: String) -> [(line: Int, text: String, snippet: String)] {
-        let regex = try! NSRegularExpression(pattern: Rule.pathPrefix.pattern)
-        let named = try! NSRegularExpression(pattern: Rule.pathPrefixName, options: .caseInsensitive)
+    static func pathPrefixHits(in code: String) -> [(line: Int, text: String, snippet: String)] { pathPrefixHits(in: ScanText(code)) }
+
+    static func pathPrefixHits(in code: ScanText) -> [(line: Int, text: String, snippet: String)] {
+        let named = LintRegex.get(Rule.pathPrefixName, .caseInsensitive)
         func isNamed(_ s: String) -> Bool { named.firstMatch(in: s, range: NSRange(location: 0, length: (s as NSString).length)) != nil }
-        let ns = code as NSString
-        let literal = try! NSRegularExpression(pattern: #"^(?:"(?:[^"\\\n]|\\.)*"|-?[0-9][0-9a-fA-FxXob_.]*|nil|true|false)$"#)
-        return regex.matches(in: code, range: NSRange(location: 0, length: ns.length)).compactMap { m in
+        let ns = code.ns
+        let literal = LintRegex.get(#"^(?:"(?:[^"\\\n]|\\.)*"|-?[0-9][0-9a-fA-FxXob_.]*|nil|true|false)$"#)
+        return pathPrefixMatches(in: code).compactMap { m in
             let receiver = m.range(at: 1).location == NSNotFound ? "" : ns.substring(with: m.range(at: 1))
             let method = ns.substring(with: m.range(at: 2))
             // The call's `(`: inside the match for `starts(with:`, right after it otherwise (`contains {` is a closure: no hit).
@@ -994,17 +1023,45 @@ enum SafetyLint {
             if ["utf8", "utf16", "unicodeScalars"].contains(last) || receiver.split(separator: ".").first == "PathBytes" { return nil }
             if method.hasPrefix("drop") {
                 // A Character count: `.count` not of a `utf8`, `utf16` or `unicodeScalars` view.
-                guard argument.range(of: #"(?<!utf8|utf16|unicodeScalars)\.count\b"#, options: .regularExpression) != nil else { return nil }
+                guard LintRegex.found(#"(?<!utf8|utf16|unicodeScalars)\.count\b"#, in: argument) else { return nil }
             } else {
                 let whole = NSRange(location: 0, length: (argument as NSString).length)
                 // A literal, a byte argument, or a count (an Int: `(1...10).contains(refs.count)` is a range test).
                 if literal.firstMatch(in: argument, range: whole) != nil || argument.contains(".utf8")
-                    || argument.range(of: #"\.count$"#, options: .regularExpression) != nil { return nil }
+                    || LintRegex.found(#"\.count$"#, in: argument) { return nil }
                 guard isNamed(receiver) || isNamed(argument) else { return nil }
             }
             let snippet = siteSnippet(ns.substring(with: NSRange(location: m.range.location, length: close + 1 - m.range.location)))
-            return (line(of: m.range.location, in: ns), lineText(at: m.range.location, in: ns), snippet)
+            return (code.line(of: m.range.location), code.lineText(at: m.range.location), snippet)
         }
+    }
+
+    /// The matches of `Rule.pathPrefix.pattern` in `code`: exactly what `code.matches(Rule.pathPrefix.pattern)` finds, but
+    /// the pattern runs only over the lines that name one of its methods. The pattern starts with an optional receiver chain
+    /// that may begin at any identifier character, so run over a whole file ICU tried it at nearly every offset. A match
+    /// holds no line feed before its `.method` (the receiver's classes exclude `\n`), so it starts on a line that names the
+    /// method, and past that line it holds at most the white space, `with` and `:` of a `starts(` call; the search of each
+    /// such line ends past that tail and resumes where the last match ended, as a whole-file search does.
+    static func pathPrefixMatches(in code: ScanText) -> [NSTextCheckingResult] {
+        let pattern = LintRegex.get(Rule.pathPrefix.pattern)
+        let tail = LintRegex.get(#"\s*(?:with\s*:|:)?"#)
+        var out: [NSTextCheckingResult] = []
+        var cursor = 0, lastLine = -1
+        for key in code.matches(#"\.(?:hasPrefix|hasSuffix|contains|starts\(|dropFirst|dropLast)"#) {
+            let line = code.lineBounds(of: key.range.location)
+            if line.lowerBound <= lastLine { continue }
+            lastLine = line.lowerBound
+            let after = tail.firstMatch(in: code.string, options: .anchored,
+                                        range: NSRange(location: line.upperBound, length: code.length - line.upperBound))
+            let stop = line.upperBound + (after?.range.length ?? 0)
+            let from = max(cursor, line.lowerBound)
+            guard from < stop else { continue }
+            for m in pattern.matches(in: code.string, range: NSRange(location: from, length: stop - from)) {
+                out.append(m)
+                cursor = max(cursor, m.range.location + m.range.length)
+            }
+        }
+        return out
     }
 
     /// The offset of the `)` that closes the `(` at `open` (string literals skipped, `\(` interpolations counted), or nil.
@@ -1034,34 +1091,48 @@ enum SafetyLint {
     }
 
     /// `text` with `//` comments blanked outside string literals (`EngineGitGuardTests.code` blanks from the first `//`,
-    /// a URL's included). Block comments are not blanked.
+    /// a URL's included). Block comments are not blanked. A plain ASCII line is cut by bytes (`SourceCorpus.blankLines`), any
+    /// other by Characters (`slashLiteralLine`); the two walks are the same.
     static func slashLiteralCode(_ text: String) -> String {
-        text.split(separator: "\n", omittingEmptySubsequences: false).map { line -> String in
-            let chars = Array(line)
+        SourceCorpus.blankLines(text, cut: { chars, first in
+            // No quote before the first `//`: the walk is outside a string literal when it gets there.
+            if memchr(chars.baseAddress!, 0x22, first) == nil { return first }
             var inString = false, i = 0
             while i < chars.count {
-                if chars[i] == "\\" && inString { i += 2; continue }
-                if chars[i] == "\"" { inString.toggle() }
-                if !inString, chars[i] == "/", i + 1 < chars.count, chars[i + 1] == "/" {
-                    return String(chars[..<i]) + String(repeating: " ", count: chars.count - i)
-                }
+                if chars[i] == 0x5C && inString { i += 2; continue }                       // a backslash
+                if chars[i] == 0x22 { inString.toggle() }                                   // a quote
+                if !inString, chars[i] == 0x2F, i + 1 < chars.count, chars[i + 1] == 0x2F { return i }
                 i += 1
             }
-            return String(line)
-        }.joined(separator: "\n")
+            return nil
+        }, slow: slashLiteralLine)
+    }
+
+    /// One line of `slashLiteralCode`, by Characters.
+    static func slashLiteralLine(_ line: Substring) -> String {
+        let chars = Array(line)
+        var inString = false, i = 0
+        while i < chars.count {
+            if chars[i] == "\\" && inString { i += 2; continue }
+            if chars[i] == "\"" { inString.toggle() }
+            if !inString, chars[i] == "/", i + 1 < chars.count, chars[i + 1] == "/" {
+                return String(chars[..<i]) + String(repeating: " ", count: chars.count - i)
+            }
+            i += 1
+        }
+        return String(line)
     }
 
     /// `EngineAlerts.raise(` calls whose argument list, up to the matching `)`, carries no `scope:` label (in code: a `scope:`
     /// inside a string literal does not count).
-    static func alertScopeHits(in code: String) -> [(line: Int, text: String)] {
-        let regex = try! NSRegularExpression(pattern: Rule.alertScope.pattern)
-        let ns = code as NSString
-        let chars = Array(code.utf16)
-        return regex.matches(in: code, range: NSRange(location: 0, length: ns.length)).compactMap { m in
+    static func alertScopeHits(in code: String) -> [(line: Int, text: String)] { alertScopeHits(in: ScanText(code)) }
+
+    static func alertScopeHits(in code: ScanText) -> [(line: Int, text: String)] {
+        code.matches(Rule.alertScope.pattern).compactMap { m in
             let open = m.range.location + m.range.length - 1
-            let arguments = argumentList(from: open, chars: chars)
-            if arguments.range(of: #"(^|[\s(,])scope\s*:"#, options: .regularExpression) != nil { return nil }
-            return (line(of: m.range.location, in: ns), lineText(at: m.range.location, in: ns))
+            let arguments = argumentList(from: open, chars: code.units)
+            if LintRegex.found(#"(^|[\s(,])scope\s*:"#, in: arguments) { return nil }
+            return (code.line(of: m.range.location), code.lineText(at: m.range.location))
         }
     }
 
@@ -1107,10 +1178,20 @@ enum SafetyLint {
         return String(utf16CodeUnits: out, count: out.count)
     }
 
+    /// The 1-based line of a UTF-16 offset. The scan uses `ScanText.line(of:)` (a table of line breaks, made once per file);
+    /// this one copies the prefix out in one call rather than asking for it one unit at a time.
     static func line(of offset: Int, in ns: NSString) -> Int {
-        var n = 1
-        for i in 0..<offset where ns.character(at: i) == 10 { n += 1 }
-        return n
+        guard offset > 0 else { return 1 }
+        var units = [UInt16](repeating: 0, count: offset)
+        units.withUnsafeMutableBufferPointer { ns.getCharacters($0.baseAddress!, range: NSRange(location: 0, length: offset)) }
+        return units.withUnsafeBufferPointer { buffer in
+            var n = 1, i = 0
+            while i < buffer.count {
+                if buffer[i] == 10 { n += 1 }
+                i += 1
+            }
+            return n
+        }
     }
 
     static func lineText(at offset: Int, in ns: NSString) -> String {
@@ -1203,7 +1284,7 @@ enum SafetyLint {
     }
 
     /// SVC-4 lint review: the `unixSocket` pattern catches every evasion the reviewer compiled, and none of its near misses.
-    @Test func unixSocketCatchesEvasions() {
+    @Test func unixSocketCatchesEvasions() throws {
         func hits(_ code: String, in path: String? = nil) -> Int { SafetyLint.unixSocketHits(in: code, path: path).count }
         #expect(hits("let fd = socket(AF_UNIX, SOCK_STREAM, 0)") == 2)
         #expect(hits("_ = connect (fd, address, length)") == 1, "white space before the paren")
@@ -1259,6 +1340,19 @@ enum SafetyLint {
         #expect(hits(closefrom + "; let g = dlsym(handle, name)", in: "Sources/BrahmaSafety/Process/Spawn.swift") == 1,
                 "one exempt lookup exempts one hit")
         #expect(hits(closefrom, in: "Sources/BrahmaSafety/Process/Other.swift") == 1, "another file is not exempt")
+        // The helper's one lookup, in its one file: a second one, or the same one by a variable name, is a hit.
+        let helper = "Sources/brahma-helper/ProcessProbe.swift"
+        let sockets = "guard let found = dlsym(UnsafeMutableRawPointer(bitPattern: -2), \"pid_shutdown_sockets\") else { return .unknown }"
+        #expect(hits(sockets) == 1)
+        #expect(hits(sockets, in: helper) == 0)
+        #expect(hits(sockets, in: "Sources/brahma-helper/main.swift") == 1, "another file of the helper is not exempt")
+        #expect(hits(sockets + "\nlet g = dlsym(h, \"connect\")", in: helper) == 1, "a second lookup")
+        let exempt = try #require(SafetyLint.Rule.unixSocketExempt[helper]?.keys.first)
+        #expect(SafetyLint.Rule.unixSocketExempt[helper]?.count == 1)
+        #expect(SafetyLint.regexHits(in: sockets + "\n" + sockets, pattern: exempt).count == 2,
+                "an exact copy fails `unixSocketExemptionsAreLive`, which wants the exempt text once in the file")
+        #expect(hits(sockets.replacingOccurrences(of: "\"pid_shutdown_sockets\"", with: "symbol"), in: helper) == 1, "the lookup by a variable name")
+        #expect(hits(sockets.replacingOccurrences(of: "pid_shutdown_sockets", with: "connect"), in: helper) == 1, "another name")
         // The SVC-5 security re-check (e): the exempt text in a comment exempts nothing, and a match exempts only a hit inside it.
         #expect(hits("let f = dlsym(handle, name) // " + closefrom, in: "Sources/BrahmaSafety/Process/Spawn.swift") == 1,
                 "an evil lookup whose comment holds the real one")
@@ -1416,6 +1510,85 @@ enum SafetyLint {
                     #expect(raw[rule]?.contains { $0.path == path && $0.snippet == snippet } == true,
                             "\(rule.rawValue): \(path) no longer has \(snippet); drop the exemption")
                 }
+            }
+        }
+    }
+
+    /// The lints read their sources from `SourceCorpus`, once per process: the cached list is exactly what a fresh walk of the
+    /// disk finds (the same files, in the same order, with the same text) for every root a lint scans, each file is read once
+    /// whichever root lists it, and the memoized scan is the scan.
+    @Test func corpusMatchesDisk() throws {
+        let roots = Set(SafetyLint.scanned + SafetyLint.Rule.allCases.flatMap(\.alsoScanned) + ["Sources", "Sources/BrahmaCore"])
+        var byPath: [String: SourceCorpus.File] = [:]
+        for dir in roots.sorted() {
+            let cached = try SourceCorpus.files(under: dir, root: Self.root)
+            let disk = try SourceCorpus.uncached(under: dir, root: Self.root)
+            #expect(!disk.isEmpty, "\(dir): no sources")
+            #expect(cached.map(\.path) == disk.map(\.path), "\(dir): the cached file set differs from the disk")
+            #expect(zip(cached, disk).allSatisfy { $0.text == $1.text }, "\(dir): a cached text differs from the disk")
+            #expect(try SafetyLint.sources(under: dir, root: Self.root).map(\.path) == disk.map(\.path))
+            for file in cached {
+                if let seen = byPath[file.path] { #expect(seen === file, "\(file.path) was read twice") } else { byPath[file.path] = file }
+            }
+        }
+        #expect(try EngineGitGuardTests.sources(under: "Sources").map(\.path) == SourceCorpus.uncached(under: "Sources", root: Self.root).map(\.path))
+        // The memo holds the scan.
+        func flat(_ hits: [SafetyLint.Rule: [SafetyLint.RawHit]]) -> [String] {
+            SafetyLint.Rule.allCases.flatMap { rule in (hits[rule] ?? []).map { "\(rule)|\($0.hit)|\($0.snippet ?? "")" } }
+        }
+        #expect(flat(try SafetyLint.rawHits(root: Self.root)) == flat(try SafetyLint.scanRawHits(root: Self.root)))
+    }
+
+    /// The comment blanking's byte walk (a plain ASCII line) and its Character walk (any other line) agree, the line breaks
+    /// split as `String.split(separator: "\n")` splits them (a `"\r\n"` is one Character), and line numbers count line feeds.
+    @Test func blankingMatchesTheCharacterWalk() {
+        func byCharacters(_ text: String, _ line: (Substring) -> String) -> String {
+            text.split(separator: "\n", omittingEmptySubsequences: false).map(line).joined(separator: "\n")
+        }
+        let samples = ["a\r\nb // c\r\nd", "x\n\n// y\n", "é // \"x\"", "\"a//b\" // c", "s = \"\\\"//\" // t", "a/\u{301}/b // c", "\n", "",
+                       "//", "/\u{301}/ x", "\t// tab", "x = \"é\" // ü\r", "e\u{301}//f", "p.hasPrefix(\"https://x\") // \"y\"", "\"\\\\\" // z",
+                       "let a = 1 /* b */ // c\nlet d = \"//\"\n"]
+        for text in samples {
+            #expect(EngineGitGuardTests.code(text) == byCharacters(text, EngineGitGuardTests.codeLine), "\(text.debugDescription)")
+            #expect(SafetyLint.slashLiteralCode(text) == byCharacters(text, SafetyLint.slashLiteralLine), "\(text.debugDescription)")
+        }
+        let text = "a\nbé\n\nc\r\nd\u{2028}e\n"
+        let ns = text as NSString, scan = ScanText(text)
+        for offset in 0...ns.length {
+            let feeds = (text.utf16.prefix(offset).filter { $0 == 10 }).count
+            #expect(SafetyLint.line(of: offset, in: ns) == feeds + 1 && scan.line(of: offset) == feeds + 1, "\(offset)")
+        }
+    }
+
+    /// The scan's fast matchers find exactly what their plain patterns find: `promptEscapeHits` (scanned without the
+    /// comma-`.clean` alternative where it cannot match) and `pathPrefixMatches` (run only over the lines naming a method), on
+    /// the edge cases and on the real kernel and Keychain sources.
+    @Test func fastMatchersMatchThePlainPatterns() throws {
+        func plainEscape(_ code: ScanText) -> [String] { SafetyLint.regexHits(in: code, pattern: SafetyLint.Rule.promptEscape.pattern).map { "\($0.line) \($0.text)" } }
+        func fastEscape(_ code: ScanText) -> [String] { SafetyLint.promptEscapeHits(in: code).map { "\($0.line) \($0.text)" } }
+        func plainPrefix(_ code: ScanText) -> [String] {
+            code.matches(SafetyLint.Rule.pathPrefix.pattern).map { m in (0..<m.numberOfRanges).map { "\(m.range(at: $0))" }.joined(separator: " ") }
+        }
+        func fastPrefix(_ code: ScanText) -> [String] {
+            SafetyLint.pathPrefixMatches(in: code).map { m in (0..<m.numberOfRanges).map { "\(m.range(at: $0))" }.joined(separator: " ") }
+        }
+        let samples = [
+            "b.quote(nil, .agent(a, b, .clean), maxChars: 1)", "f(x,\n    .clean)\nlet y = 1", "f(x, .clean )\ng(\\(engine: e), .clean)",
+            "let t = TaintState.clean; f(a,.clean)", "no hatch here", "",
+            "s.starts(\n    with: root)\np.hasPrefix(base)", "a.b(c).contains(path); x[i].hasSuffix(dir)\n\nq.dropFirst(root.count)",
+            "p.starts(with:\n\n  base) + r.starts( with :\nhome)", "x\r.hasPrefix(path)\ny.contains(home)", "é.hasPrefix(root)\u{2028}z.dropLast(p.count)",
+            "a.contains(b).contains(path).hasPrefix(root)", ".contains(prefix)",
+        ]
+        for sample in samples {
+            let code = ScanText(sample)
+            #expect(fastEscape(code) == plainEscape(code), "\(sample.debugDescription)")
+            #expect(fastPrefix(code) == plainPrefix(code), "\(sample.debugDescription)")
+        }
+        #expect(fastEscape(ScanText("b.quote(nil, .agent(a, b, .clean), maxChars: 1)")).count == 2, "the comma `.clean` is still found")
+        for dir in ["Sources/BrahmaSafety", "Sources/BrahmaKeychain"] {
+            for file in try SourceCorpus.files(under: dir, root: Self.root) {
+                #expect(fastEscape(file.code) == plainEscape(file.code), "\(file.path)")
+                #expect(fastPrefix(file.slashCode) == plainPrefix(file.slashCode), "\(file.path)")
             }
         }
     }

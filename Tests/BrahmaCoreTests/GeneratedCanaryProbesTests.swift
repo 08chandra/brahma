@@ -32,14 +32,19 @@ private func fixture(_ name: String, _ ext: String) throws -> Data {
     ///   file-clone (require-all (require-any hidden) …)                                             1
     ///   file-clone (require-all (require-any engine home) …)                                        1
     ///   file-mount file-unmount file-mount-update                                                   3
-    ///   signal (target others)                                                                      1
-    ///   process-info* (target others)                                                               1
-    ///   mach-lookup × 12 services                                                                   12
+    ///   signal (require-not …)                                                                      1
+    ///   process-info* (require-not …)                                                               1
+    ///   mach-priv-task-port mach-task-name (require-not …)                                          2
+    ///   system-debug (require-not …)                                                                1
+    ///   system-sched (require-not …)                                                                1
+    ///   system-suspend-resume                                                                       1
+    ///   sysctl-read × 3 prefixes                                                                    3
+    ///   mach-lookup × 13 services                                                                   13
     ///   process-exec × 9 executables                                                                9
     ///   job-creation                                                                                1
     ///   network*                                                                                    1
-    ///                                                                                             = 157
-    static let fixtureAtomCount = 157
+    ///                                                                                             = 166
+    static let fixtureAtomCount = 166
 
     /// Today's unmapped rules: the mach services the client table leaves out, the pasteboard (M8: `pbpaste` proves nothing
     /// without a planted token, which would overwrite the owner's clipboard), the three mount operations (M8: a non-root mount
@@ -60,6 +65,7 @@ private func fixture(_ name: String, _ ext: String) throws -> Data {
         "untested rule: (deny mach-lookup (global-name \"com.apple.tccd\")) (no client in the table)",
         "untested rule: (deny mach-lookup (global-name-prefix \"com.apple.accessibility\")) (no client in the table)",
         "untested rule: (deny mach-lookup (global-name-prefix \"com.apple.screencapture\")) (no client in the table)",
+        "untested rule: (deny system-debug (require-not …)) (an attach that got through would stop the canary's own target)",
     ]
 
     /// The clone atoms of the fixture that name a path (a `subpath`, or a `require-all` with a path and no `vnode-type`): with
@@ -118,8 +124,8 @@ private func fixture(_ name: String, _ ext: String) throws -> Data {
 
     /// M10: the exec-probe and mach-client tables are pinned to the generator's version; a changed table bumps it.
     @Test func theTablesArePinnedToTheVersion() {
-        #expect(GeneratedCanaryProbes.version == 4)
-        #expect(GeneratedCanaryProbes.tablesDigest == "8097bb9df8e67fb4", "the tables changed: bump GeneratedCanaryProbes.version and re-pin")
+        #expect(GeneratedCanaryProbes.version == 7)
+        #expect(GeneratedCanaryProbes.tablesDigest == "a4f53339948f86ee", "the tables changed: bump GeneratedCanaryProbes.version and re-pin")
     }
 
     @Test func profileGrowthGrowsTheSet() throws {

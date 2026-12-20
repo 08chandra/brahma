@@ -172,6 +172,13 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         try FakeTools.install(at: wrapper, "exit 0")
         let out4 = await ExtensionValidator.claudeChecks(staged: staged.dir, check: ClaudeCheck(runner: RecordingRunner(), claudePath: wrapper.path, scratch: try tempDir(), userHome: home))
         #expect(out4.issues.contains { $0.code == "EXT027" && $0.message.contains("unavailable") }, "\(out4.issues)")
+        // The account's home is not known: nothing runs, and no other home stands in for it.
+        let idle = RecordingRunner()
+        var unknown = ClaudeCheck(runner: idle, claudePath: claude.path, scratch: try tempDir())
+        unknown.userHome = nil
+        let out5 = await ExtensionValidator.claudeChecks(staged: staged.dir, check: unknown)
+        #expect(out5.issues.contains { $0.code == "EXT027" && $0.message.contains("could not be read") }, "\(out5.issues)")
+        #expect(idle.calls.isEmpty)
     }
 
     /// I1: Claude's checks run only on a package the validator passed; a refused package never starts `claude`.

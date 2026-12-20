@@ -27,7 +27,14 @@ import Foundation
 /// (deny file-clone (require-all (require-any <each hidden .brahma>) (require-not (require-any <re-allowed>))))  ; final I1
 /// (deny file-clone (require-all (subpath "<each engine home>") (require-not (require-any (subpath "<each writable + readable>")))))
 /// (deny file-mount file-unmount file-mount-update)                                                               ; round 7
-/// (deny signal (target others))
+/// (deny signal (require-not (target same-sandbox)))
+/// (deny process-info* (require-not (target same-sandbox)))
+/// (allow process-info-listpids)
+/// (deny mach-priv-task-port mach-task-name (require-not (target same-sandbox)))
+/// (deny system-debug (require-not (target same-sandbox)))
+/// (deny system-sched (require-not (target same-sandbox)))
+/// (deny system-suspend-resume)
+/// (deny sysctl-read (sysctl-name-prefix "kern.proc.") …)                        ; `processSysctls`
 /// (deny mach-lookup … the brief's names … (global-name "com.apple.cfprefsd.agent") (global-name "com.apple.cfprefsd.daemon")
 ///     … (global-name "com.apple.DiskArbitration.diskarbitrationd"))                                               ; round 8
 /// (deny process-exec …)
@@ -70,7 +77,8 @@ public enum SeatbeltProfile {
                                     "hooks", "cache/shared", "preview/logs"]
 
     /// Mach services no sandboxed command may look up: the Keychain, the pasteboard, screen capture, LaunchServices (`open`),
-    /// Apple events (`osascript`), accessibility, TCC, and cfprefsd (preference writes land outside the sandbox).
+    /// Apple events (`osascript`), accessibility, TCC, cfprefsd (preference writes land outside the sandbox), and the others
+    /// explained in the list.
     static let deniedServices: [(prefix: Bool, name: String)] = [
         (false, "com.apple.SecurityServer"), (false, "com.apple.securityd.xpc"), (false, "com.apple.pasteboard.1"),
         (true, "com.apple.screencapture"), (false, "com.apple.coreservices.launchservicesd"),
@@ -83,6 +91,10 @@ public enum SeatbeltProfile {
         // directory the profile denies (fix round 8, probed), and a plain `hdiutil attach` auto-mounted at /Volumes. With the
         // lookup denied neither attaches or mounts anything; `file-mount` below stops a direct `mount_*`.
         (false, "com.apple.DiskArbitration.diskarbitrationd"),
+        // sysmond describes every process of the Mac, arguments included, to a client Apple entitled, and it answers from
+        // outside the sandbox, past the process rules below. `pgrep` and `pkill` are such clients and ask nothing else, so
+        // inside a run they fail for its own children too. No narrower rule exists: the lookup is all or nothing.
+        (false, "com.apple.sysmond"),
     ]
 
     // `tmutil` is denied (mount-escape audit, round 9): `tmutil localsnapshot` creates a system APFS local snapshot of every
@@ -101,6 +113,15 @@ public enum SeatbeltProfile {
     // `reSignedCopiesOfDeniedExecutablesLoseTheirPrivilege`.
     static let deniedExecutables = ["/usr/bin/osascript", "/usr/bin/open", "/bin/launchctl", "/usr/bin/security", "/usr/bin/sudo",
                                     "/usr/sbin/screencapture", "/usr/bin/crontab", "/usr/bin/at", "/usr/bin/tmutil"]
+
+    /// The sysctls that answer about a process by its pid (its arguments and environment, its `kinfo_proc`) and the process
+    /// table. The kernel lets one through when EITHER `sysctl-read` allows the name OR `process-info-pidinfo` allows the
+    /// target, so every profile denies both: the names here, the targets with `process-info*`. A run's own processes stay
+    /// readable through the second. The name Seatbelt sees ends in the pid, so only a prefix matches it.
+    static let processSysctls = ["kern.proc.", "kern.procargs.", "kern.procargs2."]
+    static var processSysctlDeny: String {
+        "(deny sysctl-read " + processSysctls.map { "(sysctl-name-prefix \(quote($0)))" }.joined(separator: " ") + ")"
+    }
 
     /// What a GUI app built by a check (or previewed) needs to draw.
     static let toolchainServices = ["com.apple.windowserver.active", "com.apple.CARenderServer", "com.apple.dock.server",
@@ -313,11 +334,25 @@ public enum SeatbeltProfile {
         // the engine and the owner see there after the run. Seatbelt's `file-mount` check stops a `mount(2)` made inside the
         // sandbox only; DiskArbitration mounts from outside it, so its lookup is denied too (`deniedServices`, round 8).
         lines.append("(deny file-mount file-unmount file-mount-update)")
-        lines.append("(deny signal (target others))")
-        // A sandboxed check may not inspect other processes (open files, pid info): this stops `lsof -p <owner pid>` and the
-        // like from discovering the NSIRD_* staging names and so reaching another process's in-flight atomic saves (A
-        // re-review, NSIRD). It still sees its own and its children's.
-        lines.append("(deny process-info* (target others))")
+        // A run may signal and inspect its own processes only, and they are the ones under its own sandbox (`same-sandbox`:
+        // this one run, not another run with the same profile text), in whatever process group or session. `(target others)`
+        // drew that line at the caller's process group, which a command can change, and it refused a run's own child that had
+        // started a session. Inspection covers open files and pid info (so `lsof -p <owner pid>` cannot find the NSIRD_*
+        // staging names of another process's in-flight atomic saves), arguments and environment, and task ports. Listing pids
+        // alone stays allowed: without it `lsof` finds nothing, not even for the pid of a run's own child. It tells a run which
+        // pids exist. (`pgrep` and `pkill` fail either way: `com.apple.sysmond` above.)
+        lines.append("(deny signal (require-not (target same-sandbox)))")
+        lines.append("(deny process-info* (require-not (target same-sandbox)))")
+        lines.append("(allow process-info-listpids)")
+        lines.append("(deny mach-priv-task-port mach-task-name (require-not (target same-sandbox)))")
+        // `ptrace`: an attached process can be stopped and killed, whatever the signal rule says.
+        lines.append("(deny system-debug (require-not (target same-sandbox)))")
+        // Priorities (`renice`, and the background state, which also throttles disk and network).
+        lines.append("(deny system-sched (require-not (target same-sandbox)))")
+        // Freezing, thawing, and shutting the sockets of a process by its pid. Seatbelt is not told the target here: the rule
+        // with the `same-sandbox` filter refuses a run's own children as well, so the plain one says what happens.
+        lines.append("(deny system-suspend-resume)")
+        lines.append(processSysctlDeny)
         lines.append("(deny mach-lookup " + deniedServices.map { "(\($0.prefix ? "global-name-prefix" : "global-name") \(quote($0.name)))" }
             .joined(separator: " ") + ")")
         lines.append("(deny process-exec " + deniedExecutables.map { "(literal \(quote($0)))" }.joined(separator: " ") + ")")
@@ -458,7 +493,10 @@ public enum SeatbeltProfile {
     /// - the network: nothing for `.none`; for `.loopbackConnect(port)` one outbound loopback port; for `.outbound` only
     ///   the egress proxy's port when one is given (none until S9b brings `httpsProbe`'s proxy);
     /// - no IPC, no mach service except `confinedMachServices` (none) and the run's marker (`marker`), no signals but to
-    ///   itself, no job creation, no process inspection: everything not allowed here is denied by `(deny default)`.
+    ///   itself (and, with a child tool, to the run's own processes: it must be able to stop that tool), no job creation:
+    ///   denied by `(deny default)`;
+    /// - no inspection of any process but itself, denied by name: `(deny default)` does not cover `process-info*` (measured
+    ///   on macOS 27.2), and `(allow sysctl-read)` would hand out the per-pid sysctls (`processSysctls`).
     static func renderConfined(_ confinement: SandboxConfinement, readable: [String], network: SandboxNetwork = .none,
                                proxyPort: UInt16? = nil, marker: String?) -> String {
         func literal(_ p: String) -> String { "(literal \(quote(p)))" }
@@ -472,8 +510,11 @@ public enum SeatbeltProfile {
         if !programs.isEmpty { lines.append("(allow process-exec " + programs.map(literal).joined(separator: " ") + ")") }
         // The extension point (S9–S12): a run that starts a tool of its own may fork; one that does not, never.
         if !confinement.childExecutables.isEmpty { lines.append("(allow process-fork)") }
-        lines.append("(allow signal (target self))")
+        lines.append("(allow signal (target \(confinement.childExecutables.isEmpty ? "self" : "same-sandbox")))")
         lines.append("(allow sysctl-read)")
+        lines.append("(deny process-info*)")
+        lines.append("(allow process-info* (target self))")
+        lines.append(processSysctlDeny)
         lines.append("(allow system-fcntl (fcntl-command F_ADDFILESIGS_RETURN F_CHECK_LV F_GETPATH))")
         let ancestors = (programs + files + writes + readable + trees).map { "(path-ancestors \(quote($0)))" }
         lines.append("(allow file-read-metadata " + (confinedStatOnly.map { literal($0.path) } + ancestors).joined(separator: " ") + ")")

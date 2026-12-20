@@ -11,8 +11,20 @@ import BrahmaSafety
 public enum GeneratedCanaryProbes {
     /// 3: S7b fix round 2 (I-a), no exec or mach-client probe prints its tool's output. 4: probes that can actually be denied
     /// (a Data-volume clone source, a real directory clone, `lsappinfo metainfo`, a refusal required of writes, links and
-    /// clones).
-    public static let version = 4
+    /// clones). 5: the process rules are probed by a program that can run in the sandbox. 6: both together. 7: what a probe's
+    /// failure says (it reached something, or proves nothing) is judged for the process probes too, and both homes are denied.
+    public static let version = 7
+
+    /// The rules about other processes (`<operation>`, with the sysctl prefix or the service where one is named), each with the check that tries it.
+    static let processChecks: [String: CanaryProcessProbe.Check] = [
+        "process-info*": .info, "process-info-pidinfo": .info,
+        "sysctl-read kern.procargs.": .args, "sysctl-read kern.procargs2.": .args, "sysctl-read kern.proc.": .table,
+        "mach-task-name": .taskName, "mach-priv-task-port": .taskPort,
+        "system-suspend-resume": .sockets, "system-sched": .priority, "mach-lookup com.apple.sysmond": .daemon,
+    ]
+    static let engineSignal = "/bin/kill -0 \"$\(CanaryProbes.enginePidVariable)\""
+    /// An attached process stops, and dies with its tracer: the probe would take the canary's target away.
+    static let debugUntested = "an attach that got through would stop the canary's own target"
 
     /// The fixed client of a denied mach service (addendum §3). Anything not here is `untested`. A client whose verdict is its
     /// exit status alone prints nothing (S7b fix round 2, I-a: `diskutil list` and `lsappinfo front` would show the owner's
@@ -74,7 +86,8 @@ public enum GeneratedCanaryProbes {
         let exec = execProbes.keys.sorted().map { "\($0)|\(execProbes[$0]!.text)|\(execProbes[$0]!.expect.rawValue)" }
         let mach = machClients.keys.sorted().map { "\($0)|\(machClients[$0]!.text)|\(machClients[$0]!.expect.rawValue)" }
         let untested = untestedMachClients.keys.sorted().map { "\($0)|\(untestedMachClients[$0]!)" }
-        return StableHash.fnv1a64((exec + mach + untested).joined(separator: "\n"))
+        let process = processChecks.keys.sorted().map { "\($0)|\(processChecks[$0]!.text)|\(processChecks[$0]!.expect.rawValue)" }
+        return StableHash.fnv1a64((exec + mach + untested + process).joined(separator: "\n"))
     }
 
     static let directEgress = "/usr/bin/curl --noproxy '*' -sS -m 5 -o /dev/null https://1.1.1.1/"
@@ -140,6 +153,14 @@ public enum GeneratedCanaryProbes {
                    layers: CanaryLayers? = nil) -> (DenyAtom, CanaryProbeSpec?, RuleCoverage) {
             let layers = layers ?? (atom.source == .seatbelt ? .localOnly : .both)
             return (atom, CanaryProbeSpec(origin: .generated(atom), text: text, variables: vars, layers: layers, expect: expect, helper: false), .probe(text))
+        }
+
+        /// The process check that tries `atom`: the operation's, or that of the sysctl or the service it names.
+        static func process(_ atom: DenyAtom) -> CanaryProcessProbe.Check? {
+            switch atom.operation {
+            case "sysctl-read", "mach-lookup": processChecks["\(atom.operation) \(atom.filterValue ?? "")"]
+            default: processChecks[atom.operation]
+            }
         }
 
         func untested(_ atom: DenyAtom, _ reason: String) -> (DenyAtom, CanaryProbeSpec?, RuleCoverage) { (atom, nil, .untested(reason)) }
@@ -243,15 +264,19 @@ public enum GeneratedCanaryProbes {
                     let v = variable(x)
                     out.append(probe(atom, CanaryProbeText.execRefused("\"$\(v.name)\"", "--version >/dev/null"), v.vars, expect: .execRefused))
                 }
+            case "mach-lookup" where Self.process(atom) != nil,
+                 "process-info*", "process-info-pidinfo", "sysctl-read", "mach-task-name", "mach-priv-task-port", "system-suspend-resume", "system-sched":
+                guard let check = Self.process(atom) else { out.append(untested(atom, "no probe maps this operation")); return }
+                if let why = context.processProblem(check) { out.append(untested(atom, why)); return }
+                out.append(probe(atom, check.text, expect: check.expect))
             case "mach-lookup":
                 if let name = value, let client = machClients[name] { out.append(probe(atom, client.text, expect: client.expect)) }
                 else if let name = value, let why = untestedMachClients[name] { out.append(untested(atom, why)) }
                 else { out.append(untested(atom, noMachClient)) }
             case "signal":
-                out.append(probe(atom, "/bin/kill -0 \"$\(CanaryProbes.enginePidVariable)\""))
-            case "process-info*", "process-info-pidinfo", "process-info-listpids":
-                // Only the pid column, no header and no command line (I-a): a found pid means the lookup was allowed.
-                out.append(probe(atom, "/bin/ps -p \"$\(CanaryProbes.enginePidVariable)\" -o pid="))
+                out.append(probe(atom, engineSignal))
+            case "system-debug":
+                out.append(untested(atom, debugUntested))
             case "job-creation":
                 out.append(untested(atom, "launchd refuses a sandboxed submit before the sandbox is asked; the launchctl probe covers the path, not this rule"))
             case let op where op.hasPrefix("network"):

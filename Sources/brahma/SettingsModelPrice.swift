@@ -9,10 +9,11 @@ extension SettingsGroup {
             commandName: "model-price",
             abstract: "List the model prices the gateway meters with, or set the price of one provider's model.",
             discussion: """
-                Prices are USD per million tokens. Pinned prices cover the Anthropic models Brahma runs; the gateway refuses \
+                Prices are USD per million tokens. Pinned prices cover the Claude models Brahma runs; the gateway refuses \
                 any other model until it is priced here. A price you set replaces a pinned one; a cache rate you leave \
-                unset keeps the pinned rate, or is the input rate for a model with no pinned price. Every price must \
-                be above zero.
+                unset keeps the pinned rate, or for a model with no pinned price is the input price (cache read) or \
+                2.5x the input price (cache write, an upper bound). Every price must be above zero, and a cache-write \
+                price is never below the input price.
 
                 EXAMPLES:
                   brahma settings model-price
@@ -26,7 +27,7 @@ extension SettingsGroup {
         @Argument(help: ArgumentHelp("USD per million output tokens.", valueName: "usd-out")) var outPerMTok: Double?
         @Option(name: .customLong("cache-read"), help: ArgumentHelp("USD per million cache-read tokens (default: the pinned rate, else the input price).", valueName: "usd"))
         var cacheRead: Double?
-        @Option(name: .customLong("cache-write"), help: ArgumentHelp("USD per million cache-write tokens (default: the pinned rate, else the input price).", valueName: "usd"))
+        @Option(name: .customLong("cache-write"), help: ArgumentHelp("USD per million cache-write tokens, at least the input price (default: the pinned rate, else 2.5x the input price).", valueName: "usd"))
         var cacheWrite: Double?
 
         func run() throws {
@@ -65,7 +66,7 @@ extension SettingsGroup {
                 let source = "pinned \(PriceBook.pinnedOn)" + (ownerKeys.contains(key) ? ", overridden by owner" : "")
                 entries.append((key: key, rank: 1, price: Optional(price), source: source))
             }
-            print("USD per million tokens; pinned prices as of \(PriceBook.pinnedOn); an unset cache rate is the pinned rate, else the input rate")
+            print("USD per million tokens; pinned prices as of \(PriceBook.pinnedOn); an unset cache rate is the pinned rate, else the input rate (cache write: 2.5x input)")
             for e in entries.sorted(by: { ($0.key, $0.rank) < ($1.key, $1.rank) }) { print(Self.line(e.key, e.price, e.source)) }
         }
 

@@ -18,9 +18,10 @@ import Testing
         #expect(fresh.stdout.contains("anthropic/claude-haiku-5-5  in $0.5  out $2.5  cache read $0.05  cache write $1  pinned 2026-10-06\n"), "\(fresh.stdout)")
         #expect(!fresh.stdout.contains("owner"), "\(fresh.stdout)")
 
+        // An unset cache-write rate shows the rate in force: 2.5× input (Ruling 37).
         let set = try runBrahma(["settings", "model-price", "openai/gpt-x", "1.5", "6", "--cache-read", "0.4"], home: home)
         #expect(set.status == 0, "\(set.stderr)")
-        #expect(set.stdout == "openai/gpt-x  in $1.5  out $6  cache read $0.4  cache write $1.5  owner\n", "\(set.stdout)")
+        #expect(set.stdout == "openai/gpt-x  in $1.5  out $6  cache read $0.4  cache write $3.75  owner\n", "\(set.stdout)")
         let over = try runBrahma(["settings", "model-price", "anthropic/claude-opus-5-5", "7", "30", "--cache-read", "0.5",
                                   "--cache-write", "9"], home: home)
         #expect(over.status == 0, "\(over.stderr)")
@@ -31,8 +32,8 @@ import Testing
         #expect(try runBrahma(["settings", "model-price", "openrouter/acme/model-1", "3", "4"], home: home).status == 0)
 
         let list = try runBrahma(["settings", "model-price"], home: home).stdout
-        #expect(list.contains("openai/gpt-x  in $1.5  out $6  cache read $0.4  cache write $1.5  owner\n"), "\(list)")
-        #expect(list.contains("openrouter/acme/model-1  in $3  out $4  cache read $3  cache write $3  owner\n"), "\(list)")
+        #expect(list.contains("openai/gpt-x  in $1.5  out $6  cache read $0.4  cache write $3.75  owner\n"), "\(list)")
+        #expect(list.contains("openrouter/acme/model-1  in $3  out $4  cache read $3  cache write $7.5  owner\n"), "\(list)")
         #expect(list.contains("anthropic/claude-opus-5-5  in $7  out $30  cache read $0.5  cache write $9  owner\n"), "\(list)")
         #expect(list.contains("anthropic/claude-opus-5-5  in $4  out $20  cache read $0.2  cache write $8  pinned 2026-10-06, overridden by owner\n"), "\(list)")
 
@@ -56,6 +57,8 @@ import Testing
         #expect(help.stdout.contains("brahma settings model-price openai/"), "\(help.stdout)")
         let flatHelp = help.stdout.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         #expect(flatHelp.contains("a cache rate you leave unset keeps the pinned rate"), "\(help.stdout)")
+        #expect(flatHelp.contains("2.5x the input price (cache write, an upper bound)"), "\(help.stdout)")
+        #expect(flatHelp.contains("a cache-write price is never below the input price"), "\(help.stdout)")
     }
 
     @Test func refusesNegativeAndNaN() throws {
@@ -84,6 +87,14 @@ import Testing
             #expect(r.status == 1, "\(args)")
             #expect(r.stderr == "brahma: zero prices are only for local providers\n", "\(args): \(r.stderr)")
         }
+        #expect(!(try runBrahma(["settings", "model-price"], home: home).stdout.contains("owner")), "nothing was written")
+    }
+
+    /// Ruling 37: a `--cache-write` below the input price is refused with the reason, and nothing is written.
+    @Test func refusesCacheWriteBelowInput() throws {
+        let owner = try OwnerTestHome(); let home = owner.url
+        let r = try runBrahma(["settings", "model-price", "openai/gpt-x", "2", "8", "--cache-write", "1"], home: home)
+        #expect(r.status == 1 && r.stderr == "brahma: the cache-write price must be at least the input price\n", "\(r.stderr)")
         #expect(!(try runBrahma(["settings", "model-price"], home: home).stdout.contains("owner")), "nothing was written")
     }
 

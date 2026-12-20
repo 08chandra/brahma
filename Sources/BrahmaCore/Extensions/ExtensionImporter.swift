@@ -119,7 +119,7 @@ public enum ExtensionImporter {
             for part in [marketplace, plugin] where !ExtensionLimits.isSafeName(part) || part.hasPrefix(".") {
                 throw ExtensionError.message("'\(Store.flat(part, max: 60))' is not a marketplace or plugin name")
             }
-            let home = userHome ?? ownerHome()
+            let home = try importHome(userHome ?? ownerHome())
             let cache = home.appending(path: ".claude/plugins/cache/\(marketplace)/\(plugin)", directoryHint: .isDirectory)
             guard let version = newestVersion(in: cache) else {
                 throw ExtensionError.message("no installed plugin \(marketplace)/\(plugin) in \(home.path)/.claude/plugins/cache")
@@ -366,11 +366,14 @@ public enum ExtensionImporter {
         return unzipped
     }
 
-    static func ownerHome() -> URL {
-        if let pw = getpwuid(getuid()), let dir = pw.pointee.pw_dir {
-            return URL(fileURLWithPath: String(cString: dir), isDirectory: true)
-        }
-        return FileManager.default.homeDirectoryForCurrentUser
+    /// The owner's home from the account database; nil when it has none, never the home Foundation names (a variable can move
+    /// that one). `account` is the lookup; tests pass one that finds nothing.
+    static func ownerHome(account: () -> URL? = { HelperBinary.ownerHome() }) -> URL? { account() }
+
+    /// The home whose Claude Code plugins are imported; refused while it is not known.
+    static func importHome(_ home: URL?) throws -> URL {
+        guard let home else { throw ExtensionError.message("importing from your Claude Code is refused: \(EngineUserHome.unreadable)") }
+        return home
     }
 
     /// The newest version folder of a plugin cache entry: semantic versions first (highest wins), else the newest by

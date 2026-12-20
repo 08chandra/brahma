@@ -15,10 +15,18 @@ Requires macOS 14+, Swift 6 and the `claude` CLI on your `PATH`, logged in.
 
 ```
 swift build
-swift test                                   # every tier but live (unit + process: real processes, Seatbelt, ports), no network
-scripts/test.sh unit                         # the fast, opt-in unit-only run (BRAHMA_TEST_TIER=unit); `process`, `all`, --changed, --report
-BRAHMA_LIVE=1 swift test --filter LiveSmokeTests   # real claude turns (haiku), uses subscription quota
+scripts/deadline.sh 2700 -- swift test       # every tier but live (unit + process: real processes, Seatbelt, ports), no network
+scripts/deadline.sh 900 -- swift test --filter X   # one suite
+scripts/test.sh unit                         # the fast, opt-in unit-only run (BRAHMA_TEST_TIER=unit); `process`, `all`, --changed, --report, --deadline
+BRAHMA_LIVE=1 scripts/deadline.sh 900 -- swift test --filter LiveSmokeTests   # real claude turns (haiku), uses subscription quota
+BRAHMA_TASKPORT_TESTS=1 scripts/deadline.sh 900 -- swift test --filter 'ProcessReach|CanaryProcessProbe'   # task ports; macOS may ask for your password
 ```
+
+Bound every test run with `scripts/deadline.sh <secs> -- …`, not `timeout`: a busy `swift test` ignores SIGTERM, and it starts its
+`swiftpm-testing-helper` in a process group of its own, which `timeout` (with `-k` too) cannot reach and leaves running. At the
+deadline the script sends SIGTERM to `swift test` and every process it started, then after 30 s (with `BRAHMA_TASKPORT_TESTS=1`) takes a
+`sample` of each helper still running, then sends SIGKILL. `scripts/test.sh` runs under it already (`--deadline`, default 900 s for `unit`, 1800 s for
+`process` and 2700 s for `all`) and keeps a log. Prefer `scripts/test.sh` for long runs.
 
 The binary is `.build/debug/brahma` (or `swift run brahma ...`). Companies are addressed by name or slug,
 case-insensitively.
@@ -452,7 +460,7 @@ aggregate run; 15 msg/s and no bursts for the particle run); a frame is the cont
 runs outside the timed window; the on-screen bench includes the synthetic poll). Live-store snapshot applies (redaction
 lookups, the vacancy, review-line and meeting rebuild and a full model apply on every app snapshot reload) are not
 measured. Reproduce with
-`BRAHMA_PERF=1 swift test -c release -Xswiftc -enable-testing --filter MapPerfTests` and `Brahma --map-bench=20`.
+`BRAHMA_PERF=1 scripts/deadline.sh 1800 -- swift test -c release -Xswiftc -enable-testing --filter MapPerfTests` and `Brahma --map-bench=20`.
 
 | Measurement | Result |
 | --- | --- |
@@ -1364,7 +1372,7 @@ builds from before that change may have left such blobs in `.git/objects` until 
 (`launch-checklist.md`), and an uncommitted edit in INITE-5's leased worktree, which is a live row in CHANGES.
 
 **Live end-to-end tests** (your Claude plan, haiku, Balanced mode, tier `max5x`, aborted at $5):
-`BRAHMA_LIVE=1 swift test --filter "LiveShowBarTests|LiveCollabTests|VaultTests/vaultNotReadableFromSandbox"`.
+`BRAHMA_LIVE=1 scripts/deadline.sh 2700 -- swift test --filter "LiveShowBarTests|LiveCollabTests|VaultTests/vaultNotReadableFromSandbox"`.
 
 ## Backups
 

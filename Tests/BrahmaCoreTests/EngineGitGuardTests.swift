@@ -32,64 +32,54 @@ import BrahmaTestSupport
     /// What runs git when called (GitWorkspace methods, the store's git steps, Plan L's `EngineExport` and the helpers above).
     static let gitCalls = #"\bEngineExport\.(export|remove)\b|\.(ensureRepo|addWorktree|removeWorktree|itemWorktrees|deleteBranch|addRunWorktree|removeRunWorktrees?|addEngineExport|commitAll|headCommit|resetHard|planBarrier|enforcePlanBarrier|isDirty|head\(of|mergeBase|isAncestor|nameStatus|blobs|treeHasDirectory|diff\(base|changeStats|log\(base|commitsBehind|mergeConflicts|fileDiff|checkedOutRef|mainIsSymbolic|landVerified|quarantineRoot|mergeQuarantine|prepareRepo|checkMain|ensureCheckSnapshot|finishMerge|recoverMerges\(\)|assessAutoMerge|acceptMainCommit|installedGitVersion|installedGitMerges|hooksPath|setHooksPath|writeReleaseRefs|adoptMain|restoreMain|swapMainLocked|verifyRev|blobSize|catFile|lsTree|revList|logShas|recentPaths|hashObject|updateShareRef|deleteShareRef|expireAndPrune|worktreeDiff|show\(commit|catBlob|shareTarget|recordTaintedCommits|recordTurnTaints?|leaseHeads|carryTaintThroughRebase|branchExists)\b|\bMainGuard\.check\(|\bCompanyHooks\.install\(|\bTurnContext\.load\(|\b(prepareReview|prepareAudit|finishPlanTurn|touchesScope)\(|\bescalate\(itemId:"#
 
+    /// The Swift sources under `dir` (repo-relative path, text), sorted by path: read once per process (`SourceCorpus`).
     static func sources(under dir: String) throws -> [(path: String, text: String)] {
-        let base = packageRoot.appending(path: dir)
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: base.path, isDirectory: &isDirectory) else { throw MissingSourcePath(path: dir) }
-        // A scope may name one file (a file `MovedPaths.expanded` moved out of a scanned directory).
-        if !isDirectory.boolValue {
-            return base.pathExtension == "swift" ? [(dir.hasSuffix("/") ? String(dir.dropLast()) : dir, try String(contentsOf: base, encoding: .utf8))] : []
-        }
-        let walker = FileManager.default.enumerator(at: base, includingPropertiesForKeys: nil)
-        var out: [(String, String)] = []
-        while let url = walker?.nextObject() as? URL {
-            guard url.pathExtension == "swift" else { continue }
-            let relative = String(url.standardizedFileURL.path.dropFirst(packageRoot.standardizedFileURL.path.count + 1))
-            out.append((relative, try String(contentsOf: url, encoding: .utf8)))
-        }
-        return out.sorted { $0.0 < $1.0 }
+        try SourceCorpus.files(under: dir, root: packageRoot).map { ($0.path, $0.text) }
     }
 
-    /// The code of a file with comments blanked out (lengths kept, so offsets still line up).
+    /// The code of a file with comments blanked out (lengths kept, so offsets still line up): each line from its first `//`
+    /// on. A plain ASCII line is cut by bytes (`SourceCorpus.blankLines`); any other line by Characters, as always.
     static func code(_ text: String) -> String {
-        text.split(separator: "\n", omittingEmptySubsequences: false).map { line -> String in
-            guard let r = line.range(of: "//") else { return String(line) }
-            return String(line[..<r.lowerBound]) + String(repeating: " ", count: line.distance(from: r.lowerBound, to: line.endIndex))
-        }.joined(separator: "\n")
+        SourceCorpus.blankLines(text, cut: { _, first in first }, slow: codeLine)
+    }
+
+    /// One line of `code`, by Characters.
+    static func codeLine(_ line: Substring) -> String {
+        guard let r = line.range(of: "//") else { return String(line) }
+        return String(line[..<r.lowerBound]) + String(repeating: " ", count: line.distance(from: r.lowerBound, to: line.endIndex))
     }
 
     @Test func gitCommandIsUsedOnlyInGitWorkspace() throws {
         var offenders: [String] = []
-        for (path, text) in try Self.sources(under: "Sources") where !Self.gitCommandFiles.contains(path) {
-            let code = Self.code(text)
-            if code.contains("GitCommand") { offenders.append("\(path): GitCommand") }
-            if code.range(of: #"\[\s*"git"\s*[,\]]"#, options: .regularExpression) != nil { offenders.append("\(path): starts git") }
+        for file in try SourceCorpus.files(under: "Sources", root: Self.packageRoot) where !Self.gitCommandFiles.contains(file.path) {
+            let code = file.code.string
+            if code.contains("GitCommand") { offenders.append("\(file.path): GitCommand") }
+            if LintRegex.found(#"\[\s*"git"\s*[,\]]"#, in: code) { offenders.append("\(file.path): starts git") }
         }
         #expect(offenders.isEmpty, "\(offenders)")
     }
 
     /// Every git call in the engine's own files is inside a blocking closure or a blocking-only helper.
     @Test func engineGitCallsAreInsideBlockingBodies() throws {
-        let engine = try MovedPaths.targetRoots(of: "Sources/BrahmaCore").flatMap { try Self.sources(under: $0) }
+        let engine = try MovedPaths.targetRoots(of: "Sources/BrahmaCore").flatMap { try SourceCorpus.files(under: $0, root: Self.packageRoot) }
             .filter { MovedPaths.original($0.path).hasPrefix("Sources/BrahmaCore/Orchestrator") }
         #expect(engine.count >= 8)
         var offenders: [String] = []
         var checked = 0
-        for (path, text) in engine {
-            let code = Self.code(text)
+        for file in engine {
+            let scan = file.code
+            let code = scan.string
             let chars = Array(code.utf16)
             let blocking = Self.closureRanges(in: code, opener: #"blocking\.(try)?[rR]un\s*(\(\s*)?\{"#, chars: chars)
                 + Self.functionBodies(in: code, names: Self.blockingOnlyHelpers, chars: chars)
-            let regex = try NSRegularExpression(pattern: Self.gitCalls)
-            for match in regex.matches(in: code, range: NSRange(location: 0, length: chars.count)) {
+            for match in scan.matches(Self.gitCalls) {
                 let at = match.range.location
                 // A declaration, not a call.
-                let before = (code as NSString).substring(with: NSRange(location: max(0, at - 40), length: min(40, at)))
-                if before.range(of: #"func\s+\w*$"#, options: .regularExpression) != nil { continue }
+                let before = scan.ns.substring(with: NSRange(location: max(0, at - 40), length: min(40, at)))
+                if LintRegex.found(#"func\s+\w*$"#, in: before) { continue }
                 checked += 1
                 if !blocking.contains(where: { $0.contains(at) }) {
-                    let line = code.utf16.prefix(at).filter { $0 == 10 }.count + 1
-                    offenders.append("\(path):\(line): \((code as NSString).substring(with: match.range))")
+                    offenders.append("\(file.path):\(scan.line(of: at)): \(scan.ns.substring(with: match.range))")
                 }
             }
         }
@@ -139,7 +129,7 @@ import BrahmaTestSupport
 
     /// The extent of each closure opened by `opener` (brace matched from its `{`).
     static func closureRanges(in code: String, opener: String, chars: [UInt16]) -> [Range<Int>] {
-        guard let regex = try? NSRegularExpression(pattern: opener) else { return [] }
+        let regex = LintRegex.get(opener)
         return regex.matches(in: code, range: NSRange(location: 0, length: chars.count)).compactMap { m in
             braceRange(from: m.range.location + m.range.length - 1, chars: chars)
         }
@@ -148,7 +138,7 @@ import BrahmaTestSupport
     /// The bodies of the functions named `names`.
     static func functionBodies(in code: String, names: [String], chars: [UInt16]) -> [Range<Int>] {
         names.flatMap { name -> [Range<Int>] in
-            guard let regex = try? NSRegularExpression(pattern: #"func\s+\#(name)\s*\("#) else { return [] }
+            let regex = LintRegex.get(#"func\s+\#(name)\s*\("#)
             return regex.matches(in: code, range: NSRange(location: 0, length: chars.count)).compactMap { m in
                 guard let open = chars[(m.range.location)...].firstIndex(of: 123) else { return nil }   // "{"
                 return braceRange(from: open, chars: chars)

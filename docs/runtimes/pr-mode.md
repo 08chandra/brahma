@@ -139,9 +139,9 @@ Run:
 
 ```
 BRAHMA_LIVE=1 BRAHMA_LIVE_GITHUB_REPO=<owner>/<repo> BRAHMA_LIVE_GITHUB_TOKEN=<engine token> \
-  BRAHMA_LIVE_GITHUB_TEAMMATE_TOKEN=<teammate token> swift test --filter LivePRTests
+  BRAHMA_LIVE_GITHUB_TEAMMATE_TOKEN=<teammate token> scripts/deadline.sh 1800 -- swift test --filter LivePRTests
 BRAHMA_LIVE=1 BRAHMA_LIVE_GITHUB_REPO=<owner>/<repo> BRAHMA_LIVE_GITHUB_TOKEN=<engine token> \
-  BRAHMA_LIVE_GITHUB_TEAMMATE_TOKEN=<teammate token> swift test --filter LiveIssuesTests
+  BRAHMA_LIVE_GITHUB_TEAMMATE_TOKEN=<teammate token> scripts/deadline.sh 1800 -- swift test --filter LiveIssuesTests
 ```
 
 `LivePR/branchProtection`: an imported issue becomes an item; its commit is pushed to `brahma/…` and a PR opens; while the

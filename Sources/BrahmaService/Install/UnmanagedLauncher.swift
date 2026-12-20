@@ -19,12 +19,20 @@ public enum UnmanagedLauncher {
     public static let arguments = LaunchAgentPlist.serveArguments + ["--unmanaged"]
 
     /// The child's whole environment (ruling 6): the plist's allowlist (`LaunchAgentPlist.environment`), launchd's `PATH`,
-    /// and `HOME`/`TMPDIR` as set. Nothing else.
+    /// and `HOME`/`TMPDIR` as set; and, only when the data home is not the account's default one, the variable naming another
+    /// user home (`EngineUserHome.variable`: the tests' engines have a home of their own). Nothing else; the plist never has it.
     public static func environment(paths: BrahmaPaths, from environment: [String: String],
                                    defaultHome: URL = LaunchAgentPlist.defaultHome) -> [String: String] {
+        Self.environment(paths: paths, from: environment, defaultHome: defaultHome, home: .live)
+    }
+
+    static func environment(paths: BrahmaPaths, from environment: [String: String], defaultHome: URL, home: EngineUserHome) -> [String: String] {
         var env = LaunchAgentPlist.environment(paths: paths, from: environment, defaultHome: defaultHome)
         env["PATH"] = launchdPath
         for key in sessionVariables { if let value = environment[key], !value.isEmpty { env[key] = value } }
+        if home.isDefault(dataHome: paths.home) == false, let value = environment[EngineUserHome.variable], !value.isEmpty {
+            env[EngineUserHome.variable] = value
+        }
         return env
     }
 
@@ -56,9 +64,15 @@ public enum UnmanagedLauncher {
         ServiceInstaller(paths: paths, launchAgents: paths.runDir, launchctl: NoLaunchctl(), environment: environment, managed: false, role: role)
     }
 
-    /// Why `engine serve --skip-doctor` may not be used with `paths`, or nil: the owner's own engine always runs its checks.
+    /// Why `engine serve --skip-doctor` may not be used with `paths`, or nil: the owner's own engine always runs its checks, also
+    /// where `EngineUserHome.variable` names another home (then `defaultHome` is that one's).
     public static func skipDoctorRefusal(paths: BrahmaPaths, defaultHome: URL = LaunchAgentPlist.defaultHome) -> String? {
-        guard LaunchAgentPlist.isDefault(home: LaunchAgentPlist.canonicalHome(paths.home), defaultHome: defaultHome) else { return nil }
+        skipDoctorRefusal(paths: paths, defaultHome: defaultHome, home: .live)
+    }
+
+    static func skipDoctorRefusal(paths: BrahmaPaths, defaultHome: URL, home: EngineUserHome) -> String? {
+        guard home.isDefault(dataHome: paths.home) != false
+                || LaunchAgentPlist.isDefault(home: LaunchAgentPlist.canonicalHome(paths.home), defaultHome: defaultHome) else { return nil }
         return "--skip-doctor is refused for the default data home: it is for test homes only"
     }
 

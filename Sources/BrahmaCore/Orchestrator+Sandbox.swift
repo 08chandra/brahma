@@ -19,6 +19,11 @@ public struct SandboxEnvironment: Sendable {
     /// `/private/tmp/b-<uid>`: each sandboxed agent's claude keeps its temp files in a private directory under it (short
     /// enough for Claude Code to use: `SandboxScope.claudeTmpMaxLength`). Nil: Claude's own default.
     public var claudeTmpRoot: URL?
+    /// The other home of this machine's owner, when there are two (`EngineUserHome.otherHome`): a turn is denied it as it is
+    /// denied `userHome`. Nothing is planted, swept or written there.
+    package var otherHome: URL?
+    /// Why the owner's home is not known (`EngineUserHome`); while it is set no engine starts and no turn or canary is prepared.
+    package var problem: String?
 
     public init(userHome: URL, darwinUserTemp: URL?, shell: String,
                 canSeeSandboxes: @escaping @Sendable () -> Bool = { ContainmentSelfTest.passed }, claudeTmpRoot: URL? = nil) {
@@ -32,8 +37,32 @@ public struct SandboxEnvironment: Sendable {
         var env = current
         if let pw = getpwuid(getuid()), let dir = pw.pointee.pw_dir {
             env.userHome = URL(fileURLWithPath: String(cString: dir), isDirectory: false)
+        } else {
+            env.userHome = noHome
+            env.problem = EngineUserHome.unreadable
         }
         return env
+    }
+
+    /// The environment of an engine on `paths`: `current` with the home `EngineUserHome` decides, and the other one.
+    package static func engine(paths: BrahmaPaths, home: EngineUserHome = .live) -> SandboxEnvironment {
+        var env = current
+        do {
+            env.userHome = try home.home(dataHome: paths.home)
+            env.otherHome = home.otherHome(dataHome: paths.home)
+        } catch {
+            env.userHome = noHome
+            env.problem = "\(error)"
+        }
+        return env
+    }
+
+    /// Stands in for a home that is not known: a directory nobody can make anything in, never the one a variable names.
+    private static let noHome = URL(fileURLWithPath: "/var/empty", isDirectory: false)
+
+    /// Refuses while the owner's home is not known.
+    package func requireHome() throws {
+        if let problem { throw DataHomeError(reason: problem) }
     }
 
     public static var current: SandboxEnvironment { current(claudeTmpRoot: defaultClaudeTmpRoot) }
@@ -90,12 +119,13 @@ extension Orchestrator {
         return profileCeiling.map { PermissionProfile.narrower(chosen, $0) } ?? chosen
     }
 
-    /// What a Workspace turn's settings deny reading and editing: the data home, the owner's protected paths and every other
-    /// company's workspace, each as given and resolved. A company list that cannot be read fails the turn (M6). Task 10b
-    /// (B-M9): the owner's `ext try` copies, and every extension review page that is not one `agent` pre-checks (the whole
-    /// `ext-review` directory when it reviews none: a deny always beats an allow, so its own pages are never carved out of
-    /// one). Workspace Bash is unsandboxed, so these are rules for Claude's file tools, not a wall.
+    /// What a Workspace turn's settings deny reading and editing: the data home, the owner's protected paths (of both homes,
+    /// when there are two) and every other company's workspace, each as given and resolved. A company list that cannot be read
+    /// fails the turn (M6). Task 10b (B-M9): the owner's `ext try` copies, and every extension review page that is not one
+    /// `agent` pre-checks (the whole `ext-review` directory when it reviews none: a deny always beats an allow, so its own
+    /// pages are never carved out of one). Workspace Bash is unsandboxed, so these are rules for Claude's file tools, not a wall.
     nonisolated func workspaceDeniedPaths(company: Company, agent: Agent) throws -> [URL] {
+        try sandboxEnvironment.requireHome()
         let others = try store.companies().filter { $0.id != company.id }
             .map { URL(fileURLWithPath: $0.workspacePath, isDirectory: false) }
         let workspace = URL(fileURLWithPath: company.workspacePath, isDirectory: false)
@@ -112,7 +142,8 @@ extension Orchestrator {
         // Final review M4: the owner's backup folders and WAL replica too (a database error fails the turn).
         let backups = try BackupTargets.requiredProtectedFolders(store: store)
         var seen = Set<String>()
-        return ([paths.home] + ProtectedPaths.defaults(userHome: sandboxEnvironment.userHome) + others + extensionPlaces + backups)
+        let otherHome = sandboxEnvironment.otherHome.map { ProtectedPaths.defaults(userHome: $0) } ?? []
+        return ([paths.home] + ProtectedPaths.defaults(userHome: sandboxEnvironment.userHome) + others + extensionPlaces + backups + otherHome)
             .flatMap { [$0, $0.resolvedForSandbox] }
             .filter { seen.insert(SandboxPath.key($0.path)).inserted }
     }
@@ -186,6 +217,7 @@ extension Orchestrator {
                                     extraDomains: [String] = [], trialRoot: String? = nil) async throws -> SandboxedTurn {
         // The containment of a sandboxed turn finds its processes by their sandbox; blind, it could not (B-I2).
         let env = sandboxEnvironment
+        do { try env.requireHome() } catch { throw SandboxRefusal(reason: "\(error)") }
         guard await blocking.run({ env.canSeeSandboxes() }) else {
             // Retried after a backoff (`ContainmentSelfTest`); the owner hears of it once (fix round 2, B-N6).
             alertOnce(reason: "containment-self-test", company: company, agent: agent, now: clock(),
@@ -248,7 +280,7 @@ extension Orchestrator {
                     inputs.domains = Array(Set(inputs.domains + extraDomains)).sorted()
                     return try SandboxScope.forTurn(layout: layout, paths: paths, otherWorkspaces: others, backupTargets: backups,
                                                     kind: kind, item: item, company: company, grants: inputs,
-                                                    darwinUserTemp: env.darwinUserTemp, userHome: env.userHome,
+                                                    darwinUserTemp: env.darwinUserTemp, userHome: env.userHome, otherHome: env.otherHome,
                                                     claudeTmpRoot: env.claudeTmpRoot, reviewPages: reviewPages,
                                                     liveReadKeys: liveKeys)
                 }

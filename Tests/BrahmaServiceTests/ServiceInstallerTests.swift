@@ -84,6 +84,12 @@ import BrahmaCore
             let paths = BrahmaPaths(home: home, workspaces: s.paths.workspaces)
             #expect(UnmanagedLauncher.skipDoctorRefusal(paths: paths, defaultHome: s.fallback)?.contains("default data home") == true, "\(home.path)")
         }
+        // A variable that names another home moves `defaultHome`, not which data home is the account's.
+        let account = try tempDir(), named = try tempDir()
+        let own = BrahmaPaths(home: BrahmaPaths.defaultHome(of: account), workspaces: s.paths.workspaces)
+        let moved = EngineUserHome(account: account, named: named)
+        #expect(UnmanagedLauncher.skipDoctorRefusal(paths: own, defaultHome: BrahmaPaths.defaultHome(of: named), home: moved) != nil)
+        #expect(UnmanagedLauncher.skipDoctorRefusal(paths: s.paths, defaultHome: BrahmaPaths.defaultHome(of: named), home: moved) == nil)
     }
 
     @Test func installWritesAndBootstraps() throws {

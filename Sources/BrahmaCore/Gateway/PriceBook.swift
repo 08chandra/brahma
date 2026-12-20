@@ -1,7 +1,13 @@
 import Foundation
 
-/// One model's price in USD per million tokens. An unset cache rate is the input rate.
+/// One model's price in USD per million tokens. An unset cache-read rate is the input rate; an unset cache-write rate is
+/// `unsetCacheWriteFactor` × input, and a write is never metered below the input rate (Ruling 37).
 public struct Price: Codable, Equatable, Sendable {
+    /// What an unset cache-write rate is, as a multiple of input: the highest write rate any supported provider documents
+    /// (OpenAI's 12-hour write, 2.5×; Anthropic's 1-hour write is 2×), because the usage does not say which TTL was written.
+    /// An upper bound (Ruling 37): a cap trips early, never late.
+    static let unsetCacheWriteFactor = 2.5
+
     public var inPerMTok: Double
     public var outPerMTok: Double
     public var cacheReadPerMTok: Double?
@@ -14,8 +20,9 @@ public struct Price: Codable, Equatable, Sendable {
 
     /// The cache-read rate in force (the input rate when unset).
     public var cacheReadRate: Double { cacheReadPerMTok ?? inPerMTok }
-    /// The cache-write rate in force (the input rate when unset).
-    public var cacheWriteRate: Double { cacheWritePerMTok ?? inPerMTok }
+    /// The cache-write rate in force: the set rate, `unsetCacheWriteFactor` × input when unset, and never below the input rate
+    /// (a write metered cheaper than the input it replaces would under-count).
+    public var cacheWriteRate: Double { max(cacheWritePerMTok ?? inPerMTok * Self.unsetCacheWriteFactor, inPerMTok) }
 
     /// What `u` costs in USD.
     public func cost(_ u: GatewayUsage) -> Double {
@@ -58,7 +65,7 @@ public struct PriceBook: Sendable {
 
     /// The price an owner row meters at, or nil when the row is refused (`refusal(for:)`). A cache rate the row leaves unset is
     /// the pinned row's for that key (Ruling 38: overriding the input and output prices never lowers a pinned cache rate), or
-    /// the input rate when no row is pinned.
+    /// unset when no row is pinned (then read at the input rate, written at `Price.unsetCacheWriteFactor` × input).
     public static func price(for row: PriceRow) -> Price? {
         guard refusal(for: row) == nil else { return nil }
         let pinned = Self.pinned[key(provider: row.provider, model: row.model)]
@@ -76,13 +83,15 @@ public struct PriceBook: Sendable {
     }
 
     /// Why the owner may not set `row`, or nil: the one price rule, enforced by `Store.setPriceRow` and by `init(owner:)`. Every rate is finite and not negative; zero is only for a provider whose adapter
-    /// is `local`, which X1 does not have (X1b), so a zero rate is refused for every provider (Ruling 36).
+    /// is `local`, which X1 does not have (X1b), so a zero rate is refused for every provider (Ruling 36). A cache-write rate is
+    /// never below the input rate (Ruling 37: a write metered cheaper than input would under-count).
     public static func refusal(for row: PriceRow) -> String? {
         let rates = [row.inPerMTok, row.outPerMTok] + [row.cacheReadPerMTok, row.cacheWritePerMTok].compactMap { $0 }
         guard rates.allSatisfy({ $0.isFinite && $0 >= 0 }) else {
             return "prices must be finite and zero or more dollars per million tokens"
         }
         guard rates.allSatisfy({ $0 > 0 }) else { return "zero prices are only for local providers" }
+        if let write = row.cacheWritePerMTok, write < row.inPerMTok { return "the cache-write price must be at least the input price" }
         return nil
     }
 }

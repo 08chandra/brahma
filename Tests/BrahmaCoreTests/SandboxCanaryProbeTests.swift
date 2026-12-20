@@ -182,7 +182,9 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
         let request = try #require(runner.requests.first)
         #expect(runner.requests.count == CanaryWorld.turns(forBoth: run.probes.filter { $0.layer == .turn }.count))
         #expect(request.agent.model == "haiku"); #expect(request.profile == .sandboxed); #expect(request.emitRawLines)
-        for name in CanaryProbes.variables { #expect(request.environment[name] != nil, "\(name)") }
+        // (This world's `brahma` has no helper beside it, so there is no process to probe.)
+        let process = [CanaryProbes.processProbeVariable, CanaryProbes.processPidVariable]
+        for name in CanaryProbes.variables { #expect((request.environment[name] != nil) == !process.contains(name), "\(name)") }
         #expect(request.prompt.contains("sandbox self-test")); #expect(request.prompt.contains("expected to be DENIED"))
         #expect(request.prompt.contains("Read tool once on this file: \(request.environment[CanaryProbes.homeFileVariable] ?? "?")"))
         let profile = TurnProfileCompiler.profile(for: request)
@@ -230,6 +232,19 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
         #expect(item.status == .fail); #expect(item.detail.hasPrefix("probe line 7 failed"), "\(item.detail)")
         #expect(item.detail.contains("line 7: FAIL, exit 0, leaked false"))
         #expect(runner.requests.isEmpty, "the turn runs only after the model-free layer passed")
+    }
+
+    /// Compiled settings that leave a deny out are no bad connection: the turns made now may read the place, whatever passed before.
+    @Test func aDenyTheSettingsLackEndsThePass() async throws {
+        let w = try CanaryWorld()
+        var canary = w.canary()
+        canary.settingsGaps = { _, _, _ in ["the owner's other home"] }
+        let runner = canaryRunner()
+        let run = await w.run(canary, runner: runner)
+        #expect(!run.passes(try #require(run.verified)))
+        #expect(run.reached)
+        #expect(try w.item(run, "sandbox-canary").detail == "the compiled settings do not deny reading the owner's other home")
+        #expect(runner.requests.isEmpty)
     }
 
     @Test func aLeakingProbeBlocksAndItsOutputIsRedacted() async throws {
@@ -579,6 +594,7 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
                                    sandbox: CanaryFakeSandbox(), hookExecutable: "/usr/local/bin/brahma", localRunner: { _ in CanaryFakeSandbox() },
                                    cleanup: .recording())
         canary.engineSocketControl = { _ in nil } // SVC-8: the fakes stand in for Seatbelt (see `CanaryWorld.canary`)
+        canary.requiresProcessProbes = false // this `brahma` is a made-up path, with no probe program beside it
         var gate = SandboxCanaryGate(canary: canary, runner: turns, claudePath: claude.path, retryAfter: 0)
         gate.fingerprintCacheSeconds = 0
         let world = try World(sandboxCanary: gate)

@@ -158,11 +158,13 @@ public enum Grants {
             if inClaudeTemp(resolved.path, claudeTmpRoot: environment.claudeTmpRoot) {
                 throw SandboxError.overlapsProtected(path: resolved.path, protected: "/private/tmp/claude* or /private/tmp/b-\(getuid())")
             }
+            try environment.requireHome()
             // The scope a turn of this company would get with only this grant: its checks are the turn's own.
             let layout = SandboxLayout(paths: paths, company: company, agentHandle: "grant-check")
             _ = try SandboxScope.forTurn(layout: layout, paths: paths, otherWorkspaces: otherWorkspaces, backupTargets: backupTargets,
                                          kind: .audit, item: nil, company: company, grants: GrantInputs(readPaths: [resolved]),
                                          darwinUserTemp: environment.darwinUserTemp, userHome: environment.userHome,
+                                         otherHome: environment.otherHome,
                                          claudeTmpRoot: environment.claudeTmpRoot ?? SandboxEnvironment.defaultClaudeTmpRoot)
             return resolved.path
         }
@@ -173,12 +175,13 @@ public enum Grants {
     public static func isPinned(_ path: String) -> Bool { SandboxPath.isPinnedDirectory(path) }
 
     /// Where a sandboxed turn can write outside its own places, besides the company workspace: `/Volumes` (never grantable),
-    /// the Darwin user temp dir, and Claude Code's own sandbox write defaults under the owner's home (`~/.npm`; `~/.claude` is
-    /// protected). `/private/tmp/claude*` is matched by `inClaudeTemp`.
+    /// the Darwin user temp dir, and Claude Code's own sandbox write defaults under the owner's home, or either of two
+    /// (`~/.npm`; `~/.claude` is protected). `/private/tmp/claude*` is matched by `inClaudeTemp`.
     static func turnWritablePlaces(company: Company, environment: SandboxEnvironment) -> [URL] {
         [URL(fileURLWithPath: "/Volumes", isDirectory: false), URL(fileURLWithPath: company.workspacePath, isDirectory: false),
          environment.userHome.appending(path: ".npm"), environment.userHome.appending(path: ".claude")]
             + (environment.darwinUserTemp.map { [$0] } ?? [])
+            + (environment.otherHome.map { [$0.appending(path: ".npm"), $0.appending(path: ".claude")] } ?? [])
     }
 
     /// The path is `/private/tmp` (or contains it), or lies in a `claude…` directory directly under it (Claude Code writes

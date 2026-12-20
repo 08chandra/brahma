@@ -8,7 +8,7 @@ import BrahmaCore
 /// process tier; its unit siblings are `ServiceInstallerTests`.
 @Suite(.scratch, .processTier) struct ServiceInstallerProcessTests {
     /// Ruling 6: the unmanaged child's environment is exactly the plist's allowlist, plus launchd's own `PATH` and the
-    /// session's `HOME`/`TMPDIR` (what launchd gives a job). The fake program records what it was given.
+    /// session's `HOME`/`TMPDIR` (what launchd gives a job); on a data home of its own also the user home it was given. The fake program records what it was given.
     @Test func unmanagedSpawnCarriesEnv() async throws {
         let s = try ServiceInstallerTests.setup()
         let out = try tempDir().appending(path: "env.txt")
@@ -17,7 +17,7 @@ import BrahmaCore
         let given = ["BRAHMA_HOME": s.paths.home.path, "BRAHMA_WORKSPACES": s.paths.workspaces.path, "BRAHMA_OWNER_KEY_STORE": "file",
                      "BRAHMA_SECRET_STORE": "file", "BRAHMA_CLAUDE": "/opt/claude/bin/claude", "PATH": "/Users/x/.cargo/bin:/usr/bin",
                      "ANTHROPIC_API_KEY": "sk-never-passed", "SSH_AUTH_SOCK": "/tmp/agent", "HOME": "/Users/x", "TMPDIR": "/tmp/x/",
-                     "DYLD_INSERT_LIBRARIES": "/tmp/evil.dylib", "BRAHMA_TURN_MARK": "t"]
+                     "DYLD_INSERT_LIBRARIES": "/tmp/evil.dylib", "BRAHMA_TURN_MARK": "t", "CFFIXED_USER_HOME": "/Users/x/given"]
         let pid = try UnmanagedLauncher.spawn(program: program, paths: s.paths, environment: given, defaultHome: s.fallback)
         #expect(pid > 0)
         let written = await eventually(within: .seconds(20)) {
@@ -32,7 +32,8 @@ import BrahmaCore
         for shell in ["PWD", "SHLVL", "_", "OLDPWD"] { env[shell] = nil }
         #expect(env == ["BRAHMA_HOME": BrahmaPaths.ownerCanonical(s.paths.home).path, "BRAHMA_WORKSPACES": BrahmaPaths.ownerCanonical(s.paths.workspaces).path,
                         "BRAHMA_OWNER_KEY_STORE": "file", "BRAHMA_SECRET_STORE": "file", "BRAHMA_CLAUDE": "/opt/claude/bin/claude",
-                        "PATH": UnmanagedLauncher.launchdPath, "HOME": "/Users/x", "TMPDIR": "/tmp/x/"], "\(env)")
+                        "PATH": UnmanagedLauncher.launchdPath, "HOME": "/Users/x", "TMPDIR": "/tmp/x/",
+                        "CFFIXED_USER_HOME": "/Users/x/given"], "\(env)")
         #expect(ProcessTable.entry(pid).map { $0.pgid == pid } ?? true, "the child leads a session of its own")
     }
 }

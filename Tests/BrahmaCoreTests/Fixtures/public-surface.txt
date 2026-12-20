@@ -122,9 +122,11 @@ case CadenceKind.sprint
 case CanaryExpect.denied
 case CanaryExpect.execRefused
 case CanaryExpect.noModelCall
+case CanaryExpect.processDenied
 case CanaryExpect.succeeds
 case CanaryLayers.both
 case CanaryLayers.localOnly
+case CanaryLayers.turnOnly
 case CanaryProbeError.refused
 case CanaryProbeOrigin.builtIn
 case CanaryProbeOrigin.generated

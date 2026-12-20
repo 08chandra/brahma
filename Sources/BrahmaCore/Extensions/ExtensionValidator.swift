@@ -136,14 +136,14 @@ public struct ValidationResult: Sendable {
 }
 
 /// Claude's own checks: the runner, the CLI and the scratch directory (the only writable place). `userHome` is the owner's
-/// home (the account's by default): the CLI's own directory is made readable only when it is not the home, an ancestor of
-/// it, or a protected path.
+/// home (the account's by default; nil when that is not known, and then Claude's checks do not run): the CLI's own directory is
+/// made readable only when it is not the home, an ancestor of it, or a protected path.
 public struct ClaudeCheck: Sendable {
     public var runner: any SandboxedRunner
     public var claudePath: String
     public var scratch: URL
     public var timeout: Duration = .seconds(120)
-    public var userHome: URL
+    public var userHome: URL?
     /// The owner's hold on claude updates (S7c, B17): these `claude` runs carry it like every turn.
     public var holdClaudeUpdates: Bool
 
@@ -707,7 +707,8 @@ public enum ExtensionValidator {
         env["CLAUDE_CONFIG_DIR"] = config.path
         env.removeValue(forKey: "TMPDIR")
         // The CLI's own directory is readable, unless that would widen the policy to the owner's home or a protected path (M8).
-        guard let readable = readableClaudeDirectory(check.claudePath, userHome: check.userHome) else {
+        guard let userHome = check.userHome else { return unavailable(EngineUserHome.unreadable) }
+        guard let readable = readableClaudeDirectory(check.claudePath, userHome: userHome) else {
             return unavailable("the claude binary at \(check.claudePath) sits in a directory the sandbox may not read whole")
         }
         // Plan S Task S7: the factory's `.extensionValidate` rule: the scratch (its parent resolved, itself never followed)
