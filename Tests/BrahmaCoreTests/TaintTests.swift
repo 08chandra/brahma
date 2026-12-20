@@ -232,8 +232,13 @@ import GRDB
         #expect(steps { GitClassifier.reachesNetwork(comment, meter: $0) } == 4 * comment.utf8.count)
         // A brace, or a `!` after an operator, has the text read again; both, four times.
         #expect(steps { ProgramNames.reachNetwork(comment + "{", meter: $0) } == 2 * (comment.utf8.count + 1))
-        #expect(steps { ProgramNames.reachNetwork(comment + ">!", meter: $0) } == 2 * (comment.utf8.count + 2))
-        #expect(steps { ProgramNames.reachNetwork(comment + "{>!", meter: $0) } == 4 * (comment.utf8.count + 3))
+        #expect(steps { ProgramNames.reachNetwork(comment + "\n>!", meter: $0) } == 2 * (comment.utf8.count + 3))
+        #expect(steps { ProgramNames.reachNetwork(comment + "{\n>!", meter: $0) } == 4 * (comment.utf8.count + 4))
+        // Not a `!` that is no operator's: in a text, or after a `<`, where bash and zsh both read a file named `!`.
+        for text in [">!", "<!DOCTYPE", "\n<!x"] {
+            let whole = comment + text
+            #expect(steps { ProgramNames.reachNetwork(whole, meter: $0) } == whole.utf8.count, "\(text)")
+        }
         // A command: its words once more, and its name's comparison with the patterns.
         #expect(steps { ProgramNames.reachNetwork(named, meter: $0) } == named.utf8.count + named.utf8.count + 1 + ClassifierMeter.perCommand)
         // The lines of a here-document, once more.
@@ -248,6 +253,16 @@ import GRDB
         let meter = ClassifierMeter(bytes: 0)
         _ = meter.spend(meter.limit - document.utf8.count - 10)
         #expect(ProgramNames.reachNetwork(document, meter: meter) && meter.isSpent)
+    }
+
+    /// A long build script in the text of `bash -c`, with a function, and a page in a here-document (`<!DOCTYPE`, `<!--`) or
+    /// JavaScript in quotes (`&&!x`): no reading of its own for a `!` that is no operator's, so it stays within its allowance.
+    @Test func aPageOrAScriptInABuildScriptDoesNotTaint() {
+        let steps = String(repeating: "mkdir -p out/a\n", count: 2000)
+        for text in ["cat > index.html <<EOF\n<!DOCTYPE html>\n<!-- part -->\nEOF\n", "echo \"if (a&&!b) { c() }\" > app.js\n"] {
+            #expect(!TaintPolicy.reachesNetwork("bash -c 'build() {\n\(text)\(steps)}\nbuild'"), "\(text)")
+            #expect(TaintPolicy.reachesNetwork("bash -c 'build() {\n\(text)\(steps)CURL x\n}\nbuild'"), "\(text)")
+        }
     }
 
     /// An option a wrapper is not known to have: whether it takes the next word is not known either, so the command is network.
@@ -669,6 +684,7 @@ import GRDB
         let hook = TaintPolicy.postToolHook(executable: "/usr/local/bin/brahma", database: h.db, agentId: h.eng.id)
         #expect(hook.command == "/usr/local/bin/brahma")
         #expect(hook.args == ["hook", "post-tool", "--db", h.db, "--agent", h.eng.id]); #expect(hook.onFailure == "block")
+        #expect(hook.timeout == PostToolHook.cutOff); #expect(Double(PostToolHook.cutOff) > PostToolHook.deadline + 5, "the hook ends itself first")
         var r = TurnRequest(agent: h.eng, company: h.company, prompt: "p", appendSystemPrompt: nil, mcpConfigPath: "/m.json",
                             workingDirectory: h.company.workspacePath, profile: .workspace)
         r.postToolHook = hook

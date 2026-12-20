@@ -9,16 +9,20 @@ import Foundation
 /// One hook command, always in exec form (`{"type": "command", "command": <executable>, "args": [...]}`). Claude Code wraps a
 /// shell-form hook in `CLAUDE_CODE_SHELL_PREFIX` and runs it outside the sandbox, so the prefix would refuse it and a
 /// PreToolUse hook would fail open (1b fix round 1, C1); an exec-form hook is run directly. `onFailure: "block"` keeps a hook
-/// that cannot run from letting the call through. Both verified live on 2.1.312 (`Doctor.minimumVersion`).
+/// that cannot run from letting the call through. Both verified live on 2.1.312 (`Doctor.minimumVersion`). `timeout` is in
+/// seconds (Claude Code's own default is 600); by its documentation a hook cut off there has failed, so `onFailure` applies
+/// (`LiveSandboxProbeTests` (f), run by the owner, checks that). Until it has been seen the pre-tool hook sets none: it answers
+/// by its own deadline instead (`PreToolHook.answer`).
 public struct HookCommand: Codable, Equatable, Sendable {
     public var type: String
     /// The executable (one path, no shell words).
     public var command: String
     public var args: [String]
     public var onFailure: String?
+    public var timeout: Int?
 
-    public init(command: String, args: [String], onFailure: String? = "block") {
-        type = "command"; self.command = command; self.args = args; self.onFailure = onFailure
+    public init(command: String, args: [String], onFailure: String? = "block", timeout: Int? = nil) {
+        type = "command"; self.command = command; self.args = args; self.onFailure = onFailure; self.timeout = timeout
     }
 }
 

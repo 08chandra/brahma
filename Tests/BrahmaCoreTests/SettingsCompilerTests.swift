@@ -428,7 +428,7 @@ private func pretty(_ settings: ClaudeSettings) throws -> String {
         let w = try CompileWorld()
         for profile in PermissionProfile.allCases {
             var r = w.request(profile == .sandboxed ? try w.scope(.work) : nil, profile: profile)
-            r.postToolHook = HookCommand(command: hookExe, args: ["hook", "post-tool"])
+            r.postToolHook = TaintPolicy.postToolHook(executable: hookExe, database: "/x/brahma.db", agentId: r.agent.id)
             let s = settings(r)
             let pre = try #require(s.hooks?["PreToolUse"])
             #expect(pre == [HookMatcher(matcher: "Agent|Task|Workflow",
@@ -441,6 +441,7 @@ private func pretty(_ settings: ClaudeSettings) throws -> String {
             let json = try s.json()
             #expect(json.contains("\"args\":[\"hook\",\"pre-tool\",\"--mode\",\"standard\"]"))
             #expect(json.contains("\"onFailure\":\"block\""))
+            #expect(s.hooks?["PostToolUse"]?.first?.hooks.map(\.timeout) == [PostToolHook.cutOff])
         }
         var forced = standard
         forced.subagents = .forced(model: "haiku", depth: 1, concurrent: 2)

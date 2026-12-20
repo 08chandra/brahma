@@ -341,6 +341,7 @@ enum SafetyLint {
             "Sources/BrahmaCore/Refs/TextExtract.swift": "the extractor's own 0700 call directory",
             "Sources/BrahmaCore/Runtime/Claude/GatewayConfigDir.swift": "`rename` of the engine's own per-agent gateway config folder into its quarantine (the entry itself, after `requireOwnDirectory`)",
             "Sources/BrahmaCore/Safety/CanaryProbeSet.swift": "a call of the injected `unlink(url, root)` hook (bounded by its root), and a fake's record of it; not the C call",
+            "Sources/BrahmaCore/Safety/HookCalls.swift": "the post-tool hook's own empty files under `<home>/run/taint-calls` (`isSafeId` names): `unlink` of one",
             "Sources/BrahmaCore/Safety/SandboxCanary.swift": "the canary's own scratch directory",
             "Sources/BrahmaCore/Safety/Secrets.swift": "its own temp file for an atomic write, `rename`d into place or `unlink`ed",
             "Sources/BrahmaCore/Safety/Taint.swift": "the taint flag and pending-taint files the engine writes under `<home>/run` (`isSafeId` names): `rename` of its own temp file, `unlink` of a flag or a stale temp (`lstat`: regular files only)",

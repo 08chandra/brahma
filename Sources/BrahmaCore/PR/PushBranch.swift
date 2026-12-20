@@ -159,12 +159,13 @@ public struct PushBranchStage: Sendable {
         }
     }
 
-    /// Whether a session that produced the item's change is tainted: its owner agent's, and (X8 final wave, red-team R3) every
+    /// Whether a session that produced the item's change is tainted (`Store.currentTaint`: its row, or what its hook left): its
+    /// owner agent's, and (X8 final wave, red-team R3) every
     /// other session known to have worked it — the lease holder's and each agent's that ran a work or plan turn on the item —
     /// or any such turn of the item that read outside content (`turn.taintedAt`). An item with no owner is no longer clean by
     /// default: it is clean only when no session that worked it is tainted (an owner-made change, no agent turn, is clean).
     static func sessionTainted(_ item: WorkItem, store: Store) throws -> Bool {
-        let (agentIds, turnTainted) = try store.writer.read { db -> (Set<String>, Bool) in
+        try store.writer.read { db in
             var ids = Set(try String.fetchAll(db, sql: """
                 SELECT DISTINCT agentId FROM turn WHERE itemId = ? AND kind IN ('work', 'plan')
                 """, arguments: [item.id]))
@@ -173,15 +174,11 @@ public struct PushBranchStage: Sendable {
             let tainted = try Int.fetchOne(db, sql: """
                 SELECT COUNT(*) FROM turn WHERE itemId = ? AND kind IN ('work', 'plan') AND taintedAt IS NOT NULL
                 """, arguments: [item.id]) ?? 0
-            return (ids, tainted > 0)
+            if tainted > 0 { return true }
+            // (An agent the store no longer has cannot be shown clean: tainted.)
+            for id in ids.sorted() where try Store.currentTaint(db: db, agentId: id, home: store.dataHome) != nil { return true }
+            return false
         }
-        if turnTainted { return true }
-        for id in agentIds.sorted() {
-            // An agent the store no longer has cannot be shown clean: tainted.
-            guard let agent = try store.agent(id: id) else { return true }
-            if agent.sessionTainted { return true }
-        }
-        return false
     }
 
     /// The landing's record, compare-and-set (`Store.recordPushStage`): false when the landing moved on meanwhile.

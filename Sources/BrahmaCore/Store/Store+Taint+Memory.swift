@@ -11,6 +11,7 @@ extension Store {
     /// - its session is tainted (`agent.sessionTainted`): the newest source the session recorded (`agent.taintSources`), else the
     ///   newest non-nil `taintSource` among its turns since its last fresh-session turn, else `"session"`;
     /// - else, its taint flag file exists (a hook error, fail closed): `"hook-error"`;
+    /// - else, a hook left one of its calls unchecked (`HookCalls`): `TaintPolicy.uncheckedSource`;
     /// - else nil.
     /// An agent row that cannot be read counts as tainted (`"session"`).
     public func currentTaint(agentId: String, paths: BrahmaPaths) throws -> String? {
@@ -38,6 +39,7 @@ extension Store {
             // An id the flag path cannot name reads as flagged: fail closed.
             guard let flag = TaintFlag.url(home: home, agentId: agentId) else { return TaintPolicy.hookErrorSource }
             if TaintFlag.exists(flag) { return TaintPolicy.hookErrorSource }
+            if HookCalls.left(home: home, agentId: agentId) { return TaintPolicy.uncheckedSource }
         }
         return nil
     }

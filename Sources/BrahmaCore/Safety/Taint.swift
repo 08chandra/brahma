@@ -63,13 +63,17 @@ public enum TaintPolicy {
         "(^|[^A-Za-z0-9_])gh[[:space:]]",
     ]
 
-    /// The gate a CLI build must pass before a fan-out turn is trusted to report its sub-agents' calls (`hookGate`).
+    /// The gate a CLI build must pass before a fan-out turn is trusted to report its sub-agents' calls (`hookGate`). It shows that
+    /// the hook fires for them, not that every one ran: a hook that never starts, dies before it has made its file or refuses its
+    /// agent leaves no mark for such a call (`HookCalls`).
     public static let postToolGate = "V-1"
 
     /// Pre-taint's source, recorded on the turn.
     public static let preTaintSource = "sub-agents (PostToolUse unverified for this CLI)"
     /// What the post-tool hook records when it could not read its input or reach the database.
     public static let hookErrorSource = "hook-error"
+    /// The source of a call whose hook ended before it was classified (`HookCalls`).
+    public static let uncheckedSource = "a tool call Brahma could not check: its hook was stopped"
 
     /// The pre-tool hook's reason for `Agent`, `Task` and `Workflow` on a tainted session.
     public static let fanOutDenied = "This session read outside content; sub-agents and workflows are off until a fresh session."
@@ -201,7 +205,8 @@ public enum TaintPolicy {
 
     /// `<executable> hook post-tool --db <db> --agent <id>`: the PostToolUse hook every turn carries (exec form).
     public static func postToolHook(executable: String, database: String, agentId: String) -> HookCommand {
-        HookCommand(command: executable, args: ["hook", "post-tool", "--db", database, "--agent", agentId])
+        HookCommand(command: executable, args: ["hook", "post-tool", "--db", database, "--agent", agentId],
+                    timeout: PostToolHook.cutOff)
     }
 
     static func flat(_ text: String) -> String { UntrustedBlock.flat(text) }
@@ -749,16 +754,7 @@ public enum PostToolHook {
         }
         let home = URL(fileURLWithPath: database).deletingLastPathComponent()
         func failClosed(_ why: String, _ store: Store?) -> Outcome {
-            let flagged = TaintFlag.write(home: home, agentId: agentId, source: TaintPolicy.hookErrorSource)
-            var marked = false
-            var markError: (any Error)?
-            do {
-                let s = try store ?? open(database)
-                try s.markTainted(agentId: agentId, source: TaintPolicy.hookErrorSource, now: now)
-                marked = true
-            } catch { markError = error }
-            if flagged || marked { return .failedClosed(why) }
-            return .unrecorded("\(why); neither the taint flag nor the database mark could be written (\(markError.map { "\($0)" } ?? "unknown"))")
+            Self.failClosed(why, store: store, database: database, agentId: agentId, home: home, now: now, open: open)
         }
         let value: JSONValue
         do { value = try JSONDecoder().decode(JSONValue.self, from: stdin) } catch {
@@ -811,6 +807,21 @@ public enum PostToolHook {
             } catch { lastError = error }
         }
         return failClosed("the taint could not be recorded: \(lastError.map { "\($0)" } ?? "unknown")", nil)
+    }
+
+    /// The flag file, then the database mark: what is written when the call's taint could not be.
+    static func failClosed(_ why: String, store: Store? = nil, database: String, agentId: String, home: URL, now: Date = Store.now(),
+                           open: (String) throws -> Store) -> Outcome {
+        let flagged = TaintFlag.write(home: home, agentId: agentId, source: TaintPolicy.hookErrorSource)
+        var marked = false
+        var markError: (any Error)?
+        do {
+            let s = try store ?? open(database)
+            try s.markTainted(agentId: agentId, source: TaintPolicy.hookErrorSource, now: now)
+            marked = true
+        } catch { markError = error }
+        if flagged || marked { return .failedClosed(why) }
+        return .unrecorded("\(why); neither the taint flag nor the database mark could be written (\(markError.map { "\($0)" } ?? "unknown"))")
     }
 }
 

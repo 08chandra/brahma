@@ -330,7 +330,9 @@ public struct CompanyTools: Sendable {
         // DB1-R16 wave: a post-tool hook that met a schema mismatch hands its source over in a pending file
         // (`PendingTaint`) the engine absorbs only at turn end: until then it taints the session here too (fail closed).
         let pending = pendingTaint.map(TaintFlag.exists) ?? false
-        let flagged = taintFlag.map(TaintFlag.exists) ?? false || pending
+        // A call whose hook ended before it was checked (`HookCalls`) counts as outside content.
+        let unchecked = uncheckedCall
+        let flagged = taintFlag.map(TaintFlag.exists) ?? false || pending || unchecked
         // S19: the verdict of a review or audit turn is the only high-risk call a tainted session keeps (refusing it would
         // deadlock the review); everything else the turn writes carries the taint.
         if name == "review" || name == "audit", try verdictTurn(name) {
@@ -350,11 +352,18 @@ public struct CompanyTools: Sendable {
         var source = me.sessionTainted ? (try? store.latestTaintSource(agentId: agentId)) ?? nil : nil
         if source == nil, flagged { source = taintFlag.flatMap(TaintFlag.source) }
         if source == nil, pending { source = pendingTaint.flatMap { PendingTaint.sources($0).first } }
+        if source == nil, unchecked { source = TaintPolicy.uncheckedSource }
         throw ToolError(engineText: TaintPolicy.refusal(tool: name, source: source ?? "outside content"))
     }
 
     /// `<home>/run/taint-pending/<agent>` (`PendingTaint`), next to the database.
     var pendingTaint: URL? { store.dataHome.flatMap { PendingTaint.url(home: $0, agentId: agentId) } }
+
+    /// Whether a hook left one of the session's calls unchecked (`HookCalls`).
+    var uncheckedCall: Bool {
+        guard let home = store.dataHome else { return false }
+        return HookCalls.left(home: home, agentId: agentId)
+    }
 
     /// Whether this server belongs to the turn kind whose verdict `name` is (S19): `review` on a review turn, `audit` on an audit
     /// turn, by the turn's own recorded kind as well as the server's credential. Without a turn (in-process tools) the
@@ -759,6 +768,7 @@ extension CompanyTools {
             if let pending = pendingTaint, TaintFlag.exists(pending) {
                 return .tainted(reason: PendingTaint.sources(pending).first ?? "outside content")
             }
+            if uncheckedCall { return .tainted(reason: TaintPolicy.uncheckedSource) }
             return .clean
         } catch {
             return .tainted(reason: "unknown session")

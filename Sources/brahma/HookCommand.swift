@@ -22,18 +22,20 @@ struct HookGroup: ParsableCommand {
             // Ruling C6-3: a turn's hook is an agent process before anything opens a Store.
             OwnerPrincipal.enterAgentProcess()
             signal(SIGPIPE, SIG_IGN)
-            let input = FileHandle.standardInput.readDataToEndOfFile()
-            // A foreign agent is never this turn's: its session counts as tainted (fail closed).
-            let foreign = agent != nil && ProcessInfo.processInfo.environment["BRAHMA_AGENT_ID"].map { $0 != agent } == true
-            // An unknown mode is never Ultra: workflows stay denied.
-            let context = PreToolHook.Context(mode: WorkMode(rawValue: mode) ?? .standard, subagents: subagents,
-                                              tainted: foreign || PreToolHook.Context.tainted(flagFile: taintFile, database: db, agentId: agent))
-            if let out = PreToolHook.run(stdin: input, context: context) { print(out) }
+            let out = PreToolHook.answer(input: { FileHandle.standardInput.readDataToEndOfFile() }, context: {
+                // A foreign agent is never this turn's: its session counts as tainted (fail closed).
+                let foreign = agent != nil && ProcessInfo.processInfo.environment["BRAHMA_AGENT_ID"].map { $0 != agent } == true
+                // An unknown mode is never Ultra: workflows stay denied.
+                return PreToolHook.Context(mode: WorkMode(rawValue: mode) ?? .standard, subagents: subagents,
+                                           tainted: foreign || PreToolHook.Context.tainted(flagFile: taintFile, database: db, agentId: agent))
+            })
+            if let out { print(out) }
         }
     }
 
     /// PostToolUse (Task 10): records the taint a tool call carries. Any error fails closed (the flag file, the database mark)
-    /// and exits 0; when neither could be written it says so on stderr and exits 1 (S4 fix round 1).
+    /// and exits 0, and a call it does not finish stays behind as a file the engine reads (`HookCalls`); when nothing could be
+    /// written it says so on stderr and exits 1 (S4 fix round 1).
     struct PostTool: ParsableCommand {
         static let configuration = CommandConfiguration(commandName: "post-tool", abstract: "Brahma's PostToolUse taint hook (Task 10).")
 
@@ -44,8 +46,9 @@ struct HookGroup: ParsableCommand {
             // Ruling C6-3: a turn's hook is an agent process before anything opens a Store.
             OwnerPrincipal.enterAgentProcess()
             signal(SIGPIPE, SIG_IGN)
-            let input = FileHandle.standardInput.readDataToEndOfFile()
-            let outcome = PostToolHook.handle(stdin: input, database: db, agentId: agent, environment: ProcessInfo.processInfo.environment)
+            let outcome = PostToolHook.run(database: db, agentId: agent, environment: ProcessInfo.processInfo.environment) {
+                FileHandle.standardInput.readDataToEndOfFile()
+            }
             switch outcome {
             case .clean, .tainted: break
             case .refused(let why): FileHandle.standardError.write(Data("brahma hook post-tool: \(why)\n".utf8))

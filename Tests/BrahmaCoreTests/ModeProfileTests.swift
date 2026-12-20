@@ -177,7 +177,7 @@ private let allModes = [quick, standard, deep, deepOpus]
             let hook = (pre[0]["hooks"] as? [[String: Any]])?.first
             #expect(hook?["command"] as? String == hookExe)
             #expect(hook?["args"] as? [String] == ["hook", "pre-tool", "--mode", d.mode.rawValue])
-            #expect(hook?["onFailure"] as? String == "block")
+            #expect(hook?["onFailure"] as? String == "block"); #expect(hook?["timeout"] == nil, "it answers by its own deadline")
         }
         // Exec form passes the executable as one argv element: no shell quoting, whatever the path holds.
         let odd = TurnProfileCompiler.preToolHook(executable: "/x/it's", mode: .standard, subagents: true)
