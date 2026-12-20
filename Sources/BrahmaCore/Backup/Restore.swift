@@ -113,6 +113,9 @@ public enum DBOpeners {
     }
 }
 
+/// The two places around the restore's rename where its process may die (`BackupService.restoreFault`).
+package enum RestoreFaultPoint: String, Sendable { case beforeSwap, swapped }
+
 /// The restore marker `<home>/run/restored-at`. It holds only the nonce of a `restoreEvent` row; the marker by itself grants
 /// nothing. It is honoured only when it is a regular file (never a link) in this user's private `run/` directory, owned by this
 /// user, mode 0600, at most `maxBytes`, and its nonce names a restore event the database has not taken up yet.
@@ -482,14 +485,16 @@ extension BackupService {
     /// 1. checkpoint (`TRUNCATE`) the live database and snapshot it (`.preRestore`), then close it;
     /// 2. keep a byte copy as `brahma.sqlite.pre-restore-<stamp>` (with the `-wal`/`-shm` beside it when the checkpoint failed);
     /// 3. copy the snapshot to `brahma.sqlite.restoring`, migrate it and write into it what must not roll back
-    ///    (`RestoreCarry`, final review I3: the owner's stop, so the engine comes back stopped; the live database's grant
+    ///    (`RestoreCarry`, final review I3: the owner's stop, so the engine comes back stopped, saying until the last step that
+    ///    the restore has not finished, `UnfinishedRestore`; the live database's grant
     ///    revocations and used-up uses; every taint mark; the machine-wide lab mark), then fsync it;
     /// 4. `rename(2)` it over `brahma.sqlite`: there is never a moment without a database;
     /// 5. remove the stale `-wal` and `-shm`;
     /// 6. record the restore in the restored database (`restoreEvent` with a random nonce, and each company's recorded
     ///    `mainCommit` in `restoreMain`) and write the nonce to the restore marker, before anything else can fail;
     /// 7. rebuild every FTS index (`VACUUM` may have renumbered the implicit rowids the external-content indexes point at) and
-    ///    run their integrity check.
+    ///    run their integrity check;
+    /// 10. the stop and the alerts say that the restore is done (`RestoreTelling.finish`).
     ///
     /// With `withFiles` the data home's files are put back from `plan.homeSnapshot` (`HomeSnapshot.restore`) right after step 5, and
     /// the purged files the carry redid are removed again, before steps 6 and 7 (so the note states what happened): that snapshot is
@@ -574,6 +579,7 @@ extension BackupService {
                 do { carried = .read(try live.read { db in try RestoreCarry.read(db) }) } catch { carried = .unreadable("\(error)") }
                 var service = self
                 service.writer = live
+                service.sparing = plan.snapshot
                 do { preSnapshot = try service.snapshot(reason: .preRestore) } catch {
                     warnings.append("could not take a verified snapshot of the current database (\(error)); the byte copy below is kept")
                 }
@@ -592,9 +598,11 @@ extension BackupService {
                         chmod(previous.path + suffix, 0o600)
                         kept.append(previous.lastPathComponent + suffix)
                     }
+                    for name in kept { try Self.syncFile(sibling.appending(path: name)) }
                     warnings.append("the current database could not be checkpointed (\(Self.flatText(checkpointProblem))); "
                         + (kept.isEmpty ? "it had no -wal/-shm to keep" : "its log was kept beside the byte copy: \(kept.joined(separator: ", "))"))
                 }
+                try Self.syncFile(previous)
             } catch { throw RestoreError.failed("could not keep a copy of the current database: \(error)") }
             pruneByteCopies()
         }
@@ -611,13 +619,16 @@ extension BackupService {
         // 3b. The staged copy is brought to this schema and given what must not roll back (I3): the owner's stop, the live
         // database's grant ends and taint marks, the machine-wide lab mark. Done before the rename, so the database at the live
         // path never lacks them; a failure here changes nothing.
+        let telling: RestoreTelling
         do {
             // Git's captured output for the restore's listing (Ruling 22) goes under the data home's `tmp`; without it, nothing
             // is listed (the restore epoch then fails closed).
             let gitTemp = home.appending(path: "tmp", directoryHint: .isDirectory)
             let gitTempRoot: URL? = (try? BrahmaPaths.ensurePrivateDirectory(gitTemp)) != nil ? gitTemp : nil
             let carriedForward = try Self.carryForward(carried, into: staging, snapshot: plan.snapshot.lastPathComponent, now: now(),
-                                                       gitTempRoot: gitTempRoot, redact: redactor?.redact, redactorSkipped: redactor?.skipped ?? [])
+                                                       gitTempRoot: gitTempRoot, redact: redactor?.redact, redactorSkipped: redactor?.skipped ?? [],
+                                                       unfinished: UnfinishedRestore.sentence(plan, rebuilt: alreadyStaged, withFiles: withFiles))
+            telling = carriedForward.telling
             warnings += carriedForward.notes
             purgedFiles = carriedForward.files
             try Self.syncFile(staging)
@@ -627,8 +638,11 @@ extension BackupService {
         }
 
         // 4. and 5. The old log is empty after the checkpoint (or kept beside the byte copy); removing it first means the
-        // renamed file never meets a stale one.
+        // renamed file never meets a stale one. The copies and the staged file are on the disk by now, with their names, so a power
+        // loss from here on finds either database (the old one without a log that could not be emptied: that is with the copy).
+        Self.syncDirectory(sibling)
         try openersCheck()
+        restoreFault(.beforeSwap)
         for suffix in ["-wal", "-shm"] { try? fm.removeItem(atPath: database.path + suffix) }
         guard rename(staging.path, database.path) == 0 else {
             let code = errno
@@ -637,6 +651,7 @@ extension BackupService {
         }
         for suffix in ["-wal", "-shm"] { try? fm.removeItem(atPath: database.path + suffix) }
         Self.syncDirectory(sibling)
+        restoreFault(.swapped)
 
         let queue: DatabaseQueue
         do { queue = try DatabaseQueue(path: database.path) } catch {
@@ -707,6 +722,12 @@ extension BackupService {
         if let filesFailure {
             throw RestoreError.failed(filesFailure + (removal.isEmpty ? "" : "; " + removal.joined(separator: "; ")))
         }
+        // 10. Everything is done and on the disk: only now the stop and the alerts say so.
+        Self.syncDirectory(sibling)
+        do { try queue.write { db in try telling.finish(db) } } catch {
+            throw RestoreError.failed("restored, but the note that the restore has not finished could not be replaced (\(error)); "
+                + "run 'brahma restore' again, or resume all the same (brahma resume --anyway)")
+        }
         var outcome = RestoreOutcome(previousCopy: hadDatabase ? previous : nil, preRestoreSnapshot: preSnapshot, warnings: warnings)
         outcome.filesRestored = filesRestored
         outcome.filesPreRestore = filesPreRestore
@@ -763,14 +784,15 @@ extension BackupService {
     /// Migrates the staged snapshot and writes `RestoreCarry.apply` into it in one transaction, then empties its log and closes
     /// it, so the file renamed into place holds everything. Returns the notes for the owner.
     static func carryForward(_ live: RestoreCarry.Live, into staged: URL, snapshot: String, now: Date, gitTempRoot: URL? = nil,
-                             redact: ((String) throws -> String)? = nil, redactorSkipped: [String] = []) throws -> (notes: [String], files: [RestoreCarry.PurgedFiles]) {
+                             redact: ((String) throws -> String)? = nil, redactorSkipped: [String] = [], unfinished: String? = nil)
+        throws -> (notes: [String], files: [RestoreCarry.PurgedFiles], telling: RestoreTelling) {
         let queue = try DatabaseQueue(path: staged.path)
         var closed = false
         defer { if !closed { try? queue.close() } }
         try Migrations.migrator().migrate(queue)
         let notes = try queue.write { db in
             let notes = try RestoreCarry.apply(live, to: db, snapshot: snapshot, now: now, gitTempRoot: gitTempRoot, redact: redact,
-                                               redactorSkipped: redactorSkipped)
+                                               redactorSkipped: redactorSkipped, unfinished: unfinished)
             // Plan P (POL-1 review): the database is about to be replaced, so its change counters may go back; a new epoch,
             // in the file renamed into place, makes every reader reload everything whatever a later step does.
             try ChangeTopics.rotateEpoch(db)
@@ -821,7 +843,7 @@ extension BackupService {
     static func syncDirectory(_ url: URL) {
         let fd = open(url.path, O_RDONLY)
         guard fd >= 0 else { return }
-        fsync(fd)
+        _ = flush(fd)
         close(fd)
     }
 

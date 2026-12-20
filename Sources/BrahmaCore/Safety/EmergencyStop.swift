@@ -14,7 +14,7 @@ public struct EngineStopRow: Codable, Equatable, Sendable, FetchableRecord, Pers
 
     var id: Int = 1
     public var since: Date
-    /// Who pressed it: `owner`, `cli` or `app`.
+    /// Who pressed it: `owner`, `cli` or `app`; `restore` after a restore, `UnfinishedRestore.by` until it has finished.
     public var by: String
     public var note: String?
 
@@ -87,6 +87,10 @@ extension Store {
     public func engineStopped() throws -> EngineStopRow? {
         try writer.read { db in try EngineStopRow.fetchOne(db, key: 1) }
     }
+
+    /// The restore that has not finished, if the stop that stands is its own; nil after it finished, and once the owner resumed
+    /// all the same. The one answer for `brahma status`, `brahma resume`, `brahma backup now`, the backup jobs and the app.
+    package func unfinishedRestore() throws -> UnfinishedRestore? { try engineStopped()?.unfinishedRestore }
 
     /// In-transaction `engineStopped` (nil on a database older than `v5-stop`).
     static func engineStopped(_ db: Database) throws -> EngineStopRow? {

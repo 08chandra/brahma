@@ -55,6 +55,10 @@ public struct BackupService: Sendable {
     var integrityCheck: @Sendable (URL) -> [String] = { BackupService.integrity(of: $0) }
     /// `DBOpeners.engineOpenersGrace` (tests shorten it).
     var openersGrace: TimeInterval = DBOpeners.engineOpenersGrace
+    /// Called around the restore's rename (tests kill the process there).
+    package var restoreFault: @Sendable (RestoreFaultPoint) -> Void = { _ in }
+    /// The snapshot a restore is about to read: never pruned.
+    var sparing: URL?
     /// Removes one old bundle strictly under its company's folder (`BoundedRemoval`).
     var pruneBundle: @Sendable (URL, URL) throws -> Void = { try BoundedRemoval.remove($0, strictlyUnder: $1) }
     /// The restore's search-index rebuild and check (step 7 of `restore`).
@@ -169,15 +173,29 @@ public struct BackupService: Sendable {
     }
 
     func prune(_ reason: BackupReason) {
+        // A restore that has not finished is to be repeated from its snapshot: none is pruned until then (nor while that can't
+        // be read).
+        guard let writer else { return }
+        do { if try writer.read({ db in try Store.engineStopped(db) })?.unfinishedRestore != nil { return } } catch { return }
         let keep = Self.keep[reason] ?? 10
         let mine = list().filter { $0.reason == reason }
-        for old in mine.dropFirst(keep) { try? BoundedRemoval.remove(old.url, strictlyUnder: dbBackups) }   // Plan S combine (pathRemove)
+        let spared = sparing?.resolvingSymlinksInPath().path
+        for old in mine.dropFirst(keep) where old.url.resolvingSymlinksInPath().path != spared { try? BoundedRemoval.remove(old.url, strictlyUnder: dbBackups) }   // Plan S combine (pathRemove)
     }
 
     static func syncFile(_ url: URL) throws {
         let handle = try FileHandle(forUpdating: url)
         defer { try? handle.close() }
-        try handle.synchronize()
+        guard flush(handle.fileDescriptor) else { throw BackupError.io("could not write \(url.lastPathComponent) through to the disk (errno \(errno))") }
+    }
+
+    /// Through the drive's own cache as well: a plain `fsync` on macOS leaves the drive free to write a later rename first. A
+    /// file system without it gets the plain one.
+    static func flush(_ fd: Int32) -> Bool {
+        #if canImport(Darwin)
+        if fcntl(fd, F_FULLFSYNC) == 0 { return true }
+        #endif
+        return fsync(fd) == 0
     }
 
     // MARK: Repo bundles

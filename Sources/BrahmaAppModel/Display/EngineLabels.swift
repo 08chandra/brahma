@@ -16,6 +16,8 @@ extension HostingProviderID {
 public enum EngineLabels {
     public static let stopConfirm: Shown = .engine("Stop every agent, check, preview and deploy in all companies now? Nothing runs until you resume.")
     public static let stopBanner: Shown = .engine("Everything is stopped. Resume when you're ready.")
+    /// The stop of a restore that has not finished, while the sentence naming its snapshot can't be shown.
+    static let unfinishedRestoreBanner: Shown = .engine("A restore has not finished. Run it again before you resume; brahma status in Terminal says how.")
     public static let stopButton: Shown = .engine("STOP EVERYTHING")
     public static let fullWarning: Shown = .engine("Full lets agents do anything your account can, including installing software and reading your files.")
     public static let testKeyCaption: Shown = .engine("Test keys are given to agents as environment variables. Other keys stay with the engine.")

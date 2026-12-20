@@ -9,7 +9,7 @@ struct MainWindow: View {
         Group {
             switch delegate.boot {
             case .success(let booted)?:
-                Shell(model: booted.model)
+                Shell(model: booted.model, resume: { delegate.resumeAfterStop(booted.model) })
             case .failure(let error)?:
                 StartupErrorView(error: error)
             case nil:
@@ -29,6 +29,7 @@ struct MainWindow: View {
 /// Top bar across the window; below it rail | sidebar | detail, all on solid backgrounds (no vibrancy).
 private struct Shell: View {
     @Bindable var model: AppModel
+    let resume: () -> Void
     @State private var sidebarWidth: CGFloat = 220
     /// The plan-tier alert is shown once per reported mismatch; "Not now" hides it until the text changes.
     @State private var dismissedPlanAlert: Shown?
@@ -57,7 +58,7 @@ private struct Shell: View {
                                  canRetryHold: model.canRetryEngine, retryHold: { Task { await model.retryEngine() } },
                                  secrets: model.shownSecretsBanner, loadSecrets: { Task { await model.loadSecrets() } },
                                  sandbox: model.shownSandboxBanner, openInbox: { model.select(.inbox) },
-                                 stopped: model.shownStopBanner, resume: { Task { await model.resumeAfterStop() } })
+                                 stopped: model.shownStopBanner, resume: resume)
                     DetailView(model: model)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }

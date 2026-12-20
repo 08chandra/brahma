@@ -61,10 +61,14 @@ struct StopCommand: ParsableCommand {
 
 struct ResumeCommand: ParsableCommand {
     static let configuration = CommandConfiguration(commandName: "resume", abstract: "End the owner's stop: scheduling starts again (owner only).")
+    @Flag(help: "Resume although a restore has not finished.") var anyway = false
 
     func run() throws {
         try requireOwnerShell()
         let (store, _) = try openStore()
+        if !anyway, let restore = try store.unfinishedRestore() {
+            throw fail("\(restore.sentence) (nothing was resumed; to resume all the same: brahma resume --anyway)")
+        }
         print(try store.resumeAfterStop(now: Date()) ? "Resumed: agents may run again." : "Not stopped.")
     }
 }

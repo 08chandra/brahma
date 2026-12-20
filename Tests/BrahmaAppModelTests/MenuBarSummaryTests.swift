@@ -92,6 +92,19 @@ import BrahmaCore
         #expect(try store.engineStopped() == nil)
         #expect(!model.isStopped && model.stopBanner == nil && !model.menuBar.stopped)
 
+        // SVC-10: a restore that has not finished says so in the banner, and Resume asks first; the ordinary stop does not.
+        #expect(model.shownUnfinishedRestore == nil)
+        let sentence = "The restore of x.sqlite has not finished. Run this before you resume: brahma restore /b/x.sqlite"
+        try await store.writer.write { db in
+            try EngineStopRow(since: Date(), by: "unfinished restore", note: sentence + "\nnothing you had turned off was rolled back").insert(db)
+        }
+        await model.tick(forceSnapshot: true)
+        #expect(model.stopBanner == sentence)
+        #expect(model.shownStopBanner == model.shownUnfinishedRestore)
+        #expect(model.appWideGate.isRead ? model.shownStopBanner?.text == sentence : model.shownStopBanner == EngineLabels.unfinishedRestoreBanner)
+        await model.resumeAfterStop()
+        #expect(model.shownStopBanner == nil && model.shownUnfinishedRestore == nil)
+
         let row = EngineStopRow(since: Date(timeIntervalSince1970: 0), by: "cli", note: nil)
         let utc = try #require(TimeZone(identifier: "UTC"))
         #expect(MenuBarSummary.make(companies: [], engine: nil, stop: row, timeZone: utc).stopLine == "STOPPED by the owner since 00:00")
