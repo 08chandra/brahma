@@ -177,6 +177,89 @@ struct LateRequestTests {
         try await h.waitFor { $0 == .running }
         #expect(try await h.stop() == 0)
     }
+
+    /// A window that closed while its subscription waited for the proof check leaves nothing behind.
+    @Test func aLateSubscriptionOfAClientThatIsGoneIsNotKept() async throws {
+        let h = try ServiceHarness(), read = VerdictTests.HeldRead()
+        var deps = h.deps()
+        let leaders = deps.turnLeaders
+        deps.turnLeaders = { paths, store in
+            read.pass()
+            return try leaders(paths, store)
+        }
+        h.start(deps)
+        try await h.waitFor { $0 == .running }
+        let app = h.client(), key = h.ownerKey, core = h.service.core
+        _ = try await app.status()
+        read.arm()
+        await #expect(throws: (any Error).self) {
+            _ = try await app.send(Subscribe(streams: [.log, .changes]), ownerKey: key, timeout: .milliseconds(300))
+        }
+        await read.entered.wait()
+        await app.close()
+        try await h.waitForNoConnections()
+        read.letGo()
+        try await Task.sleep(for: .seconds(1))
+        #expect(await core.subscribers.isEmpty)
+        #expect(await core.changeFeed.subscriberCount == 0)
+        #expect(try await h.stop() == 0)
+    }
+
+    /// The secrets were loaded for an engine that was suspended and resumed meanwhile: not what the engine that runs now holds.
+    @Test func aLoadForAnEngineThatIsGoneIsNotASuccess() async throws {
+        let h = try ServiceHarness(), read = VerdictTests.HeldRead()
+        var deps = h.deps()
+        deps.loadSecrets = { _, _ in read.pass() }
+        h.start(deps)
+        try await h.waitFor { $0 == .running }
+        let app = h.client(), key = h.ownerKey
+        read.arm()
+        let asked = Task { try await app.send(LoadSecrets(interactive: true), ownerKey: key, timeout: .seconds(60)) }
+        await read.entered.wait()
+        try await VerdictTests.swapStore(h, h.service.core)
+        read.letGo()
+        await #expect(throws: ServiceCore.changingState) { _ = try await asked.value }
+        await app.close()
+        #expect(try await h.stop() == 0)
+    }
+
+    /// Two checks at once: the newer one's report stands.
+    @Test func anOlderCheckDoesNotReplaceANewerOne() async throws {
+        let h = try ServiceHarness(), read = VerdictTests.HeldRead(), calls = Counter()
+        var deps = h.deps()
+        let old = DoctorReport(cliVersion: "old", items: [], checkedAt: Date(timeIntervalSince1970: 1))
+        deps.freshDoctor = { _, _ in
+            guard calls.next() == 1 else { return DoctorReport(cliVersion: "new", items: [], checkedAt: Date()) }
+            await withCheckedContinuation { c in Thread.detachNewThread { read.pass(); c.resume() } }  // scope-escape: waits for the test's word; makes no scratch dirs
+            return old
+        }
+        h.start(deps)
+        try await h.waitFor { $0 == .running }
+        let app = h.client(), key = h.ownerKey, core = h.service.core
+        read.arm()
+        _ = try await app.send(Recheck(), ownerKey: key)
+        await read.entered.wait()
+        _ = try await app.send(Recheck(), ownerKey: key)
+        try await eventuallyAsync { await core.lastDoctor?.cliVersion == "new" }
+        read.letGo()
+        try await Task.sleep(for: .seconds(1))
+        #expect(await core.lastDoctor?.cliVersion == "new")
+        await app.close()
+        #expect(try await h.stop() == 0)
+    }
+
+    /// A nudge's tick that comes after the engine's stop starts nothing.
+    @Test func aTickAfterTheStopStartsNothing() async throws {
+        let h = try ServiceHarness(), runner = StubRunner(mode: .hangUntilCancelled)
+        let (_, ceo) = try ServiceLifecycleTests.seed(h)
+        let engine = h.deps(runner: runner).makeOrchestrator(h.store, EngineTools(claudePath: "/usr/bin/true", mcpExecutable: "/tmp/brahma"), nil)
+        try await engine.start()
+        _ = await engine.shutdown(bound: .seconds(5))
+        await engine.tick()
+        try await Task.sleep(for: .seconds(1))
+        let state = try h.store.agent(id: ceo.id)?.state
+        #expect(state == .ready && runner.requestCount == 0, "\(String(describing: state)), \(runner.requestCount) started")
+    }
 }
 
 extension ServiceCore {

@@ -1118,6 +1118,8 @@ actor ServiceCore: ServiceRequestHandling {
         case .subscribeState, .subscribeLog, .subscribeChanges:
             let request: Subscribe
             do { request = try envelope.decodeStrict(Subscribe.self) } catch { return IPCServer.refusal(to: envelope, .refused("malformed request")) }
+            // `closed` ran already for a client that is gone: nothing would take its subscription out again.
+            if let dropped = dropped(envelope, key, connection) { return dropped }
             // SVC-5 fix-check: subscriptions with no owner proof (the state stream) are capped, so they cannot hold the slots.
             // Proved means the row needs the proof, so it was checked: a `proof` on a row that needs none says nothing. At the
             // cap, the one that did nothing for longest goes, so none keeps its place for good.
@@ -1243,6 +1245,8 @@ actor ServiceCore: ServiceRequestHandling {
     }
 
     func setDoctor(_ report: DoctorReport, unsaved: (any Error)? = nil) {
+        // Two checks at once: the one begun last stands.
+        if let last = lastDoctor, report.isOlder(than: last) { return }
         lastDoctor = report
         // A newer report stands: the start's is not written over it later.
         unsavedStartReport = nil
@@ -1277,6 +1281,8 @@ actor ServiceCore: ServiceRequestHandling {
             }
         }
         if let failure { return IPCServer.refusal(to: envelope, .refused("the secrets could not be loaded: \(failure)")) }
+        // Loaded for an engine that a suspend ended meanwhile: the one that runs now may not hold them.
+        guard self.store === store else { return IPCServer.refusal(to: envelope, Self.changingState) }
         return Self.answer(to: envelope, Ack())
     }
 

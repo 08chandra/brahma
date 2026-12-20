@@ -39,6 +39,10 @@ public struct DoctorReport: Codable, Equatable, Sendable {
     public var ok: Bool { !items.contains { $0.status == .fail } }
 }
 
+extension DoctorReport {
+    package func isOlder(than other: DoctorReport) -> Bool { checkedAt < other.checkedAt }
+}
+
 /// Checks that the installed `claude` still behaves the way the engine's argv and parsing assume.
 public enum Doctor {
     /// 2.1.312: exec-form hooks (`command` + `args`) and `onFailure: "block"` are verified live there (1b fix round 1, C1); an

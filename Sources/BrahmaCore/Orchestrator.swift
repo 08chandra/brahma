@@ -832,6 +832,8 @@ public actor Orchestrator {
 
     /// Synchronous on the actor (no suspension points), so ticks never interleave with each other.
     public func tick() async {
+        // Once the shutdown began nothing new starts: a nudge's tick may come late.
+        guard !registry.isShuttingDown else { return }
         gauges.ticked(at: clock())
         EngineGitGuard.$engine.withValue(engineId) {
             do {
