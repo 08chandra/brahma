@@ -540,6 +540,17 @@ private enum RawDatabase {
         sqlite3_close(handle)
     }
 
+    /// Whether a descriptor of this process is the database, its `-wal` or its `-shm` (`F_GETPATH` of each).
+    static func thisProcessHasOpen(_ database: URL) -> Bool {
+        let wanted = database.resolvingSymlinksInPath().path
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) + 1)
+        for descriptor in 0..<min(getdtablesize(), 65_536) where fcntl(descriptor, F_GETPATH, &buffer) == 0 {
+            let path = URL(fileURLWithPath: String(cString: buffer)).resolvingSymlinksInPath().path
+            if path == wanted || path == wanted + "-wal" || path == wanted + "-shm" { return true }
+        }
+        return false
+    }
+
     static func appliedMigrations(_ path: String) throws -> Int {
         let queue = try DatabaseQueue(path: path)
         defer { try? queue.close() }
@@ -601,8 +612,14 @@ private enum RawDatabase {
         let open = OpenDuringExec()
         let inner = exec()
         let database = paths.database
+        // Review M2: this process's own descriptors are looked at (`DBOpeners.pids` leaves the calling process out, so it
+        // could never see this). The look does see an open Store:
+        let held = try Store(path: database.path, migrations: .refuseIfPending)
+        #expect(RawDatabase.thisProcessHasOpen(database), "the look sees an open Store")
+        try held.close()
+        #expect(!RawDatabase.thisProcessHasOpen(database))
         let watching: Doctor.Exec = { path, args in
-            open.note((try? DBOpeners.pids(of: database).contains(getpid())) ?? true)
+            open.note(RawDatabase.thisProcessHasOpen(database))
             return try await inner(path, args)
         }
         let runner = ProbeRunner(good())
