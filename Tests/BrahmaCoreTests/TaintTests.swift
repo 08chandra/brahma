@@ -166,10 +166,17 @@ import GRDB
     }
 
     /// The reading is linear in the command, whatever its shape: what a meter counts at 64 KB stays a small multiple of the
-    /// length, so nothing in a hostile command is read again and again.
+    /// length, so nothing in a hostile command is read again and again. The time this thread spends is bounded too (several
+    /// times what a debug build takes), for work a meter would not see.
     @Test func hostileCommandsCostTheirLength() {
         func filled(_ unit: String, _ bytes: Int, _ before: String = "", _ after: String = "") -> String {
             before + String(repeating: unit, count: max(1, (bytes - before.utf8.count - after.utf8.count) / unit.utf8.count)) + after
+        }
+        func check(_ command: String, _ what: String, perByte: Int = 48, maySpend: Bool = false) {
+            let meter = ClassifierMeter(bytes: command.utf8.count)
+            let seconds = GateLinearityTests.cpu { _ = TaintPolicy.reachesNetwork(command, meter: meter) }
+            #expect((maySpend || !meter.isSpent) && meter.steps <= perByte * command.utf8.count && seconds < 5,
+                    "\(what) at \(command.utf8.count): \(meter.steps) steps, \(seconds) s")
         }
         let shapes: [(String, String, String)] = [
             ("-exec find \\; ", "find . ", "; CURL x"), ("-exec a \\; ", "find . ", ""), ("-exec a ", "find . ", ""), ("-exec find . ", "find . ", ""),
@@ -182,14 +189,22 @@ import GRDB
         ]
         for (unit, before, after) in shapes {
             for bytes in [4096, 65536] {
-                let command = filled(unit, bytes, before, after), meter = ClassifierMeter(bytes: command.utf8.count)
-                _ = TaintPolicy.reachesNetwork(command, meter: meter)
-                #expect(!meter.isSpent && meter.steps <= 32 * command.utf8.count, "\(before)\(unit)… at \(bytes): \(meter.steps) steps")
+                check(filled(unit, bytes, before, after), "\(before)\(unit)…")
             }
+        }
+        // A long delimiter, a line that is nearly it and ends in a backslash, then lines of one backslash: plain, and in three
+        // shells with a brace, where every text is read again (the allowance may end that).
+        for bytes in [4096, 65536] {
+            let word = String(repeating: "A", count: bytes / 4), document = filled("\\\n", bytes, "cat <<\(word)\n\(word.dropLast())\\\n", "\(word)\nls")
+            check(document, "a continued here-document")
+            // (In single quotes: in double ones the shell takes the backslashes away.)
+            let nested = (0..<3).reduce(document) { text, _ in "sh -c '" + text.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+            check("{ ls; }; " + nested, "a continued here-document in three shells")
         }
         // The git pattern walks the options after each `git`: more of those than the allowance covers are not walked.
         let many = filled("xgit -a ", 65536), meter = ClassifierMeter(bytes: many.utf8.count)
         #expect(TaintPolicy.reachesNetwork(many, meter: meter) && meter.isSpent)
+        for text in ["", " a\u{DF}"] { check(filled("-a ", 65536, String(repeating: "xgit -a ", count: 7), text), "a few gits", perByte: 96, maySpend: true) }
         // Over the length, a command is network unread; a long one under it is read.
         #expect(TaintPolicy.reachesNetwork(filled("ls x\n", TaintPolicy.maxCommandBytes + 10)))
         #expect(!TaintPolicy.reachesNetwork(filled("ls x\n", TaintPolicy.maxCommandBytes)))

@@ -138,10 +138,12 @@ public enum TaintPolicy {
 
     /// `meter`: the work it may cost; spent, the command is network.
     static func reachesNetwork(_ command: String, meter: ClassifierMeter) -> Bool {
-        guard command.utf8.count <= maxCommandBytes, meter.spend(patternCost(command)) else { return true }
+        guard command.utf8.count <= maxCommandBytes else { return true }
+        let texts = [command, ProgramNames.foldedLookalikes(command)].compactMap { $0 }
+        guard meter.spend(texts.reduce(0) { $0 + patternCost($1) }) else { return true }
         // Bash's own sockets (`exec 3<>/dev/tcp/host/80`, `cat </dev/tcp/…`) need no program at all.
         return devSocket(command)
-            || [command, ProgramNames.foldedLookalikes(command)].compactMap({ $0 }).contains { text in
+            || texts.contains { text in
                 bashPatterns.contains { text.range(of: $0, options: .regularExpression) != nil }
             }
             || GitClassifier.reachesNetwork(command, meter: meter)
@@ -153,15 +155,15 @@ public enum TaintPolicy {
     /// options that follow.
     private static func patternCost(_ command: String) -> Int {
         let bytes = Array(command.utf8)
-        var starts = 1, k = 0
+        var walks = 0, k = 0
         while k + 3 < bytes.count {
             guard bytes[k] == 0x67, bytes[k + 1] == 0x69, bytes[k + 2] == 0x74 else { k += 1; continue }
             k += 3
             let after = k
             while k < bytes.count, bytes[k] <= 0x20 || bytes[k] >= 0x80 { k += 1 }
-            if k > after, k < bytes.count, bytes[k] == UInt8(ascii: "-") { starts += 1 }
+            if k > after, k < bytes.count, bytes[k] == UInt8(ascii: "-") { walks += 1 }
         }
-        return starts * bytes.count
+        return (1 + ClassifierMeter.perGitWalk * walks) * bytes.count
     }
 
     /// A `/dev/tcp/` or `/dev/udp/` path, in the raw text or in a dequoted word (`/dev/t"cp"/host/80`).

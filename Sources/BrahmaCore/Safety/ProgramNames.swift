@@ -1,11 +1,16 @@
 import Foundation
 import BrahmaSafety
 
-/// The work one command may cost the classifier, counted in characters read. Every text it reads (the command, then the text of
+/// The work one command may cost the classifier, counted in characters read (for a program name, what comparing it with the
+/// patterns costs in such characters). Every text it reads (the command, then the text of
 /// a `sh -c`, an `eval`, an `env -S` or a `find -exec` inside it) is charged before it is read; a command that spends more than
 /// its allowance, which grows only with its length, counts as network. It runs in a hook and in the engine's event loop.
 final class ClassifierMeter {
     static let stepsPerByte = 64
+    /// One command's name against the patterns of `TaintPolicy.bashPatterns`, whatever its length.
+    static let perCommand = 48
+    /// One walk of the git pattern from a `git -` to the end of the text, per character: it costs more than reading one.
+    static let perGitWalk = 4
     private(set) var steps = 0
     let limit: Int
 
@@ -57,10 +62,11 @@ enum ProgramNames {
     /// Whether `command` starts a program of `TaintPolicy.bashPatterns` (or git, or a shell) by another spelling of its name.
     static func reachNetwork(_ command: String, depth: Int = 0, meter: ClassifierMeter) -> Bool {
         guard depth < 4, meter.spend(command.utf8.count) else { return true }   // as `GitClassifier.reachesNetwork`
-        if commands(command, braceWords: true).contains(where: { starts($0, depth: depth, meter: meter) }) { return true }
+        if commands(command, braceWords: true, meter: meter).contains(where: { starts($0, depth: depth, meter: meter) }) || meter.isSpent { return true }
         // zsh runs `{CURL x}`: a brace is read as the start of a group as well.
         guard command.utf8.contains(UInt8(ascii: "{")) else { return false }
-        return !meter.spend(command.utf8.count) || commands(command, braceWords: false).contains { starts($0, depth: depth, meter: meter) }
+        return !meter.spend(command.utf8.count)
+            || commands(command, braceWords: false, meter: meter).contains { starts($0, depth: depth, meter: meter) } || meter.isSpent
     }
 
     /// The code points beyond ASCII that the volume reads as ASCII (`PathFoldTests` measures the list), and what they fold to.
@@ -84,7 +90,7 @@ enum ProgramNames {
     }
 
     private static func starts(_ words: [Word], depth: Int, meter: ClassifierMeter) -> Bool {
-        guard depth < 4, meter.spend(words.reduce(words.count) { $0 + $1.text.utf8.count }) else { return true }
+        guard depth < 4, meter.spend(words.reduce(words.count + ClassifierMeter.perCommand) { $0 + $1.text.utf8.count }) else { return true }
         var i = 0
         func rest(_ from: Int) -> String { from < words.count ? words[from...].map(\.text).joined(separator: " ") : "" }
         while i < words.count {
@@ -163,8 +169,9 @@ enum ProgramNames {
     /// commands; a shell reading one is network by the git classifier) and its redirections with their targets. Read once, left
     /// to right, by Unicode scalar: a quote with a combining mark after it is a quote. `braceWords`: a brace that touches a word
     /// belongs to it (`{}`, and `{a,b}`, which an expansion makes into several words: `dynamic`); otherwise every brace
-    /// separates commands.
-    static func commands(_ command: String, braceWords: Bool) -> [[Word]] {
+    /// separates commands. The caller charges `command` once for this; the here-documents' lines, compared with their delimiter,
+    /// are charged here, and with the allowance spent the rest is not read.
+    static func commands(_ command: String, braceWords: Bool, meter: ClassifierMeter) -> [[Word]] {
         var chars: [Unicode.Scalar] = []
         chars.reserveCapacity(command.utf8.count)
         for u in command.unicodeScalars { if u == "\n", chars.last == "\r" { chars.removeLast() }; chars.append(u) }
@@ -204,16 +211,22 @@ enum ProgramNames {
         /// The bodies of the pending here-documents, which start at `k`.
         func skipBodies() {
             for doc in pending {
-                // A line continued by a backslash also counts with the next one, as far as it can still be the delimiter.
-                var carried: [Unicode.Scalar] = []
+                // A line continued by a backslash also counts with the next one, as far as it can still be the delimiter:
+                // how many scalars the continued lines hold so far, and whether they are the start of the delimiter.
+                var carried = 0, isPrefix = true
                 while k < chars.count {
                     var end = k
                     while end < chars.count, chars[end] != "\n" { end += 1 }
+                    guard meter.spend(end - k + 1) else { k = chars.count; break }
                     var line = chars[k..<end]
                     if doc.tabs { line = line.drop { $0 == "\t" } }
                     k = min(end + 1, chars.count)
-                    if line.elementsEqual(doc.word) || !carried.isEmpty && (carried + line.prefix(doc.word.count + 1)).elementsEqual(doc.word) { break }
-                    carried = line.last == "\\" && carried.count + line.count <= doc.word.count + 1 ? carried + line.dropLast() : []
+                    if line.elementsEqual(doc.word) || carried > 0 && isPrefix && line.elementsEqual(doc.word[carried...]) { break }
+                    if line.last == "\\", carried + line.count <= doc.word.count + 1 {
+                        isPrefix = isPrefix && line.dropLast().elementsEqual(doc.word[carried..<(carried + line.count - 1)])
+                        carried += line.count - 1
+                        if carried == 0 { isPrefix = true }
+                    } else { carried = 0; isPrefix = true }
                 }
             }
             pending = []
