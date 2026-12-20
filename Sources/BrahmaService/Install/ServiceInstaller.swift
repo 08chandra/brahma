@@ -82,7 +82,7 @@ public struct ServiceInstaller: Sendable {
     /// False for a shell that runs the service without launchd (the unmanaged switch, `UnmanagedLauncher.noLaunchd`): then
     /// nothing here reads `launchAgents` or asks `launchctl`; status is `.unmanaged` and the LaunchAgent calls are refused.
     public let managed: Bool
-    let defaultHome: URL
+    let defaultHome: URL?
     let isExecutable: @Sendable (String) -> Bool
     let launchUnmanaged: @Sendable (URL, BrahmaPaths, [String: String]) throws -> Int32
     /// Waits (at most the given time) until no live service holds `service.lock`; true when it is gone (SVC-7 review fix 2).
@@ -102,7 +102,7 @@ public struct ServiceInstaller: Sendable {
     public init(paths: BrahmaPaths, launchAgents: URL = ServiceInstaller.userLaunchAgents, parkedAgents: URL? = nil,
                 launchctl: any Launchctl = SystemLaunchctl(),
                 environment: [String: String] = ProcessInfo.processInfo.environment, managed: Bool = true,
-                defaultHome: URL = LaunchAgentPlist.defaultHome,
+                defaultHome: URL? = LaunchAgentPlist.defaultHome,
                 isExecutable: @escaping @Sendable (String) -> Bool = { access($0, X_OK) == 0 },
                 launchUnmanaged: @escaping @Sendable (URL, BrahmaPaths, [String: String]) throws -> Int32 = {
                     try UnmanagedLauncher.spawn(program: $0, paths: $1, environment: $2)
@@ -114,7 +114,7 @@ public struct ServiceInstaller: Sendable {
                 role: ClientRole = .cli, holdService: (@Sendable (BrahmaPaths) -> HeldService)? = nil) {
         self.paths = paths
         self.launchAgents = launchAgents
-        self.parkedAgents = parkedAgents ?? (LaunchAgentPlist.isDefault(home: LaunchAgentPlist.canonicalHome(paths.home), defaultHome: defaultHome)
+        self.parkedAgents = parkedAgents ?? (EngineUserHome.isDefault(dataHome: paths.home, defaultHome: defaultHome) == true
             ? Self.parked(beside: launchAgents) : Self.parked(home: paths.home))
         self.liveService = liveService
         // `role`: who asks the live service (`.app` from the app).

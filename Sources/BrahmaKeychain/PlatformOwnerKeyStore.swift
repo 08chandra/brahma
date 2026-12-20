@@ -19,20 +19,32 @@ public enum PlatformOwnerKeyStore {
         public let warning: String?
     }
 
+    /// The account's default data home (`EngineUserHome`: no variable moves it); nil when the account's home is unknown.
+    public static var accountDefaultHome: URL? { EngineUserHome.live.defaultDataHome }
+
     /// Chooses the store for this process. Unset means the platform store. `file` means `HomeFileOwnerKeyStore`, and
     /// is REFUSED when the canonical data home is the default home, so production can never run on it. Any other
     /// value is refused.
     public static func resolve(environment: [String: String], paths: BrahmaPaths,
-                               defaultHome: URL = BrahmaPaths.from(environment: [:]).home) throws -> Selection {
+                               defaultHome: URL? = PlatformOwnerKeyStore.accountDefaultHome) throws -> Selection {
         guard let value = environment[environmentVariable] else { return Selection(store: platformStore(), warning: nil) }
         guard value == "file" else {
             throw Refusal(description: "\(environmentVariable)=\(value) is not supported (only 'file'; unset it to use the Keychain)")
         }
-        if let reason = defaultHomeIdentity(paths: paths, defaultHome: defaultHome) {
-            throw Refusal(description: "\(environmentVariable)=file is for temp/demo data homes only; refusing for the default data home \(defaultHome.path) (\(reason))")
+        if let why = testStoreRefusal("\(environmentVariable)=file", paths: paths, defaultHome: defaultHome) {
+            throw Refusal(description: why)
         }
         return Selection(store: HomeFileOwnerKeyStore(),
                          warning: "warning: \(environmentVariable)=file stores the hash in \(paths.home.path)/owner/keyhash, not the Keychain (dev/demo only)")
+    }
+
+    /// Why `setting`, a store for temp and demo homes, may not be used with `paths`, or nil: never for the default data home,
+    /// nor while it is not known which one that is.
+    static func testStoreRefusal(_ setting: String, paths: BrahmaPaths, defaultHome: URL?) -> String? {
+        guard let defaultHome else { return "\(setting) is for temp/demo data homes only; refusing: \(EngineUserHome.unreadable)" }
+        return defaultHomeIdentity(paths: paths, defaultHome: defaultHome).map {
+            "\(setting) is for temp/demo data homes only; refusing for the default data home \(defaultHome.path) (\($0))"
+        }
     }
 
     /// Why `paths` must be treated as the default data home, or nil when it is a different home. A path-string compare
@@ -43,6 +55,7 @@ public enum PlatformOwnerKeyStore {
         let canonical = paths.canonicalHomePath
         let canonicalDefault = BrahmaPaths.canonicalPath(defaultHome.path)
         if canonical == canonicalDefault { return "same path" }
+        if EngineUserHome.isDefault(dataHome: paths.home, defaultHome: defaultHome) != false { return "same place" }
         let defaultStat = fileIdentity(defaultHome.path)
         // The default home may not exist yet; macOS volumes are case-insensitive by default, so compare that way.
         if defaultStat == nil, canonical.compare(canonicalDefault, options: .caseInsensitive) == .orderedSame {

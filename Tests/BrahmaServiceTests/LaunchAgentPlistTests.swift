@@ -101,7 +101,7 @@ import BrahmaCore
         }
         let decided = EngineUserHome(account: account, named: named)
         func child(_ home: URL, _ decided: EngineUserHome) throws -> String? {
-            UnmanagedLauncher.environment(paths: try Self.paths(home), from: given, defaultHome: standard, home: decided)[variable]
+            UnmanagedLauncher.environment(paths: try Self.paths(home), from: given, defaultHome: decided.defaultDataHome)[variable]
         }
         #expect(try child(other, decided) == named.path)
         #expect(try child(standard, decided) == nil)

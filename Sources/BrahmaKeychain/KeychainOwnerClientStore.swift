@@ -13,13 +13,13 @@ public enum PlatformOwnerClientKeyStore {
     }
 
     public static func resolve(environment: [String: String], paths: BrahmaPaths,
-                               defaultHome: URL = BrahmaPaths.from(environment: [:]).home) throws -> Selection {
+                               defaultHome: URL? = PlatformOwnerKeyStore.accountDefaultHome) throws -> Selection {
         guard let value = environment[PlatformOwnerKeyStore.environmentVariable] else { return Selection(store: platformStore(), warning: nil) }
         guard value == "file" else {
             throw PlatformOwnerKeyStore.Refusal(description: "\(PlatformOwnerKeyStore.environmentVariable)=\(value) is not supported (only 'file'; unset it to use the Keychain)")
         }
-        if let reason = PlatformOwnerKeyStore.defaultHomeIdentity(paths: paths, defaultHome: defaultHome) {
-            throw PlatformOwnerKeyStore.Refusal(description: "\(PlatformOwnerKeyStore.environmentVariable)=file is for temp/demo data homes only; refusing for the default data home \(defaultHome.path) (\(reason))")
+        if let why = PlatformOwnerKeyStore.testStoreRefusal("\(PlatformOwnerKeyStore.environmentVariable)=file", paths: paths, defaultHome: defaultHome) {
+            throw PlatformOwnerKeyStore.Refusal(description: why)
         }
         return Selection(store: HomeFileOwnerClientKeyStore(),
                          warning: "warning: \(PlatformOwnerKeyStore.environmentVariable)=file stores owner-client tokens in \(paths.home.path)/owner/clients, not the Keychain (dev/demo only)")

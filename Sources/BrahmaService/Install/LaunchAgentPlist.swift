@@ -22,23 +22,18 @@ public enum LaunchAgentPlist {
     /// The program's arguments after its path: the launchd program is `brahma engine serve`.
     public static let serveArguments = ["engine", "serve"]
 
-    /// The default data home (no `BRAHMA_HOME`).
-    public static var defaultHome: URL { BrahmaPaths.from(environment: [:]).home }
+    /// The account's default data home (`EngineUserHome`: no variable moves it); nil when the account's home is unknown.
+    public static var defaultHome: URL? { EngineUserHome.live.defaultDataHome }
 
     /// `paths.home` canonical (ruling 23): resolved through links, a missing tail appended as spelled.
     public static func canonicalHome(_ home: URL) -> String { BrahmaPaths.ownerCanonical(home).path }
 
     /// `dev.brahma.engine` for the default home, else `dev.brahma.engine.<the first 8 hex digits of fnv1a64(canonical home,
     /// lowercased)>`. Both are taken case-insensitively (the disk is): two spellings of one home never get two jobs.
-    public static func label(paths: BrahmaPaths, defaultHome: URL = LaunchAgentPlist.defaultHome) -> String {
+    public static func label(paths: BrahmaPaths, defaultHome: URL? = LaunchAgentPlist.defaultHome) -> String {
         let home = canonicalHome(paths.home)
-        if isDefault(home: home, defaultHome: defaultHome) { return defaultLabel }
+        if EngineUserHome.isDefault(dataHome: paths.home, defaultHome: defaultHome) == true { return defaultLabel }
         return "\(defaultLabel).\(StableHash.fnv1a64(home.lowercased()).prefix(8))"
-    }
-
-    /// Whether the canonical `home` is the default home.
-    static func isDefault(home: String, defaultHome: URL) -> Bool {
-        home.lowercased() == canonicalHome(defaultHome).lowercased()
     }
 
     /// The `EnvironmentVariables` the job gets (ruling 6), from `environment` (the installer's own) and `paths`:
@@ -48,10 +43,9 @@ public enum LaunchAgentPlist {
     /// - `BRAHMA_CLAUDE`: as set, only when it is an absolute path (the path pinned at install, ruling 23).
     /// Every other variable is dropped.
     public static func environment(paths: BrahmaPaths, from environment: [String: String],
-                                   defaultHome: URL = LaunchAgentPlist.defaultHome) -> [String: String] {
+                                   defaultHome: URL? = LaunchAgentPlist.defaultHome) -> [String: String] {
         var out: [String: String] = [:]
-        let home = canonicalHome(paths.home)
-        if !isDefault(home: home, defaultHome: defaultHome) { out["BRAHMA_HOME"] = home }
+        if EngineUserHome.isDefault(dataHome: paths.home, defaultHome: defaultHome) != true { out["BRAHMA_HOME"] = canonicalHome(paths.home) }
         // SVC-7 review nit: canonical, as `BRAHMA_HOME` is (`BrahmaPaths.ownerCanonical`).
         if let set = environment["BRAHMA_WORKSPACES"], !set.isEmpty { out["BRAHMA_WORKSPACES"] = BrahmaPaths.ownerCanonical(paths.workspaces).path }
         for key in ["BRAHMA_OWNER_KEY_STORE", "BRAHMA_SECRET_STORE"] {
@@ -94,7 +88,7 @@ public enum LaunchAgentPlist {
     /// stdout and stderr appended to `<home>/logs/engine.stderr.log` (`ServiceLog.captureFileName`: launchd's descriptor,
     /// never the file `ServiceLog` rotates); the home as the working directory.
     public static func render(program: URL, paths: BrahmaPaths, environment: [String: String],
-                              defaultHome: URL = LaunchAgentPlist.defaultHome) throws -> Data {
+                              defaultHome: URL? = LaunchAgentPlist.defaultHome) throws -> Data {
         if let why = programRefusal(program) { throw ServiceInstallerError.invalid(why) }
         let home = canonicalHome(paths.home)
         let log = URL(fileURLWithPath: home, isDirectory: true).appending(path: "logs").appending(path: ServiceLog.captureFileName).path

@@ -136,12 +136,15 @@ public struct BrahmaPaths: Sendable, Equatable {
         userHome.appending(path: "Library/Application Support/Brahma", directoryHint: .isDirectory)
     }
 
+    /// The default workspaces root of the user whose home folder is `userHome`.
+    package static func defaultWorkspaces(of userHome: URL) -> URL { userHome.appending(path: "Brahma", directoryHint: .isDirectory) }
+
     public static func from(environment env: [String: String]) -> BrahmaPaths {
         let userHome = FileManager.default.homeDirectoryForCurrentUser
         let home = env["BRAHMA_HOME"].map { URL(fileURLWithPath: $0, isDirectory: true) }
             ?? defaultHome(of: userHome)
         let workspaces = env["BRAHMA_WORKSPACES"].map { URL(fileURLWithPath: $0, isDirectory: true) }
-            ?? userHome.appending(path: "Brahma", directoryHint: .isDirectory)
+            ?? defaultWorkspaces(of: userHome)
         return BrahmaPaths(home: home, workspaces: workspaces)
     }
 }

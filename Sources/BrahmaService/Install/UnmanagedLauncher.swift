@@ -22,15 +22,11 @@ public enum UnmanagedLauncher {
     /// and `HOME`/`TMPDIR` as set; and, only when the data home is not the account's default one, the variable naming another
     /// user home (`EngineUserHome.variable`: the tests' engines have a home of their own). Nothing else; the plist never has it.
     public static func environment(paths: BrahmaPaths, from environment: [String: String],
-                                   defaultHome: URL = LaunchAgentPlist.defaultHome) -> [String: String] {
-        Self.environment(paths: paths, from: environment, defaultHome: defaultHome, home: .live)
-    }
-
-    static func environment(paths: BrahmaPaths, from environment: [String: String], defaultHome: URL, home: EngineUserHome) -> [String: String] {
+                                   defaultHome: URL? = LaunchAgentPlist.defaultHome) -> [String: String] {
         var env = LaunchAgentPlist.environment(paths: paths, from: environment, defaultHome: defaultHome)
         env["PATH"] = launchdPath
         for key in sessionVariables { if let value = environment[key], !value.isEmpty { env[key] = value } }
-        if home.isDefault(dataHome: paths.home) == false, let value = environment[EngineUserHome.variable], !value.isEmpty {
+        if EngineUserHome.isDefault(dataHome: paths.home, defaultHome: defaultHome) == false, let value = environment[EngineUserHome.variable], !value.isEmpty {
             env[EngineUserHome.variable] = value
         }
         return env
@@ -41,7 +37,7 @@ public enum UnmanagedLauncher {
     /// file `ServiceLog` writes and rotates). Returns its pid; a thread of
     /// this process reaps it when it exits, so no zombie is left behind.
     public static func spawn(program: URL, paths: BrahmaPaths, environment: [String: String] = ProcessInfo.processInfo.environment,
-                             defaultHome: URL = LaunchAgentPlist.defaultHome) throws -> Int32 {
+                             defaultHome: URL? = LaunchAgentPlist.defaultHome) throws -> Int32 {
         if let why = LaunchAgentPlist.programRefusal(program) ?? LaunchAgentPlist.placeRefusal(program, paths: paths) {
             throw ServiceInstallerError.invalid(why)
         }
@@ -64,27 +60,26 @@ public enum UnmanagedLauncher {
         ServiceInstaller(paths: paths, launchAgents: paths.runDir, launchctl: NoLaunchctl(), environment: environment, managed: false, role: role)
     }
 
-    /// Why `engine serve --skip-doctor` may not be used with `paths`, or nil: the owner's own engine always runs its checks, also
-    /// where `EngineUserHome.variable` names another home (then `defaultHome` is that one's).
-    public static func skipDoctorRefusal(paths: BrahmaPaths, defaultHome: URL = LaunchAgentPlist.defaultHome) -> String? {
-        skipDoctorRefusal(paths: paths, defaultHome: defaultHome, home: .live)
-    }
-
-    static func skipDoctorRefusal(paths: BrahmaPaths, defaultHome: URL, home: EngineUserHome) -> String? {
-        guard home.isDefault(dataHome: paths.home) != false
-                || LaunchAgentPlist.isDefault(home: LaunchAgentPlist.canonicalHome(paths.home), defaultHome: defaultHome) else { return nil }
-        return "--skip-doctor is refused for the default data home: it is for test homes only"
+    /// Why `engine serve --skip-doctor` may not be used with `paths`, or nil: the owner's own engine always runs its checks.
+    public static func skipDoctorRefusal(paths: BrahmaPaths, defaultHome: URL? = LaunchAgentPlist.defaultHome) -> String? {
+        switch EngineUserHome.isDefault(dataHome: paths.home, defaultHome: defaultHome) {
+        case false?: nil
+        case true?: "--skip-doctor is refused for the default data home: it is for test homes only"
+        case nil: "--skip-doctor is refused: \(EngineUserHome.unreadable)"
+        }
     }
 
     /// Why the unmanaged switch may not be used with `paths` (ruling 9), or nil: never for the default home, and never while
-    /// the workspaces root is the default `~/Brahma` (compared canonically and case-insensitively: on this disk `~/brahma`,
-    /// the repo, is the same directory).
-    public static func switchRefusal(paths: BrahmaPaths, defaultPaths: BrahmaPaths = BrahmaPaths.from(environment: [:])) -> String? {
-        if LaunchAgentPlist.isDefault(home: LaunchAgentPlist.canonicalHome(paths.home), defaultHome: defaultPaths.home) {
+    /// the workspaces root is the default `~/Brahma` (on this disk `~/brahma`, the repo, is the same directory). Both are the
+    /// account's (`EngineUserHome`).
+    public static func switchRefusal(paths: BrahmaPaths) -> String? { switchRefusal(paths: paths, defaultPaths: EngineUserHome.live.defaultPaths) }
+
+    static func switchRefusal(paths: BrahmaPaths, defaultPaths: BrahmaPaths?) -> String? {
+        guard let defaultPaths else { return "\(environmentSwitch) is refused: \(EngineUserHome.unreadable)" }
+        if EngineUserHome.isDefault(dataHome: paths.home, defaultHome: defaultPaths.home) != false {
             return "\(environmentSwitch) is refused for the default data home: its service is the owner's LaunchAgent"
         }
-        let workspaces = BrahmaPaths.ownerCanonical(paths.workspaces).path.lowercased()
-        if workspaces == BrahmaPaths.ownerCanonical(defaultPaths.workspaces).path.lowercased() {
+        if EngineUserHome.samePlace(paths.workspaces, defaultPaths.workspaces) {
             return "\(environmentSwitch) is refused while the workspaces root is the default \(defaultPaths.workspaces.path): set BRAHMA_WORKSPACES"
         }
         return nil

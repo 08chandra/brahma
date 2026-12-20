@@ -30,13 +30,13 @@ public enum PlatformSecretVault {
     }
 
     public static func resolve(environment: [String: String], paths: BrahmaPaths,
-                               defaultHome: URL = BrahmaPaths.from(environment: [:]).home, interactive: Bool = false) throws -> Selection {
+                               defaultHome: URL? = PlatformOwnerKeyStore.accountDefaultHome, interactive: Bool = false) throws -> Selection {
         guard let value = environment[environmentVariable] else { return platform(interactive: interactive) }
         guard value == "file" || value == "memory" else {
             throw Refusal(description: "\(environmentVariable)=\(value) is not supported (only 'file' or 'memory', for temp/demo data homes; unset it to use the Keychain)")
         }
-        if let reason = PlatformOwnerKeyStore.defaultHomeIdentity(paths: paths, defaultHome: defaultHome) {
-            throw Refusal(description: "\(environmentVariable)=\(value) is for temp/demo data homes only; refusing for the default data home \(defaultHome.path) (\(reason))")
+        if let why = PlatformOwnerKeyStore.testStoreRefusal("\(environmentVariable)=\(value)", paths: paths, defaultHome: defaultHome) {
+            throw Refusal(description: why)
         }
         if value == "file" {
             return Selection(vault: FileVault(home: paths.home), kind: .file,

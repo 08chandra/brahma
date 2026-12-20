@@ -125,15 +125,15 @@ public enum LoginPath {
         case shell(String)
     }
 
-    public static func asked(environment: [String: String], paths: BrahmaPaths, defaultHome: URL = LaunchAgentPlist.defaultHome) -> Asked {
+    public static func asked(environment: [String: String], paths: BrahmaPaths, defaultHome: URL? = LaunchAgentPlist.defaultHome) -> Asked {
         guard let value = carried(environment[environmentKey], paths: paths, defaultHome: defaultHome) else { return .account }
         return value == "none" ? .nobody : .shell(value)
     }
 
     /// The value as it counts and is carried over: `none` or an absolute path, and only for a data home that is not the
     /// default one; anything else is as if not set.
-    static func carried(_ value: String?, paths: BrahmaPaths, defaultHome: URL = LaunchAgentPlist.defaultHome) -> String? {
-        guard !LaunchAgentPlist.isDefault(home: LaunchAgentPlist.canonicalHome(paths.home), defaultHome: defaultHome) else { return nil }
+    static func carried(_ value: String?, paths: BrahmaPaths, defaultHome: URL? = LaunchAgentPlist.defaultHome) -> String? {
+        guard EngineUserHome.isDefault(dataHome: paths.home, defaultHome: defaultHome) == false else { return nil }
         return carried(value)
     }
 
