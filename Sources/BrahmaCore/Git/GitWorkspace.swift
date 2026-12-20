@@ -37,6 +37,14 @@ struct MergeInfrastructureError: Error, CustomStringConvertible, LocalizedError 
     }
 }
 
+/// git was stopped at its bound (`GitCommand.timeoutSeconds`): it found nothing out, about the repository or about what was
+/// asked. Nobody's fault; the caller may ask again.
+struct GitTimedOut: Error, CustomStringConvertible, LocalizedError {
+    let command: String
+    var description: String { "git \(command) did not finish in time and was stopped; try again" }
+    var errorDescription: String? { description }
+}
+
 /// The commit a merge check runs on cannot be written out faithfully for its export, because of its own tree: `git archive`
 /// refuses it, tar refuses a path in it (an over-long name, say), or two of its paths collide on the data home's volume
 /// (names that differ only in case on a case-insensitive volume). The item's fault, never the company's (A1).
@@ -775,6 +783,9 @@ public struct GitWorkspace: Sendable {
     var healProbe: (@Sendable (String) -> Void)?
     /// How much `ls-tree` output the export's collision check reads (`refuseCollidingPaths`); a tree with more is refused.
     var collisionListingLimit = 64 << 20
+    /// The bound of one git command at the root (`main`). Test seam (`Store.gitTimeout`); `defaultGitTimeout` in the engine.
+    var gitTimeout = GitWorkspace.defaultGitTimeout
+    static let defaultGitTimeout = GitCommand.timeout
     /// Tests only: handed to every workspace git command as its `beforeRetry` (between a try that met an `index.lock` and
     /// its retry), so a test can clear the lock there instead of racing a timer.
     var gitRetryProbe: (@Sendable (_ attempt: Int) -> Void)?
@@ -829,6 +840,7 @@ public struct GitWorkspace: Sendable {
 
     var main: GitCommand {
         var git = GitCommand(gitDir: gitDir, workTree: root, commonDir: nil, onRefused: onUnsafeRepository)
+        git.timeoutSeconds = gitTimeout
         git.engineHooksPath = engineHooksPath
         git.beforeRetry = gitRetryProbe
         git.tempRoot = gitTemp
@@ -3292,12 +3304,20 @@ public struct GitWorkspace: Sendable {
 
     /// The contents of the regular files (not links) at `paths` in `commit`'s tree, at most `limit` of them, read from the
     /// object database. Paths that are not files in that commit are absent from the result. Nothing is read from a working tree.
+    /// Absent is git's answer only: a git that fails or is stopped at its bound (`GitTimedOut`) and a listing that is cut
+    /// throw, for the callers pin the scripts of a check from this, and a missing pin is one nobody guards.
     public func blobs(at commit: String, paths: [String], limit: Int) throws -> [String: Data] {
         try Self.validCommit(commit)
         let wanted = paths.filter { !$0.isEmpty && !$0.hasPrefix(":") && !$0.hasPrefix("-") }
         guard !wanted.isEmpty, limit > 0 else { return [:] }
-        let listing = try main.run(["ls-tree", "-z", "--full-tree", commit, "--"] + wanted, allowFailure: true, maxOutput: 1 << 20)
-        guard listing.status == 0 else { return [:] }
+        func read(_ args: [String], maxOutput: Int = GitCommand.maxCapture) throws -> GitCommand.Output {
+            let out = try main.run(args, allowFailure: true, maxOutput: maxOutput)
+            if out.status == 0 { return out }
+            if out.timedOut { throw GitTimedOut(command: args[0]) }
+            throw GitError.failed(command: args[0], status: out.status, stderr: String(out.stderr.prefix(2000)))
+        }
+        let listing = try read(["ls-tree", "-z", "--full-tree", commit, "--"] + wanted, maxOutput: 1 << 20)
+        if listing.cut { throw GitError.failed(command: "ls-tree", status: -1, stderr: "the listing of \(wanted.count) paths is too long") }
         var hashes: [String: String] = [:]
         for entry in String(decoding: listing.stdout, as: UTF8.self).split(separator: "\0", omittingEmptySubsequences: true) {
             let halves = entry.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false)
@@ -3311,7 +3331,7 @@ public struct GitWorkspace: Sendable {
         var out: [String: Data] = [:]
         for path in wanted where out.count < limit {
             guard let hash = hashes[path] else { continue }
-            let blob = try main.run(["cat-file", "blob", hash])
+            let blob = try read(["cat-file", "blob", hash])
             if blob.cut { throw GitError.failed(command: "cat-file blob", status: -1, stderr: "\(path) is too large to snapshot") }
             out[path] = blob.stdout
         }

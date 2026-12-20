@@ -74,6 +74,8 @@ public final class Store: Sendable {
     }
     /// How long engine git waits for an item's lock before skipping the item (tests shorten it).
     let gitLockTimeout = GitLockTimeout()
+    /// How long one git command at a company's root may run (tests shorten it).
+    let gitTimeout = GitLockTimeout(GitWorkspace.defaultGitTimeout)
     /// An in-memory store's extension staging area (`extensionStaging`), set by its owner.
     let inMemoryExtensionStaging = ExtensionStagingRoot()
     /// The engine's own extension staging area: `<data home>/extensions/staging`, else `inMemoryExtensionStaging`.
@@ -219,6 +221,7 @@ public final class Store: Sendable {
         var git = GitWorkspace(root: root, lockDirectory: engineDir("locks", fallback: "brahma-locks"),
                                mergeDirectory: engineDir("merge", fallback: "brahma-merge"), exportHome: exportHome)
         git.lockTimeout = gitLockTimeout.seconds
+        git.gitTimeout = gitTimeout.seconds
         git.workspacesRoot = workspacesRoot
         git.followProbe = { [probe = mergeRefProbe] in
             probe.call("follow")
@@ -638,7 +641,8 @@ final class ExtensionStagingRoot: @unchecked Sendable {
 
 final class GitLockTimeout: @unchecked Sendable {
     private let lock = NSLock()
-    private var value: TimeInterval = 10
+    private var value: TimeInterval
+    init(_ seconds: TimeInterval = 10) { value = seconds }
     var seconds: TimeInterval { get { lock.withLock { value } } set { lock.withLock { value = newValue } } }
 }
 
