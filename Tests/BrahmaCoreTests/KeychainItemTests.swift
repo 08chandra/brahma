@@ -228,7 +228,10 @@ final class FakeKeychain: @unchecked Sendable {
         // The one place `brahma` takes it from hands it on as it is.
         let cli = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appending(path: "Sources/brahma/CLISupport.swift"), encoding: .utf8)
-        #expect(cli.contains("func resolvedSecretVault(interactive: Bool) throws -> any SecretVault {") && cli.contains("    return selection.vault\n"))
+        let start = try #require(cli.range(of: "\nfunc resolvedSecretVault(")).lowerBound
+        let body = cli[start..<(try #require(cli.range(of: "\n}\n", range: start..<cli.endIndex)).upperBound)]
+        #expect(body.contains("throws -> any SecretVault {") && body.contains("let selection = try PlatformSecretVault.resolve("))
+        #expect(body.hasSuffix("    return selection.vault\n}\n") && body.components(separatedBy: "return ").count == 2)
     }
 }
 
