@@ -210,7 +210,7 @@ private func expectAnySandboxError(_ body: () throws -> Void, _ match: (SandboxE
         #expect(names.contains("Library/Application Support/1Password"))
         #expect(names.last == "Library/Application Support/Code")
         #expect(names.contains(GatewayShellPrefix.engineCacheRelative), "Plan X1 Ruling X1-42: the engine's cache dir is protected")
-        #expect(names.count == 20 + 8 + 9)
+        #expect(names.count == 20 + 16 + 8 + 9)
     }
 
     @Test func overlappingReadPathRefused() throws {

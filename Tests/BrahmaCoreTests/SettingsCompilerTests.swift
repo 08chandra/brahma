@@ -174,6 +174,32 @@ private func pretty(_ settings: ClaudeSettings) throws -> String {
         #expect(value(a, "--add-dir") == w.company.workspacePath)
     }
 
+    /// Every startup file. Sandboxed: Claude's file tools and its Bash sandbox, read and write, and the canary tries the write
+    /// (`touch -c`: it creates nothing) wherever the file exists. Workspace: Claude's file tools only; its Bash is not sandboxed.
+    @Test(arguments: [".zshenv", ".zprofile", ".zshrc", ".zlogin", ".zlogout", ".profile", ".bash_profile", ".bash_login", ".bashrc",
+                      ".bash_logout", ".cshrc", ".tcshrc", ".login", ".logout", ".config/fish", "Library/LaunchAgents", ".config/git"],
+          [PermissionProfile.sandboxed, .workspace])
+    func startupFilesAreDenied(name: String, profile: PermissionProfile) throws {
+        let w = try CompileWorld()
+        var r = w.request(profile == .sandboxed ? try w.scope(.work) : nil, profile: profile)
+        if profile == .workspace { r.deniedPaths = [w.paths.home] + ProtectedPaths.defaults(userHome: w.userHome) }
+        let s = settings(r), path = w.userHome.appending(path: name).path
+        let deny = try #require(s.permissions?.deny)
+        for rule in ["Read(/\(path))", "Read(/\(path)/**)", "Edit(/\(path))", "Edit(/\(path)/**)"] { #expect(deny.contains(rule), "missing \(rule)") }
+        if profile == .sandboxed {
+            let fs = try #require(s.sandbox?.filesystem)
+            #expect(fs.denyRead?.contains(path) == true && fs.denyWrite?.contains(path) == true)
+            func write(_ context: CanaryContext) throws -> (DenyAtom, CanaryProbeSpec?, RuleCoverage) {
+                try #require(GeneratedCanaryProbes.derive(seatbelt: [], settings: s, context: context, planted: nil)
+                    .first { $0.0.description == "denyWrite \(path)" }, "no write rule")
+            }
+            let probe = try #require(try write(canaryContextAllPresent()).1)
+            #expect(probe.text.hasPrefix("/usr/bin/touch -c \"$CANARY_RULE_") && probe.variables.values.contains(path))
+            #expect(probe.layers == .both && probe.expect == .denied)
+            #expect(try write(canaryContextAllPresent(exists: { $0 != path })).2 == .untested("path not present"))
+        }
+    }
+
     // MARK: argv
 
     @Test func sandboxedArgv() throws {
