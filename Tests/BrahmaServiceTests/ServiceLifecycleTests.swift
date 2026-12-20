@@ -443,5 +443,17 @@ extension ServiceLifecycleTests {
         #expect(try second.store.latestProbe() == passingReport)
         #expect(await second.service.core.unsavedStartReport == nil)
         #expect(try await second.stop() == 0)
+
+        // Review P2: a newer report is there (`brahma doctor`, or a run, saved it while this start waited for its lock):
+        // the start's older one never replaces it.
+        let third = try ServiceHarness()
+        let newer = DoctorReport(cliVersion: "2.1.330", items: [DoctorItem(name: "probe", status: .pass, detail: "newer")],
+                                 checkedAt: passingReport.checkedAt.addingTimeInterval(3600))
+        try third.store.saveProbe(newer)
+        third.start(third.deps())
+        try await third.waitFor { $0 == .running }
+        #expect(try third.store.latestProbe() == newer)
+        #expect(await third.service.core.unsavedStartReport == nil)
+        #expect(try await third.stop() == 0)
     }
 }
