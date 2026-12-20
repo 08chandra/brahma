@@ -244,7 +244,12 @@ public enum PathRules {
     private static let testName = try! NSRegularExpression(
         pattern: "(?i)(^test_.*|.*[._-](test|spec)s?\\.[a-z0-9]+$|.*Tests?\\.swift$)")
 
+    /// The longest path a check or a checkout can open (macOS's `PATH_MAX`). A longer one in a tree names no file that could be
+    /// judged by its name, and folding it costs more than its length: it counts as whatever is looked for.
+    static let maxPathBytes = 1024
+
     public static func isTestFile(_ path: String) -> Bool {
+        guard path.utf8.count <= maxPathBytes else { return true }
         let parts = PathBytes.components(PathFold.fold(path))
         guard let name = parts.last else { return false }
         if parts.dropLast().contains(where: testDirs.contains) { return true }

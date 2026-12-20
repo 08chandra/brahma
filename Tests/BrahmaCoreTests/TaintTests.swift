@@ -124,7 +124,25 @@ import GRDB
                       "bash -lc 'cd x && CURL y'", "env -S 'CURL x'", "eval CURL x", "if true; then CURL x; fi", "while CURL x; do ls; done",
                       "! CURL x", ">out CURL x", "2> err CURL x", "C\"UR\"L x", "BASH script.sh", "Z\u{17F}H script.sh",
                       "cat <<'E' > f\nSSH is fine\nE\nCURL x", "cat <<-E\n\tx\n\tE\nCURL x", "echo '<< E'\nCURL x\nE", "# << E\nCURL x\nE",
-                      "((x=1<<E))\nCURL x\nE", "# don't\nCURL x"])
+                      "((x=1<<E))\nCURL x\nE", "# don't\nCURL x",
+                      // Redirections before the program.
+                      "2>&1 CURL x", ">&2 CURL x", "<&- CURL x", "2>&- CURL x", ">& /dev/null CURL x", ">|out CURL x", "&> /dev/null CURL x",
+                      "{fd}>out CURL x", "</dev/null >out 2>&1 CURL x", "cat <<E; CURL x\nbody\nE",
+                      // An escape or a continuation before `#`, and in a here-document's delimiter.
+                      "echo a\\ #b; CURL x", "echo a\\\n#b; CURL x", "cat <<\\\nE\nbody\nE\nCURL x", "cat <<E\\\nF\nbody\nEF\nCURL x",
+                      "cat <<EOF\nbody\nEO\\\nF\nCURL x",
+                      // Options a wrapper is not known to have, and what follows `-c`, `eval --` and `env -S`.
+                      "ENV --nope ls", "XARGS --nope x ls", "arch --nope ls", "xcrun --nope ls", "ENV -S '-i CURL x'", "env -S '-i CURL x'",
+                      "env -S 'A=1 CURL x'", "ENV - CURL x", "SH -c -x 'ls'", "SH -c", "eval -- 'CURL x'", "arch -arch arm64 CURL x", "script /dev/null CURL x",
+                      "if sudo -nE CURL x; then ls; fi", "if command -p CURL x; then ls; fi", "then nice -5 CURL x", "PARALLEL CURL ::: x",
+                      // A brace word names the program; zsh also runs a group whose brace touches its first word.
+                      "{CURL,x}", "{CURL,} x", "CUR{L,L} x", "{CURL x}", "noglob CURL x", "repeat 3 CURL x", "=CURL x",
+                      // A quote followed by a combining mark is a quote.
+                      "echo '\u{301}' ; CURL x; echo \\'", "echo \"\u{301}\" ; NC host 80; echo \\\"",
+                      // What `find` launches, past the first one.
+                      "find . -exec ls {} \\; -exec CURL {} \\;", "find . -exec find . -exec CURL {} \\; \\;",
+                      // A lookalike letter where the program is named only in another program's text.
+                      "trap '\u{17F}\u{17F}h host' EXIT", "awk 'BEGIN{system(\"open\u{17F}\u{17F}l s_client\")}'"])
     func otherSpellingsOfNetworkProgramsTaint(_ c: String) {
         let source = TaintPolicy.source(toolName: "Bash", toolInput: ["command": .string(c)])
         #expect(source == "bash: " + String(TaintPolicy.flat(c).prefix(60)))
@@ -136,9 +154,67 @@ import GRDB
                       "python3 -C x", "ruby -E utf-8 x.rb", "perl -C x.pl", "CURL=1 make", "make GO=1.22", "swift test --filter SSHTests", "ls NC",
                       "cat > README.md <<'EOF'\nSSH access\nGit is used here.\nGo get a coffee\nEOF", "cat >> a.md <<EOF\nCurl: none\nEOF\nls",
                       "cat <<A <<B\nSSH x\nA\nGIT x\nB\nls", "ls # SSH", "# SSH setup\nls", "echo Straße", "cat \"Größe ﬁnal.txt\"", "ls 資料", "echo 'Maßband SSH'",
-                      "find . -name SSH", "find . -name '*.swift' -exec grep SSH {} +", "xargs grep SSH", "LS -la", "Swift build", "MAKE test", "Cat README.md"])
+                      "find . -name SSH", "find . -name '*.swift' -exec grep SSH {} +", "xargs grep SSH", "LS -la", "Swift build", "MAKE test", "Cat README.md",
+                      "if command -v ffmpeg >/dev/null 2>&1; then echo y; fi", "if ! command -v SSH >/dev/null; then echo none; fi", "if sudo -n true; then make; fi",
+                      "for f in a; do nice -5 make; done", "ls | if xargs -0r echo; then ls; fi", "2>/dev/null ls", "make 2>&1 | tail -5", "ls &> SSH", "ls >| SSH",
+                      "xcrun --show-sdk-path", "xcrun --sdk macosx --find swiftc", "xcrun -f swift", "xcrun simctl list", "arch", "arch -arm64 make",
+                      "mkdir -p {a,b}/{c,d}", "cp {a,b}.txt out/", "FOO={a,b} make", "for i in {1..3}; do echo hi; done", "xargs -I{} cp {} out/", "{ ls; make; }",
+                      "find . -name '*.o' -exec rm {} \\;", "find . -type f -exec wc -l {} \\; -exec head -1 {} \\;", "echo a\\ #b", "make \\\n  test",
+                      "script /dev/null ls", "trap 'rm -f x' EXIT; make", "cat > a.py <<'EOF'\nprint((1))\nx = {1,2}\nSSH = 1\nEOF\nmake"])
     func wordsThatOnlyNameAProgramDoNotTaint(_ c: String) {
         #expect(TaintPolicy.source(toolName: "Bash", toolInput: ["command": .string(c)]) == nil)
+    }
+
+    /// The reading is linear in the command, whatever its shape: what a meter counts at 64 KB stays a small multiple of the
+    /// length, so nothing in a hostile command is read again and again.
+    @Test func hostileCommandsCostTheirLength() {
+        func filled(_ unit: String, _ bytes: Int, _ before: String = "", _ after: String = "") -> String {
+            before + String(repeating: unit, count: max(1, (bytes - before.utf8.count - after.utf8.count) / unit.utf8.count)) + after
+        }
+        let shapes: [(String, String, String)] = [
+            ("-exec find \\; ", "find . ", "; CURL x"), ("-exec a \\; ", "find . ", ""), ("-exec a ", "find . ", ""), ("-exec find . ", "find . ", ""),
+            ("-exec a \\; ", "sh -c 'find . ", "'"), ("sh -c ", "", "ls"), ("ls; ", "sh -c 'sh -c \"sh -c \\\"", "\\\"\"'"), ("eval ", "", "ls"),
+            ("env -S ", "", "ls"), ("A=1 ", "env -S '", "ls'"), ("env ", "", "ls"), ("sudo -u a ", "", "ls"), ("xcrun -v ", "", "ls"),
+            ("''", "ls ", ""), ("'a'\"b\"", "ls ", ""), ("\"", "ls ", ""), ("<<A ", "cat ", "\nx\nA\nls"), ("cat <<A\nx\nA\n", "", ""),
+            (String(repeating: "A", count: 99) + "\n", "cat <<" + String(repeating: "A", count: 100) + "\n", ""),
+            ("A\\\n", "cat <<" + String(repeating: "A", count: 400) + "\n", ""), ("ls x\n", "", ""), (">a ", "", "ls"), ("{", "", ""), ("{a,", "ls ", ""),
+            ("(( ", "", ""), ("# ", "ls ", ""), ("\u{DF}", "ls; ", ""), ("; a\u{DF}", "ls", ""), ("\u{E9} ", "ls ", ""), ("-a b ", "xgit ", ""),
+        ]
+        for (unit, before, after) in shapes {
+            for bytes in [4096, 65536] {
+                let command = filled(unit, bytes, before, after), meter = ClassifierMeter(bytes: command.utf8.count)
+                _ = TaintPolicy.reachesNetwork(command, meter: meter)
+                #expect(!meter.isSpent && meter.steps <= 32 * command.utf8.count, "\(before)\(unit)… at \(bytes): \(meter.steps) steps")
+            }
+        }
+        // The git pattern walks the options after each `git`: more of those than the allowance covers are not walked.
+        let many = filled("xgit -a ", 65536), meter = ClassifierMeter(bytes: many.utf8.count)
+        #expect(TaintPolicy.reachesNetwork(many, meter: meter) && meter.isSpent)
+        // Over the length, a command is network unread; a long one under it is read.
+        #expect(TaintPolicy.reachesNetwork(filled("ls x\n", TaintPolicy.maxCommandBytes + 10)))
+        #expect(!TaintPolicy.reachesNetwork(filled("ls x\n", TaintPolicy.maxCommandBytes)))
+        #expect(!TaintPolicy.reachesNetwork(filled("SSH and Git\n", 60_000, "cat > a.md <<'EOF'\n", "EOF\nls")))
+    }
+
+    /// A spent allowance is an answer: network.
+    @Test func aSpentMeterIsNetwork() {
+        let meter = ClassifierMeter(bytes: 2)
+        #expect(!TaintPolicy.reachesNetwork("ls", meter: meter) && !meter.isSpent)
+        _ = meter.spend(meter.limit)
+        #expect(TaintPolicy.reachesNetwork("ls", meter: meter) && GitClassifier.reachesNetwork("ls", meter: meter) && ProgramNames.reachNetwork("ls", meter: meter))
+    }
+
+    /// The letters `foldedLookalikes` replaces are all that fold to ASCII, and only they are replaced.
+    @Test func lookalikesAreAllOfThem() {
+        let all = (UInt32(0x80)...0x1FFFF).compactMap(Unicode.Scalar.init).filter { PathFold.fold(String($0)).utf8.allSatisfy { $0 < 0x80 } }
+        #expect(Set(all) == Set(ProgramNames.lookalikes.keys))
+        #expect(ProgramNames.foldedLookalikes("echo \u{17F}\u{FB03}x \u{E9} SSH") == "echo sffix \u{E9} SSH")
+        #expect(ProgramNames.foldedLookalikes("echo \u{E9}") == nil && ProgramNames.foldedLookalikes("echo") == nil)
+    }
+
+    @Test func aQuoteBeforeACombiningMarkIsAQuote() {
+        #expect(GitClassifier.split("echo '\u{301}' ; ls").map { $0.map(\.text) } == [["echo", "\u{301}"], ["ls"]])
+        #expect(GitClassifier.hasShellSyntax("echo '\u{301}' ; ls") && !GitClassifier.hasShellSyntax("echo '\u{301};' ls"))
     }
 
     @Test func plainCommandsDoNotTaint() {

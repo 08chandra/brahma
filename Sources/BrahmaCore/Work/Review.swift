@@ -273,6 +273,7 @@ public enum ReviewPolicy {
     /// weakened from inside an allowed directory.
     public static func isSensitive(_ path: String, checkScripts: Set<String> = [], checkTokens: Set<String> = [],
                                    checkDirectories: Set<String> = []) -> Bool {
+        guard path.utf8.count <= PathRules.maxPathBytes else { return true }
         // Folded as the volume folds names, so a spelling that is written to disk over a listed file counts as that file.
         let lower = PathFold.fold(path)
         let parts = PathBytes.components(lower)

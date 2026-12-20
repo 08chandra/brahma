@@ -20,6 +20,11 @@ import Glibc
 
     @Test func testFilesAndRiskTags() {
         for p in ["te\u{17F}ts/a.py", "src/\u{17F}pecs/a.rb", "te\u{FB05}_x.py", "src/a.te\u{17F}t.ts", "FooTe\u{FB06}s.swift"] { #expect(PathRules.isTestFile(p), "\(p)") }
+        func tags(_ paths: [String]) -> Set<String> {
+            WorkPolicy.riskTags(WorkItem(id: "i", companyId: "c", number: 1, key: "A-1", type: .task, title: "t", checkSpec: CheckSpec(command: "make", paths: paths),
+                                         status: .ready, authorId: "a", ownerId: "b", reviewerId: "r", createdAt: Date(), updatedAt: Date()))
+        }
+        #expect(tags(["src/\u{17F}ecret.txt"]) == ["sensitivePath"] && tags(["src/pa\u{DF}word.txt"]) == ["sensitivePath"] && tags(["src/Straße.txt"]).isEmpty)
         #expect(!PathRules.isTestFile("src/Straße.ts") && !PathRules.isTestFile("src/testing.md"))
         #expect(WorkPolicy.globMatches("package.json", "web/pac\u{212A}age.j\u{17F}on"))
         #expect(WorkPolicy.globMatches("**/migrations/**", "db/migration\u{17F}/1.sql") && WorkPolicy.globMatches("**/routes*", "app/Route\u{17F}.rb"))
@@ -78,6 +83,10 @@ import Glibc
             let error = try #require(throws: UnexportableTree.self, "\(paths)") { try ws.addEngineExport(runId: "run-\(n)", commit: c) }
             #expect(error.reason.contains("collide"), "\(error)")
         }
+        // A path longer than the volume can hold is refused before it is folded.
+        let long = (0..<8).map { _ in String(repeating: "\u{DF}", count: 70) }.joined(separator: "/")
+        let refused = try #require(throws: UnexportableTree.self) { try ws.addEngineExport(runId: "run-long", commit: try commit(f, [long])) }
+        #expect(refused.reason.contains("longer than 1024 bytes"), "\(refused)")
         // Names that are distinct on disk are exported, every one.
         let paths = ["\u{131}/a", "i/b", "\u{130}/c", "Straße/a.md", "strase/a.md", "資料/a", "👩‍💻/a", "οδός/a", "οδος/a", "tests/a", "tests/b", "test/a"]
         let out = try ws.addEngineExport(runId: "run-ok", commit: try commit(f, paths))
@@ -207,7 +216,16 @@ import Glibc
         try Data("# n\n".utf8).write(to: file)
         let plan = try ResourceIntake.inspect(urls: [file], knownValues: [], agentAreas: .none)
         #expect(PathBytes.hasSuffix(company.workspacePath, "/wss/acme"))
-        for data in [company.workspacePath + "/data", company.workspacePath.replacingOccurrences(of: "/wss/acme", with: "/w\u{17F}s/ACME/data")] {
+        // `link/..` is the parent of what the link names, not of the link.
+        let inner = URL(fileURLWithPath: company.workspacePath).appending(path: "inner", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: inner, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: elsewhere.path + "/link", withDestinationPath: inner.path)
+        let unchecked = BrahmaPaths(home: URL(fileURLWithPath: elsewhere.path + "/it's"), workspaces: elsewhere.appending(path: "wss"))
+        #expect(throws: ResourceError.invalid("the vault's path or the workspace's can't be checked")) {
+            try store.addResources(companyId: company.id, plan: plan, drop: ResourceDrop(trust: .vouched), contentVault: ContentVault(paths: unchecked),
+                                   secretVault: MemoryVault(), knownValues: [], paths: unchecked, owner: .test)
+        }
+        for data in [elsewhere.path + "/link/../data", company.workspacePath + "/data", company.workspacePath.replacingOccurrences(of: "/wss/acme", with: "/w\u{17F}s/ACME/data")] {
             let paths = BrahmaPaths(home: URL(fileURLWithPath: data), workspaces: elsewhere)
             #expect(throws: ResourceError.invalid("the vault can't be inside the company workspace"), "\(data)") {
                 try store.addResources(companyId: company.id, plan: plan, drop: ResourceDrop(trust: .vouched), contentVault: ContentVault(paths: paths),

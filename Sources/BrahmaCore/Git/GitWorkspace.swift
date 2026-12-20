@@ -2223,6 +2223,10 @@ public struct GitWorkspace: Sendable {
             let entry = String(decoding: raw, as: UTF8.self)
             guard let tab = entry.firstIndex(of: "\t") else { continue }
             let path = String(entry[entry.index(after: tab)...])
+            // Before it is folded: the cost of a fold grows faster than the name.
+            guard path.utf8.count <= PathRules.maxPathBytes else {
+                throw UnexportableTree(reason: "the tree of \(commit.prefix(7)) holds a path longer than \(PathRules.maxPathBytes) bytes, which no file on this volume can have")
+            }
             let tree = entry[..<tab].split(separator: " ").dropFirst().first == "tree"
             let folded = foldsCase ? PathFold.fold(path) : path
             if let other = seen[folded], !other.path.utf8.elementsEqual(path.utf8),
@@ -3832,7 +3836,7 @@ extension GitWorkspace {
             bytes += size
             sizes[path] = size
             // Folded: git opens the file by this name in the checkout, where the volume folds it.
-            if PathBytes.components(path).last.map(PathFold.fold) == ".gitattributes" { attributes.append((String(fields[2]), size)) }
+            if let name = PathBytes.components(path).last, name.utf8.count <= 64, PathFold.fold(name) == ".gitattributes" { attributes.append((String(fields[2]), size)) }
         }
         if files > caps.maxFiles { throw RepoImportError(message: RepoImport.filesMessage(caps.maxFiles)) }
         let gitBytes: Int64

@@ -2192,6 +2192,12 @@ extension ReviewTests {
         #expect(ReviewPolicy.isSensitive("src/chec\u{212A}.py", checkTokens: ["check.py"]))
         #expect(ReviewPolicy.isSensitive("src/tool\u{17F}/lib.py", checkDirectories: ["src/tools"]))
         #expect(ReviewPolicy.isSensitive("src/strasse.py", checkTokens: ["stra\u{DF}e.py"]))
+        #expect(ReviewPolicy.isSensitive("src/script.py", checkScripts: ["src/\u{17F}cript.py"]))
+        #expect(ReviewPolicy.isSensitive("src/tools/lib.py", checkDirectories: ["src/tool\u{17F}"]))
+        #expect(!ReviewPolicy.isSensitive("src/script.py", checkScripts: ["src/scripts.py"], checkDirectories: ["src/tools"]))
+        // A path no file can have is not judged by its name, and not folded.
+        #expect(ReviewPolicy.isSensitive("src/" + String(repeating: "\u{DF}", count: 511)) && PathRules.isTestFile(String(repeating: "a", count: 1025)))
+        #expect(!ReviewPolicy.isSensitive("src/" + String(repeating: "\u{DF}", count: 510)))
         // An ordinary name in any script still skips the review turn, and the allowed directories are not widened.
         for path in ["src/Straße.md", "src/Größe.txt", "src/οδός.txt", "src/İstanbul.txt", "src/ılık.txt", "src/資料.md", "src/👩‍💻.txt", "src/e\u{FB03}cient.txt"] {
             #expect(!ReviewPolicy.isSensitive(path), "\(path)")
