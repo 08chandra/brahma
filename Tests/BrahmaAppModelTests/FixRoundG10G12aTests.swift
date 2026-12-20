@@ -35,6 +35,23 @@ import Foundation
         #expect(model.shownStopBanner?.isWithheld == false)
         await model.resumeAfterStop()
         #expect(model.shownStopBanner == nil)
+        // SVC-10: what to do about a restore that has not finished is said all the same; only its path is not.
+        let date = Date(timeIntervalSince1970: 1_781_107_200.25)
+        for files in ["home-x", nil] {
+            for path in ["/b/x.sqlite", nil] {
+                let restore = UnfinishedRestore(snapshot: "x.sqlite", path: path, time: date, files: files), note = try restore.note()
+                try await store.writer.write { db in
+                    try db.execute(sql: "DELETE FROM engineStop")
+                    try EngineStopRow(since: Date(), by: "unfinished restore", note: note).insert(db)
+                }
+                await model.tick(forceSnapshot: true)
+                let shown = try #require(model.shownUnfinishedRestore)
+                #expect(shown == model.shownStopBanner && !shown.isWithheld && !shown.text.contains("x.sqlite"))
+                let words = restore.sentence.components(separatedBy: " has not finished. ")[1]
+                #expect(shown.text.contains(words.replacingOccurrences(of: "/b/x.sqlite", with: "<snapshot>")), "\(shown.text)")
+            }
+        }
+        await model.resumeAfterStop()
         for reason in [HoldReason.network, .account, .cli, .disk] {
             let hold = EngineHold(reason: reason, detail: "2.1.0", since: Date(timeIntervalSince1970: 0))
             let shown = HoldText.shownBanner(hold, gate: .unread)

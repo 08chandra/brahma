@@ -13,7 +13,7 @@ struct MenuBarContent: View {
             // The owner's emergency stop (Task 7c): first, with the global shortcut ⌃⌥⌘. while the menu is open.
             if let line = summary.shownStopLine {
                 Text(shown: line)
-                Button("Resume") { Task { await model.resumeAfterStop() } }
+                Button("Resume") { delegate.resumeAfterStop(model) }
             } else {
                 Button(shown: EngineLabels.stopButton) {
                     if delegate.confirmEmergencyStop() { Task { await model.stopEverything() } }

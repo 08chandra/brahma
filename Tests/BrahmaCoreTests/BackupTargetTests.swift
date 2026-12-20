@@ -374,9 +374,12 @@ import GRDB
         let args = scratch.appending(path: "args.log")
         let (_, tools) = try fakeBin(["litestream": """
             echo "$@" > "$TMPDIR/args.log"
-            while [ $# -gt 0 ]; do if [ "$1" = -o ]; then cp "$TMPDIR/rebuilt.sqlite" "$2"; fi; shift; done
+            while [ $# -gt 0 ]; do if [ "$1" = -o ]; then ls "$2"* > "$TMPDIR/left.log" 2>/dev/null; cp "$TMPDIR/rebuilt.sqlite" "$2"; fi; shift; done
             """], env: ["TMPDIR": scratch.path])
+        // What a killed restore left beside the staged file is not read into the rebuilt one.
+        for suffix in BackupService.sidecars { try Data("old".utf8).write(to: URL(fileURLWithPath: env.paths.database.path + ".restoring" + suffix)) }
         let staged = try WALShipping.restoreFile(paths: env.paths, replica: "/Volumes/Drive/wal", timestamp: when, tools: tools)
+        #expect(try String(contentsOf: scratch.appending(path: "left.log"), encoding: .utf8).isEmpty, "gone before litestream writes")
         #expect(staged == env.paths.home.appending(path: "brahma.sqlite.restoring"))
         #expect(try String(contentsOf: args, encoding: .utf8).contains("-timestamp 2026-06-10T16:00:00Z"))
         try env.store.close()

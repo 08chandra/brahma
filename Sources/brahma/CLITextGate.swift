@@ -210,6 +210,16 @@ struct CLIMessage: ExpressibleByStringInterpolation {
     var text: String { parts.map { switch $0 { case .fixed(let s), .field(let s, _): s } }.joined() }
     var held: String { parts.map { switch $0 { case .fixed(let s), .field(_, let s): s } }.joined() }
 
+    /// What a restore that has not finished says: the engine's words, and the snapshot's name and path as fields.
+    init(_ restore: UnfinishedRestore) {
+        self = restore.parts.reduce(CLIMessage(fixed: "")) { sum, part in
+            switch part {
+            case .words(let words): sum + CLIMessage(fixed: words)
+            case .field(let field): sum + "\(field)"
+            }
+        }
+    }
+
     static func + (a: CLIMessage, b: CLIMessage) -> CLIMessage {
         var sum = a
         sum.parts += b.parts

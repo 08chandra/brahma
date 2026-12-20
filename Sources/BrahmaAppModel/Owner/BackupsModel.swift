@@ -170,12 +170,13 @@ public final class BackupsModel {
         isBackingUp = true
         defer { isBackingUp = false }
         let (store, paths, tools) = (self.store, self.paths, self.tools)
-        struct Outcome: Sendable { var problems: [String]; var synced: Bool }
+        struct Outcome: Sendable { var problems: [String]; var synced: Bool; var restore: UnfinishedRestore? }
         do {
             let outcome: Outcome = try await Task.detached {
                 var problems: [String] = []
                 _ = try BackupService(paths: paths, writer: store.writer).snapshot(reason: .manual)
-                let home = try HomeSnapshot.take(paths: paths)
+                let restore = try store.unfinishedRestore()
+                let home = try HomeSnapshot.take(paths: paths, pruning: restore == nil)
                 if !home.problems.isEmpty { problems.append("\(home.problems.count) home file(s) left out") }
                 var synced = false
                 if !(try store.backupTargets().isEmpty) {
@@ -187,11 +188,11 @@ public final class BackupsModel {
                         }
                     }
                 }
-                return Outcome(problems: problems, synced: synced)
+                return Outcome(problems: problems, synced: synced, restore: restore)
             }.value
             if outcome.synced { lastTargetSync = Date() }
             error = outcome.problems.isEmpty ? nil : outcome.problems.joined(separator: "; ")
-            message = outcome.problems.isEmpty ? "Backed up" : "Backed up with problems"
+            message = (outcome.problems.isEmpty ? "Backed up" : "Backed up with problems") + (outcome.restore.map { ". " + $0.sentence } ?? "")
         } catch {
             self.error = "\(error)"
             message = nil

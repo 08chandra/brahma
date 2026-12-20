@@ -404,7 +404,8 @@ public final class AppModel {
                 try await Task.detached {
                     // Ruling FW-29b follow-up (b): the app's vault lets the restore scrub purged names' redacted spellings too.
                     let redactor = BackupService.purgeRedactor(database: paths.database, vault: vault)
-                    return try service.restore(plan, holding: lock, redactor: redactor)
+                    // Files a restore that has not finished left half back are put back with this one.
+                    return try service.restore(plan, holding: lock, withFiles: service.owesFiles(plan), redactor: redactor)
                 }.value
             }
         } catch OrchestratorLockError.alreadyRunning {

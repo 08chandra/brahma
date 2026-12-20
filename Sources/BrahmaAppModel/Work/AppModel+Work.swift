@@ -83,7 +83,7 @@ extension AppModel {
 
     /// The owner's emergency stop (Task 7c): whether it holds, and the `danger` banner while it does.
     public var isStopped: Bool { snapshot.stop != nil }
-    var stopBanner: String? { snapshot.stop == nil ? nil : EmergencyStop.bannerText }
+    var stopBanner: String? { snapshot.stop.map { $0.unfinishedRestore?.sentence ?? EmergencyStop.bannerText } }
 
     public var canRetryEngine: Bool { work.hold.map(HoldText.canRetry) ?? false }
 

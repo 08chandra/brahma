@@ -34,7 +34,7 @@ struct EngineBanner: View {
         VStack(spacing: 0) {
             if let stopped {
                 bar(color: BrahmaTheme.danger, icon: "stop.circle.fill") {
-                    GatedText(stopped)
+                    GatedText(stopped).textSelection(.enabled)
                     Spacer(minLength: 12)
                     Button("Resume", action: resume).buttonStyle(.brahmaPrimary)
                 }

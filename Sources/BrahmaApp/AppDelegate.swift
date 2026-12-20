@@ -355,6 +355,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return alert.runModal() == .alertFirstButtonReturn
     }
 
+    /// Resume, from the banner or the menu bar. After a restore that has not finished it asks once more, in the banner's words.
+    func resumeAfterStop(_ model: AppModel) {
+        if let question = model.shownUnfinishedRestore {
+            NSApp.activate()
+            let alert = NSAlert()
+            alert.alertStyle = .critical
+            alert.messageText = "Resume although a restore has not finished?"
+            alert.informativeText = question.text
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Resume anyway")
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
+        }
+        Task { await model.resumeAfterStop() }
+    }
+
     /// Brings the main window back (and the Dock icon) after it was closed into the menu bar.
     func openMainWindowFromMenu() {
         NSApp.setActivationPolicy(.regular)

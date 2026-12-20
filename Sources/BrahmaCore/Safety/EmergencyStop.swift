@@ -14,7 +14,7 @@ public struct EngineStopRow: Codable, Equatable, Sendable, FetchableRecord, Pers
 
     var id: Int = 1
     public var since: Date
-    /// Who pressed it: `owner`, `cli` or `app`.
+    /// Who pressed it: `owner`, `cli` or `app`; `restore` after a restore, `UnfinishedRestore.by` until it has finished.
     public var by: String
     public var note: String?
 
@@ -69,12 +69,17 @@ extension Store {
         }
     }
 
-    /// Ends the stop. Returns whether there was one.
+    /// Ends the stop. Returns whether there was one. A restore that has not finished is given up with it: its alerts say so, and no
+    /// longer how to repeat it.
     @discardableResult
     public func resumeAfterStop(now: Date) throws -> Bool {
         try writer.write { db in
-            guard try EngineStopRow.fetchOne(db, key: 1) != nil else { return false }
+            guard let stop = try EngineStopRow.fetchOne(db, key: 1) else { return false }
             try db.execute(sql: "DELETE FROM engineStop WHERE id = 1")
+            if let restore = stop.unfinishedRestore {
+                let zone = try String.fetchOne(db, sql: "SELECT timeZone FROM ownerSettings WHERE id = 1").flatMap { TimeZone(identifier: $0) }
+                try RestoreTelling.replace(db, restore.alert, with: restore.resumed(on: now, zone ?? .current))
+            }
             try Store.recordSettingChange(db: db, companyId: nil, kind: .resume, from: "stopped", to: "running", now: now)
             for c in try Company.fetchAll(db) {
                 try ActivityEvent(companyId: c.id, agentId: nil, turnId: nil, kind: .usage,
@@ -87,6 +92,10 @@ extension Store {
     public func engineStopped() throws -> EngineStopRow? {
         try writer.read { db in try EngineStopRow.fetchOne(db, key: 1) }
     }
+
+    /// The restore that has not finished, if the stop that stands is its own; nil after it finished, and once the owner resumed
+    /// all the same. The one answer for `brahma status`, `brahma resume`, `brahma backup now`, the backup jobs and the app.
+    package func unfinishedRestore() throws -> UnfinishedRestore? { try engineStopped()?.unfinishedRestore }
 
     /// In-transaction `engineStopped` (nil on a database older than `v5-stop`).
     static func engineStopped(_ db: Database) throws -> EngineStopRow? {

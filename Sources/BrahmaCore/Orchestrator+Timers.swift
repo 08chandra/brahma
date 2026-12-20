@@ -23,6 +23,9 @@ extension Orchestrator {
                 // Plan R Task 16: under the service's hold (a suspend, an update waiting, an upgrade) a job timer (backups,
                 // the digest: long work) stays due and fires on the first tick after the hold is released: deferred, not skipped.
                 case .job where serviceHold != nil: break
+                // So does a backup while a restore has not finished: it would be a newer copy of half a restore, could hold files
+                // that are purged, and could push out the snapshot to repeat the restore from.
+                case .job(let name) where try name.hasPrefix("backup.") && store.unfinishedRestore() != nil: break
                 case .job(let name): try fireJob(timer, name: name, next: next, now: now)
                 // While the owner's stop holds a `.turn` timer stays due and fires after the resume (Task 7c).
                 case .turn where engineStoppedNow: break

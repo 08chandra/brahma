@@ -24,6 +24,7 @@ struct BackupGroup: ParsableCommand {
             do {
                 let url = try BackupService(paths: paths, writer: store.writer).snapshot(reason: .manual)
                 print(safe("snapshot: \(url.path)"))
+                if let restore = try store.unfinishedRestore() { print(shownLine("warning: \(CLIMessage(restore))")) }
             } catch { throw fail("backup failed: \(error)") }
             if targets { try syncTargets(store: store, paths: paths) }
         }
@@ -178,7 +179,8 @@ struct RestoreCommand: ParsableCommand {
         let paths = BrahmaPaths.fromEnvironment()
         // Plan S step 0 fix round 1: nothing is restored into a source tree.
         do { try SourceTreeGuard.check(paths: paths) } catch { throw fail("\(error)") }
-        let service = BackupService(paths: paths)
+        var service = BackupService(paths: paths)
+        if let hold = restoreHold(paths: paths) { service.restoreFault = hold }
         if list { printSnapshots(service.list()); return }
         let snapshot: URL
         var walDate: Date?
@@ -247,9 +249,28 @@ struct RestoreCommand: ParsableCommand {
             if let kept = outcome.filesPreRestore {
                 print(safe("what the files replaced is kept in \(kept.path)"))
             }
+            if let owed = outcome.unfinished {
+                print(safe("restored \(snapshot.lastPathComponent) without files; Brahma stays stopped. \(owed.sentence)"))
+                return
+            }
             print(safe("restored \(snapshot.lastPathComponent); Brahma starts stopped: check grants and lab marks "
                 + "(the machine-wide lab mark is set), then 'brahma resume'; it re-adopts the repositories after the resume"))
         } catch { throw fail("\(error)") }
+    }
+}
+
+/// For the tests that kill a restore around its swap: `BRAHMA_TEST_RESTORE_HOLD=<point>:<mark file>` makes it write its pid to
+/// the mark file there and wait, a minute at most. Only on a data home that is not the account's default one, as
+/// `BRAHMA_LOGIN_SHELL`.
+private func restoreHold(paths: BrahmaPaths) -> (@Sendable (RestoreFaultPoint) -> Void)? {
+    guard let value = ProcessInfo.processInfo.environment["BRAHMA_TEST_RESTORE_HOLD"], let colon = value.firstIndex(of: ":"),
+          let point = RestoreFaultPoint(rawValue: String(value[..<colon])),
+          EngineUserHome.live.isDefault(dataHome: paths.home) == false else { return nil }
+    let mark = URL(fileURLWithPath: String(value[value.index(after: colon)...]))
+    return { reached in
+        guard reached == point else { return }
+        do { try SettingsFile.write("\(getpid())", to: mark) } catch { print(safe("no mark: \(error)")); return }
+        Thread.sleep(forTimeInterval: 60)
     }
 }
 

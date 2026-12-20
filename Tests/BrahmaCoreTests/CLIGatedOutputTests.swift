@@ -267,6 +267,24 @@ final class CLIGateHome {
         #expect(show.status != 0 && show.stdout.isEmpty && show.stderr.contains("brahma secret load"), "\(show)")
     }
 
+    /// SVC-10: what to do about a restore that has not finished is the engine's own words: only the name and the path are held.
+    @Test func anUnfinishedRestoreIsSaidWhileASecretCantBeRead() throws {
+        let h = try CLIGateHome()
+        try h.storeUnreadableSecret()
+        let paths = ownerPaths(h.owner.url)
+        var service = BackupService(paths: paths, writer: h.store.writer)
+        let snapshot = try service.snapshot(reason: .manual)
+        try h.store.close()
+        service.searchRebuild = { _ in throw RestoreError.failed("stub") }
+        #expect(throws: RestoreError.self) { _ = try service.restore(try service.planRestore(snapshot: snapshot)) }
+        for args in [["status"], ["resume"], ["backup", "now"], ["stop"]] {
+            let r = try h.run(args), said = args == ["resume"] ? r.stderr : r.stdout
+            #expect((r.status == 0) == (args != ["resume"]), "\(args): \(r)")
+            #expect(said.contains("has not finished. ") && said.contains("run this before you resume: brahma restore (held)"), "\(args): \(r)")
+            #expect(!said.contains(snapshot.lastPathComponent), "\(args): \(r)")
+        }
+    }
+
     /// Final cross-lane review, low 2: `inbox list` prints the internal approver's note of an ask that carries taint with the
     /// engine's words saying it was written after reading outside content, within the same line.
     @Test func inboxListMarksAnApproversNoteOnATaintedAsk() throws {

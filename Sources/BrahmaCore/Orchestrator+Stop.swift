@@ -38,7 +38,7 @@ extension Orchestrator {
         stopObserved = stop.since
         let observers = stopObservers
         guard !observers.isEmpty else { return }
-        let reason = "stopped by the owner" + (stop.note.map { ": \($0)" } ?? "")
+        let reason = "stopped by the owner" + (stop.unfinishedRestore != nil ? ": a restore has not finished" : stop.note.map { ": \($0)" } ?? "")
         stopObserverTask = Task.detached { [self] in
             await withTaskGroup(of: Void.self) { group in
                 for o in observers { group.addTask { await o.stopAll(reason: reason) } }

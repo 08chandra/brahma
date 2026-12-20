@@ -63,4 +63,26 @@ import GRDB
         try rig.store.close()
         #expect(throws: StartupRestoreError.noSnapshot) { try StartupRestore.restoreLatest(paths: rig.paths, vault: MemoryVault()) }
     }
+
+    /// SVC-10: the app has no option for files, so its restore puts them back when the one before it left them half back.
+    @Test func theAppsRestorePutsOwedFilesBack() async throws {
+        let rig = try Rig(), role = rig.paths.home.appending(path: "roles/card.md")
+        try FileManager.default.createDirectory(at: role.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("before\n".utf8).write(to: role)
+        _ = try HomeSnapshot.take(paths: rig.paths)
+        var service = BackupService(paths: rig.paths, writer: rig.store.writer)
+        let snapshot = try service.snapshot(reason: .manual)
+        try rig.store.close()
+        try Data("after\n".utf8).write(to: role)
+        _ = try await AppModel.restoreSuspended(paths: rig.paths, snapshot: snapshot, vault: MemoryVault())
+        #expect(try String(contentsOf: role, encoding: .utf8) == "after\n", "an ordinary one leaves the files alone")
+
+        service.homeRestore = { _, _, _ in throw RestoreError.failed("disk full") }
+        #expect(throws: RestoreError.self) { _ = try service.restore(try service.planRestore(snapshot: snapshot), withFiles: true) }
+        let outcome = try await AppModel.restoreSuspended(paths: rig.paths, snapshot: snapshot, vault: MemoryVault())
+        #expect(outcome.unfinished == nil && outcome.filesRestored > 0)
+        #expect(try String(contentsOf: role, encoding: .utf8) == "before\n")
+        let store = try Store(path: rig.paths.database.path, backupsDir: rig.paths.backupsDir, migrations: .apply)
+        #expect(try store.engineStopped()?.by == "restore")
+    }
 }

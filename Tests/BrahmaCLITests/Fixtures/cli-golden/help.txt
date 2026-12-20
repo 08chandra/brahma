@@ -3228,9 +3228,10 @@ $ brahma resume --help
 [stdout]
 OVERVIEW: End the owner's stop: scheduling starts again (owner only).
 
-USAGE: brahma resume
+USAGE: brahma resume [--anyway]
 
 OPTIONS:
+  --anyway                Resume although a restore has not finished.
   -h, --help              Show help information.
 
 [stderr]

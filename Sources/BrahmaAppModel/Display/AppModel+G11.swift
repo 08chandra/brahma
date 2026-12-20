@@ -16,7 +16,15 @@ extension AppModel {
     /// G10–G12a fix round 1 (MUST 1): the engine's banners draw while the values can't be read (the app-wide gate `.unread`):
     /// engine sentences are `Shown.engine`; a banner with a detail is gated, and falls back to its sentence without the detail.
     public var shownHoldBanner: Shown? { work.hold.map { HoldText.shownBanner($0, gate: appWideGate) } }
-    public var shownStopBanner: Shown? { stopBanner == nil ? nil : EngineLabels.stopBanner }
+    public var shownStopBanner: Shown? { stopBanner == nil ? nil : shownUnfinishedRestore ?? EngineLabels.stopBanner }
+    /// What Resume asks about first: the restore that has not finished, as the banner says it. Without the snapshot's path while the
+    /// values can't be read (or when it holds one): what to do is said all the same.
+    public var shownUnfinishedRestore: Shown? {
+        snapshot.stop?.unfinishedRestore.map { restore in
+            let gate = appWideGate
+            return gate.isRead && !gate.holds(restore.sentence) ? gate.show(restore.sentence) : EngineLabels.unfinishedRestore(restore)
+        }
+    }
     public var shownSandboxBanner: Shown? {
         sandboxBanner.map { raw in
             let gate = appWideGate

@@ -178,7 +178,8 @@ public enum HomeSnapshot {
     /// The home is read through `HomeFiles` (a descriptor walk that never follows a link): a linked directory or file under the
     /// home is not in the snapshot, and nothing outside the home is read.
     @discardableResult
-    public static func take(paths: BrahmaPaths, now: Date = Date()) throws -> HomeSnapshotResult {
+    /// `pruning`: off while a restore has not finished (the snapshot it puts the files back from stays).
+    public static func take(paths: BrahmaPaths, now: Date = Date(), pruning: Bool = true) throws -> HomeSnapshotResult {
         let fm = FileManager.default
         try paths.ensureTmpDir()
         try BrahmaPaths.ensurePrivateDirectory(paths.homeSnapshots)
@@ -279,7 +280,7 @@ public enum HomeSnapshot {
         }
         chmod(final.path, 0o700)
         BackupService.syncDirectory(paths.homeSnapshots)
-        prune(paths: paths)
+        if pruning { prune(paths: paths) }
         return HomeSnapshotResult(info: HomeSnapshotInfo(url: final, date: now), linked: linked, copied: copied, problems: problems)
     }
 
