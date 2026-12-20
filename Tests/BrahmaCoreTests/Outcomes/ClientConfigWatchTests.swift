@@ -257,6 +257,17 @@ import GRDB
         #expect(try m.store.configHoldState(companyId: m.company.id, itemId: i.id, head: String(repeating: "a", count: 40)) == .none)
     }
 
+    /// A path too long to compare is held, and the ask says that this is why.
+    @Test func theAskNamesTheReasonForALongPath() async throws {
+        let m = try MergeFixture()
+        let i = try await m.verified("Config", file: "a.txt")
+        try m.approve(i, flags: true)
+        let request = try #require(try m.store.mergeRequests(companyId: m.company.id).first { $0.itemId == i.id })
+        try m.store.holdForClientConfig(company: m.company, item: i, request: request, paths: [String(repeating: "d/", count: 600) + "x"], now: m.world.clock.now)
+        #expect(try #require(try holdAsks(m).first).summary.contains("longer than 1024 bytes"))
+        #expect(ClientConfigWatch.longPathNote([".mcp.json", ".claude/x"]).isEmpty)
+    }
+
     /// MergeAlertsOnInstructionFiles: CLAUDE.md and AGENTS.md land, with one alert per batch.
     @Test func MergeAlertsOnInstructionFiles() async throws {
         let m = try MergeFixture()

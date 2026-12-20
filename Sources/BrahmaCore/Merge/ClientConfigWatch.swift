@@ -34,6 +34,12 @@ public enum ClientConfigWatch {
         paths.filter { $0.utf8.count > PathRules.maxPathBytes || !heldNames.isDisjoint(with: components($0)) }
     }
 
+    /// Why a path too long to compare is among `paths`, as a sentence for the owner; "" when none is.
+    static func longPathNote(_ paths: [String]) -> String {
+        guard paths.contains(where: { $0.utf8.count > PathRules.maxPathBytes }) else { return "" }
+        return " A path is longer than \(PathRules.maxPathBytes) bytes, more than a Mac can hold, so Brahma cannot tell whether a client would load it."
+    }
+
     /// The paths that land with an alert: `CLAUDE.md`, `CLAUDE.local.md` and `AGENTS.md` at any depth. (A path too long to fold is held.)
     public static func alertPaths(_ paths: [String]) -> [String] {
         paths.filter { $0.utf8.count <= PathRules.maxPathBytes && components($0).last.map(alertNames.contains) ?? false }
@@ -103,7 +109,7 @@ extension Store {
                                 category: ClientConfigWatch.holdCategory,
                                 title: "Merge of \(item.key) changes files your MCP client may load",
                                 summary: "\(item.key) changes \(shown). A client opened in this workspace could load them (servers, hooks, "
-                                    + "permissions). Approve to let exactly this change land; reject to send it back.",
+                                    + "permissions).\(ClientConfigWatch.longPathNote(paths)) Approve to let exactly this change land; reject to send it back.",
                                 payload: nil, document: nil, itemId: item.id, subjectId: subject, supersedes: nil, requestId: nil,
                                 decisionClass: .goalChanging, viaOwner: true, now: now)
             }
@@ -115,7 +121,7 @@ extension Store {
     func alertRefusedClientLinks(company: Company, item: WorkItem, paths: [String], now: Date) throws {
         let shown = paths.prefix(5).map { Store.flat($0, max: 120) }.joined(separator: ", ") + (paths.count > 5 ? ", …" : "")
         let text = "Sent \(item.key) back: it adds a symlink or submodule where your MCP client loads its config (\(shown)). "
-            + "Such an entry never lands, even with your approval."
+            + "Such an entry never lands, even with your approval." + ClientConfigWatch.longPathNote(paths)
         try writer.write { db in
             try fileEngineAlert(db, company: company, reason: "client-link:\(item.id)", text: text, now: now)
         }
