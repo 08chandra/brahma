@@ -44,6 +44,12 @@ import Glibc
         #expect(ClientConfigWatch.heldPaths([".mcp.j\u{17F}on", "a/.MCP.J\u{17F}ON", ".claude/x", "Straße/.mcp.json"]).count == 4)
         #expect(ClientConfigWatch.alertPaths(["AGENT\u{17F}.md", "docs/agent\u{17F}.MD"]).count == 2)
         #expect(ClientConfigWatch.heldPaths(["Straße/mcp.json", "claude"]).isEmpty)
+        // A path longer than the volume can hold is not folded: it overlaps everything, and its landing is held.
+        let long = String(repeating: "\u{DF}", count: 513), fits = String(repeating: "\u{DF}", count: 512)
+        #expect(PathOverlap.overlaps([long], ["src"]) && PathOverlap.overlaps(["src"], [long]) && !PathOverlap.overlaps([fits], ["src"]))
+        #expect(ClientConfigWatch.heldPaths([long, fits]) == [long] && ClientConfigWatch.alertPaths([long, fits, long + "/AGENTS.md"]).isEmpty)
+        var links = ChangeStats(); links.linkPaths = [long, fits]
+        #expect(ClientConfigWatch.refusedLinks(links) == [long])
     }
 
     // MARK: Trees

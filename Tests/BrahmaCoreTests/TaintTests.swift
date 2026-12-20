@@ -139,6 +139,15 @@ import GRDB
                       "{CURL,x}", "{CURL,} x", "CUR{L,L} x", "{CURL x}", "noglob CURL x", "repeat 3 CURL x", "=CURL x",
                       // A quote followed by a combining mark is a quote.
                       "echo '\u{301}' ; CURL x; echo \\'", "echo \"\u{301}\" ; NC host 80; echo \\\"",
+                      // A `!` after a redirection's operator: zsh's `>!` writes to the next word, bash writes to a file named `!`.
+                      ">! out CURL x", ">! CURL x", ">>! out CURL x", ">>! CURL x", ">&! out CURL x", ">&! CURL x", "&>! out CURL x", "&>! CURL x",
+                      "&>>! out CURL x", "&>>! CURL x", ">>&! out CURL x", "2>! out CURL x", "2>! CURL x", "<>! CURL x", "<! CURL x", "ls &!CURL x", "ls &! CURL x",
+                      ">!out CURL x", "{ >! out CURL x; }", "{>! out CURL x}", ">! out {CURL,x}",
+                      // A lone `-` after a wrapper, and what `env -S` reads its own way.
+                      "ENV - CURL x", "env -i - CURL x", "nice - CURL x", "- CURL x", "script - CURL x", "env -S '\\CURL x'", "env -S 'A=1 \\c'", "env -S '${P} x'",
+                      "env -S 'ls # x'",
+                      // The text of `trap`.
+                      "trap 'CURL x' EXIT", "trap -- 'cd a; CURL x' INT TERM", "trap \"GIT fetch\" EXIT; make", "builtin trap 'CURL x' EXIT",
                       // What `find` launches, past the first one.
                       "find . -exec ls {} \\; -exec CURL {} \\;", "find . -exec find . -exec CURL {} \\; \\;",
                       // A lookalike letter where the program is named only in another program's text.
@@ -160,7 +169,8 @@ import GRDB
                       "xcrun --show-sdk-path", "xcrun --sdk macosx --find swiftc", "xcrun -f swift", "xcrun simctl list", "arch", "arch -arm64 make",
                       "mkdir -p {a,b}/{c,d}", "cp {a,b}.txt out/", "FOO={a,b} make", "for i in {1..3}; do echo hi; done", "xargs -I{} cp {} out/", "{ ls; make; }",
                       "find . -name '*.o' -exec rm {} \\;", "find . -type f -exec wc -l {} \\; -exec head -1 {} \\;", "echo a\\ #b", "make \\\n  test",
-                      "script /dev/null ls", "trap 'rm -f x' EXIT; make", "cat > a.py <<'EOF'\nprint((1))\nx = {1,2}\nSSH = 1\nEOF\nmake"])
+                      "script /dev/null ls", "trap 'rm -f x' EXIT; make", "trap - EXIT", "trap", "trap 'echo CURL' EXIT", "trap '' INT", "trap -p", "ls >! out", "ls &> out; ! test -f x",
+                      "env - ls", "env -S 'ls -la'", "test 1 != 2 && ! ls", "cat > a.py <<'EOF'\nprint((1))\nx = {1,2}\nSSH = 1\nEOF\nmake"])
     func wordsThatOnlyNameAProgramDoNotTaint(_ c: String) {
         #expect(TaintPolicy.source(toolName: "Bash", toolInput: ["command": .string(c)]) == nil)
     }

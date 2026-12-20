@@ -28,14 +28,14 @@ final class ClassifierMeter {
 /// `grep -rn SSH Sources`, `python3 -E x.py` and a heredoc line that starts with "Git" start no network program, and folding the
 /// whole text would taint them all. A word names a program when it stands first in a simple command (after assignments,
 /// redirections and shell keywords), after a wrapper (`env`, `xargs`, `nice`, `xcrun`…) and its options, after `find -exec`, or
-/// first in the text of `sh -c`, `eval` and `env -S`. What it cannot tell (a wrapper's option it does not know, a program an
-/// expansion names) is network. Not read: a command in the text another program runs (`trap`, awk's `system()`, `osascript`).
+/// first in the text of `sh -c`, `eval`, `env -S` and `trap`. What it cannot tell (a wrapper's option it does not know, a program an
+/// expansion names) is network. Not read: a command in the text another program runs (awk's `system()`, `osascript`).
 /// Advisory like the patterns: the sandbox's network allowlist is the wall.
 enum ProgramNames {
     typealias Word = GitClassifier.Word
 
-    /// Shell words that stand before a command (`noglob` and `nocorrect` are zsh's).
-    private static let keywords: Set<String> = ["if", "then", "elif", "else", "while", "until", "do", "!", "coproc", "noglob", "nocorrect"]
+    /// Shell words that stand before a command (`noglob`, `nocorrect` and `-` are zsh's).
+    private static let keywords: Set<String> = ["if", "then", "elif", "else", "while", "until", "do", "!", "coproc", "noglob", "nocorrect", "-"]
     /// The wrappers' options (`true`: it takes the next word, or an attached value). The git classifier's own tables are shorter: it
     /// counts an option it does not list as network where a wrapper is the first word, and never sees one after `if` or a
     /// redirection, where `if ! command -v gh` and `then sudo -n true` are ordinary.
@@ -61,12 +61,28 @@ enum ProgramNames {
 
     /// Whether `command` starts a program of `TaintPolicy.bashPatterns` (or git, or a shell) by another spelling of its name.
     static func reachNetwork(_ command: String, depth: Int = 0, meter: ClassifierMeter) -> Bool {
-        guard depth < 4, meter.spend(command.utf8.count) else { return true }   // as `GitClassifier.reachesNetwork`
-        if commands(command, braceWords: true, meter: meter).contains(where: { starts($0, depth: depth, meter: meter) }) || meter.isSpent { return true }
-        // zsh runs `{CURL x}`: a brace is read as the start of a group as well.
-        guard command.utf8.contains(UInt8(ascii: "{")) else { return false }
-        return !meter.spend(command.utf8.count)
-            || commands(command, braceWords: false, meter: meter).contains { starts($0, depth: depth, meter: meter) } || meter.isSpent
+        guard depth < 4 else { return true }   // as `GitClassifier.reachesNetwork`
+        // Read as bash and as zsh where they differ: zsh runs `{CURL x}` (a brace that touches a word opens a group as well), and
+        // the `!` of its `>! out CURL x` belongs to the operator, where bash runs `>! CURL x` and writes to a file named `!`.
+        let braces = command.utf8.contains(UInt8(ascii: "{")) ? [true, false] : [true], bangs = bangAfterOperator(command) ? [false, true] : [false]
+        for braceWords in braces {
+            for zshBang in bangs {
+                guard meter.spend(command.utf8.count) else { return true }
+                let read = commands(command, braceWords: braceWords, zshBang: zshBang, meter: meter)
+                if read.contains(where: { starts($0, depth: depth, meter: meter) }) || meter.isSpent { return true }
+            }
+        }
+        return false
+    }
+
+    /// Whether a `!` stands right after a `<`, `>`, `&` or `|`.
+    private static func bangAfterOperator(_ command: String) -> Bool {
+        var last: UInt8 = 0
+        for byte in command.utf8 {
+            if byte == UInt8(ascii: "!"), "<>&|".utf8.contains(last) { return true }
+            last = byte
+        }
+        return false
     }
 
     /// The code points beyond ASCII that the volume reads as ASCII (`PathFoldTests` measures the list), and what they fold to.
@@ -105,14 +121,19 @@ enum ProgramNames {
             if name == "parallel" { return true }
             if let options = wrapperOptions[name] {
                 i += 1
-                while i < words.count, words[i].text.hasPrefix("-"), words[i].text != "-" {
+                while i < words.count, words[i].text.hasPrefix("-") {
                     let option = words[i].text
                     if words[i].dynamic { return true }
+                    // A lone `-` is `env`'s `-i`, and no program; to `script` it is the file.
+                    if option == "-" { if name == "script" { break }; i += 1; continue }
                     if option == "--" { i += 1; break }
                     if name == "env", option.hasPrefix("-S") || option == "--split-string" || option.hasPrefix("--split-string=") {
                         // Its text is split into the words of another `env` line, options of `env` first.
                         let attached = PathBytes.dropping(option, prefix: "--split-string=") ?? (option.hasPrefix("-S") ? String(option.dropFirst(2)) : "")
-                        return reachNetwork("env " + attached + " " + rest(i + 1), depth: depth + 1, meter: meter)
+                        // Its escapes, comments and `${NAME}` are not a shell's.
+                        let text = attached + " " + rest(i + 1)
+                        if text.utf8.contains(where: { "\\#$".utf8.contains($0) }) { return true }
+                        return reachNetwork("env " + text, depth: depth + 1, meter: meter)
                     }
                     // `command -v CURL` only looks it up.
                     if name == "command", matches(option, "^-p?[vV]$") { return false }
@@ -124,7 +145,6 @@ enum ProgramNames {
                     i += 1
                 }
                 switch name {
-                case "env" where i < words.count && words[i].text == "-": i += 1
                 case "timeout":
                     guard i < words.count, matches(words[i].text, "^[0-9.]+[smhd]?$") else { return true }
                     i += 1
@@ -143,9 +163,11 @@ enum ProgramNames {
                 guard c + 1 < words.count, !words[c + 1].dynamic, !words[c + 1].text.hasPrefix("-") else { return true }
                 return reachNetwork(words[c + 1].text, depth: depth + 1, meter: meter)
             }
-            if text == "eval" {
+            if text == "eval" || text == "trap" {
                 let from = i + 1 < words.count && words[i + 1].text == "--" ? i + 2 : i + 1
-                return reachNetwork(rest(from), depth: depth + 1, meter: meter)
+                // (`trap`'s text is its first word; the signals follow.)
+                let code = text == "eval" ? rest(from) : from < words.count ? words[from].text : ""
+                return reachNetwork(code, depth: depth + 1, meter: meter)
             }
             if name == "find" {
                 // Each launched command, up to its `;` or `+`, once.
@@ -169,9 +191,9 @@ enum ProgramNames {
     /// commands; a shell reading one is network by the git classifier) and its redirections with their targets. Read once, left
     /// to right, by Unicode scalar: a quote with a combining mark after it is a quote. `braceWords`: a brace that touches a word
     /// belongs to it (`{}`, and `{a,b}`, which an expansion makes into several words: `dynamic`); otherwise every brace
-    /// separates commands. The caller charges `command` once for this; the here-documents' lines, compared with their delimiter,
+    /// separates commands. `zshBang`: a `!` right after a redirection's operator, or after `&`, is part of it. The caller charges `command` once for this; the here-documents' lines, compared with their delimiter,
     /// are charged here, and with the allowance spent the rest is not read.
-    static func commands(_ command: String, braceWords: Bool, meter: ClassifierMeter) -> [[Word]] {
+    static func commands(_ command: String, braceWords: Bool, zshBang: Bool, meter: ClassifierMeter) -> [[Word]] {
         var chars: [Unicode.Scalar] = []
         chars.reserveCapacity(command.utf8.count)
         for u in command.unicodeScalars { if u == "\n", chars.last == "\r" { chars.removeLast() }; chars.append(u) }
@@ -254,7 +276,9 @@ enum ProgramNames {
                 endCommand()
             case ")": if arithmetic > 0 { arithmetic -= 1 }; endCommand()
             case "&" where at(k) == ">": endWord()   // `&>out`: the `>` is read next
-            case ";", "&", "|": endCommand()
+            case ";", "&", "|":
+                endCommand()
+                if zshBang, ch == "&", at(k) == "!" { k += 1 }   // `&!` is `&|`: the job is let go of
             case "<", ">":
                 // The descriptor before it (`2>`, `{fd}>`) is no word.
                 if inWord, cur.utf8.allSatisfy({ (0x30...0x39).contains($0) }) || cur.hasPrefix("{") && cur.hasSuffix("}") { cur = ""; inWord = false }
@@ -262,6 +286,7 @@ enum ProgramNames {
                 if at(k) == "(" { break }   // `<(…)`: the commands in it are read as any others
                 if ch == "<", at(k) == "<", at(k + 1) != "<", arithmetic == 0 { k += 1; readDelimiter(); break }
                 while let c = at(k), "<>&|".unicodeScalars.contains(c) { k += 1 }
+                if zshBang, at(k) == "!" { k += 1 }
                 target = true
             case "{" where !braceWords || !inWord && " \t\n".unicodeScalars.contains(at(k) ?? "\n"): endCommand()
             case "}" where !braceWords || !inWord: endCommand()
