@@ -65,6 +65,9 @@ import GRDB
     func alerts(_ m: MergeFixture) throws -> [String] {
         try m.store.asks(companyId: m.company.id).filter { $0.kind == .engineAlert }.map(\.summary)
     }
+    func events(_ m: MergeFixture) throws -> [String] {
+        try m.store.writer.read { db in try ActivityEvent.fetchAll(db) }.map(\.text)
+    }
     /// A commit on `main`'s tip that tracks an engine name, linked from no ref.
     func planted(_ m: MergeFixture, path: String = ".brahma/hooks/post-checkout") throws -> String {
         try GitFixture(existing: m.root).plantCommit(parent: try main(m), path: path, text: "#!/bin/sh\necho planted\n", message: "planted")
@@ -255,7 +258,7 @@ import GRDB
 
     enum Stand: String, CaseIterable, Sendable { case branch, detached, main }
 
-    /// What the alert tells the owner to do, done in the main checkout: there the file stays on disk, and no commit names it
+    /// The owner's mend in the main checkout (the alert's own lines: `EngineNameLandingProcessTests`): there the file stays on disk, and no commit names it
     /// after the adopt. `main`: the owner commits on `main` after all, and adopts it as it stands.
     @Test(arguments: Stand.allCases, [false, true]) func theOwnersMendInTheRootTakesTheFileOut(_ stand: Stand, changed: Bool) throws {
         let m = try MergeFixture(), hook = m.root.appending(path: ".brahma/hooks/post-checkout")
@@ -276,7 +279,7 @@ import GRDB
         let adopted = try m.store.adoptMain(companyId: m.company.id, commit: stand == .main ? nil : mend, now: m.now, owner: .test)
         #expect(try adopted == mend && main(m) == mend && company(m).mainCommit == mend)
         #expect(FileManager.default.fileExists(atPath: hook.path) == changed)
-        let told = try alerts(m).filter { $0.contains("Brahma did not remove them: \(hook.path). ") }
+        let told = try alerts(m).filter { $0.contains("Brahma did not remove them: \"\(hook.path)\". ") }
         #expect(told.count == (changed ? 1 : 0), "\(told)")
         _ = try git("switch", "--quiet", "main")
         #expect(FileManager.default.fileExists(atPath: hook.path) == changed)
@@ -296,14 +299,14 @@ import GRDB
         return try m.fresh(i)
     }
 
-    enum Since: String, CaseIterable, Sendable { case ownHook, mode, text, folder, temporary, link }
+    enum Since: String, CaseIterable, Sendable { case ownHook, plantedHook, mode, text, folder, temporary, link }
 
     /// What became of the planted file since never blocks the change that takes it out. It goes while its bytes are the
     /// planted ones; another stays, and the owner reads its path; the engine's own hook and folder stay, and nobody is told.
     @Test(arguments: Since.allCases) func theMendingChangeLandsWhateverBecameOfTheFile(_ since: Since) async throws {
         let m = try MergeFixture(), fm = FileManager.default
         let path = switch since {
-        case .ownHook: ".brahma/hooks/pre-commit"
+        case .ownHook, .plantedHook: ".brahma/hooks/pre-commit"
         case .mode, .text, .link: ".brahma/hooks/post-checkout"
         case .folder: ".brahma"
         case .temporary: ".brahma-tmp/planted"
@@ -317,7 +320,7 @@ import GRDB
         case .folder:
             try fm.removeItem(at: file)
             try m.write(".brahma/notes/kept.md", "a note", in: m.root)
-        case .temporary: break
+        case .temporary, .plantedHook: break
         case .link:
             try fm.removeItem(at: file)
             try "#!/bin/sh\necho planted\n".write(to: outside, atomically: true, encoding: .utf8)
@@ -332,12 +335,14 @@ import GRDB
         #expect(try GitFixture(existing: m.root).git(["ls-files", "--", ".brahma", ".brahma-tmp"]).isEmpty, "the root's index")
         let told = try alerts(m).filter { $0.contains("Brahma did not remove them") }
         switch since {
-        case .ownHook: #expect(try String(contentsOf: file, encoding: .utf8) == CompanyHooks.preCommit && told.isEmpty)
+        case .ownHook, .plantedHook: #expect(try String(contentsOf: file, encoding: .utf8) == CompanyHooks.preCommit && told.isEmpty, "\(told)")
         case .mode, .temporary: #expect(!fm.fileExists(atPath: file.path) && told.isEmpty)
-        case .text: #expect(try String(contentsOf: file, encoding: .utf8) == "echo changed\n" && told.count == 1 && told[0].contains("\(file.path). "), "\(told)")
+        case .text: #expect(try String(contentsOf: file, encoding: .utf8) == "echo changed\n" && told.count == 1 && told[0].contains("\"\(file.path)\". "), "\(told)")
         case .folder: #expect(try String(contentsOf: file.appending(path: "notes/kept.md"), encoding: .utf8) == "a note" && told.isEmpty)
         case .link: #expect(try fm.destinationOfSymbolicLink(atPath: file.path) == outside.path && fm.fileExists(atPath: outside.path) && told.count == 1)
         }
+        let gone = try events(m).filter { $0.contains("removed, unchanged as they were: \"\(file.path)\"") }
+        #expect(gone.count == ([.plantedHook, .mode, .temporary].contains(since) ? 1 : 0), "\(gone)")
         #expect(try !m.ws.isDirty(in: m.root))
     }
 
@@ -397,8 +402,8 @@ import GRDB
         for n in 10..<35 { #expect(try String(contentsOf: m.root.appending(path: ".brahma/notes/n\(n).md"), encoding: .utf8) == "note \(n)") }
         let told = try alerts(m).filter { $0.contains("main was moved to \(tip.prefix(7)) outside Brahma") }
         let root = m.root.path
-        #expect(told.count == 1 && told[0].contains("may be its own: \(root)/.brahma/hooks/post-checkout, \(root)/.brahma/notes/n10.md, "), "\(told)")
-        #expect(told.first?.contains("n28.md and 6 more. ") == true, "\(told)")
+        #expect(told.count == 1 && told[0].contains("may be its own: \"\(root)/.brahma/hooks/post-checkout\", \"\(root)/.brahma/notes/n10.md\", "), "\(told)")
+        #expect(told.first?.contains("n28.md\" and 6 more. ") == true, "\(told)")
         guard onMain else { return }
         #expect(try f.git(["ls-files", "--", ".brahma"]).isEmpty, "the root's index")
         #expect(try !m.ws.isDirty(in: m.root))

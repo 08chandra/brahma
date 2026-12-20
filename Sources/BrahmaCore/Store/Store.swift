@@ -237,7 +237,7 @@ public final class Store: Sendable {
                 now: Store.now(), reason: "worktree:\(companyId):\(key)", scope: .company(companyId))
         }
         git.onUnsafeEngineFile = { [self] problem in alertEngineFile(problem, companyId: companyId) }
-        git.onEngineFolderFilesLeft = { [self] in alertEngineFolderFiles($0, commit: $1, foreign: $2, companyId: companyId) }
+        git.onEngineFolderFiles = { [self] in tellOfEngineFolderFiles($0, paths: $1, commit: $2, companyId: companyId) }
         // Plan S Task S10: a checkout's status is the helper's.
         // The engine's own checks (merge queue, plans, the show view): the owner's (Ruling S10-R3's fallback applies).
         git.dirtyCheck = { [self] subject, head in try worktreeIsDirtyBlocking(companyId: companyId, subject: subject, head: head, caller: .owner) }

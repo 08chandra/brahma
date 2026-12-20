@@ -135,9 +135,16 @@ extension GitWorkspace {
         let leaving = try engineFiles(of: old, notIn: new)
         guard !leaving.isEmpty else { return }
         try requireCompanyRoot(command: "take files out of Brahma's folder")
-        removeSaved(leaving, anyMode: true)
+        let removed = removeSaved(leaving, anyMode: true)
         let left = leftInEngineFolders(leaving)
-        if !left.isEmpty { onEngineFolderFilesLeft?(left, old, false) }
+        if !removed.isEmpty { onEngineFolderFiles?(.removed, removed.map { root.appending(path: $0).path }, old) }
+        if !left.isEmpty { onEngineFolderFiles?(.changed, left, old) }
+        // A planted pre-commit stood where the engine's own belongs; the next install would write it only when the engine starts.
+        if removed.contains(where: { Self.foldedOnAnyVolume(Array($0.utf8)) == Self.ownHook }) {
+            bestEffort("writing the engine's own hook back") {
+                _ = try EngineFiles.replace(Data(CompanyHooks.preCommit.utf8), workspace: root, dir: ".brahma/hooks", name: "pre-commit", mode: 0o755)
+            }
+        }
     }
 
     /// Before `main` goes back from a tip that is not the engine's: what that tip tracks in the engine's own folders leaves the
@@ -148,7 +155,7 @@ extension GitWorkspace {
         let names = try engineNames(trackedBy: tip)
         guard !names.isEmpty else { return }
         let left = leftInEngineFolders(try engineFiles(of: tip, notIn: recorded))
-        if !left.isEmpty { onEngineFolderFilesLeft?(left, tip, true) }
+        if !left.isEmpty { onEngineFolderFiles?(.foreign, left, tip) }
         if rootOnMain { try dropFromRootIndex(names) }
     }
 
@@ -207,9 +214,10 @@ extension GitWorkspace {
     /// at the root finds it and saves it). Never throws: the saved commit and its ask stand whatever is left here. Each file is
     /// read through descriptors (`EngineFiles.staged`) and unlinked relative to the directory it was found in, which is reached
     /// without following a link; a directory is never removed, so empty ones may stay. `anyMode`: whether it is executable does
-    /// not matter.
-    private func removeSaved(_ files: [SavedFile], anyMode: Bool = false) {
-        guard !files.isEmpty else { return }
+    /// not matter. Returns the paths removed, relative to the root.
+    @discardableResult
+    private func removeSaved(_ files: [SavedFile], anyMode: Bool = false) -> [String] {
+        guard !files.isEmpty else { return [] }
         testHook?("saved")
         var places: [String: [String: SavedFile]] = [:]
         for file in files {
@@ -220,19 +228,21 @@ extension GitWorkspace {
             guard let place = String(bytes: parent, encoding: .utf8), let entry = String(bytes: name, encoding: .utf8) else { continue }
             places[place, default: [:]][entry] = file
         }
+        var removed: [String] = []
         bestEffort("opening the root checkout to remove the saved files") {
             let top = try EngineFiles.openWalked(workspace: root, "")
             for (place, entries) in places {
                 bestEffort("removing saved files from the root checkout") {
-                    _ = try EngineFiles.removeFilesNoFollow(under: root, place, maxDepth: 1, maxEntries: .max, enter: { _ in false },
+                    removed += try EngineFiles.removeFilesNoFollow(under: root, place, maxDepth: 1, maxEntries: .max, enter: { _ in false },
                                                             shouldRemove: { name, st in
                         guard let file = entries[name] else { return false }
                         return file.id.count == 64 ? Self.isStill(file, anyMode: anyMode, in: top, found: st, hashing: SHA256())
                             : Self.isStill(file, anyMode: anyMode, in: top, found: st, hashing: Insecure.SHA1())
-                    })
+                    }).map { place.isEmpty ? $0 : "\(place)/\($0)" }
                 }
             }
         }
+        return removed.sorted()
     }
 
     /// Whether `file` is, in the open root `top`, still the bytes and mode that were saved, and the entry `found` there. The hash
