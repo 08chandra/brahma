@@ -159,10 +159,10 @@ extension Orchestrator {
             return
         }
         var wanted: [String: SandboxCanaryKey] = [:]
-        var current: SandboxCanaryKey?
+        var current: SandboxCanaryKey?, allComputed = true
         let entries = SandboxCanary.shapes(of: companies)
         for entry in entries {
-            guard let shape = await canarySpecShape(entry.spec) else { continue }
+            guard let shape = await canarySpecShape(entry.spec) else { allComputed = false; continue }
             let key: SandboxCanaryKey
             do { key = try canaryKey(gate: gate, shape: shape) } catch {
                 // No CLI to fingerprint: nothing can be verified (a sandboxed turn fails the same way at its gate).
@@ -199,7 +199,7 @@ extension Orchestrator {
         // The look at the failures the Store remembers, also those of an earlier engine: of another CLI build, probe set or macOS
         // than now, nobody asks any more; a key `brahma canary run` passed is settled with no agent waiting for it.
         if let now = current {
-            settleCanaryFailures { key in
+            settleCanaryFailures(allVerified: allComputed && everyAskedKeyVerified()) { key in
                 key.fingerprint != now.fingerprint || key.osVersion != now.osVersion || key.macOSBuild != now.macOSBuild
             }
         }
@@ -344,11 +344,20 @@ extension Orchestrator {
             .union([modelProbeCanaryWait?.text].compactMap { $0 })
     }
 
+    /// Whether every one of them has a pass; a read that fails says no.
+    private func everyAskedKeyVerified() -> Bool {
+        let keys = Array(canaryWanted.values) + Array(canaryWaiting.values) + Array(canaryStaleSpecKeys.values) + [modelProbeCanaryWait].compactMap { $0 }
+        do { return try keys.allSatisfy { try store.sandboxVerified($0) } } catch {
+            log("sandbox canary watch: \(error)")
+            return false
+        }
+    }
+
     /// The Store's recorded failures, seen by the engine (`Store.settleCanaryFailures`); the alert is answered and the status
-    /// follows with them. `unasked`: the keys nobody asks for any more.
-    func settleCanaryFailures(unasked: (SandboxCanaryKey) -> Bool = { _ in false }) {
+    /// follows with them. `unasked`: the keys nobody asks for any more; `allVerified`: a look found every asked key verified.
+    func settleCanaryFailures(allVerified: Bool = false, unasked: (SandboxCanaryKey) -> Bool = { _ in false }) {
         let now = clock(), asked = askedCanaryKeys, failing = Set(canaryFailedAt.keys)
-        attempt { try store.settleCanaryFailures(asked: asked, failing: failing, now: now, unasked: unasked) }
+        attempt { try store.settleCanaryFailures(asked: asked, failing: failing, allVerified: allVerified, now: now, unasked: unasked) }
         showCanaryVerdict()
     }
 
