@@ -36,6 +36,12 @@ package struct EngineUserHome: Sendable {
         return isDefault ? account : named
     }
 
+    /// The other one of the two homes, when they are two places; nil with one home, and while the account's is unknown.
+    package func otherHome(dataHome: URL) -> URL? {
+        guard let account, let isDefault = isDefault(dataHome: dataHome), !Self.samePlace(account, named) else { return nil }
+        return isDefault ? named : account
+    }
+
     /// The owner's sandbox baseline for an engine on `paths`, before the company workspaces are added (`Orchestrator.checkBaseline`).
     /// It protects the places of both homes. With no account home it carries a `problem`, so nothing runs against it.
     package func baseline(paths: BrahmaPaths, backupTargets: [URL] = []) -> SandboxBaseline {

@@ -170,6 +170,7 @@ public struct ProbeScratch: Sendable {
         let scope = try SandboxScope.forTurn(layout: layout, paths: enginePaths, otherWorkspaces: otherWorkspaces, backupTargets: backupTargets,
                                              kind: .work, item: item, company: company, grants: GrantInputs(),
                                              darwinUserTemp: environment.darwinUserTemp, userHome: environment.userHome,
+                                             otherHome: environment.otherHome,
                                              claudeTmpRoot: environment.claudeTmpRoot)
         try scope.validate()
         if let tmp = scope.claudeTmp {

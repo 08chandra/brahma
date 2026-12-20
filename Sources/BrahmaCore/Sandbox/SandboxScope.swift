@@ -301,7 +301,9 @@ public struct SandboxScope: Equatable, Sendable {
 
     /// The scope of one turn of the agent `layout` describes. `otherWorkspaces` is every other company's workspace;
     /// `backupTargets` the owner's backup folders and WAL replica (`BackupTargets.protectedFolders`); `darwinUserTemp` the xcrun temp dir.
-    /// `userHome` is the owner's home (the process's by default; tests pass a temp dir). `reviewPages` are the extension review
+    /// `userHome` is the owner's home (the process's by default; tests pass a temp dir). `otherHome` is the owner's other home,
+    /// when there are two (`EngineUserHome.otherHome`): denied and protected as `userHome` is, and what may be mounted from
+    /// inside `userHome` may be from inside it; only `~` in a toolchain path means `userHome` alone. `reviewPages` are the extension review
     /// pages (`<ws>/.brahma/ext-review/A-<n>.md`) this agent is the internal reviewer of (10b, B-M9): each is readable on this
     /// turn only when it is a real file below the workspace; no other turn reads `ext-review`.
     ///
@@ -322,7 +324,7 @@ public struct SandboxScope: Equatable, Sendable {
     /// company's main checkout (the workspace's other top-level entries) stays readable, read-only.
     public static func forTurn(layout: SandboxLayout, paths: BrahmaPaths, otherWorkspaces: [URL], backupTargets: [URL],
                                kind: TurnKind, item: WorkItem?, company: Company, grants: GrantInputs, darwinUserTemp: URL?,
-                               userHome: URL = FileManager.default.homeDirectoryForCurrentUser,
+                               userHome: URL = FileManager.default.homeDirectoryForCurrentUser, otherHome: URL? = nil,
                                claudeTmpRoot: URL? = nil, reviewPages: [URL] = [],
                                liveReadKeys: Set<String>? = nil) throws -> SandboxScope {
         try SandboxLayout.validate(handle: layout.handle)
@@ -331,7 +333,7 @@ public struct SandboxScope: Equatable, Sendable {
         }
         // Raw inputs first: resolution would otherwise read a path cut at a NUL.
         let raws = [layout.workspace, paths.home, userHome] + otherWorkspaces + backupTargets + grants.readPaths
-            + (darwinUserTemp.map { [$0] } ?? [])
+            + (darwinUserTemp.map { [$0] } ?? []) + (otherHome.map { [$0] } ?? [])
         for url in raws {
             if SandboxPath.isUnsafe(url.path) { throw SandboxError.unsafePathCharacter(url.path) }
             if !PathBytes.isAbsolute(url.path) { throw SandboxError.invalidPath(url.path) }
@@ -406,6 +408,7 @@ public struct SandboxScope: Equatable, Sendable {
         // Protected and denied (each in both forms).
         var protected = ProtectedPaths.defaults(userHome: userHome).flatMap(both) + both(paths.home)
         protected += otherWorkspaces.flatMap(both) + backupTargets.flatMap(both)
+        protected += otherHome.map { ProtectedPaths.defaults(userHome: $0).flatMap(both) } ?? []
         protected = dedupe(protected)
         // The per-user Darwin folder (`/private/var/folders/<a>/<b>`, which holds T, C and 0: every app's temporary files) is
         // unreadable like the home, except the toolchain's own entries below (the turn-side twin of Task 2 A-I1).
@@ -423,7 +426,8 @@ public struct SandboxScope: Equatable, Sendable {
         let hiddenReads = dedupe(both(git.appending(path: "worktrees")))
         let deniedRoots = dedupe(both(userHome) + both(paths.home) + both(URL(fileURLWithPath: "/Volumes", isDirectory: false))
                                  + both(dot) + (darwinUserDir.map(both) ?? []) + claudeShared + (tmpRoot.map(both) ?? [])
-                                 + both(SandboxEnvironment.defaultClaudeTmpRoot) + hiddenReads)
+                                 + both(SandboxEnvironment.defaultClaudeTmpRoot) + hiddenReads
+                                 + (otherHome.map(both) ?? []))
         var denyRead = dedupe(deniedRoots + protected)
 
         // Read paths the owner or a grant added are checked whether or not they exist yet; only existing ones are mounted.

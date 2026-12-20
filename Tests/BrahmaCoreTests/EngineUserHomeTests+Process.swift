@@ -48,6 +48,45 @@ struct EngineUserHomeProcessTests {
         #expect(elsewhere.contains(token) && !elsewhere.contains(secret), "\(elsewhere)")
     }
 
+    /// The canary's model-free layer tries what the turn's settings deny of the other home, and the profile it runs under refuses
+    /// it: the whole home and its protected places.
+    @Test(arguments: [true, false]) func theModelFreeLayerRefusesTheOtherHome(standard: Bool) async throws {
+        let h = try EngineUserHomeTests.Homes()
+        let paths = h.paths(standard ? h.dataHome : h.root.appending(path: "data"))
+        try FileManager.default.createDirectory(at: h.account.appending(path: ".ssh"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: h.named.appending(path: ".ssh"), withIntermediateDirectories: true)
+        var env = SandboxEnvironment.engine(paths: paths, home: h.decided)
+        env.darwinUserTemp = nil
+        let other = try #require(env.otherHome)
+        let p = try SandboxCanary.prepare(paths: paths, environment: env, hookExecutable: "/usr/local/bin/brahma")
+        defer { p.cleanup() }
+        let places = SandboxCanary.LocalPlaces(paths: paths, workspace: URL(fileURLWithPath: p.request.company.workspacePath),
+                                               otherWorkspaces: [p.otherCompany], userHome: env.userHome, otherHome: other)
+        let decided = h.decided
+        // The per-user temp folder's own rule is taken out (the stand-ins lie in it), so what refuses is the homes'.
+        let baseline: @Sendable () -> SandboxBaseline = {
+            var b = decided.baseline(paths: paths); b.darwinUserDir = nil; b.darwinUserTemp = nil; b.darwinUserCache = nil; return b
+        }
+        // A second home leaves the profile's shape, so the key, as it is: the gate computes it without knowing of one.
+        var alone = places
+        alone.otherHome = nil
+        #expect(try SandboxCanary.localAtoms(p, places: places, baseline: SandboxCanary.localBaseline(base: baseline(), places: places)).shape
+            == SandboxCanary.localAtoms(p, places: alone, baseline: SandboxCanary.localBaseline(base: baseline(), places: alone)).shape)
+        let context = try SandboxCanary.context(p, claudePath: "/usr/bin/true", paths: paths, environment: env)
+        let generated = GeneratedCanaryProbes.derive(seatbelt: [], settings: p.settings, context: context, planted: p)
+            .filter { probe in [other.path, other.appending(path: ".ssh").path].contains { probe.0.operation == "denyRead" && probe.0.filter == $0 } }
+        let specs = generated.compactMap(\.1)
+        #expect(specs.count == 2, "\(generated)")
+        let set = try CanaryProbeSet.build(builtIns: [], generated: generated, owner: nil)
+        var variables = set.variables
+        variables.merge(p.variables) { _, run in run }
+        let a = await SandboxCanary.localLayer(p, set: set, variables: variables, runner: SandboxCanary.platformLocalRunner(baseline: baseline, places: places),
+                                               timeout: .seconds(20), engineSocketControl: { _ in nil })
+        #expect(a.item.status == .pass, "\(a.item.detail)")
+        for r in a.results { #expect(r.ran && r.denied && r.passed, "\(r.summary): \(r.output)") }
+        #expect(a.results.count == 2)
+    }
+
     /// While the account's home cannot be read nothing runs: checks, previews, releases and main smokes (the engine's own
     /// default runners), the helper and the canary's model-free layer. Each runs when it can be read.
     @Test func nothingRunsWhileTheAccountsHomeIsUnknown() async throws {

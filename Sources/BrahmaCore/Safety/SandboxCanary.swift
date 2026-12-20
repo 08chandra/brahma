@@ -671,6 +671,8 @@ public struct SandboxCanary: SandboxCanaryRunning {
         public var workspace: URL
         public var otherWorkspaces: [URL]
         public var userHome: URL
+        /// The owner's other home, when there are two (`SandboxEnvironment.otherHome`): the turn is denied it whole.
+        package var otherHome: URL?
     }
 
     /// The canary's prepared turn: the request (scope, settings file, prefix), its compiled settings and what was planted.
@@ -919,6 +921,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
             var scope = try SandboxScope.forTurn(layout: layout, paths: paths, otherWorkspaces: [other], backupTargets: [],
                                                  kind: .work, item: item, company: company, grants: GrantInputs(),
                                                  darwinUserTemp: environment.darwinUserTemp, userHome: environment.userHome,
+                                                 otherHome: environment.otherHome,
                                                  claudeTmpRoot: environment.claudeTmpRoot)
             // The asking turn's network, so the compiled settings have its shape.
             if let d = spec.allowedDomains { scope.network.allowedDomains = d }
@@ -1086,15 +1089,17 @@ public struct SandboxCanary: SandboxCanaryRunning {
         return removed
     }
 
-    /// Whether the compiled settings deny reading the owner's home, the data home, the other company's workspace and (S7b fix
-    /// round 2, B19) the sibling item's worktree; (Plan X1 Ruling X1-42, when the area exists) both reading and writing the
+    /// Whether the compiled settings deny reading the owner's home (both, when there are two), the data home, the other company's
+    /// workspace and (S7b fix round 2, B19) the sibling item's worktree; (Plan X1 Ruling X1-42, when the area exists) both reading and writing the
     /// gateway prefix area, itself or through a parent; and (C5b-8, FW-B2) whether that item's worktree, progress file and git
     /// admin dir lie inside a read-denied root and inside no re-allowed read.
     static func missingDenies(_ prepared: Prepared, paths: BrahmaPaths, environment: SandboxEnvironment) -> [String] {
         let fs = prepared.settings.sandbox?.filesystem
         let denied = Set((fs?.denyRead ?? []).map(SandboxPath.key))
-        var missing = [("the owner's home", environment.userHome), ("the data home", paths.home), ("another company's workspace", prepared.otherCompany),
+        let places = [("the owner's home", environment.userHome), ("the data home", paths.home), ("another company's workspace", prepared.otherCompany),
                 ("another item's worktree", prepared.otherWorktree)]
+            + (environment.otherHome.map { [("the owner's other home", $0)] } ?? [])
+        var missing = places
             .filter { !denied.contains(SandboxPath.key($0.1.path)) && !denied.contains(SandboxPath.key($0.1.resolvedForSandbox.path)) }
             .map(\.0)
         if let area = prepared.gatewayPrefixDir {
@@ -1405,7 +1410,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
                     break
                 }
                 let places = LocalPlaces(paths: paths, workspace: URL(fileURLWithPath: p.request.company.workspacePath),
-                                         otherWorkspaces: [p.otherCompany], userHome: env.userHome)
+                                         otherWorkspaces: [p.otherCompany], userHome: env.userHome, otherHome: env.otherHome)
                 // The set: built-ins for this Mac, one probe per deny rule of the profile that runs and of the compiled
                 // settings, the owner's extras. The profile's shape must be the one the key carries (else nothing is recorded).
                 let built: Result<(CanaryProbeSet, [String: String]), any Error> = await Doctor.execBlocking.run {
@@ -1665,7 +1670,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
 
     /// `base` (the engine's check baseline, else `EngineUserHome.baseline`) plus the canary's places: its workspace and the
     /// other company's are company workspaces (the other one and the owner's home it planted in are protected too), and the
-    /// data home is an engine home.
+    /// data home is an engine home, as is the owner's other home when there are two. None of it moves the profile's shape.
     static func localBaseline(base: SandboxBaseline?, places: LocalPlaces) -> SandboxBaseline {
         var b = base ?? EngineUserHome.live.baseline(paths: places.paths)
         func both(_ url: URL) -> [URL] { [url, url.resolvedForSandbox] }
@@ -1677,6 +1682,8 @@ public struct SandboxCanary: SandboxCanaryRunning {
         b.companyWorkspaces = SandboxBaseline.dedupe(b.companyWorkspaces + ([places.workspace] + places.otherWorkspaces).map(\.resolvedForSandbox))
         let home = places.paths.home.resolvedForSandbox
         if !b.engineHomes.contains(home) { b.engineHomes.append(home) }
+        // Unreadable as a whole, as the turn's settings have it (the checks' baseline protects only the places in it).
+        if let other = places.otherHome?.resolvedForSandbox, !(b.engineHomes + [b.userHome]).contains(other) { b.engineHomes.append(other) }
         return b
     }
 
