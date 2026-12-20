@@ -11,7 +11,8 @@ public enum EngineAlerts {
     /// A system DM to `owner`, an `ActivityEvent(.error)` and the `engineAlert` ask in each company `scope` names, inside the
     /// caller's transaction. `reason` defaults to the current engine hold's reason. `scope` is required (spec §6.7): `.company`
     /// reaches that company only, and an unknown id throws `WorkError.notFound` (nothing is written); `.allCompanies` reaches
-    /// every company, for a named engine-wide reason.
+    /// every company, for a named engine-wide reason. No `@handle` in `text` reaches anyone: it may hold a file's name, a git
+    /// error or an outside service's words, and an agent that chose one must not wake or inform another with it.
     public static func raise(store: Store, db: Database, text: String, now: Date, reason: String? = nil,
                              scope: AlertScope) throws {
         let router = MessageRouter(store: store)
@@ -28,7 +29,7 @@ public enum EngineAlerts {
             companies = try Company.fetchAll(db)
         }
         for company in companies {
-            try router.sendDM(db: db, companyId: company.id, from: .system, to: "owner", text: text, now: now)
+            try router.sendDM(db: db, companyId: company.id, from: .system, to: "owner", text: text, now: now, parseMentions: false)
             try ActivityEvent(companyId: company.id, agentId: nil, turnId: nil, kind: .error, text: text, createdAt: now).insert(db)
             try store.fileEngineAlert(db, company: company, reason: key, text: text, now: now)
         }
@@ -83,6 +84,61 @@ extension Store {
 }
 
 extension Store {
+    /// `main` at `commit` tracks one of Brahma's own folders (an older engine landed it), so every change that keeps it is sent
+    /// back: where and how the owner has it taken out. One alert per such commit while it is open; it is not closed by the mend, so it
+    /// names the commit it speaks of. Never throws.
+    ///
+    /// The owner's lines are written out whole. Each git runs without hooks, since what `main` brought may be one. The adopt comes
+    /// before the switch back: until then `main` still tracks the files, and git would write them over what stands there now, the
+    /// planted pre-commit over the engine's own.
+    func alertMainTracksEngineNames(_ names: [String], commit: String, company: Company, now: Date) {
+        bestEffort("telling the owner that main tracks an engine folder") {
+            let name = Store.flat(company.name, max: 100), shown = names.prefix(3).map { Store.flat($0, max: 40) }.joined(separator: " ")
+            let git = "git -c core.hooksPath=/dev/null", branch = "take-out"
+            try alertOwnerWhilePending(
+                companyId: company.id, reason: "main-engine-names:\(company.id)@\(commit)",
+                text: """
+                    \(name): main at \(commit.prefix(7)) has \(shown) among its files, which is Brahma's own folder and never part of main. \
+                    Until it is taken out, every other change is sent back. Give an agent a work item for it, or do it yourself with these \
+                    lines, in this order, in the main checkout (\(Store.quoted(company.workspacePath, max: 200))):
+                    \(git) switch -c \(branch)
+                    \(git) rm -r --cached -- \(names.map(SecretGate.shellQuoted).joined(separator: " "))
+                    \(git) commit -m "Take \(shown) out"
+                    brahma merge adopt-main \(SecretGate.shellQuoted(company.slug)) \(branch)
+                    \(git) switch main
+                    """, now: now)
+        }
+    }
+
+    /// Files in Brahma's own folders that `main` at `commit` tracked, and that `main` goes on (or back) without. Those removed are
+    /// an event in the activity; for those that stay, one alert per such `main` and set of paths while it is open. Hooks come
+    /// first, twenty paths at most. Never throws.
+    func tellOfEngineFolderFiles(_ what: GitWorkspace.EngineFolderFiles, paths: [String], commit: String, companyId: String, now: Date = Store.now()) {
+        bestEffort("telling what became of files in the engine's folder") {
+            let name = Store.flat(try company(id: companyId)?.name ?? companyId, max: 100), at = commit.prefix(7)
+            let sorted = paths.filter { PathBytes.contains($0, "/hooks/") } + paths.filter { !PathBytes.contains($0, "/hooks/") }
+            let shown = sorted.prefix(20).map { Store.quoted($0, max: 200) }.joined(separator: ", ") + (sorted.count > 20 ? " and \(sorted.count - 20) more" : "")
+            let text: String
+            switch what {
+            case .removed:
+                try writer.write { db in
+                    try ActivityEvent(companyId: companyId, agentId: nil, turnId: nil, kind: .merge,
+                                      text: "main at \(at) had files in Brahma's own folder; removed, unchanged as they were: \(shown)", createdAt: now).insert(db)
+                }
+                return
+            case .changed:
+                text = "\(name): main at \(at) had files in Brahma's own folder. These are no longer what main had, so Brahma did not "
+                    + "remove them: \(shown). Each may still run as you (git runs the hooks in .brahma/hooks). Look at it and delete it."
+            case .foreign:
+                text = "\(name): main was moved to \(at) outside Brahma, and that commit has files in Brahma's own folder. Brahma puts main "
+                    + "back and removes none of them, because some may be its own: \(shown). Each may still run as you (git runs the hooks in "
+                    + ".brahma/hooks). Look at each, and delete what neither you nor Brahma put there."
+            }
+            try alertOwnerWhilePending(companyId: companyId, reason: "engine-folder:\(companyId)@\(commit):\(StableHash.fnv1a64(paths.joined(separator: "\n")))",
+                                       text: text, now: now)
+        }
+    }
+
     /// The reason that keys a company's alert about git checkouts the engine could not set up.
     static func worktreeSetupAlertReason(_ companyId: String) -> String { "worktree-setup:\(companyId)" }
 

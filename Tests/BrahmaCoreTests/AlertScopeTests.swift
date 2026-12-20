@@ -78,6 +78,28 @@ import GRDB
         }
     }
 
+    /// An alert is the owner's: a handle in it, be it in a file's name or the engine's own words, puts nothing in an agent's
+    /// inbox and wakes nobody.
+    @Test func aHandleInAnAlertReachesNoAgent() throws {
+        let t = try Two()
+        let agent = try t.store.hire(companyId: t.a.id, name: "eng-1", role: "engineer", model: "sonnet")
+        func inbox() throws -> Int {
+            try t.store.writer.read { db in try InboxItem.filter(Column("agentId") == agent.id).fetchCount(db) }
+        }
+        let state = try t.store.agent(id: agent.id)?.state, before = try inbox()
+        let texts = ["files in the way: notes/@eng-1.txt (is saved nowhere)", "@eng-1's turns do not start", "@here @team look at this"]
+        for (n, text) in texts.enumerated() {
+            try EngineAlerts.raise(store: t.store, text: text, now: t.now, reason: "probe:\(n)", scope: .company(t.a.id))
+            let f = try t.footprint(t.a, text)
+            #expect(f.dms == 1 && f.activity == 1 && f.asks == 1, "\(text): \(f)")
+        }
+        #expect(try inbox() == before)
+        #expect(try t.store.agent(id: agent.id)?.state == state)
+        // The seam itself still works: the same words in an ordinary message do reach the agent.
+        _ = try MessageRouter(store: t.store).sendDM(companyId: t.a.id, from: .system, to: "owner", text: texts[0], now: t.now)
+        #expect(try inbox() == before + 1)
+    }
+
     /// A company that does not exist is an error, never a silent no-op (and never a broadcast); nothing is written.
     @Test func unknownCompanyThrows() throws {
         let t = try Two()

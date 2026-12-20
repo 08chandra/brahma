@@ -105,6 +105,65 @@ final class Upstream {
         func alerts() throws -> [Ask] { try store.asks(companyId: company.id).filter { $0.kind == .engineAlert } }
     }
 
+    // MARK: Brahma's own folders
+
+    /// A remote `main` that tracks `.brahma` is not followed, trusted author or not: the owner reads once what to take out
+    /// there, the local `main`, the judged remote ref and the mark stay, and the fetch after the removal goes on.
+    @Test(.tags(.process), .enabled(if: LoopbackGitServer.available))
+    func aRemoteMainWithAnEngineFolderIsNotFollowed() async throws {
+        let env = try Env()
+        defer { env.server.stop() }
+        try env.store.addTrustedLogin("alice", companyId: env.company.id, owner: OwnerPrincipal.test)
+        let rm = try env.remoteMain()
+        let bad = try env.upstream.commit([".brahma/hooks/post-checkout": "#!/bin/sh\necho planted\n"])
+        env.says(bad, author: "alice", verified: true)
+        try env.upstream.push()
+        for _ in 0..<2 {
+            do { _ = try await rm.fetch(companyId: env.company.id); Issue.record("followed") } catch let held as RemoteMain.Held {
+                #expect(held.reason == "acme/app's main has .brahma among its files, which is Brahma's own folder")
+            }
+        }
+        #expect(try env.main == env.base && env.remoteRef.isEmpty && env.mark == nil)
+        #expect(!FileManager.default.fileExists(atPath: env.fx.root.appending(path: ".brahma/hooks/post-checkout").path))
+        let told = try env.alerts().map(\.summary)
+        #expect(told.count == 1 && told.first?.contains("git rm -r --cached -- .brahma, and push it there. The local main stays at") == true, "\(told)")
+        try env.upstream.git(["rm", "-r", "-q", "--", ".brahma"])
+        try env.upstream.git(["commit", "-q", "-m", "take it out"])
+        let good = try env.upstream.git(["rev-parse", "HEAD"])
+        env.says(good, author: "alice", verified: true)
+        try env.upstream.push()
+        _ = try await rm.fetch(companyId: env.company.id)
+        #expect(try env.main == good)
+    }
+
+    /// A local `main` that an older engine let follow such a commit: the remote's removal is followed although the engine has
+    /// written its own hook over the planted one. What blocks the way otherwise is told.
+    @Test(.tags(.process), .enabled(if: LoopbackGitServer.available))
+    func theRemotesRemovalIsFollowedAndABlockIsTold() async throws {
+        let env = try Env()
+        defer { env.server.stop() }
+        try env.store.addTrustedLogin("alice", companyId: env.company.id, owner: OwnerPrincipal.test)
+        let rm = try env.remoteMain()
+        let bad = try env.upstream.commit([".brahma/hooks/pre-commit": "#!/bin/sh\necho planted\n"])
+        try env.upstream.push()
+        try env.fx.git(["pull", "-q", "--ff-only", env.upstream.bare.path, "main"])
+        try env.store.recordMainCommit(companyId: env.company.id, commit: bad)
+        try env.fx.write(".brahma/hooks/pre-commit", CompanyHooks.preCommit)
+        try env.upstream.git(["rm", "-r", "-q", "--", ".brahma"])
+        let good = try env.upstream.commit(["new.txt": "theirs\n"])
+        env.says(good, author: "alice", verified: true)
+        try env.upstream.push()
+        let mine = try env.fx.write("new.txt", "the owner's\n")
+        for _ in 0..<2 { _ = try await rm.fetch(companyId: env.company.id) }
+        #expect(try env.main == bad, "the owner's file is in the way")
+        let told = try env.alerts().map(\.summary)
+        #expect(told.count == 1 && told.first?.contains("the local main cannot follow the remote main to \(good.prefix(12))") == true, "\(told)")
+        try FileManager.default.removeItem(at: mine)
+        _ = try await rm.fetch(companyId: env.company.id)
+        #expect(try env.main == good)
+        #expect(try String(contentsOf: env.fx.root.appending(path: ".brahma/hooks/pre-commit"), encoding: .utf8) == CompanyHooks.preCommit)
+    }
+
     // MARK: Rewound (Review Focus 1)
 
     /// The remote `main` was force-pushed past the trusted tip: the company is marked `import: github (main rewritten at <tip>)`,

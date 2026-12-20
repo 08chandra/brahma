@@ -174,13 +174,16 @@ import Foundation
         #expect(!(try f.git(["ls-tree", "--name-only", commit]).split(separator: "\n").contains("leak.txt")))
         #expect(!(try inRepository()), "the secret's bytes are in the object database")
         #expect(log.all.contains { $0.contains("leak.txt") && $0.contains("hard link") }, "\(log.all)")
-        // The root checkout's quarantine.
+        // The root checkout's quarantine: refused as a whole while the link is there (`RootOwnerFilesTests`).
         let main = try f.git(["rev-parse", "main"])
-        try fm.linkItem(at: secret, to: f.root.appending(path: "root-leak.txt"))
+        let rootLeak = f.root.appending(path: "root-leak.txt")
+        try fm.linkItem(at: secret, to: rootLeak)
         try f.write("stray.txt", "stray")
+        #expect(throws: GitWorkspace.RootFilesRefused.self) { _ = try ws.quarantineRoot(expectedMain: main, stamp: "20261029-120000") }
+        #expect(!(try inRepository()), "the secret's bytes are in the object database")
+        try fm.removeItem(at: rootLeak)
         let q = try #require(try ws.quarantineRoot(expectedMain: main, stamp: "20261029-120000"))
         #expect(try f.git(["show", "\(q.commit):stray.txt"]) == "stray")
-        #expect(!(try f.git(["ls-tree", "--name-only", q.commit]).split(separator: "\n").contains("root-leak.txt")))
         #expect(!(try inRepository()), "the secret's bytes are in the object database")
         #expect(try String(contentsOf: secret, encoding: .utf8) == "SECRET-BYTES\n")
     }
@@ -340,6 +343,23 @@ import Foundation
         #expect(!GitWorkspace.isEngineName(Array(".brahma2".utf8)) && !GitWorkspace.isEngineName(Array("brahma".utf8)))
         #expect(GitWorkspace.foldedName(Array("\u{00E9}".utf8)) == GitWorkspace.foldedName(Array("e\u{0301}".utf8)))
         #expect(GitWorkspace.foldedName(Array("\u{00C9}".utf8)) == GitWorkspace.foldedName(Array("e\u{0301}".utf8)))
+    }
+
+    /// HFS+ leaves some code points out when it compares names, so there `.bra<U+200C>hma` is the engine's folder. The set is git's
+    /// (`next_hfs_char`); its neighbours make a name of their own.
+    @Test func whatHFSLeavesOutDoesNotHideAnEngineName() {
+        let ignored: [UInt32] = Array(0x200c...0x200f) + Array(0x202a...0x202e) + Array(0x206a...0x206f) + [0xfeff]
+        for value in ignored {
+            let c = String(Unicode.Scalar(value)!)
+            for name in [c + ".brahma", ".bra\(c)hma", ".BRAHMA\(c)\(c)", ".brahma\(c)-t\(c)mp"] {
+                #expect(GitWorkspace.isEngineName(Array(name.utf8)), "U+\(String(value, radix: 16))")
+            }
+            #expect(!GitWorkspace.isEngineName(Array("brah\(c)ma".utf8)))
+        }
+        for value: UInt32 in [0x200b, 0x2010, 0x2029, 0x202f, 0x2069, 0x2070, 0xfefe, 0xff00] {
+            #expect(!GitWorkspace.isEngineName(Array(".bra\(String(Unicode.Scalar(value)!))hma".utf8)), "U+\(String(value, radix: 16))")
+        }
+        #expect(!GitWorkspace.isEngineName([0x2e, 0x62, 0x72, 0x61, 0xff, 0x68, 0x6d, 0x61]), "not UTF-8")
     }
 
     /// NB1 (fix round 6): the staging holds one checked descriptor at a time (open, check, feed, close, inside the feeder),

@@ -120,7 +120,8 @@ extension Store {
         ask.remindCount = 0
         ask.updatedAt = now
         try ask.update(db)
-        let text = "\(ask.ref) needs your decision: \(try Store.displayTitle(db, ask)): \(ask.listedTitle) (rerouted to you; decide with the decide tool)"
+        let text = "\(ask.ref) needs your decision: \(try Store.displayTitle(db, ask)) (rerouted to you; decide with the decide tool). "
+            + "Its title as its requester wrote it: \(Store.quotedTitle(ask))"
         try tellOfAsk(db, ask, to: approver.name, text: text, now: now)
     }
 
@@ -179,7 +180,8 @@ extension Store {
                 ask.statusSinceActive = try Store.activeNow(db: db, companyId: company.id)
                 ask.remindCount = 0
                 try ask.update(db)
-                let text = "\(ask.ref) (\(try Store.displayTitle(db, ask)): \(ask.listedTitle)) was escalated to you by @\(agent.name): \(flatWhy) (decide with the decide tool)"
+                let text = "\(ask.ref) (\(try Store.displayTitle(db, ask))) was escalated to you by @\(agent.name) (decide with the decide tool). "
+                    + "Title as filed: \(Store.quotedTitle(ask)). Reason as given: \(Store.quoted(why))"
                 try tellOfAsk(db, ask, to: target.name, text: text, now: now)
             } else {
                 try enterPendingOwner(db, ask: &ask, company: company, knownValues: engineKnownValues(db: db, companyId: company.id), now: now)
@@ -226,10 +228,11 @@ extension Store {
         }
     }
 
-    /// A system DM to a live agent (nothing for "system", "" or a killed agent).
+    /// A system DM to a live agent (nothing for "system", "" or a killed agent). To it alone, whatever handle the text holds.
     private func tell(_ db: Database, companyId: String, agentId: String, text: String, now: Date) throws {
         guard let a = try Agent.fetchOne(db, key: agentId), a.companyId == companyId, a.state != .killed else { return }
-        try MessageRouter(store: self).sendDM(db: db, companyId: companyId, from: .system, to: a.name, text: text, now: now)
+        try MessageRouter(store: self).sendDM(db: db, companyId: companyId, from: .system, to: a.name, text: text, now: now,
+                                              parseMentions: false)
     }
 
     /// Undoes what an approved ask set in motion. Its status is already `rescinded`.

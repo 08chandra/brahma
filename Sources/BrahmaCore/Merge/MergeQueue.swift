@@ -181,29 +181,38 @@ public actor MergeQueue: EmergencyStopObserver {
         let git = workspace(of: company)
         // PR mode: one request per batch, one pull request each (`MergeSettings.prBatchSize`).
         let size = company.landing == .pr ? MergeSettings.prBatchSize : company.mergeBatchSize
-        let claimed: [MergeRequest]
+        let claimed: [MergeRequest], waits: Bool
         do {
-            claimed = try await blocking.tryRun {
+            (claimed, waits) = try await blocking.tryRun { () throws -> ([MergeRequest], Bool) in
                 // The root checkout must be on `main`: nothing is built or checked for a landing that cannot happen. One alert
                 // per hold; it resolves itself once the checkout is back.
                 let branch = try git.rootBranch()
                 guard branch == GitWorkspace.mainRef else {
                     try? store.raiseMainHeadAlert(company: company, ref: branch)
-                    return []
+                    return ([], false)
                 }
                 let now = clock()
                 try store.writer.write { db in try store.resolveEngineAlerts(db, reasons: [Store.mainHeadAlertReason(company.id)], now: now) }
+                // Files in the root that could not be saved: looked at again before anything is claimed; the alert ends with the
+                // last of them. (PR mode does not touch the root.)
+                if try store.rootFilesAlertOpen(companyId: company.id) {
+                    if company.landing != .pr, let head = try git.head(of: GitWorkspace.mainRef),
+                       try !git.rootSnapshot(over: head).refused.isEmpty { return ([], true) }
+                    try store.writer.write { db in try store.resolveEngineAlerts(db, reasons: [Store.rootFilesAlertReason(company.id)], now: now) }
+                }
                 // Uncommitted changes an older engine quarantined are waiting for the owner's decision: merges wait too. And an
                 // item another engine is merging right now (its lockout) is not merged a second time.
-                if try store.quarantineHeld(companyId: company.id) || store.anyMerging(companyId: company.id) { return [] }
+                if try store.quarantineHeld(companyId: company.id) || store.anyMerging(companyId: company.id) { return ([], false) }
                 // An approval with no request is measured now and queued (or completed, or bounced for a leak), never landed unseen.
                 try store.adoptUnqueuedApprovals(companyId: company.id, now: now)
-                return try store.claimMergeBatch(companyId: company.id, size: size, now: now)
+                return (try store.claimMergeBatch(companyId: company.id, size: size, now: now), false)
             }
         } catch {
             note("could not claim a merge for \(company.name): \(error)")
             return nil
         }
+        // Said as a batch that was held, so the engine waits its minute (`mergeRetry`) before the next look.
+        if waits { return MergeBatchOutcome(held: Store.rootFilesWait) }
         guard !claimed.isEmpty else { return nil }
         var requests: [MergeRequest] = []
         var items: [String: WorkItem] = [:]
@@ -246,6 +255,8 @@ public actor MergeQueue: EmergencyStopObserver {
         /// The root checkout had uncommitted changes: 3a's quarantine moved them aside (a ref, an owner ask); nothing is committed
         /// to `main`, and the queue waits for the owner's decision (`quarantineHeld`).
         case quarantined
+        /// The root checkout holds files that cannot be saved: it is left as it is (one alert names them), nothing is merged.
+        case rootFiles
         /// The owner's stop was seen before anything moved.
         case stopped
     }
@@ -411,11 +422,22 @@ public actor MergeQueue: EmergencyStopObserver {
                     let root = URL(fileURLWithPath: company.workspacePath, isDirectory: true)
                     // Plan S combine (should-fix 4): the engine's own snapshot of the root as well as the helper's status, so a
                     // helper that says "clean" over uncommitted work still quarantines it (which saves it) before any reset.
-                    if try git.isDirty(in: root) || (git.rootBranch() == GitWorkspace.mainRef && git.rootSnapshot(over: base).differs) {
+                    let snapshot = try MergeInfrastructureError.wrapping {
+                        try git.rootBranch() == GitWorkspace.mainRef ? git.rootSnapshot(over: base) : nil
+                    }
+                    if let snapshot, !snapshot.refused.isEmpty {
+                        try store.raiseRootFilesAlert(company: company, names: git.refusedNames(snapshot.refused, max: 20), now: clock())
+                        return .rootFiles
+                    }
+                    if try git.isDirty(in: root) || snapshot?.differs == true {
                         // The owner's stop is read before the root is reset and cleaned (3a's gate, S15); a read error stops it too.
                         store.mergeRefProbe.call("refs/quarantine")
                         if try Task.isCancelled || store.engineStopped() != nil { return .stopped }
-                        try store.quarantineRoot(company: company, git: git, expectedMain: base, now: clock())
+                        do { try store.quarantineRoot(company: company, git: git, expectedMain: base, now: clock()) }
+                        catch let refusal as GitWorkspace.RootFilesRefused {     // such a file came after the snapshot
+                            try store.raiseRootFilesAlert(company: company, names: git.refusedNames(refusal.files, max: 20), now: clock())
+                            return .rootFiles
+                        }
                         return .quarantined
                     }
                     return .base(base)
@@ -430,6 +452,10 @@ public actor MergeQueue: EmergencyStopObserver {
                 return finish()
             case .quarantined:
                 ledger.batchError = "the workspace root had uncommitted changes"
+                requeueUnsettled()
+                return finish()
+            case .rootFiles:
+                ledger.batchError = Store.rootFilesWait
                 requeueUnsettled()
                 return finish()
             case .stopped:
@@ -484,6 +510,27 @@ public actor MergeQueue: EmergencyStopObserver {
                                  mergeBase: mergeBase, mainSide: mainSide)
                 case .built(_, let value):
                     let limits = clientLinkLimits
+                    // The engine's own folders never land (`GitWorkspace.moveMainRef` refuses them too). Only a top level that is
+                    // too long to read is the request's doing; a git that fails or is stopped is the company's fault, uncounted.
+                    let names = try await blocking.tryRun { () throws -> [String]? in
+                        try GitLock.withLock(paths: paths, companyId: company.id) {
+                            try MergeInfrastructureError.wrapping {
+                                let names = try git.listedEngineNames(of: value)
+                                // `main` itself has one (landed by an older engine): nothing lands until a change takes it out.
+                                let inMain = try names?.isEmpty == false ? git.engineNames(trackedBy: base) : []
+                                if !inMain.isEmpty { store.alertMainTracksEngineNames(inMain, commit: base, company: company, now: clock()) }
+                                return names
+                            }
+                        }
+                    }
+                    guard let names else {
+                        await bounce(r, .engineError, "it has too many top-level files to list, so it cannot be checked for Brahma's own folders")
+                        continue
+                    }
+                    if !names.isEmpty {
+                        await bounce(r, .engineError, "it \(GitWorkspace.engineNamesRefusal(names))")
+                        continue
+                    }
                     // Client config files (second review item 3): held for the owner, whatever the autonomy or auto-merge.
                     let changed = try await blocking.tryRun {
                         try GitLock.withLock(paths: paths, companyId: company.id) { try git.changeStats(base: from, head: value, rawLimit: limits.raw) }
@@ -1094,6 +1141,8 @@ public actor MergeQueue: EmergencyStopObserver {
                                 // that are still the batch's (not put back in the queue, not withdrawn while the engine was down).
                                 if try store.engineStopped() != nil { return .abandon }
                                 guard try store.batchStillOwns(requestIds: b.landedIds, batchId: b.id) else { return .abandon }
+                                // Checked by an older engine: back to the queue, which sends back the request it came with.
+                                guard try git.engineNames(trackedBy: landCommit).isEmpty else { return .abandon }
                                 try store.setPendingMainCommit(companyId: company.id, landCommit)
                                 let move: FastForwardResult
                                 do { move = try git.fastForwardMain(to: landCommit) } catch {

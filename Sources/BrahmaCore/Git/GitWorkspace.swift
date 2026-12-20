@@ -767,6 +767,10 @@ public struct GitWorkspace: Sendable {
     /// `run/exports` (or a checkout or export there moved while git or tar wrote into it). Nothing was created or removed
     /// through it. The store files the engine alert.
     public var onUnsafeEngineFile: (@Sendable (UnsafeEngineFile) -> Void)?
+    /// What became of files in the engine's own folders that `main` at `commit` tracked: `removed` and `changed` (they stay) by
+    /// `takeEngineFilesOut`, `foreign` (they stay) by `leaveForeignEngineFiles`.
+    enum EngineFolderFiles: Sendable { case removed, changed, foreign }
+    var onEngineFolderFiles: (@Sendable (_ what: EngineFolderFiles, _ paths: [String], _ commit: String) -> Void)?
     /// Tests only: called with an engine checkout's place once it is created, right before git or tar is run into it.
     var checkoutProbe: (@Sendable (URL) -> Void)?
     /// Tests only: called with the place after its last check, the moment before git or tar is started on it.
@@ -1573,16 +1577,20 @@ public struct GitWorkspace: Sendable {
         guard try !mainIsSymbolic() else {
             throw GitError.failed(command: "update-ref \(Self.mainRef)", status: -1, stderr: "main is a symbolic ref")
         }
+        try refuseEngineNames(in: new)  // before it is recorded: a refused commit is nobody's next `main`
         try recordPending(new)
         // The last moment before `main` moves (the owner's stop is read here; the caller clears the pending record).
         try beforeRefMove(Self.mainRef)
-        try main.run(["update-ref", "--no-deref", Self.mainRef, new, old])
+        let follows = try checkedOutRef() == Self.mainRef
+        let from = try leaveEngineFolders(of: old, for: new, rootFollows: follows)
+        let moved = try moveMainRef(from: old, to: new)
+        guard moved.status == 0 else {
+            throw GitError.failed(command: "update-ref \(Self.mainRef)", status: moved.status, stderr: String(moved.stderr.prefix(2000)))
+        }
         guard try head(of: Self.mainRef) == new else {
             throw GitError.failed(command: "update-ref \(Self.mainRef)", status: -1, stderr: "main is not at \(new.prefix(7)) after the update")
         }
-        if try checkedOutRef() == Self.mainRef {
-            _ = try main.run(["read-tree", "-m", "-u", old, new], allowFailure: true)
-        }
+        if follows { _ = try main.run(["read-tree", "-m", "-u", from, new], allowFailure: true) }
     }
 
     /// The author's checkout follows a branch the engine moved (when it is still on that branch); never throws.
@@ -1922,6 +1930,11 @@ public struct GitWorkspace: Sendable {
         /// `<status>\t<path>` per changed path, against `main`.
         var nameStatus: [String]
         var stat: String
+        /// What is still in the checkout, saved nowhere, and that `main`'s ignore rules do not name: files only the
+        /// `.gitignore` moved aside had named, or changed while they were being saved.
+        var stayed: [String] = []
+        /// The engine's own folders that `main` tracks (an older engine's landing) and `commit` does not.
+        var takesOut: [String] = []
     }
 
     static func isQuarantineRef(_ ref: String) -> Bool {
@@ -1929,8 +1942,11 @@ public struct GitWorkspace: Sendable {
     }
 
     /// Moves everything uncommitted in the root checkout onto `refs/brahma/quarantine/<stamp>` (a commit on top of `main`
-    /// built in a private index, so `main` and its checkout's index are untouched), then restores the checkout to exactly
-    /// `expectedMain` (`reset --hard`, `clean -fd`). Nil when nothing differed from `main`. `main` must be `expectedMain`.
+    /// built in a private index, so `main` and its checkout's index are untouched), then restores the checkout to
+    /// `expectedMain` (`resetRoot`): the files that were saved and that `main` does not have go, and what was not saved stays: an
+    /// ignored file, also one that only an uncommitted `.gitignore` named, and a new file changed since. Nil when nothing
+    /// differed from `main`. `main` must be `expectedMain`. With a file in the checkout that cannot be saved nothing is done at
+    /// all (`RootFilesRefused`): the reset would lose it.
     func quarantineRoot(expectedMain: String, stamp: String) throws -> Quarantine? {
         try Self.validCommit(expectedMain)
         return try withMainLock {
@@ -1945,13 +1961,16 @@ public struct GitWorkspace: Sendable {
             defer { _ = try? EngineFiles.removeNoFollow(index, under: gitTemp) }
             let staged = main.withIndex(index)
             try staged.run(["read-tree", expectedMain])
-            // The engine's staging never takes `.brahma/` (M2); the `rm --cached` drops anything `main` already tracks there.
-            try stage(staged, in: root, relative: "")
-            try staged.run(["rm", "-r", "--cached", "--ignore-unmatch", "--quiet", "--", ".brahma"])
+            // The engine's staging never takes `.brahma/` (M2), and anything `main` already tracks there is left out first.
+            let takesOut = try engineNames(trackedBy: expectedMain)
+            let mainTree = try dropEngineNames(staged, readFrom: expectedMain)
+            let refused = try stageRoot(staged)
+            guard refused.isEmpty else { throw RootFilesRefused(files: refused) }
             let tree = try staged.run(["write-tree"]).text
-            let mainTree = try main.run(["rev-parse", "--verify", "\(expectedMain)^{tree}"]).text
             var found: Quarantine?
+            var leaving: [SavedFile] = []
             if tree != mainTree {
+                leaving = try savedFiles(in: tree, notIn: expectedMain)
                 let commit = try main.run(["commit-tree", tree, "-p", expectedMain, "-m", "Uncommitted changes found in the main checkout"]).text
                 try Self.validCommit(commit)
                 let zero = String(repeating: "0", count: commit.count)
@@ -1967,11 +1986,11 @@ public struct GitWorkspace: Sendable {
                 var i = 0
                 while i + 1 < tokens.count { lines.append("\(tokens[i])\t\(tokens[i + 1])"); i += 2 }
                 let stat = try main.run(["diff", "--stat", "--no-color", expectedMain, commit], maxOutput: 1 << 16).text
-                found = Quarantine(ref: ref, commit: commit, nameStatus: lines, stat: stat)
+                found = Quarantine(ref: ref, commit: commit, nameStatus: lines, stat: stat, takesOut: takesOut)
             }
             try requireCompanyRoot(command: "reset the root checkout")
-            try main.run(["reset", "--hard", "--quiet", expectedMain])
-            try main.run(["clean", "-fd", "--quiet", "-e", ".brahma/"])
+            try resetRoot(to: expectedMain, leaving: leaving)
+            found?.stayed = visibleFiles()
             return found
         }
     }
@@ -2012,8 +2031,14 @@ public struct GitWorkspace: Sendable {
                 throw GitError.failed(command: "accept", status: -1, stderr: "the main checkout is on \(checkedOut ?? "a detached HEAD"); switch it back to main")
             }
             // Plan S combine (should-fix 4): the engine's own snapshot too, never the helper's "clean" alone.
-            guard try !isDirty(in: root), try !rootSnapshot(over: mainHead).differs else {
-                throw GitError.failed(command: "accept", status: -1, stderr: "the main checkout has uncommitted changes")
+            let snapshot = try rootSnapshot(over: mainHead)
+            try requireSavable(snapshot.refused, command: "accept")
+            guard try !isDirty(in: root), !snapshot.differs else {
+                let names = visibleFiles()
+                throw GitError.failed(command: "accept", status: -1, stderr: names.isEmpty ? "the main checkout has uncommitted changes"
+                    : "files in the main checkout are not in main: \(names.prefix(3).map { Store.flat($0, max: 60) }.joined(separator: ", "))"
+                        + (names.count > 3 ? " and \(names.count - 3) more" : "")
+                        + "; move them out of it, or name them in .git/info/exclude, then accept again")
             }
             var next = commit
             if try !isAncestor(mainHead, of: commit) {
@@ -2463,8 +2488,83 @@ public struct GitWorkspace: Sendable {
     /// The engine's own top-level directories (`excludedEntries`), folded.
     static let engineNames: Set<String> = Set(excludedEntries.map { foldedName(Array($0.dropLast().utf8)) })
 
-    /// Whether a top-level name is one of the engine's own directories, by folded name.
-    static func isEngineName(_ bytes: [UInt8]) -> Bool { engineNames.contains(foldedName(bytes)) }
+    /// Whether a top-level name is one of the engine's own directories: by folded name, and without the code points that HFS+
+    /// leaves out of a comparison (an external disk may be one; the set is git's, `core.protectHFS`).
+    static func isEngineName(_ bytes: [UInt8]) -> Bool { engineNames.contains(foldedOnAnyVolume(bytes)) }
+
+    /// `foldedName` of `bytes` without what HFS+ ignores.
+    static func foldedOnAnyVolume(_ bytes: [UInt8]) -> String {
+        var seen = String.UnicodeScalarView()
+        for scalar in String(decoding: bytes, as: UTF8.self).unicodeScalars where !hfsIgnores(scalar) { seen.append(scalar) }
+        return foldedName(Array(String(seen).utf8))
+    }
+
+    private static func hfsIgnores(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x200c...0x200f, 0x202a...0x202e, 0x206a...0x206f, 0xfeff: true
+        default: false
+        }
+    }
+
+    // The engine's own folders are never part of `main`. The root's checkout follows `main`, and git writes a tracked file over
+    // an ignored one without a word: a landed `.brahma/hooks/post-checkout` would run as the owner (the folder is the
+    // repository's `core.hooksPath`), and a landed `.brahma` that is a file or a link would take the folder's place, with every
+    // agent's notes and worktree in it.
+
+    /// The top-level names of `commit`'s tree that name one of the engine's folders, as the volume folds names
+    /// (`isEngineName`), whatever they are (folder, file, link, submodule). A listing that fails or is cut throws: it is
+    /// never "none".
+    func engineNames(trackedBy commit: String) throws -> [String] {
+        guard let names = try listedEngineNames(of: commit) else {
+            throw GitError.failed(command: "ls-tree", status: -1, stderr: "the top level of \(commit.prefix(7)) cannot be listed (listing too long)")
+        }
+        return names
+    }
+
+    /// `engineNames(trackedBy:)`, nil when the listing is too long to read: that is the tree's own doing, and everything thrown
+    /// (git failed, or was stopped at its bound) is not.
+    func listedEngineNames(of commit: String) throws -> [String]? {
+        try Self.validCommit(commit)
+        let out = try main.run(["ls-tree", "-z", "--name-only", "--full-tree", commit], maxOutput: planBarrierOutputLimit)
+        if out.timedOut { throw GitTimedOut(command: "ls-tree") }
+        guard !out.cut else { return nil }
+        return out.stdout.split(separator: 0, omittingEmptySubsequences: true).map { Array($0) }.filter(Self.isEngineName)
+            .map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    /// Why such a tree is refused and how it is mended, after "it " or "main ": for the author and the owner alike.
+    static func engineNamesRefusal(_ names: [String]) -> String {
+        let shown = names.prefix(3).map { Store.flat($0, max: 40) }
+        return "has \(shown.joined(separator: " and ")) among its files, which is Brahma's own folder and never part of main; take it "
+            + "out and commit that: git rm -r --cached -- \(shown.joined(separator: " "))"
+    }
+
+    /// `infrastructure`: a tree that cannot be listed is the company's fault (the names themselves never are).
+    func refuseEngineNames(in commit: String, infrastructure: Bool = false) throws {
+        let names = try infrastructure ? MergeInfrastructureError.wrapping { try engineNames(trackedBy: commit) } : engineNames(trackedBy: commit)
+        guard names.isEmpty else {
+            throw GitError.failed(command: "update-ref \(Self.mainRef)", status: -1, stderr: "\(commit.prefix(7)) \(Self.engineNamesRefusal(names))")
+        }
+    }
+
+    /// The one way `main` goes on to a commit that the root's checkout then follows (a landing, the owner's adopt and accept,
+    /// the remote main): the compare-and-swap, its status left to the caller, and never to a tree that holds an engine name.
+    /// The caller holds main's lock, and has called `leaveEngineFolders`.
+    func moveMainRef(from current: String, to commit: String, infrastructure: Bool = false) throws -> GitCommand.Output {
+        try refuseEngineNames(in: commit, infrastructure: infrastructure)
+        return try main.run(["update-ref", "--no-deref", Self.mainRef, commit, current], allowFailure: true)
+    }
+
+    /// Takes the engine's names out of a private index just read from `base` and returns the tree that leaves: what the
+    /// root's files are compared with, since `stage` never takes them either. Without it a root whose `main` tracks one would
+    /// look changed for ever.
+    func dropEngineNames(_ staged: GitCommand, readFrom base: String) throws -> String {
+        let names = try engineNames(trackedBy: base)
+        if !names.isEmpty {
+            try staged.run(["rm", "-r", "-f", "--cached", "--ignore-unmatch", "--quiet", "--"] + names)  // `-f`: whatever HEAD and the files are
+        }
+        return try staged.run(["write-tree"]).text
+    }
 
     /// Engine-fed staging (I1, fix round 5): what `git add -A` did for the engine, without git ever reading the checkout.
     ///
@@ -2493,7 +2593,10 @@ public struct GitWorkspace: Sendable {
     ///   after the feed), a listing that fails or is cut, or a file that changes size while it is fed, refuses the commit
     ///   (fail closed). A way the engine cannot open (EACCES, EMFILE, EIO, ...) is a refusal; only ENOTDIR / ELOOP delete.
     /// Nothing travels on argv: the listing and the entries both go over stdin / stdout with NUL separators (M3).
-    func stage(_ git: GitCommand, in dir: URL, relative: String) throws {
+    ///
+    /// `refused` (the root checkout, `stageRoot`) gets each path left out instead of `onUnsafeEngineFile`, however many there
+    /// are: the caller decides by them.
+    func stage(_ git: GitCommand, in dir: URL, relative: String, refused: ((UnsafeEngineFile) -> Void)? = nil) throws {
         let listing = try git.run(["ls-files", "-z", "--others", "--modified", "--deleted", "--exclude-standard"], maxOutput: planBarrierOutputLimit)
         if listing.timedOut || listing.cut {
             throw GitError.failed(command: "stage", status: -1, stderr: "cannot list the files to commit (\(listing.timedOut ? "timed out" : "listing too long"))")
@@ -2590,6 +2693,8 @@ public struct GitWorkspace: Sendable {
         final class Staging: @unchecked Sendable {
             var entries: [Entry] = []
             var problems: [UnsafeEngineFile] = []
+            /// Nested repositories whose recorded commit was kept: told, but nothing was left out.
+            var kept: [UnsafeEngineFile] = []
             var marks = 0
             var open = 0
         }
@@ -2597,10 +2702,13 @@ public struct GitWorkspace: Sendable {
         staging.problems = problems
         // Every refusal collected is reported, whether the commit goes ahead or fails later (fast-import, the cap, a file
         // that changes size): `runOnce` waits for the feeder before it returns or throws, so nothing writes `staging` here.
-        defer { for problem in staging.problems { onUnsafeEngineFile?(problem) } }
+        defer {
+            for problem in staging.problems { if let refused { refused(problem) } else { onUnsafeEngineFile?(problem) } }
+            for problem in staging.kept { onUnsafeEngineFile?(problem) }
+        }
         var ids: [Int: String] = [:]
         let candidates = found
-        let cap = stagingDescriptorCap, limit = unsafeAddLimit
+        let cap = stagingDescriptorCap, limit = refused == nil ? unsafeAddLimit : .max
         // The refusal count first, before any blob is written (a commit with too many refusals leaves no objects behind):
         // each candidate is judged as the feeder will judge it, one descriptor at a time, and closed again. The feeder
         // judges each again from a fresh descriptor (what it feeds is what it checked), and the count is taken again after.
@@ -2647,7 +2755,7 @@ public struct GitWorkspace: Sendable {
                         staging.entries.append(Entry(mode: "160000", id: id, path: c.bytes))
                     case .keptGitlink(let id, let problem):
                         staging.entries.append(Entry(mode: "160000", id: id, path: c.bytes))
-                        staging.problems.append(problem)
+                        staging.kept.append(problem)
                     case .file(let fd, let size, let executable):
                         staging.open += 1
                         defer { close(fd); staging.open -= 1 }
@@ -2688,7 +2796,7 @@ public struct GitWorkspace: Sendable {
             }
         }
         // Taken again: the tree can change between the count and the feed.
-        guard staging.problems.count <= limit else {
+        guard staging.problems.count + staging.kept.count <= limit else {
             throw GitError.failed(command: "stage", status: -1, stderr: "more than \(limit) files that cannot be committed safely")
         }
         let entries = staging.entries
@@ -2709,6 +2817,13 @@ public struct GitWorkspace: Sendable {
             info.append(0)
         }
         try git.run(["update-index", "-z", "--index-info"], stdin: .data(info))
+    }
+
+    /// Stages the root checkout into the private index of `staged`; the files that were refused, so are not in it.
+    func stageRoot(_ staged: GitCommand) throws -> [UnsafeEngineFile] {
+        var refused: [UnsafeEngineFile] = []
+        try stage(staged, in: root, relative: "", refused: { refused.append($0) })
+        return refused
     }
 
     /// Why a symbolic link at `from` (the directory parts of its path inside the checkout) with `target` is not stored, or
@@ -3189,6 +3304,12 @@ public struct GitWorkspace: Sendable {
             let out = try main.run(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], allowFailure: true)
             guard out.status == 0, !out.text.isEmpty else { throw GitError.failed(command: "status", status: -1, stderr: "the root checkout has no head commit") }
             head = out.text
+            // The helper leaves out `.brahma` in that spelling alone; a file of another engine name that an older engine's `main`
+            // tracks and that has left the folder (`leaveEngineFolders`) would look deleted for ever.
+            if try engineNames(trackedBy: head).contains(where: { $0 != ".brahma" }) {
+                let snapshot = try rootSnapshot(over: head)
+                return snapshot.differs || !snapshot.refused.isEmpty
+            }
         }
         return try dirtyCheck(key.map { .item(key: $0) } ?? .root, head)
     }

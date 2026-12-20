@@ -613,6 +613,13 @@ extension CompanyTools {
         // Checked again on the commit that is actually submitted (the ref could have moved between the check and the commit).
         guard try buildsOnRecord(commit) else { throw ToolError(engineText: moved) }
         if commit == target.baseCommit { throw ToolError(message: "\(engine: target.key) has no changes to submit") }
+        // The engine's own folders never land: said here, before a check or a review is spent on it.
+        guard try git.engineNames(trackedBy: commit).isEmpty else {
+            throw ToolError(message: """
+                not submitted: your commits track .brahma or .brahma-tmp, Brahma's own folders, which are never part of main. \
+                Find the name with git ls-tree --name-only HEAD, take it out with git rm -r --cached -- <name>, commit that and submit again
+                """)
+        }
         // Scan (a), second step: every commit's added lines and the endpoint diff against the recorded `main` are scanned for
         // the company's known secret values and the leak patterns. A finding names the rule or the secret and the commit,
         // never a value; the item stays in progress.

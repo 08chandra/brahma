@@ -107,6 +107,17 @@ extension Store {
                     throw WorkError.conflict("main of \(name) is at \(head.prefix(12)), not \(expecting.prefix(12)); it moved since")
                 }
                 var target = head
+                // The owner's word never makes the engine's own folder part of `main` (`GitWorkspace.moveMainRef` refuses the move;
+                // this is the head as it stands). The engine only re-affirms what is recorded.
+                if case .owner = sender, commit == nil || commit == head {
+                    let names = try git.engineNames(trackedBy: head)
+                    guard names.isEmpty else { throw WorkError.conflict("could not \(command) main of \(name): it \(GitWorkspace.engineNamesRefusal(names))") }
+                    // The owner took the folder out on `main` itself: nothing moves here, and the recorded head is the last that names
+                    // the files.
+                    if let recorded = company.mainCommit, recorded != head, try git.head(of: recorded) != nil {
+                        try git.takeEngineFilesOut(of: recorded, for: head)
+                    }
+                }
                 if case .system = sender {
                     guard try self.company(id: companyId)?.mainCommit == head, commit == nil || commit == head else {
                         throw WorkError.conflict("main of \(name) is not the recorded head; the engine adopts nothing by itself (the main guard restores it)")
@@ -185,7 +196,9 @@ extension Store {
     }
 
     /// The main guard put `main` back (`MainGuard.check`): the company's feed, one owner notice, and, with the root checkout off
-    /// `main`, 3a's one self-resolving alert that it is on another ref. 3a's "main changed outside Brahma" alert, if open, is
+    /// `main`, 3a's one self-resolving alert that it is on another ref. A root on `main` that could not be reset, for files in
+    /// it that cannot be saved, holds the queue (its other files would be quarantined as the owner's) and the alert names them.
+    /// 3a's "main changed outside Brahma" alert, if open, is
     /// closed: `main` is the record again. Nothing here throws (the restore is done; a failed report is logged by the caller's
     /// activity being absent, not by undoing anything).
     func reportMainRestored(company: Company, restore: GitWorkspace.ForeignRestore, recorded: String, now: Date) {
@@ -198,7 +211,17 @@ extension Store {
                             body: "\(name): \(text) (\(restore.ref) is \(restore.savedCommit)). Run brahma merge adopt-main \(name) if that change was yours.",
                             now: now)
         }
-        if !restore.rootReset {
+        if !restore.refused.isEmpty {
+            let root = gitWorkspace(root: URL(fileURLWithPath: company.workspacePath, isDirectory: true), companyId: company.id)
+            bestEffort("holding the merge queue while the root has not followed main") {
+                try setMergeHold(companyId: company.id, reason: "\(Self.rootBehindHoldPrefix) when main was restored to \(recorded.prefix(7)); "
+                    + "its files still hold the other tip", now: now)
+            }
+            bestEffort("telling the owner which root files cannot be saved") {
+                try raiseRootFilesAlert(company: company, names: root.refusedNames(restore.refused, max: 20), restoredTo: recorded,
+                                        savedAs: restore.ref, now: now)
+            }
+        } else if !restore.rootReset {
             try? raiseMainHeadAlert(company: company, ref: restore.rootRef.map { Self.flat($0, max: 200) }, now: now)
         }
     }
