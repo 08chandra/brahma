@@ -19,10 +19,15 @@ import GRDB
 
     /// The stand-in's directory, a `PATH` entry.
     static func standIn(_ fault: Fault) throws -> String {
-        let real = try ToolPaths.engine().get().git
         let act = fault == .hang ? "exec /bin/sleep 600" : "echo 'fatal: stand-in' >&2; exit 128"
+        return try standIn(cases: "*\" ls-tree -z --full-tree \"*) \(act);;")
+    }
+
+    /// One that passes every command on to the real git, except what `cases` (of a shell `case` over the arguments) catches.
+    static func standIn(cases: String) throws -> String {
+        let real = try ToolPaths.engine().get().git
         return try FakeTools.bin(["git": """
-            case " $* " in *" ls-tree -z --full-tree "*) \(act);; esac
+            case " $* " in \(cases) esac
             exec '\(real)' "$@"
             """]).path
     }
@@ -31,7 +36,10 @@ import GRDB
 
     /// `body` with the stand-in as the engine's git, on this thread only.
     func with<T>(_ fault: Fault, _ m: MergeFixture, _ body: () throws -> T) throws -> T {
-        let dir = try Self.standIn(fault)
+        try with(git: Self.standIn(fault), m, body)
+    }
+
+    func with<T>(git dir: String, _ m: MergeFixture, _ body: () throws -> T) throws -> T {
         m.store.gitTimeout.seconds = Self.bound
         defer { m.store.gitTimeout.seconds = GitCommand.timeout }
         return try ToolPaths.withIsolatedSlot {
@@ -92,6 +100,26 @@ import GRDB
         try claim(m, i)
         #expect(try m.store.checkSnapshot(itemId: i.id, revision: 0)?.manifest == [Self.script: StableHash.fnv1a64(Self.strict)])
         #expect(try alerts(m, open: true) == 0)
+    }
+
+    /// Nor is a baseline saved when git names no commit to take the scripts from: neither where the branch began nor `main`.
+    @Test func aClaimWithoutACommitToPinFromIsUndone() throws {
+        let m = try MergeFixture()
+        let i = try item(m)
+        // `main` is found while the repository and the worktree are prepared, and no longer once the branch's start was asked for.
+        let asked = try tempDir().appending(path: "asked").path
+        let dir = try Self.standIn(cases: """
+            *" merge-base refs/heads/main refs/heads/item/"*) : > '\(asked)'; exit 128;;
+            *" rev-parse --verify --quiet refs/heads/main^{commit} "*) [ ! -e '\(asked)' ] || exit 128;;
+            """)
+        let refused = try with(git: dir, m) { refusal { try claim(m, i) } }
+        #expect(refused?.contains("git named no commit") == true, "\(refused ?? "not refused")")
+        #expect(FileManager.default.fileExists(atPath: asked))
+        #expect(try m.store.checkSnapshot(itemId: i.id, revision: 0) == nil, "an empty baseline was saved")
+        #expect(try m.store.lease(itemId: i.id) == nil && m.fresh(i).status == .ready)
+
+        try claim(m, i)
+        #expect(try m.store.checkSnapshot(itemId: i.id, revision: 0)?.manifest == [Self.script: StableHash.fnv1a64(Self.strict)])
     }
 
     /// The submit is refused and records nothing: no flag (the script is not gone), no run. The next one finds the change.
