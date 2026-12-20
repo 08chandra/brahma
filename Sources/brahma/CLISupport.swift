@@ -107,8 +107,11 @@ func cliSecretVault(interactive: Bool) throws -> any SecretVault {
 }
 
 /// `cliSecretVault` for `CLITextGate`: a refusal is thrown, not printed.
-func resolvedSecretVault(interactive: Bool) throws -> any SecretVault {
-    let selection = try PlatformSecretVault.resolve(paths: BrahmaPaths.fromEnvironment(), interactive: interactive)
+/// `environment` and `paths`: the engine service's own, captured when it started (a request's thread never reads the live
+/// environment); a command's are read now.
+func resolvedSecretVault(interactive: Bool, environment: [String: String]? = nil, paths: BrahmaPaths? = nil) throws -> any SecretVault {
+    let selection = try PlatformSecretVault.resolve(environment: environment ?? ProcessInfo.processInfo.environment,
+                                                    paths: paths ?? BrahmaPaths.fromEnvironment(), interactive: interactive)
     try PlatformSecretVault.refuseMemory(selection)
     if let warning = selection.warning, !cliSecretWarned {
         cliSecretWarned = true
@@ -161,9 +164,9 @@ func clock(_ date: Date, seconds: Bool = false) -> String {
 
 /// The owner-key store for this process: the Keychain, or (dev/demo homes only) the file store chosen by
 /// `BRAHMA_OWNER_KEY_STORE=file`, which is refused for the default data home and for unknown values.
-func ownerKeyStore(for paths: BrahmaPaths) throws -> any OwnerKeyStore {
+func ownerKeyStore(for paths: BrahmaPaths, environment: [String: String] = ProcessInfo.processInfo.environment) throws -> any OwnerKeyStore {
     let selection: PlatformOwnerKeyStore.Selection
-    do { selection = try PlatformOwnerKeyStore.resolve(paths: paths) } catch { throw fail("\(error)") }
+    do { selection = try PlatformOwnerKeyStore.resolve(environment: environment, paths: paths) } catch { throw fail("\(error)") }
     if let warning = selection.warning { FileHandle.standardError.write(Data("brahma: \(safe(warning))\n".utf8)) }
     return selection.store
 }
@@ -179,13 +182,16 @@ func ownerKeyStore(for paths: BrahmaPaths) throws -> any OwnerKeyStore {
 ///
 /// `quietly` (Plan 4b): the same checks, but a refusal throws without printing, for a command any caller may run that only
 /// shows owner-only detail to the owner (`brahma org vacancies` and its notes). Key-store warnings and errors still print.
+///
+/// `environment`: the engine service's own, as its process started (`ServiceEnvironment.atStart`), because it asks again while its
+/// sockets are open; a command's is read now.
 @discardableResult
-func requireOwnerShell(quietly: Bool = false) throws -> OwnerPrincipal {
+func requireOwnerShell(quietly: Bool = false, environment: [String: String] = ProcessInfo.processInfo.environment) throws -> OwnerPrincipal {
     func refuse(_ why: String) -> ExitCode { quietly ? ExitCode.failure : fail(CLIMessage(fixed: why)) }
-    let paths = BrahmaPaths.fromEnvironment()
+    let paths = BrahmaPaths.from(environment: environment)
     let running = Store.recordedTurnLeaders(paths: paths)
-    if let why = agentTurnRefusal(runningTurnPids: running) { throw refuse(why) }
-    switch OwnerKey.check(paths: paths, store: try ownerKeyStore(for: paths)) {
+    if let why = agentTurnRefusal(runningTurnPids: running, environment: environment) { throw refuse(why) }
+    switch OwnerKey.check(paths: paths, store: try ownerKeyStore(for: paths, environment: environment)) {
     case .valid: break
     case .invalid: throw refuse("owner key missing or invalid; run 'brahma owner init' in Terminal or open the app")
     case .unreadable(let why): throw refuse(OwnerKey.unreadableText(why))
@@ -196,12 +202,12 @@ func requireOwnerShell(quietly: Bool = false) throws -> OwnerPrincipal {
     }
     // Controller Ruling C6-3: the owner principal the owner-only Store APIs take, minted only here and in the app.
     OwnerPrincipal.enterOwnerProcess()
-    do { return try OwnerPrincipal.mint(runningTurnPids: running) } catch { throw refuse(ErrorText.shown(error)) }
+    do { return try OwnerPrincipal.mint(runningTurnPids: running, environment: environment) } catch { throw refuse(ErrorText.shown(error)) }
 }
 
 /// Why this process is inside an agent turn (its environment, or an ancestor that is one of `running`), or nil.
-func agentTurnRefusal(runningTurnPids running: Set<Int32>) -> String? {
-    OwnerShellGuard.refusal(environment: ProcessInfo.processInfo.environment, ancestors: ProcessAncestry.chain(of: getpid()),
+func agentTurnRefusal(runningTurnPids running: Set<Int32>, environment: [String: String] = ProcessInfo.processInfo.environment) -> String? {
+    OwnerShellGuard.refusal(environment: environment, ancestors: ProcessAncestry.chain(of: getpid()),
                             runningTurnPids: running)
 }
 
@@ -214,8 +220,9 @@ func owned<T>(_ body: () throws -> T) throws -> T {
 
 /// Plan X1 Ruling 21: a read-only owner command refuses inside an agent turn (its environment or its ancestry), with no owner
 /// key needed; a state-changing one calls `requireOwnerShell()` instead.
-func refuseInsideAgentTurn() throws {
-    if let why = agentTurnRefusal(runningTurnPids: Store.recordedTurnLeaders(paths: BrahmaPaths.fromEnvironment())) {
+func refuseInsideAgentTurn(environment: [String: String] = ProcessInfo.processInfo.environment) throws {
+    let running = Store.recordedTurnLeaders(paths: BrahmaPaths.from(environment: environment))
+    if let why = agentTurnRefusal(runningTurnPids: running, environment: environment) {
         throw fail(CLIMessage(fixed: why))
     }
 }

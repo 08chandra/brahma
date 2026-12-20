@@ -160,8 +160,11 @@ struct EngineServe: AsyncParsableCommand {
     func run() async throws {
         // Ruling 7: a refusal before the service runs exits 0, so launchd does not start it again every few seconds; the
         // reason is on stderr (the log, under launchd). A turn never gets a second engine this way.
+        // The environment as the process started, read once, before any socket is open: what request threads read from
+        // here on (`ServiceEnvironment`); the start changes the live one under them.
+        let started = ServiceEnvironment.atStart
         // Checked before anything else: no refusal made inside a turn is left for the app to read (`ServiceRefusal`).
-        do { try refuseInsideAgentTurn() } catch { Darwin.exit(0) }
+        do { try refuseInsideAgentTurn(environment: started) } catch { Darwin.exit(0) }
         signal(SIGPIPE, SIG_IGN)
         let paths = EngineCLI.paths
         if skipDoctor, let why = UnmanagedLauncher.skipDoctorRefusal(paths: paths) {
@@ -184,13 +187,13 @@ struct EngineServe: AsyncParsableCommand {
         if case .unreadable = OwnerKey.check(paths: paths, store: keys) {
             checked = false
         } else {
-            do { try requireOwnerShell() } catch { Darwin.exit(0) }
+            do { try requireOwnerShell(environment: started) } catch { Darwin.exit(0) }
         }
         let ownerChecked = checked
         let executable = EngineCLI.program.path
         // Final review F1: `BRAHMA_LOGIN_SHELL` (`LoginPath.environmentKey`) says whom a test's service asks, never the
         // owner's own (the default data home); under `--skip-doctor` (tests) nobody is asked unless it names a shell.
-        let askedShell = LoginPath.asked(environment: EngineCLI.environment, paths: paths), quiet = skipDoctor
+        let askedShell = LoginPath.asked(environment: started, paths: paths), quiet = skipDoctor
         let doctor: @Sendable (String) async -> DoctorReport
         var startDoctor: (@Sendable (String, BrahmaPaths) async -> StartDoctor)?
         var freshDoctor: (@Sendable (String, Store) async -> DoctorReport)?
@@ -227,17 +230,21 @@ struct EngineServe: AsyncParsableCommand {
                 case .account: quiet ? nil : LoginPath.resolve(paths: paths)
                 }
             },
+            // The start itself, right after `prepareEnvironment` set the `PATH`: the one reader of the live environment.
             tools: {
                 ToolEnvironment.serviceTools(environment: ProcessInfo.processInfo.environment, selfExecutable: executable,
                                              forbiddenRoots: [paths.home, paths.workspaces])
             },
-            loadSecrets: { store, interactive in try EngineServe.loadSecrets(store: store, interactive: interactive, background: vault) },
+            loadSecrets: { store, interactive in
+                try EngineServe.loadSecrets(store: store, interactive: interactive, background: vault, environment: started, paths: paths)
+            },
             vault: vault, ownerKeyStore: keys,
             ownerKeyCheck: { paths in
                 let check = OwnerKey.check(paths: paths, store: keys)
-                // This process acts for the owner only once the whole owner check passed (`requireOwnerShell`).
+                // This process acts for the owner only once the whole owner check passed (`requireOwnerShell`). It runs at every
+                // start, also one a request began: the environment is the one the process started with.
                 guard check == .valid, !ownerChecked else { return check }
-                do { try requireOwnerShell() } catch { return .invalid }
+                do { try requireOwnerShell(environment: started) } catch { return .invalid }
                 return .valid
             })
         let config = EngineServiceConfig(installer: unmanaged ? .unmanaged : .loaded, installSignalHandlers: true)
@@ -252,8 +259,10 @@ struct EngineServe: AsyncParsableCommand {
     /// allow `brahma` to read each item (Allow is enough: the item is stored again as `brahma`'s own, which each turn's
     /// `brahma mcp` reads too); otherwise the background store. Throws naming what it still can't read and why (never a value),
     /// so the app says so.
-    static func loadSecrets(store: Store, interactive: Bool, background: any SecretVault) throws {
-        let vault = interactive ? try resolvedSecretVault(interactive: true) : background
+    /// A request's thread: the store is chosen from the environment the process started with.
+    static func loadSecrets(store: Store, interactive: Bool, background: any SecretVault, environment: [String: String],
+                            paths: BrahmaPaths) throws {
+        let vault = interactive ? try resolvedSecretVault(interactive: true, environment: environment, paths: paths) : background
         let result = try store.ownerLoadSecrets(vault: vault)
         guard result.failed.isEmpty else {
             throw EngineServeError.secretsHeld(result.failed)

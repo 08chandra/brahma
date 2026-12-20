@@ -132,6 +132,12 @@ public struct OwnerPrincipal: Sendable, Equatable {
         try mint(role: nil, environment: ProcessInfo.processInfo.environment, ancestors: ProcessAncestry.chain(of: getpid()), runningTurnPids: runningTurnPids)
     }
 
+    /// The same for the engine service, which asks again while its sockets are open: `environment` is the one its process started
+    /// with, never the live block its start changes.
+    package static func mint(runningTurnPids: Set<Int32>, environment: [String: String]) throws -> OwnerPrincipal {
+        try mint(role: nil, environment: environment, ancestors: ProcessAncestry.chain(of: getpid()), runningTurnPids: runningTurnPids)
+    }
+
     /// The seam the tests use (`@testable`): `role` can only make the check stricter (simulate an agent role); the process's own
     /// agent role refuses first, whatever is passed.
     static func mint(role: ProcessRole?, environment: [String: String], ancestors: [Int32], runningTurnPids: Set<Int32>) throws -> OwnerPrincipal {

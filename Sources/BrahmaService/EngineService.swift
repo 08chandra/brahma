@@ -49,7 +49,9 @@ public struct EngineServiceConfig: Sendable {
 
 /// What the service is built from (Plan R Task 15). Tests inject a stub runner, a passing doctor and fixed tools; `engine
 /// serve` (Task 17) passes the real ones.
-/// A start's doctor report, and whether the database already holds it.
+/// A start's doctor report, and whether it is the one the database held when the start read it (`saved`). The database
+/// may be another by the time the service opens it (a restore meanwhile; review M5), so the report is compared with
+/// the open Store's either way (`saveStartReport`).
 public struct StartDoctor: Sendable {
     public var report: DoctorReport
     public var saved: Bool
@@ -148,9 +150,11 @@ public struct EngineServiceDeps: Sendable {
     }
 
     /// The owner-shell check every owner command makes (`requireOwnerShell`): no turn variable in this process's environment,
-    /// and no running turn's leader among its ancestors.
+    /// and no running turn's leader among its ancestors. The environment is the one the process started with
+    /// (`ServiceEnvironment.atStart`): this runs again at every start, also one a request began, and a turn's variables are
+    /// what the process was born with.
     public static func ownerShellRefusal(_ paths: BrahmaPaths) -> String? {
-        OwnerShellGuard.refusal(environment: ProcessInfo.processInfo.environment, ancestors: ProcessAncestry.chain(of: getpid()),
+        OwnerShellGuard.refusal(environment: ServiceEnvironment.atStart, ancestors: ProcessAncestry.chain(of: getpid()),
                                 runningTurnPids: Store.recordedTurnLeaders(paths: paths))
     }
 
@@ -293,6 +297,7 @@ actor ServiceCore: ServiceRequestHandling {
     var refusalLog = RefusalLogLimiter()
 
     init(paths: BrahmaPaths, config: EngineServiceConfig, deps: EngineServiceDeps, build: BuildStamp) {
+        _ = ServiceEnvironment.atStart   // read before any socket is open
         self.paths = paths
         self.config = config
         self.deps = deps
@@ -493,7 +498,8 @@ actor ServiceCore: ServiceRequestHandling {
         lastDoctor = report
         // Final review F3: the report belongs in the database (the engine reads its last probe for the agents a turn may
         // list, the plan it runs on and the `claude` it was made with); kept until a Store is open to take it.
-        unsavedStartReport = checked.saved ? nil : report
+        // Review M5: also one read from the database before the lock was held; a restore may have replaced it since.
+        unsavedStartReport = report
         if let bad = report.items.first(where: { $0.status == .fail }) {
             enterFailed("Claude Code check failed: \(bad.detail). Run brahma doctor in Terminal for details.")
             return
@@ -595,7 +601,12 @@ actor ServiceCore: ServiceRequestHandling {
     func saveStartReport(to store: Store) {
         guard let report = unsavedStartReport else { return }
         do {
-            try store.saveProbe(report)
+            // Written only when the database holds none, or an older one (review M5: a reused report after a restore;
+            // review P2: never over a newer one that `brahma doctor` or a run saved while this start waited for its lock).
+            let stored = try store.latestProbe()
+            var write = true
+            if let stored, !stored.isOlder(than: report) { write = false }
+            if write { try store.saveProbe(report) }
             unsavedStartReport = nil
         } catch {
             log.write("doctor report not saved", ["error": .error(error)])
@@ -1300,8 +1311,11 @@ actor ServiceCore: ServiceRequestHandling {
     func statusReport() -> EngineStatusReport {
         // A `PATH` that is launchd's only counts as one of the doctor's warnings (final review F1).
         let pathLine = toolPath.map { running in
+            // Review M3: a `PATH` found now warns only when the engine runs without a login one. A login `PATH` that differs
+            // in every shell (fnm puts a directory of the shell's pid into it) is only said: no restart would cure a warning.
             toolPathFound
-                ? ToolPathLine(source: LoginPath.foundSource, detail: LoginPath.foundLine, warning: LoginPath.foundWarning)
+                ? ToolPathLine(source: LoginPath.foundSource, detail: LoginPath.foundLine,
+                               warning: running.source == .unavailable ? LoginPath.foundWarning : nil)
                 : ToolPathLine(source: running.source.rawValue, detail: running.line, warning: running.warning)
         }
         let pathWarned = pathLine?.warning == nil ? 0 : 1

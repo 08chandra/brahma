@@ -155,8 +155,12 @@ final class FakeInstaller: ServiceInstalling, @unchecked Sendable {
     /// The next launches throw this.
     var launchError: ServiceInstallerError? { get { lock.withLock { _launchError } } set { lock.withLock { _launchError = newValue } } }
     private var _launchError: ServiceInstallerError?
+    /// The program of each launch.
+    var launched: [URL] { lock.withLock { _launched } }
+    private var _launched: [URL] = []
     func launch(program: URL) throws -> StartOutcome {
         record("launch")
+        lock.withLock { _launched.append(program) }
         if let launchError { throw launchError }
         onLaunch()
         return status() == .notInstalled ? .unmanaged(pid: 4242) : .launchd
@@ -273,7 +277,7 @@ final class FakeTime: @unchecked Sendable {
                     key: Data? = Data("k".utf8), build: BuildStamp = appBuild) -> EngineConnection {
         EngineConnection(paths: paths, client: client, installer: installer, program: Self.program, build: build,
                          ownerKeyStore: nil, ownerKey: { key }, pollInterval: .seconds(1), upgradeAsks: asks,
-                         stoppedByOwner: { [ownerStop] _ in ownerStop.value }, socketProblem: { _ in nil },
+                         stoppedByOwner: { [ownerStop] _ in ownerStop.value }, isExecutable: { _ in true }, socketProblem: { _ in nil },
                          sleep: { [clock = time ?? self.time] in try await clock.sleep($0) }, now: { [clock = time ?? self.time] in clock.now })
     }
 

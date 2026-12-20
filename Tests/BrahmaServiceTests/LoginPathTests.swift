@@ -137,9 +137,36 @@ struct LoginPathTests {
             #expect(LoginPath.shell(account: account, environment: ["SHELL": shell], forbiddenRoots: roots) == "/bin/zsh")
         }
         #expect(LoginPath.shell(account: nil, environment: ["SHELL": "/bin/tcsh"], forbiddenRoots: roots) == "/bin/zsh")
+        // Review M4: the status line says which shell answered, and that the account's own could not be asked (what only
+        // `.tcshrc` sets is not in this PATH). The real /bin/zsh is asked here, with a home of the test's own.
+        let home = try tempDir()
+        let asked = LoginPath.resolve(paths: paths, environment: ["PATH": "/usr/bin:/bin", "HOME": home.path],
+                                      account: LoginPath.Account(user: "o", shell: "/bin/tcsh", home: home.path), timeout: .seconds(30))
+        #expect(asked.source == .loginShell, "\(asked)")
+        #expect(asked.instead == LoginPath.Instead(asked: "/bin/zsh", login: "tcsh"))
+        #expect(asked.line == "from /bin/zsh (your login shell tcsh can't be asked)")
+        #expect(LoginPath.Resolved(path: "/usr/bin", source: .loginShell).line == "from the login shell")
+        #expect(LoginPath.cshName("/bin/csh") == "csh" && LoginPath.cshName("/opt/x/tcsh") == "tcsh" && LoginPath.cshName("/bin/zsh") == nil)
         let quiet = LoginPath.notAsked(environment: ["PATH": "/usr/bin:/bin"])
         #expect(quiet == LoginPath.Resolved(path: "/usr/bin:/bin", source: .notAsked))
         #expect(quiet.line == "not asked (BRAHMA_LOGIN_SHELL=none)" && quiet.warning == nil)
+    }
+
+    /// Request threads read the environment the process started with: the copy does not follow the live one (which a
+    /// start changes under them), and it is what the login `PATH` is merged with and what "not asked" reports.
+    @Test func theEnvironmentIsTheOneTheProcessStartedWith() throws {
+        let started = ServiceEnvironment.atStart
+        let name = "BRAHMA_TEST_LATER_\(getpid())_\(UInt32.random(in: 0...UInt32.max))"
+        setenv(name, "1", 1)
+        defer { unsetenv(name) }
+        #expect(ProcessInfo.processInfo.environment[name] == "1")
+        #expect(ServiceEnvironment.atStart[name] == nil && ServiceEnvironment.atStart == started)
+        #expect(LoginPath.notAsked().path == started["PATH"] ?? LoginPath.launchdPath)
+        let paths = try Self.paths()
+        let login = try FakeTools.bin(["node": "exit 0"])
+        let shell = try FakeTools.script("loginshell", "printf '__BRAHMA_PATH__\(login.path)__END__'").path
+        let resolved = LoginPath.resolve(paths: paths, account: Self.me, shell: shell)
+        #expect(resolved.path == ToolEnvironment.mergePath(login: login.path, current: started["PATH"] ?? LoginPath.launchdPath))
     }
 
     /// The saved copy is honoured only as the engine wrote it: a plain 0600 file of this user with one name, holding a
@@ -326,9 +353,10 @@ struct ServiceLoginPathTests {
         status = try await recheck { $0.toolPath?.source == "found" }
         let line = try #require(status.toolPath)
         #expect(line.source == "found" && line.detail == "found now; restart the engine to use it")
-        #expect(line.warning?.contains("Settings › Engine › Restart, or brahma engine restart") == true)
-        #expect(line.warning?.contains("Retry") == false)
-        #expect(status.doctor?.warned == 1, "counted among the doctor's warnings")
+        // Review M3: this engine runs with a login PATH, so the line is all: a login PATH that differs in every shell (fnm's
+        // directory of the shell's pid) would warn at each Recheck, and no restart would cure it.
+        #expect(line.warning == nil)
+        #expect(status.doctor?.warned == 0)
         #expect(ProcessInfo.processInfo.environment["PATH"] == processPath, "no setenv on a running engine")
         #expect(turns.baseEnvironment["PATH"] == turnPath)
         #expect(await orchestrator.checkBaseEnvironment["PATH"] == turnPath)
@@ -363,6 +391,23 @@ struct ServiceLoginPathTests {
         #expect(status.doctor?.warned == 1, "counted among the doctor's warnings")
         let log = try String(contentsOf: h.paths.logsDir.appending(path: ServiceLog.fileName), encoding: .utf8)
         #expect(log.contains("engine PATH is launchd's only"))
+
+        // Review M3: this engine runs without a login PATH, so one found at a Recheck is worth a warning: a restart takes it.
+        let bin = try FakeTools.bin(["gh": "exit 0"])
+        let good = try FakeTools.script("loginshell", "printf '__BRAHMA_PATH__\(bin.path):/usr/bin:/bin__END__'").path
+        await h.service.core.setLook { LoginPath.resolve(paths: $0, shell: good) }
+        _ = try await client.send(Recheck(), ownerKey: h.ownerKey)
+        var found = try await client.status()
+        for _ in 0..<600 where found.toolPath?.source != "found" {
+            try await Task.sleep(for: .milliseconds(50))
+            found = try await client.status()
+        }
+        #expect(found.toolPath?.detail == "found now; restart the engine to use it")
+        #expect(found.toolPath?.warning?.contains("started without it") == true)
+        #expect(found.toolPath?.warning?.contains("Settings › Engine › Restart, or brahma engine restart") == true)
+        #expect(found.toolPath?.warning?.contains("Retry") == false)
+        #expect(found.doctor?.warned == 1, "counted among the doctor's warnings")
+        #expect(ProcessInfo.processInfo.environment["PATH"] == before["PATH"], "no setenv on a running engine")
         await client.close()
         #expect(try await h.stop() == 0)
     }

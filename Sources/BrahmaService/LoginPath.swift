@@ -59,8 +59,17 @@ public enum LoginPath {
     /// `ToolPathLine.source` and its texts when a Recheck of a running engine read a `PATH` other than the one it runs with.
     public static let foundSource = "found"
     public static let foundLine = "found now; restart the engine to use it"
-    public static let foundWarning = "Your login shell's PATH was read now, and it is not the one the running engine started with. "
+    /// Only for an engine that runs without a login `PATH` (review M3).
+    public static let foundWarning = "Your login shell's PATH was read now, and the running engine started without it. "
         + "The engine keeps its own until it restarts: \(restartHow)."
+
+    /// Another shell was asked than the account's (review M4): a csh or tcsh account, which cannot be asked.
+    public struct Instead: Equatable, Sendable {
+        /// The shell that was asked (`/bin/zsh`).
+        public var asked: String
+        /// The account's shell by name: `csh` or `tcsh`.
+        public var login: String
+    }
 
     public struct Resolved: Equatable, Sendable {
         /// The `PATH` the engine and its children run with: the login entries first, then those it was started with.
@@ -68,10 +77,13 @@ public enum LoginPath {
         public var source: Source
         /// Why the login shell gave no `PATH` now (`saved`, `unavailable`).
         public var problem: String?
-        public init(path: String, source: Source, problem: String? = nil) {
+        /// The shell that answered when it is not the account's own (`loginShell` only).
+        public var instead: Instead?
+        public init(path: String, source: Source, problem: String? = nil, instead: Instead? = nil) {
             self.path = path
             self.source = source
             self.problem = problem
+            self.instead = instead
         }
 
         /// What the owner reads when tools may be missing (`unavailable`), nil otherwise.
@@ -87,7 +99,7 @@ public enum LoginPath {
         /// One line for `brahma engine status` and the doctor.
         public var line: String {
             switch source {
-            case .loginShell: "from the login shell"
+            case .loginShell: instead.map { "from \($0.asked) (your login shell \($0.login) can't be asked)" } ?? "from the login shell"
             case .saved: "saved from an earlier start (\(problem ?? "the login shell gave none now"))"
             case .unavailable: "launchd's only: \(problem ?? "the login shell gave none"); tools installed with Homebrew or nvm may be missing"
             case .notAsked: "not asked (\(LoginPath.environmentKey)=none)"
@@ -149,7 +161,12 @@ public enum LoginPath {
         return ToolPaths.lookup(url.lastPathComponent, path: url.deletingLastPathComponent().path, forbiddenRoots: forbiddenRoots)
     }
 
-    static let cshFamily: Set<String> = ["csh", "tcsh"]
+    /// csh and tcsh by the program's name, nil for any other.
+    static func cshName(_ shell: String?) -> String? {
+        guard let shell else { return nil }
+        let name = URL(fileURLWithPath: shell).lastPathComponent
+        return name == "csh" || name == "tcsh" ? name : nil
+    }
     /// How long the output is still read after the shell itself ended (`runInSession`).
     static let drainAfterExit: Double = 0.3
 
@@ -159,10 +176,10 @@ public enum LoginPath {
             guard PathBytes.isAbsolute(candidate) else { return false }
             let url = URL(fileURLWithPath: candidate)
             // csh and tcsh refuse `-ilc` (`-l` only alone): `/bin/zsh` is asked for such an account, which gives the
-            // system's `PATH` (`/etc/paths`, `/etc/paths.d`: Homebrew's installer puts itself there).
-            let name = url.lastPathComponent
-            guard cshFamily.allSatisfy({ $0 != name }) else { return false }
-            return ToolPaths.lookup(name, path: url.deletingLastPathComponent().path, forbiddenRoots: forbiddenRoots) != nil
+            // system's `PATH` (`/etc/paths`, `/etc/paths.d`: Homebrew's installer puts itself there) and not what only
+            // `.cshrc`, `.tcshrc` or `.login` set; the status line says so (`Resolved.instead`).
+            guard cshName(candidate) == nil else { return false }
+            return ToolPaths.lookup(url.lastPathComponent, path: url.deletingLastPathComponent().path, forbiddenRoots: forbiddenRoots) != nil
         }
     }
 
@@ -209,8 +226,8 @@ public enum LoginPath {
 
     /// Runs `executable` in a session of its own, so with no controlling terminal: an interactive shell started from a
     /// terminal (`brahma engine serve` by hand) would otherwise take the terminal's job control, be stopped, and give no
-    /// `PATH`. No stdin, stderr dropped, stdout read until the marked answer is complete, the output ends, or `timeout`
-    /// passed. Then the whole session's group is killed and the leader reaped on a thread of its own: nothing it left behind
+    /// `PATH`. No stdin, stderr dropped, stdout read until the output ends or `timeout` passed (to its end, not only to the
+    /// marked answer: the last marked pair counts, and a shell's start files may print one of their own first). Then the whole session's group is killed and the leader reaped on a thread of its own: nothing it left behind
     /// (a child holding the output open, one that left the group) is waited for.
     static func runInSession(_ executable: String, _ arguments: [String], environment: [String: String], timeout: Duration) throws -> SessionRun {
         let pipe = try Spawn.pipePair()
@@ -281,23 +298,25 @@ public enum LoginPath {
 
     /// The login shell's `PATH` now, else the saved one, else none; merged before this process's own (`mergePath`). A
     /// `PATH` the shell gave is saved. `shell` (tests, and `engine serve`'s hidden switch): asked instead of the account's.
-    public static func resolve(paths: BrahmaPaths, environment: [String: String] = ProcessInfo.processInfo.environment,
+    public static func resolve(paths: BrahmaPaths, environment: [String: String] = ServiceEnvironment.atStart,
                                account: Account? = LoginPath.account(), shell override: String? = nil,
                                timeout: Duration = LoginPath.timeout) -> Resolved {
         let current = environment["PATH"] ?? launchdPath
         let asked: Result<String, Problem>
+        var instead: Instead?
         let roots = [paths.home, paths.workspaces]
         if let override, permitted(override, forbiddenRoots: roots) == nil {
             asked = .failure(Problem("the login shell \(override) is not a program the engine can run"))
         } else if let shell = override ?? shell(account: account, environment: environment, forbiddenRoots: roots) {
             asked = ask(shell: shell, environment: shellEnvironment(account: account, shell: shell, environment: environment), timeout: timeout)
+            if override == nil, let login = cshName(account?.shell ?? environment["SHELL"]) { instead = Instead(asked: shell, login: login) }
         } else {
             asked = .failure(Problem("no login shell was found for this account"))
         }
         switch asked {
         case .success(let login):
             save(login, paths: paths)
-            return Resolved(path: ToolEnvironment.mergePath(login: login, current: current), source: .loginShell)
+            return Resolved(path: ToolEnvironment.mergePath(login: login, current: current), source: .loginShell, instead: instead)
         case .failure(let problem):
             if let kept = saved(paths: paths) {
                 return Resolved(path: ToolEnvironment.mergePath(login: kept, current: current), source: .saved, problem: problem.description)
@@ -308,9 +327,12 @@ public enum LoginPath {
 
     /// `resolve`, then this process's environment set from it: `PATH`, and the account's `USER`, `LOGNAME` and `SHELL`.
     /// Everything the engine starts after this (and every lookup of a tool) sees them, as under the app's in-process engine.
-    public static func prepare(paths: BrahmaPaths, shell override: String? = nil, timeout: Duration = LoginPath.timeout) -> Resolved {
+    /// `environment`: the one the process started with, so a second start (a Recheck after a failed one) merges with the
+    /// same `PATH` as the first and reads nothing of the live block.
+    public static func prepare(paths: BrahmaPaths, environment: [String: String] = ServiceEnvironment.atStart,
+                               shell override: String? = nil, timeout: Duration = LoginPath.timeout) -> Resolved {
         let account = LoginPath.account()
-        let resolved = resolve(paths: paths, account: account, shell: override, timeout: timeout)
+        let resolved = resolve(paths: paths, environment: environment, account: account, shell: override, timeout: timeout)
         apply(resolved, account: account)
         return resolved
     }
@@ -319,7 +341,8 @@ public enum LoginPath {
     /// already and whose threads read this one. A variable that already has the value is left alone.
     static func apply(_ resolved: Resolved, account: Account?) {
         func set(_ name: String, _ value: String) {
-            if ProcessInfo.processInfo.environment[name] != value { setenv(name, value, 1) }
+            // One variable is read (`getenv`), never the whole block.
+            if getenv(name).map({ String(cString: $0) }) != value { setenv(name, value, 1) }
         }
         if resolved.source == .loginShell || resolved.source == .saved { set("PATH", resolved.path) }
         guard let account else { return }
@@ -329,7 +352,7 @@ public enum LoginPath {
     }
 
     /// Nobody is asked (`Asked.nobody`): the `PATH` this process has, and its environment as it is.
-    public static func notAsked(environment: [String: String] = ProcessInfo.processInfo.environment) -> Resolved {
+    public static func notAsked(environment: [String: String] = ServiceEnvironment.atStart) -> Resolved {
         Resolved(path: environment["PATH"] ?? launchdPath, source: .notAsked)
     }
 

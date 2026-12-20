@@ -21,9 +21,9 @@ public enum EngineStatus: Equatable, Sendable {
     /// The service is an older build: it finishes its running work, then restarts on this one (`RestartForUpgrade`).
     case updatePending
     /// The service is an older build that the LaunchAgent's other `brahma` runs (review L3): nothing is asked of it while
-    /// the owner's choice is open, or after they kept that program; a restart would only start it again. Engine settings
-    /// has the choice.
-    case olderElsewhere
+    /// the owner's choice is open (`kept` false: Engine settings has the question), or after they kept that program
+    /// (`kept`: no question is open; a restart starts that program again).
+    case olderElsewhere(kept: Bool)
     /// The service is a newer build than this app (review B4): it is never asked to restart; the app should be updated.
     case newerEngine
     /// The service is another build whose order cannot be told (a `dev` build, a stamp without a build number): never
@@ -166,8 +166,15 @@ public final class EngineConnection {
     @ObservationIgnored private var quietSince: Date?
     /// Why the last start could not be made at all (`installer.launch` threw).
     @ObservationIgnored private var lastLaunchError: String?
-    /// The owner kept the LaunchAgent's other `brahma` (`keepRecordedProgram`): an older service of it is not asked to restart.
-    @ObservationIgnored private var keptRecordedProgram = false
+    /// The owner kept the LaunchAgent's other `brahma` (`keepRecordedProgram`; review M1): `repointCandidate` stays, so
+    /// Settings › Engine still offers this app's engine, and nothing asks any more.
+    public private(set) var keptRecordedProgram = false
+    /// The LaunchAgent's other program is gone, or no longer one that can be run (seen when it was read, or when it was to
+    /// be started; review P1). Nothing is started while this stands, this app's program least of all: the owner is asked,
+    /// with this app's engine offered.
+    public private(set) var repointCandidateGone = false
+    /// The program a Restart starts, as it was when the owner asked (before any wait for running work).
+    @ObservationIgnored private var restartOther: URL?
     /// An installer or service action is running (Settings › Engine's buttons wait).
     public private(set) var working = false
     /// The last action's failure (raw: drawn through the app-wide gate, `AppModel.shownEngineProblem`).
@@ -216,6 +223,8 @@ public final class EngineConnection {
     @ObservationIgnored let refusal: @Sendable (BrahmaPaths) -> ServiceRefusal.Record?
     /// The time of day (a refusal record's time is the file's).
     @ObservationIgnored let wallClock: @Sendable () -> Date
+    /// Whether a program the LaunchAgent names can be run (the kept engine, before it is started from here).
+    @ObservationIgnored let isExecutable: @Sendable (URL) -> Bool
     /// The pid of a live service (it holds `service.lock`), whether or not it answers.
     @ObservationIgnored let livePid: @Sendable (BrahmaPaths) -> Int32?
     /// Why no service can serve this data home at all (`EngineConnection.socketPathProblem`; tests' homes have long paths and
@@ -238,6 +247,7 @@ public final class EngineConnection {
                 stoppedByOwner: @escaping @Sendable (BrahmaPaths) -> Bool = OwnerStopMarker.exists,
                 refusal: @escaping @Sendable (BrahmaPaths) -> ServiceRefusal.Record? = ServiceRefusal.latest,
                 wallClock: @escaping @Sendable () -> Date = { Date() },
+                isExecutable: @escaping @Sendable (URL) -> Bool = { Darwin.access($0.path, X_OK) == 0 },
                 livePid: (@Sendable (BrahmaPaths) -> Int32?)? = nil,
                 socketProblem: @escaping @Sendable (BrahmaPaths) -> String? = EngineConnection.socketPathProblem,
                 sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
@@ -254,6 +264,7 @@ public final class EngineConnection {
         self.stoppedByOwner = stoppedByOwner
         self.refusal = refusal
         self.wallClock = wallClock
+        self.isExecutable = isExecutable
         self.livePid = livePid ?? { ServiceLockRecord.live($0)?.pid }
         self.socketProblem = socketProblem
         self.sleep = sleep
@@ -281,13 +292,54 @@ public final class EngineConnection {
         // Review L5: only a refusal of one of these starts. A record from before the first of them is another day's, and
         // maybe another cause's (a second of slack for the file's time).
         if let record = refusal(paths), let since = quietSince, record.at >= since.addingTimeInterval(-1) {
-            return "The engine service does not start: \(record.text). Fix that, then press Retry."
+            return "The engine service does not start: \(record.text). Fix that, then press Retry." + keptOffer
         }
         // Review L6: a start that could not even be made says why itself.
         if let lastLaunchError {
-            return "The engine service could not be started: \(lastLaunchError). Fix that, then press Retry."
+            return "The engine service could not be started: \(lastLaunchError). Fix that, then press Retry." + keptOffer
         }
-        return "The engine service was started \(quietLaunches) times and did not come up. In Terminal, run brahma engine logs --stderr "
+        return generic + keptOffer
+    }
+
+    /// Which program a start runs in place of this app's (review P1: one answer for the automatic start, Start, Retry and
+    /// Restart): the LaunchAgent's other one whenever the owner kept it (for as long as this connection holds that choice),
+    /// or while the engine that runs is an older one of it. Neither Keep nor a restart turns into a switch of programs.
+    private var otherProgram: URL? {
+        if keptRecordedProgram { return repointCandidate }
+        if case .olderElsewhere = status { return repointCandidate }
+        return nil
+    }
+
+    /// While the kept engine is the one being started: which it is, and the way to this app's.
+    private var keptOffer: String {
+        guard keptRecordedProgram, let kept = repointCandidate else { return "" }
+        return " The engine you kept (\(kept.path)) is the one being started; to run this app's instead, choose Use this app's engine "
+            + "in Settings › Engine."
+    }
+
+    /// The other program's start was refused. This app's is not started in its place: that switch is the owner's.
+    private func otherNotStarted(_ other: URL, _ why: String) -> String {
+        "\(keptRecordedProgram ? "The engine you kept" : "The login service's engine") (\(other.path)) can't be started: \(why). "
+            + "Brahma did not start its own engine in its place; to do that, choose Use this app's engine in Settings › Engine."
+    }
+
+    /// The other program is gone, or not one that can be run. Said once for every way it is found.
+    static func otherGone(_ other: URL, restart: Bool = false) -> String {
+        "The login service's engine (\(other.path)) is gone, or is no longer a program that can be run, so "
+            + (restart ? "the engine was not restarted. " : "it was not started. ")
+            + "Brahma did not start its own engine in its place; to do that, choose Use this app's engine in Settings › Engine."
+    }
+
+    /// The other program cannot be run (review P1): the owner's Keep, if any, is over and they are asked again
+    /// (`repointCandidateGone`: Settings › Engine offers this app's engine). Nothing is tried again and nothing else started.
+    private func markOtherGone() {
+        keptRecordedProgram = false
+        repointCandidateGone = true
+        if case .olderElsewhere = status { status = .olderElsewhere(kept: false) }
+    }
+
+    private var generic: String {
+        "The engine service was started \(quietLaunches) times and did not come up. In Terminal, run brahma engine logs --stderr "
             + "to see why (or brahma engine serve to watch it start), then press Retry."
     }
 
@@ -373,12 +425,12 @@ public final class EngineConnection {
             // again: nothing is asked until the owner chose this app's engine (the install restarts it) and nothing after
             // they chose to keep the other one.
             if !installerChecked { await checkInstaller() }
-            if repointCandidate == nil, !keptRecordedProgram {
+            if repointCandidate == nil {
                 status = .updatePending
                 await askForUpgrade(engineBuild: engine)
             } else {
                 // Review L3: nothing is updating; an older engine of another program runs, and stays until the owner chooses.
-                status = .olderElsewhere
+                status = .olderElsewhere(kept: keptRecordedProgram)
             }
         } else if engine.isNewer(than: build) {
             status = .newerEngine
@@ -454,10 +506,27 @@ public final class EngineConnection {
     }
 
     /// Starts the service (launchd's job, or an unmanaged run). Nothing to start it with: `stopped` and why.
-    private func launch() async {
-        guard let installer, let program else {
+    /// `recorded`: the LaunchAgent's other program, for a restart of the engine the owner has not switched from (review M1).
+    ///
+    /// Every other start (none answers, Start, Retry) runs the program the owner kept, while this connection holds that
+    /// choice. One that cannot be started (gone, not a program, or the start is refused) is said, and this app's program is
+    /// not started in its place.
+    private func launch(recorded: URL? = nil) async {
+        let other = recorded ?? otherProgram
+        // Review P1: the LaunchAgent's other program is gone and the owner has not chosen: no start, of either program.
+        if repointCandidateGone, let gone = repointCandidate {
+            status = .failed(Self.otherGone(gone))
+            return
+        }
+        guard let installer, let program = other ?? program else {
             status = .stopped
             problem = problem ?? "this app has no engine program to start (Contents/Helpers/brahma is missing)"
+            return
+        }
+        if let other, !isExecutable(other) {
+            // No start was made and none is tried again: the owner is asked.
+            markOtherGone()
+            status = .failed(Self.otherGone(other))
             return
         }
         lastLaunch = now()
@@ -470,7 +539,7 @@ public final class EngineConnection {
             lastLaunchError = nil
         } catch {
             lastLaunchError = "\(error)"
-            status = .failed("the engine service could not be started: \(error)")
+            status = .failed(other.map { otherNotStarted($0, "\(error)") } ?? "the engine service could not be started: \(error)")
         }
         await readInstaller()
     }
@@ -482,8 +551,14 @@ public final class EngineConnection {
         guard let installer, let program else { return }
         do {
             switch try await Self.offMain({ try installer.ensureCurrent(program: program) }) {
-            case .needsOwner(let recorded): repointCandidate = recorded
-            case .current, .rewrote, .notInstalled: repointCandidate = nil
+            case .needsOwner(let recorded):
+                repointCandidate = recorded
+                // Review P1: named while work runs, and gone (`ServiceInstaller.ensureCurrent` leaves the choice to the owner).
+                if isExecutable(recorded) { repointCandidateGone = false } else { markOtherGone() }
+            case .current, .rewrote, .notInstalled:
+                repointCandidate = nil
+                keptRecordedProgram = false
+                repointCandidateGone = false
             }
         } catch {
             if case ServiceInstallerError.invalid = error {} else { problem = "the login service could not be checked: \(error)" }
@@ -609,7 +684,33 @@ public final class EngineConnection {
     }
 
     /// Stops the service, waits for it to go (at most 30 s), and starts it again; never over running work silently.
-    public func restartService() async { await request(.restart) }
+    ///
+    /// Review M1: a service of another build whose order cannot be told (`otherBuild`), while the LaunchAgent names another
+    /// program: a restart could start either, so none is made; the owner's choice of this app's engine is what runs this
+    /// version.
+    ///
+    /// Review P1: which program starts is the owner's choice, not the status of the moment (`otherProgram`), and it is
+    /// recorded here, before any wait. A kept program is restarted whatever the engine's build is; `otherBuild` refuses
+    /// only while nothing is kept. A program that is gone is never restarted for: the running engine is left alone.
+    public func restartService() async {
+        let other = otherProgram
+        if status == .otherBuild, other == nil, let recorded = repointCandidate {
+            await act {
+                self.problem = "the login service runs another copy of Brahma (\(recorded.path)), so a restart could start that one again; "
+                    + "choose Use this app's engine to run this version"
+            }
+            return
+        }
+        if let gone = repointCandidateGone ? repointCandidate : other.flatMap({ isExecutable($0) ? nil : $0 }) {
+            await act {
+                self.markOtherGone()
+                self.problem = Self.otherGone(gone, restart: true)
+            }
+            return
+        }
+        restartOther = other
+        await request(.restart)
+    }
 
     /// Installs the LaunchAgent for this app's `brahma` (a running service is stopped and started again by launchd); never
     /// over running work silently.
@@ -769,6 +870,8 @@ public final class EngineConnection {
         do {
             _ = try await Self.offMain { try installer.install(program: program) }
             repointCandidate = nil
+            keptRecordedProgram = false
+            repointCandidateGone = false
             ownerStopped = false
         } catch {
             problem = "the login service was not installed: \(error)"
@@ -780,7 +883,21 @@ public final class EngineConnection {
 
     /// The restart. A service that did not stop in time is not started beside: it goes on (its hold released), and the owner is
     /// told. The stop is the restart's, so its mark is removed: a start that fails is tried again.
+    ///
+    /// Review M1: which program starts. A restart of an older engine from the LaunchAgent's other program
+    /// (`olderElsewhere`) starts that program again, however this home runs it: the switch to this app's is the owner's
+    /// (Use this app's engine), never a side effect.
     private func performRestart(_ hold: Hold?) async {
+        // The owner's choice as it was when they asked (`restartService`), unless they switched meanwhile.
+        let recorded = repointCandidate == nil ? nil : restartOther
+        restartOther = nil
+        // Gone since (a wait for running work may be long): a running engine is not stopped for a start that cannot be made.
+        if let recorded, !isExecutable(recorded) {
+            if let hold { await release(hold) }
+            markOtherGone()
+            problem = Self.otherGone(recorded, restart: true)
+            return
+        }
         _ = await shutdown(timeout: .seconds(15))
         let deadline = now() + 30
         while now() < deadline, await isLockHeld() {
@@ -794,7 +911,7 @@ public final class EngineConnection {
             problem = problem ?? "the engine service did not stop within 30 seconds, so it was not restarted; try again, or run brahma engine kill"
             return
         }
-        await launch()
+        await launch(recorded: recorded)
         await poll()
     }
 
@@ -825,9 +942,13 @@ public final class EngineConnection {
     public func repoint() async { await install() }
 
     /// The owner keeps the LaunchAgent's program.
+    /// The owner keeps the LaunchAgent's program (review M1): the choice is recorded and the program stays known, so
+    /// nothing asks again and Settings › Engine still offers this app's engine.
     public func keepRecordedProgram() {
-        if repointCandidate != nil { keptRecordedProgram = true }
-        repointCandidate = nil
+        guard repointCandidate != nil else { return }
+        guard !repointCandidateGone else { return }
+        keptRecordedProgram = true
+        if case .olderElsewhere = status { status = .olderElsewhere(kept: true) }
     }
 
     /// Whether the service starts at login.

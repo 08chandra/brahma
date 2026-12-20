@@ -552,7 +552,8 @@ extension ServiceLifecycleTests {
         await client.close()
         #expect(try await h.stop() == 0)
 
-        // Already saved by the start's doctor: left as the database has it.
+        // Review M5: a report the start read from the database is compared with the open Store's. A restore that replaced
+        // the database in between left another one there: the start's report is written.
         let second = try ServiceHarness()
         let stored = DoctorReport(cliVersion: "2.1.306", items: [DoctorItem(name: "probe", status: .pass, detail: "stored")],
                                   checkedAt: Date(timeIntervalSince1970: 1_000_000))
@@ -561,7 +562,20 @@ extension ServiceLifecycleTests {
         reuse.startDoctor = { _, _ in StartDoctor(report: passingReport, saved: true) }
         second.start(reuse)
         try await second.waitFor { $0 == .running }
-        #expect(try second.store.latestProbe() == stored)
+        #expect(try second.store.latestProbe() == passingReport)
+        #expect(await second.service.core.unsavedStartReport == nil)
         #expect(try await second.stop() == 0)
+
+        // Review P2: a newer report is there (`brahma doctor`, or a run, saved it while this start waited for its lock):
+        // the start's older one never replaces it.
+        let third = try ServiceHarness()
+        let newer = DoctorReport(cliVersion: "2.1.330", items: [DoctorItem(name: "probe", status: .pass, detail: "newer")],
+                                 checkedAt: passingReport.checkedAt.addingTimeInterval(3600))
+        try third.store.saveProbe(newer)
+        third.start(third.deps())
+        try await third.waitFor { $0 == .running }
+        #expect(try third.store.latestProbe() == newer)
+        #expect(await third.service.core.unsavedStartReport == nil)
+        #expect(try await third.stop() == 0)
     }
 }

@@ -93,11 +93,14 @@ struct EngineBanner: View {
                     ProgressView().controlSize(.small)
                     Text(verbatim: "Updating the engine: running work finishes first, then it restarts on this version of Brahma.")
                 }
-            case .olderElsewhere:
-                bar(color: BrahmaTheme.warning, icon: "questionmark.circle") {
-                    Text(verbatim: "An older Brahma engine from another copy of Brahma is running. Choose in Settings › Engine which one runs the engine.")
-                    Spacer(minLength: 12)
-                    Button("Engine settings", action: openEngineSettings).buttonStyle(.brahma)
+            case .olderElsewhere(let kept):
+                // Kept (review M1): no question is open, so nothing is said here; Settings › Engine names the engine kept.
+                if !kept {
+                    bar(color: BrahmaTheme.warning, icon: "questionmark.circle") {
+                        Text(verbatim: "An older Brahma engine from another copy of Brahma is running. Choose in Settings › Engine which one runs the engine.")
+                        Spacer(minLength: 12)
+                        Button("Engine settings", action: openEngineSettings).buttonStyle(.brahma)
+                    }
                 }
             case .newerEngine:
                 bar(color: BrahmaTheme.warning, icon: "arrow.down.circle") {
@@ -107,7 +110,7 @@ struct EngineBanner: View {
                 }
             case .otherBuild:
                 bar(color: BrahmaTheme.warning, icon: "questionmark.circle") {
-                    Text(verbatim: "Another build of Brahma runs the engine, and Brahma can't tell which is newer. Restart it in Settings › Engine to run this version.")
+                    Text(verbatim: "Another build of Brahma runs the engine, and Brahma can't tell which is newer. Settings › Engine has the way to run this version.")
                     Spacer(minLength: 12)
                     Button("Engine settings", action: openEngineSettings).buttonStyle(.brahma)
                 }
