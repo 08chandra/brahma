@@ -72,7 +72,7 @@ struct EngineBanner: View {
             switch engine {
             case .waitingForLock:
                 bar(color: BrahmaTheme.ready, icon: "terminal") {
-                    Text(verbatim: "Engine running in terminal (brahma run). Brahma shows live state and your messages still go through; scheduling happens in the terminal. The engine service takes over when it stops.")
+                    GatedText(EngineHeldText.banner)
                 }
             case .failed:
                 bar(color: BrahmaTheme.warning, icon: "exclamationmark.triangle.fill") {
@@ -92,6 +92,12 @@ struct EngineBanner: View {
                 bar(color: BrahmaTheme.ready, icon: "arrow.triangle.2.circlepath") {
                     ProgressView().controlSize(.small)
                     Text(verbatim: "Updating the engine: running work finishes first, then it restarts on this version of Brahma.")
+                }
+            case .olderElsewhere:
+                bar(color: BrahmaTheme.warning, icon: "questionmark.circle") {
+                    Text(verbatim: "An older Brahma engine from another copy of Brahma is running. Choose in Settings › Engine which one runs the engine.")
+                    Spacer(minLength: 12)
+                    Button("Engine settings", action: openEngineSettings).buttonStyle(.brahma)
                 }
             case .newerEngine:
                 bar(color: BrahmaTheme.warning, icon: "arrow.down.circle") {

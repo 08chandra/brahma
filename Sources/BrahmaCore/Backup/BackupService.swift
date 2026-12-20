@@ -53,6 +53,8 @@ public struct BackupService: Sendable {
     /// Test seams.
     var now: @Sendable () -> Date = { Date() }
     var integrityCheck: @Sendable (URL) -> [String] = { BackupService.integrity(of: $0) }
+    /// `DBOpeners.engineOpenersGrace` (tests shorten it).
+    var openersGrace: TimeInterval = DBOpeners.engineOpenersGrace
     /// Removes one old bundle strictly under its company's folder (`BoundedRemoval`).
     var pruneBundle: @Sendable (URL, URL) throws -> Void = { try BoundedRemoval.remove($0, strictlyUnder: $1) }
     /// The restore's search-index rebuild and check (step 7 of `restore`).

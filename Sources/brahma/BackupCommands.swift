@@ -218,6 +218,8 @@ struct RestoreCommand: ParsableCommand {
         }
         if let toolsNote, toolsNote != earlyToolsNote { print(safe("warning: \(toolsNote)")) }
         for warning in plan.warnings { print(safe("warning: \(warning)")) }
+        // Final review F2: the engine's own running work is said in words, never as a pid to close.
+        if let notice = plan.engineNotice, !dryRun { print(safe("note: \(notice)")) }
         if withFiles && plan.homeSnapshot == nil {
             throw fail("there is no data-home snapshot at or before \(plan.snapshotDate.map(stamp) ?? "that snapshot"); nothing was changed "
                 + "(restore without --with-files to bring back the database only)")
@@ -226,6 +228,7 @@ struct RestoreCommand: ParsableCommand {
             if walDate != nil { try? FileManager.default.removeItem(at: snapshot) }
             let when = plan.snapshotDate.map { " taken \(stamp($0))" } ?? ""
             print(safe("dry run: would restore \(snapshot.lastPathComponent)\(when); nothing was changed"))
+            if plan.engineNotice != nil { print(safe("dry run: the engine's running turns would be stopped for the restore")) }
             if withFiles, let home = plan.homeSnapshot {
                 print(safe("dry run: would also put the files back from \(homeSnapshotText(home, databaseDate: plan.snapshotDate))"))
             }

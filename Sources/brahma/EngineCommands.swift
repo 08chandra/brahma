@@ -157,11 +157,12 @@ struct EngineServe: AsyncParsableCommand {
 
     @Flag(help: "Run without launchd (what the app starts when the login service is unavailable or disabled).") var unmanaged = false
     @Flag(name: .customLong("skip-doctor"), help: .hidden) var skipDoctor = false
-
     func run() async throws {
         // Ruling 7: a refusal before the service runs exits 0, so launchd does not start it again every few seconds; the
         // reason is on stderr (the log, under launchd). A turn never gets a second engine this way.
-        let environment = EngineCLI.environment
+        // Checked before anything else: no refusal made inside a turn is left for the app to read (`ServiceRefusal`).
+        do { try refuseInsideAgentTurn() } catch { Darwin.exit(0) }
+        signal(SIGPIPE, SIG_IGN)
         let paths = EngineCLI.paths
         if skipDoctor, let why = UnmanagedLauncher.skipDoctorRefusal(paths: paths) {
             FileHandle.standardError.write(Data("brahma engine: \(why); not serving\n".utf8))
@@ -173,6 +174,8 @@ struct EngineServe: AsyncParsableCommand {
             keys = try ownerKeyStore(for: paths)
         } catch {
             FileHandle.standardError.write(Data("brahma engine: the secret or owner-key store did not open (\(safe("\(error)"))); not serving\n".utf8))
+            // Final review F4: the app that started this service reads why it does not come up.
+            ServiceRefusal.record("the secret or owner-key store did not open (\(safe("\(error)")))", paths: paths)
             Darwin.exit(0)
         }
         // A stored hash that can't be read without the owner says nothing about the key: the service stays up with no engine,
@@ -180,18 +183,23 @@ struct EngineServe: AsyncParsableCommand {
         var checked = true
         if case .unreadable = OwnerKey.check(paths: paths, store: keys) {
             checked = false
-            do { try refuseInsideAgentTurn() } catch { Darwin.exit(0) }
         } else {
             do { try requireOwnerShell() } catch { Darwin.exit(0) }
         }
         let ownerChecked = checked
-        signal(SIGPIPE, SIG_IGN)
         let executable = EngineCLI.program.path
+        // Final review F1: `BRAHMA_LOGIN_SHELL` (`LoginPath.environmentKey`) says whom a test's service asks, never the
+        // owner's own (the default data home); under `--skip-doctor` (tests) nobody is asked unless it names a shell.
+        let askedShell = LoginPath.asked(environment: EngineCLI.environment, paths: paths), quiet = skipDoctor
         let doctor: @Sendable (String) async -> DoctorReport
+        var startDoctor: (@Sendable (String, BrahmaPaths) async -> StartDoctor)?
+        var freshDoctor: (@Sendable (String, Store) async -> DoctorReport)?
         if skipDoctor {
             doctor = { @Sendable _ in DoctorReport(cliVersion: nil, items: [], checkedAt: Date()) }
         } else {
             doctor = { @Sendable claude in await BrahmaCore.Doctor.run(claudePath: claude, runner: ClaudeProcessRunner(claudePath: claude)) }
+            startDoctor = { @Sendable claude, paths in await ServiceDoctor.atStart(claudePath: claude, paths: paths) }
+            freshDoctor = { @Sendable claude, store in await ServiceDoctor.fresh(claudePath: claude, store: store) }
         }
         let deps = EngineServiceDeps(
             makeOrchestrator: { store, tools, hold in
@@ -201,9 +209,26 @@ struct EngineServe: AsyncParsableCommand {
                 let catalog = PackCatalog.loadOrBuiltin(directory: paths.packsDir) { FileHandle.standardError.write(Data(($0 + "\n").utf8)) }
                 return try Store(path: paths.database.path, catalog: catalog, backupsDir: paths.backupsDir, migrations: .apply)
             },
-            doctor: doctor,
+            doctor: doctor, startDoctor: startDoctor, freshDoctor: freshDoctor,
+            // Final review F1: the login shell's PATH first, at every start and Recheck; the tools are then resolved from
+            // this process's environment as it stands (never the one read before that).
+            prepareEnvironment: { paths in
+                switch askedShell {
+                case .nobody: LoginPath.notAsked()
+                case .shell(let shell): LoginPath.prepare(paths: paths, shell: shell)
+                case .account: quiet ? nil : LoginPath.prepare(paths: paths)
+                }
+            },
+            // Review L1: a Recheck of the running engine asks again and saves; this process is left as it is.
+            lookAtEnvironment: { paths in
+                switch askedShell {
+                case .nobody: nil
+                case .shell(let shell): LoginPath.resolve(paths: paths, shell: shell)
+                case .account: quiet ? nil : LoginPath.resolve(paths: paths)
+                }
+            },
             tools: {
-                ToolEnvironment.serviceTools(environment: environment, selfExecutable: executable,
+                ToolEnvironment.serviceTools(environment: ProcessInfo.processInfo.environment, selfExecutable: executable,
                                              forbiddenRoots: [paths.home, paths.workspaces])
             },
             loadSecrets: { store, interactive in try EngineServe.loadSecrets(store: store, interactive: interactive, background: vault) },
@@ -273,6 +298,7 @@ struct EngineStatusCommand: AsyncParsableCommand {
             for hold in report.holds {
                 EngineCLI.say("hold: \(hold.kind): \(hold.detail)" + (hold.since.map { " (since \(clock($0)))" } ?? ""))
             }
+            if let toolPath = report.toolPath { EngineCLI.say("tools PATH: \(toolPath.detail)") }
         case .failure(let error):
             EngineCLI.say("running: no")
             EngineCLI.say("socket: not reachable (\(error))")

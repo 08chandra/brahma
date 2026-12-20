@@ -115,6 +115,7 @@ extension EngineStatus {
         case .stopping: "stopping"
         case .stopped: "stopped"
         case .updatePending: "updatePending"
+        case .olderElsewhere: "olderElsewhere"
         case .newerEngine: "newerEngine"
         case .otherBuild: "otherBuild"
         case .crashLoop: "crashLoop"

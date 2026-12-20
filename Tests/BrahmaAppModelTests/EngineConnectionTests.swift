@@ -25,6 +25,9 @@ final class FakeEngineClient: EngineClientProtocol, @unchecked Sendable {
     /// The sandbox canary's verdict the status carries.
     var canary: CanaryLine? { get { lock.withLock { _canary } } set { lock.withLock { _canary = newValue } } }
     private var _canary: CanaryLine?
+    /// Where the engine's `PATH` is from, as the status carries it.
+    var toolPath: ToolPathLine? { get { lock.withLock { _toolPath } } set { lock.withLock { _toolPath = newValue } } }
+    private var _toolPath: ToolPathLine?
     /// A Load secrets that waits (the owner's Keychain dialog) until this is cleared.
     var loadHolds: Bool { get { lock.withLock { _loadHolds } } set { lock.withLock { _loadHolds = newValue } } }
     private var _loadHolds = false
@@ -66,7 +69,8 @@ final class FakeEngineClient: EngineClientProtocol, @unchecked Sendable {
         guard reachable else { throw EngineClientError.notListening(path: "/scratch/run/engine.sock") }
         return EngineStatusReport(state: state, pid: 4242, build: build, startedAt: Date(timeIntervalSince1970: 0),
                                   drainable: running,
-                                  secretsHeldNames: secretsHeld, alertCredentialsUnread: alertsUnread, canary: canary, doctor: doctor, installer: .unmanaged)
+                                  secretsHeldNames: secretsHeld, alertCredentialsUnread: alertsUnread, canary: canary, doctor: doctor, installer: .unmanaged,
+                                  toolPath: toolPath)
     }
 
     func recheck(ownerKey: Data) async throws {
@@ -148,8 +152,12 @@ final class FakeInstaller: ServiceInstalling, @unchecked Sendable {
         record("uninstall")
         lock.withLock { _status = .notInstalled }
     }
+    /// The next launches throw this.
+    var launchError: ServiceInstallerError? { get { lock.withLock { _launchError } } set { lock.withLock { _launchError = newValue } } }
+    private var _launchError: ServiceInstallerError?
     func launch(program: URL) throws -> StartOutcome {
         record("launch")
+        if let launchError { throw launchError }
         onLaunch()
         return status() == .notInstalled ? .unmanaged(pid: 4242) : .launchd
     }
@@ -265,7 +273,7 @@ final class FakeTime: @unchecked Sendable {
                     key: Data? = Data("k".utf8), build: BuildStamp = appBuild) -> EngineConnection {
         EngineConnection(paths: paths, client: client, installer: installer, program: Self.program, build: build,
                          ownerKeyStore: nil, ownerKey: { key }, pollInterval: .seconds(1), upgradeAsks: asks,
-                         stoppedByOwner: { [ownerStop] _ in ownerStop.value },
+                         stoppedByOwner: { [ownerStop] _ in ownerStop.value }, socketProblem: { _ in nil },
                          sleep: { [clock = time ?? self.time] in try await clock.sleep($0) }, now: { [clock = time ?? self.time] in clock.now })
     }
 
@@ -707,8 +715,10 @@ final class FakeTime: @unchecked Sendable {
         #expect(!at.isEmpty, "kickstarted after the grace: \(at)")
         #expect(at.allSatisfy { $0 - gone >= EngineConnection.launchGrace }, "launchd was given the grace first: \(at)")
         #expect(zip(at, at.dropFirst()).allSatisfy { $1 - $0 >= EngineConnection.launchGrace }, "\(at)")
-        #expect(c.status == .starting)
-        #expect(installer.calls.count > reads + 10, "the installer is read again while nothing answers")
+        // Final review F4: not for ever. After `quietLaunchLimit` kickstarts with no answer the app says so and stops.
+        #expect(at.count == EngineConnection.quietLaunchLimit, "\(at)")
+        #expect(installer.calls.count == reads + EngineConnection.quietLaunchLimit)
+        #expect(failure(c)?.hasPrefix("The engine service was started 3 times and did not come up.") == true)
         // It answers again.
         client.reachable = true
         #expect(await until { c.status == .service })

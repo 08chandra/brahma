@@ -159,6 +159,10 @@ public final class StoreBoot {
             finish(.failure(error))
         case .failure(let error as ClientStoreError):
             finish(.failure(BootError(path: databasePath, message: "\(error)", schemaMismatch: true)))
+        case .failure(OrchestratorLockError.alreadyRunning):
+            // Final review F5: the store needs an update and another engine holds the lock (an older app still open, most
+            // often): a sentence that says what to do, never the error's bare name.
+            finish(.failure(BootError(path: databasePath, message: EngineHeldText.boot)))
         case .failure(let error as StoreError):
             var mismatch = false
             switch error {

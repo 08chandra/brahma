@@ -58,6 +58,11 @@ public enum LaunchAgentPlist {
             if let value = environment[key], !value.isEmpty { out[key] = value }
         }
         if let claude = environment["BRAHMA_CLAUDE"], PathBytes.isAbsolute(claude) { out["BRAHMA_CLAUDE"] = claude }
+        // Final review F1: whom a test's or a script's service asks for the login `PATH`. Never for the default home: the
+        // owner's own engine asks the account's shell, whatever the environment says.
+        if let shell = LoginPath.carried(environment[LoginPath.environmentKey], paths: paths, defaultHome: defaultHome) {
+            out[LoginPath.environmentKey] = shell
+        }
         return out
     }
 

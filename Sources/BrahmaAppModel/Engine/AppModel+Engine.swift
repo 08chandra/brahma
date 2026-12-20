@@ -42,11 +42,11 @@ extension EngineStatus {
         case .starting: .engine("Starting")
         case .service: .engine("Running")
         case .suspended(let reason): gate.line("Paused for an owner command: \(reason)", max: 400)
-        case .waitingForLock(let pid?): .engine("Waiting for another engine to stop (pid \(Int(pid)), brahma run)")
-        case .waitingForLock(nil): .engine("Waiting for another engine to stop (brahma run)")
+        case .waitingForLock(let pid): EngineHeldText.state(pid: pid)
         case .stopping: .engine("Stopping")
         case .stopped: .engine("Stopped")
         case .updatePending: .engine("Updating: running work finishes, then the engine restarts on this version")
+        case .olderElsewhere: .engine("An older Brahma engine from another copy of Brahma is running: choose in Engine settings which one runs")
         case .newerEngine: .engine("A newer Brahma engine is running: update this app")
         case .otherBuild: .engine("Another build of Brahma runs the engine: Restart runs this version")
         case .crashLoop: .engine("Stopped after repeated crashes; Recheck starts it again")
@@ -56,7 +56,7 @@ extension EngineStatus {
 
     var isProblem: Bool {
         switch self {
-        case .failed, .crashLoop, .stopped, .newerEngine, .otherBuild: true
+        case .failed, .crashLoop, .stopped, .newerEngine, .otherBuild, .olderElsewhere: true
         case .starting, .service, .suspended, .waitingForLock, .stopping, .updatePending: false
         }
     }
@@ -90,6 +90,9 @@ extension AppModel {
             if let doctor = report.doctor {
                 rows.append(ShownEngineRow(label: .engine("Doctor"),
                                            value: .engine("\(doctor.passed) passed, \(doctor.warned) warnings, \(doctor.failed) failed")))
+            }
+            if let toolPath = report.toolPath {
+                rows.append(ShownEngineRow(label: .engine("Tools PATH"), value: gate.line(toolPath.detail, max: 400)))
             }
             if let canary = report.canary {
                 let when = canary.at.map { " " + $0.formatted(.dateTime.month().day().hour().minute()) } ?? ""

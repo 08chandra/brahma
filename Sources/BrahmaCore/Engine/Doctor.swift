@@ -211,16 +211,18 @@ public enum Doctor {
                               + "Brahma uses only the company key; see brahma billing)")
     }
 
+    /// Whether a stored report stands in for a run now: it passed, is fresh, and was made by the same CLI version.
+    package static func reusable(_ saved: DoctorReport, version: String?, now: Date) -> Bool {
+        saved.ok && saved.cliVersion == version && version != nil && now.timeIntervalSince(saved.checkedAt) < maxAge && now >= saved.checkedAt
+    }
+
     /// Reuses the stored report when it passed, is fresh, and was made by the same CLI version.
     public static func ensure(store: Store, claudePath: String, runner: any TurnRunning,
                               exec: Exec? = nil, now: Date = .now) async -> DoctorReport {
         let held = store.holdClaudeUpdatesForSpawn()
         let exec = exec ?? Doctor.exec(holdClaudeUpdates: held)
         let version = await cliVersion(claudePath: claudePath, exec: exec)
-        if let saved = try? store.latestProbe(), saved.ok, saved.cliVersion == version, version != nil,
-           now.timeIntervalSince(saved.checkedAt) < maxAge, now >= saved.checkedAt {
-            return saved
-        }
+        if let saved = try? store.latestProbe(), reusable(saved, version: version, now: now) { return saved }
         let report = await run(claudePath: claudePath, runner: runner, exec: exec, now: now, holdClaudeUpdates: held)
         try? store.saveProbe(report)
         return report

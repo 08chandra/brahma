@@ -41,6 +41,8 @@ func cliEnvironment(home: URL) -> [String: String] {
     try? FileManager.default.createDirectory(at: user, withIntermediateDirectories: true)   // missing: `ownHomeProblem` says so
     return ["BRAHMA_HOME": paths.home.path, "BRAHMA_WORKSPACES": paths.workspaces.path, "PATH": "/usr/bin:/bin",
             "BRAHMA_OWNER_KEY_STORE": "file", "BRAHMA_SECRET_STORE": "file", UnmanagedLauncher.environmentSwitch: "1",
+            // Final review F1: a service a test starts never runs the owner's own login shell.
+            LoginPath.environmentKey: "none",
             "CFFIXED_USER_HOME": user.path]
 }
 

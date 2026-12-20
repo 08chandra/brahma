@@ -27,6 +27,7 @@ public enum EngineLabels {
     /// G12a review: the startup notice and an error while the values can't be read (an unread gate). A read gate withholds a
     /// text holding a value as any other (D1).
     public static let startupNoticeHidden: Shown = .engine("Brahma started with a warning. Its details are hidden until your stored values can be checked.")
+    public static let toolPathWarningHidden: Shown = .engine("The engine could not read your login shell's PATH, so tools installed with Homebrew or nvm may be missing in agent turns. Run brahma engine status in Terminal for why.")
     public static let errorHidden: Shown = .engine("Something failed. The details are hidden until your stored values can be checked.")
     public static let sandboxBanner: Shown = .engine("Sandbox check failed or pending — see Inbox")
     /// X8-51 (Plan G over X8): the narrow row's and the board card's EXTERNAL icon (tooltip and accessibility label);

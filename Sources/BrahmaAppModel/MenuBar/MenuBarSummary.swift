@@ -90,12 +90,13 @@ public struct MenuBarSummary: Equatable, Sendable {
     private static func engineLine(_ status: EngineStatus?) -> String {
         switch status {
         case .service?: "Engine: running"
-        case .waitingForLock?: "Engine: running in terminal (brahma run)"
+        case .waitingForLock?: EngineHeldText.menu
         case .starting?: "Engine: starting…"
         case .suspended(let reason)?: "Engine: paused — \(reason)"
         case .stopping?: "Engine: stopping…"
         case .stopped?: "Engine: stopped"
         case .updatePending?: "Engine: updating to this version…"
+        case .olderElsewhere?: "Engine: an older one from another copy of Brahma"
         case .newerEngine?: "Engine: newer than this app — update Brahma"
         case .otherBuild?: "Engine: another build of Brahma"
         case .crashLoop?: "Engine: stopped after repeated crashes"

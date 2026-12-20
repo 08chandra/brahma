@@ -34,6 +34,8 @@ import BrahmaService
         var environment = env
         environment[UnmanagedLauncher.environmentSwitch] = "1"
         precondition(ownHomeProblem(environment) == nil, "built by cliEnvironment(home:): \(ownHomeProblem(environment) ?? "")")
+        // Final review F1: nor does a service started here run the owner's own login shell.
+        environment[LoginPath.environmentKey] = "none"
         p.environment = environment
         let out = Pipe(), err = Pipe()
         p.standardOutput = out; p.standardError = err; p.standardInput = FileHandle.nullDevice

@@ -49,6 +49,16 @@ public struct EngineServiceConfig: Sendable {
 
 /// What the service is built from (Plan R Task 15). Tests inject a stub runner, a passing doctor and fixed tools; `engine
 /// serve` (Task 17) passes the real ones.
+/// A start's doctor report, and whether the database already holds it.
+public struct StartDoctor: Sendable {
+    public var report: DoctorReport
+    public var saved: Bool
+    public init(report: DoctorReport, saved: Bool) {
+        self.report = report
+        self.saved = saved
+    }
+}
+
 public struct EngineServiceDeps: Sendable {
     /// The engine, built once the lock is held and the Store is open, with the service's hold as it stands then
     /// (`Orchestrator(initialServiceHold:)`, Task 16: a Resume while an update hold stands builds a held engine).
@@ -56,8 +66,21 @@ public struct EngineServiceDeps: Sendable {
     /// Opens the Store (`migrations: .apply`, the verified pre-migration snapshot first in `<home>/backups`), only ever with
     /// `EngineLock` held (ruling 8).
     public var openStore: @Sendable (BrahmaPaths) throws -> Store
-    /// The doctor, for a `claude` path, before the lock is taken.
+    /// The doctor, for a `claude` path: a full live run.
     public var doctor: @Sendable (String) async -> DoctorReport
+    /// The start's doctor, before the lock is taken (final review F3): as the app's engine did (`Doctor.ensure`), the stored
+    /// report when it passed, is recent and of the same `claude`, else a full run with the owner's hold on claude updates;
+    /// `saved` says the report is already in the database. Unset: `doctor`, not saved (the service saves it once its Store
+    /// is open).
+    public var startDoctor: @Sendable (_ claudePath: String, BrahmaPaths) async -> StartDoctor
+    /// `Recheck`'s doctor while the engine runs: a full run with the open Store's hold on claude updates. Unset: `doctor`.
+    public var freshDoctor: @Sendable (_ claudePath: String, Store) async -> DoctorReport
+    /// Final review F1: this process's environment made ready before any tool is resolved, at each start and at a Recheck:
+    /// the login shell's `PATH` merged in (`LoginPath.prepare`), the account's `USER`, `LOGNAME` and `SHELL` set. Nil (the
+    /// default, and tests): the environment is left as it is.
+    public var prepareEnvironment: @Sendable (BrahmaPaths) -> LoginPath.Resolved?
+    /// The login shell's `PATH` asked again and saved, with nothing of this process changed (`Recheck` of a running engine).
+    public var lookAtEnvironment: @Sendable (BrahmaPaths) -> LoginPath.Resolved?
     /// The tools, resolved at each start (`ToolEnvironment.serviceTools`).
     public var tools: @Sendable () -> Result<EngineTools, EngineSetupError>
     /// The engine's own tools (git, curl …; B9), installed process-wide once the Store is open, with the data home and
@@ -88,6 +111,10 @@ public struct EngineServiceDeps: Sendable {
                     try Store(path: $0.database.path, backupsDir: $0.backupsDir, migrations: .apply)
                 },
                 doctor: @escaping @Sendable (String) async -> DoctorReport,
+                startDoctor: (@Sendable (String, BrahmaPaths) async -> StartDoctor)? = nil,
+                freshDoctor: (@Sendable (String, Store) async -> DoctorReport)? = nil,
+                prepareEnvironment: @escaping @Sendable (BrahmaPaths) -> LoginPath.Resolved? = { _ in nil },
+                lookAtEnvironment: @escaping @Sendable (BrahmaPaths) -> LoginPath.Resolved? = { _ in nil },
                 tools: @escaping @Sendable () -> Result<EngineTools, EngineSetupError>,
                 installEngineTools: @escaping @Sendable (BrahmaPaths, [String]) -> Result<ToolPaths, ToolPathsError>
                     = { ToolPaths.installForEngine(paths: $0, workspacePaths: $1) },
@@ -103,6 +130,10 @@ public struct EngineServiceDeps: Sendable {
         self.makeOrchestrator = makeOrchestrator
         self.openStore = openStore
         self.doctor = doctor
+        self.startDoctor = startDoctor ?? { claude, _ in StartDoctor(report: await doctor(claude), saved: false) }
+        self.freshDoctor = freshDoctor ?? { claude, _ in await doctor(claude) }
+        self.prepareEnvironment = prepareEnvironment
+        self.lookAtEnvironment = lookAtEnvironment
         self.tools = tools
         self.installEngineTools = installEngineTools
         self.loadSecrets = loadSecrets ?? { store, _ in _ = try store.ownerLoadSecrets(vault: vault) }
@@ -244,6 +275,16 @@ actor ServiceCore: ServiceRequestHandling {
     /// A start that shutdown stopped waiting for (its bound passed) still holds `EngineLock` until its Store open returns;
     /// it then closes that Store and drops the lock itself (SVC-5 fix-check).
     var startAbandoned = false
+    /// The start's doctor report while no open Store has taken it yet (`saveStartReport`).
+    var unsavedStartReport: DoctorReport?
+    /// Where this process's `PATH` is from (`prepareEnvironment`); nil when the service leaves its environment as it is.
+    var toolPath: LoginPath.Resolved?
+    /// Tests: stands in for `deps.prepareEnvironment` from then on.
+    var prepareOverride: (@Sendable (BrahmaPaths) -> LoginPath.Resolved?)?
+    /// Tests: stands in for `deps.lookAtEnvironment` from then on.
+    var lookOverride: (@Sendable (BrahmaPaths) -> LoginPath.Resolved?)?
+    /// A Recheck of the running engine read a `PATH` other than `toolPath`'s (`lookAtEnvironment`).
+    var toolPathFound = false
     /// The subscribed connections whose subscription carried no owner proof (`maxUnprovedSubscribers`).
     var unprovedSubscribers: Set<ObjectIdentifier> = []
     /// "request refused" log lines, rate-limited (SVC-5 review fix 4).
@@ -269,24 +310,25 @@ actor ServiceCore: ServiceRequestHandling {
     /// recorded, then the crash-loop check; (3)–(8) the engine (`startEngine`). Then it serves until a shutdown.
     func run() async -> Int32 {
         if let why = SourceTreeGuard.refusal(root: paths.home, what: "the data home", variable: "BRAHMA_HOME") {
-            return refuseBeforeStart(why)
+            return refuseBeforeStart(why, cause: "the data home is a source tree", record: false)
         }
         let socketPath = paths.serviceSocket.path
         let socketBytes = socketPath.utf8.count
         guard socketBytes <= LocalSocket.maxPathBytes else {
-            return refuseBeforeStart("the engine socket \(socketPath) is \(socketBytes) bytes long, and macOS allows at most "
-                + "\(LocalSocket.maxPathBytes); set BRAHMA_HOME to a shorter data home")
+            return refuseBeforeStart(EngineSocket.tooLong(path: socketPath), cause: "the socket path is too long", record: false)
         }
-        do { try DataHomeGuard.lockDown(paths: paths) } catch { return refuseBeforeStart("the data home is refused: \(error)") }
+        do { try DataHomeGuard.lockDown(paths: paths) } catch {
+            return refuseBeforeStart("the data home is refused: \(error)", cause: "the data home is refused")
+        }
         // SVC-5 review fix 1: a process inside an agent turn never takes `service.lock` (it would keep the real service out)
         // and never runs the engine: refused before anything is held, exit 0 (no respawn: it is not launchd's).
         if let why = deps.ownerShellRefusal(paths) {
             ownerShellRefused = true
-            return refuseBeforeStart(why)
+            return refuseBeforeStart(why, cause: "started inside an agent turn", record: false)
         }
         let acquired: ServiceLock.Acquired
         do { acquired = try ServiceLock.acquire(paths: paths) } catch {
-            return refuseBeforeStart("the engine service lock is refused: \(error)")
+            return refuseBeforeStart("the engine service lock is refused: \(error)", cause: "the service lock is refused")
         }
         let lock: ServiceLock
         switch acquired {
@@ -303,6 +345,8 @@ actor ServiceCore: ServiceRequestHandling {
         openLog()
         log.write("service started", ["pid": .int(Int64(getpid()))])
         clearOwnerStop()
+        // Final review F4: this run holds the service lock, so an earlier run's refusal no longer stands.
+        do { try ServiceRefusal.clear(paths) } catch { log.write("refusal record left", ["error": .error(error)]) }
         let listener: Int32
         do throws(LocalSocketError) {
             let socketURL = paths.serviceSocket
@@ -312,7 +356,7 @@ actor ServiceCore: ServiceRequestHandling {
             // launchd on the same refusal). `service.lock` is released first.
             log.write("socket refused")
             serviceLock = nil
-            return refuseBeforeStart("the engine socket could not be opened: \(error)")
+            return refuseBeforeStart("the engine socket could not be opened: \(error)", cause: "the socket could not be opened")
         }
         let server = IPCServer(listener: listener, handler: self, idleTimeout: config.connectionIdleTimeout, grace: config.connectionGrace)
         self.server = server
@@ -334,12 +378,16 @@ actor ServiceCore: ServiceRequestHandling {
     }
 
     /// A refusal before anything started (ruling 7): to stderr, and to the log when `<home>/logs` is already there. Exit 0:
-    /// no crash, no respawn.
-    func refuseBeforeStart(_ why: String) -> Int32 {
+    /// no crash, no respawn. Final review F4: the log line says which refusal (`cause`, the engine's fixed words; the
+    /// sentence itself may quote a path and stays out of the log), and with `record` the sentence is left in
+    /// `ServiceRefusal` for the app that started this service (never from inside a turn, never into a data home that was
+    /// refused as a source tree, and never creating anything: a run directory that is not there gets no record).
+    func refuseBeforeStart(_ why: String, cause: StaticString, record: Bool = true) -> Int32 {
         refusal = why
         say(why)
         if !logOpened, let logs = existingLogsDirectory(), logs { openLog() }
-        if logOpened { log.write("refused before start") }
+        if logOpened { log.write("refused before start", ["cause": .cause(cause)]) }
+        if record { ServiceRefusal.record(why, paths: paths) }
         return 0
     }
 
@@ -389,9 +437,45 @@ actor ServiceCore: ServiceRequestHandling {
         if startAbandoned { dropAbandonedLock() }
     }
 
+    /// Final review F1: the engine's `PATH`, before any tool is resolved and before the engine runs (off the actor: the
+    /// login shell may take its whole bound). Which one is in use is logged at every start.
+    func prepareEnvironment() async {
+        let prepare = prepareOverride ?? deps.prepareEnvironment, paths = self.paths
+        toolPathFound = false
+        guard let resolved = await Self.onThread({ prepare(paths) }) else { return }
+        toolPath = resolved
+        switch resolved.source {
+        case .loginShell: log.write("engine PATH from the login shell")
+        case .saved: log.write("engine PATH from the saved copy: the login shell gave none")
+        case .unavailable: log.write("engine PATH is launchd's only: the login shell gave none and none is saved; tools may be missing")
+        case .notAsked: log.write("engine PATH as started: no login shell is asked")
+        }
+    }
+
+    /// `Recheck` of a running engine (review L1): the shell is asked again and a good answer saved, and nothing of this
+    /// process is changed: the engine's environments are captured and its tools resolved, and its threads read the
+    /// environment. A `PATH` that is not the one the engine runs with is said (`LoginPath.foundLine`): a restart takes it.
+    func lookAtEnvironment() async {
+        let look = lookOverride ?? deps.lookAtEnvironment, paths = self.paths
+        guard let running = toolPath, let now = await Self.onThread({ look(paths) }) else { return }
+        guard now.source == .loginShell || now.source == .saved else {
+            log.write("login shell gave no PATH at this check; the engine keeps the one it runs with")
+            return
+        }
+        if now.path == running.path {
+            toolPathFound = false
+            toolPath = now
+        } else {
+            toolPathFound = true
+            log.write("login shell's PATH differs from the running engine's; a restart takes it")
+        }
+    }
+
     func startEngine() async {
         guard await awaitOwnerKey() else { return }
         move(.doctoring)
+        await prepareEnvironment()
+        guard !stopping else { return }
         let tools: EngineTools
         switch deps.tools() {
         case .failure(let problem):
@@ -401,9 +485,13 @@ actor ServiceCore: ServiceRequestHandling {
             tools = resolved
         }
         self.tools = tools
-        let report = await deps.doctor(tools.claudePath)
+        let checked = await deps.startDoctor(tools.claudePath, paths)
         guard !stopping else { return }
+        let report = checked.report
         lastDoctor = report
+        // Final review F3: the report belongs in the database (the engine reads its last probe for the agents a turn may
+        // list, the plan it runs on and the `claude` it was made with); kept until a Store is open to take it.
+        unsavedStartReport = checked.saved ? nil : report
         if let bad = report.items.first(where: { $0.status == .fail }) {
             enterFailed("Claude Code check failed: \(bad.detail). Run brahma doctor in Terminal for details.")
             return
@@ -441,6 +529,7 @@ actor ServiceCore: ServiceRequestHandling {
         }
         self.store = store
         log.setGate(ServiceLog.storeGate(store))
+        saveStartReport(to: store)
         // The data home outside every workspace, and the engine's tools installed with every workspace forbidden (B9), as
         // `brahma run` does once its Store is open; the claude resolved at the doctor step must lie outside them too.
         let workspaces: [String]
@@ -496,6 +585,18 @@ actor ServiceCore: ServiceRequestHandling {
         if restartDeferred {
             restartDeferred = false
             beginDrain()
+        }
+    }
+
+    /// The start's doctor report, saved once (final review F3). One that cannot be saved is logged and tried again at the
+    /// next open (a Resume, a Recheck's start).
+    func saveStartReport(to store: Store) {
+        guard let report = unsavedStartReport else { return }
+        do {
+            try store.saveProbe(report)
+            unsavedStartReport = nil
+        } catch {
+            log.write("doctor report not saved", ["error": .error(error)])
         }
     }
 
@@ -1098,9 +1199,11 @@ actor ServiceCore: ServiceRequestHandling {
             lockRetry?.cancel()
         case .running:
             guard let tools else { return }
-            let doctor = deps.doctor, store = self.store
+            let doctor = deps.doctor, fresh = deps.freshDoctor, store = self.store
             Task.detached {
-                let report = await doctor(tools.claudePath)
+                // The login shell's `PATH` is asked again (review L1): saved, and said when a restart would change it.
+                await self.lookAtEnvironment()
+                let report = if let store { await fresh(tools.claudePath, store) } else { await doctor(tools.claudePath) }
                 // Plan R Task 19: the app's Retry reads this report's counts; it is saved as the engine's last probe too, as
                 // the app's own Retry saved it before (the hold it clears is the app's owner write).
                 var unsaved: (any Error)?
@@ -1116,6 +1219,8 @@ actor ServiceCore: ServiceRequestHandling {
 
     func setDoctor(_ report: DoctorReport, unsaved: (any Error)? = nil) {
         lastDoctor = report
+        // A newer report stands: the start's is not written over it later.
+        unsavedStartReport = nil
         if let unsaved { log.write("doctor report not saved", ["error": .error(unsaved)]) }
     }
 
@@ -1180,8 +1285,16 @@ actor ServiceCore: ServiceRequestHandling {
     static let loadSecretsInProgress = "loading the secrets is already in progress (macOS may be waiting for you to answer its Keychain dialog)"
 
     func statusReport() -> EngineStatusReport {
+        // A `PATH` that is launchd's only counts as one of the doctor's warnings (final review F1).
+        let pathLine = toolPath.map { running in
+            toolPathFound
+                ? ToolPathLine(source: LoginPath.foundSource, detail: LoginPath.foundLine, warning: LoginPath.foundWarning)
+                : ToolPathLine(source: running.source.rawValue, detail: running.line, warning: running.warning)
+        }
+        let pathWarned = pathLine?.warning == nil ? 0 : 1
         let doctor = lastDoctor.map { report in
-            DoctorLine(passed: report.items.filter { $0.status == .pass }.count, warned: report.items.filter { $0.status == .warn }.count,
+            DoctorLine(passed: report.items.filter { $0.status == .pass }.count,
+                       warned: report.items.filter { $0.status == .warn }.count + pathWarned,
                        failed: report.items.filter { $0.status == .fail }.count, at: report.checkedAt)
         }
         // Read off the engine's actor, which may be busy (`EngineGauges`). Without an engine nothing runs.
@@ -1190,7 +1303,8 @@ actor ServiceCore: ServiceRequestHandling {
                                   runningByCompany: gauges?.byCompany ?? [:], drainable: gauges?.drainable ?? 0, holds: holdLines(),
                                   secretsHeldNames: store?.redactor.failedNames ?? [], alertCredentialsUnread: alertCheck?.unread,
                                   canary: gauges?.canary.map { CanaryLine(passed: $0.passed, detail: $0.detail, at: $0.at) },
-                                  doctor: doctor, installer: config.installer)
+                                  doctor: doctor, installer: config.installer,
+                                  toolPath: pathLine)
     }
 
     static func answer(to request: Envelope, _ message: some Encodable) -> Envelope {

@@ -18,10 +18,13 @@ public struct EngineStatusReport: Codable, Equatable, Sendable {
     public var canary: CanaryLine?
     public var doctor: DoctorLine?
     public var installer: InstallerStatus
+    /// Where the engine's `PATH` is from (final review F1); nil from a service that does not say.
+    public var toolPath: ToolPathLine?
 
     public init(state: ServiceState, pid: Int32, build: BuildStamp, startedAt: Date, lastTickAt: Date? = nil,
                 runningByCompany: [String: Int] = [:], drainable: Int? = nil, holds: [HoldLine] = [], secretsHeldNames: [String] = [],
-                alertCredentialsUnread: [String]? = nil, canary: CanaryLine? = nil, doctor: DoctorLine? = nil, installer: InstallerStatus) {
+                alertCredentialsUnread: [String]? = nil, canary: CanaryLine? = nil, doctor: DoctorLine? = nil, installer: InstallerStatus,
+                toolPath: ToolPathLine? = nil) {
         self.state = state
         self.pid = pid
         self.build = build
@@ -35,6 +38,23 @@ public struct EngineStatusReport: Codable, Equatable, Sendable {
         self.canary = canary
         self.doctor = doctor
         self.installer = installer
+        self.toolPath = toolPath
+    }
+}
+
+/// Where the engine's `PATH` is from: the owner's login shell, the copy an earlier start saved, or only what launchd gave it.
+public struct ToolPathLine: Codable, Equatable, Sendable {
+    /// `loginShell`, `saved` or `unavailable`.
+    public var source: String
+    /// One line saying so (and why the login shell gave none).
+    public var detail: String
+    /// Set when tools may be missing in turns, checks, previews and deploys: what the owner is told, and what to do.
+    public var warning: String?
+
+    public init(source: String, detail: String, warning: String? = nil) {
+        self.source = source
+        self.detail = detail
+        self.warning = warning
     }
 }
 

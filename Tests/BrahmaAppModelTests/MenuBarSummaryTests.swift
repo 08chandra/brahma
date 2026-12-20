@@ -43,12 +43,13 @@ import BrahmaCore
     }
 
     @Test(arguments: [(EngineStatus?.some(.service), "Engine: running"),
-                      (.some(.waitingForLock(7)), "Engine: running in terminal (brahma run)"),
+                      (.some(.waitingForLock(7)), "Engine: another Brahma engine runs (brahma run, an owner command, or an older app)"),
                       (.some(.starting), "Engine: starting…"),
                       (.some(.suspended("restore")), "Engine: paused — restore"),
                       (.some(.stopped), "Engine: stopped"),
                       (.some(.stopping), "Engine: stopping…"),
                       (.some(.updatePending), "Engine: updating to this version…"),
+                      (.some(.olderElsewhere), "Engine: an older one from another copy of Brahma"),
                       (.some(.crashLoop), "Engine: stopped after repeated crashes"),
                       (.some(.failed("x")), "Engine: stopped — x"),
                       (nil, "Engine: not connected")])

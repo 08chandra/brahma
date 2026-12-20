@@ -10,6 +10,13 @@ import BrahmaFoundation
 /// Where the engine service listens and what its lock records (Plan R Task 14; the service writes both, Task 15). The paths
 /// themselves are `BrahmaPaths`' (`serviceSocket`, `serviceLock`, `runDir`), the one source of truth.
 public enum EngineSocket {
+    /// Final review F4: the one sentence for a data home whose socket path does not fit (the service refuses it before it
+    /// starts; the app says it at once, without starting anything).
+    public static func tooLong(path: String) -> String {
+        "the engine socket \(path) is \(path.utf8.count) bytes long, and macOS allows at most \(LocalSocket.maxPathBytes); "
+            + "set BRAHMA_HOME to a shorter data home"
+    }
+
     /// The socket's and the lock's names in the run directory (`WireTests` pins them to `BrahmaPaths`').
     public static var socketName: String { "engine.sock" }
     public static var lockName: String { "service.lock" }

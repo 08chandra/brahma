@@ -68,6 +68,7 @@ With the app open or not, turns on your own Claude subscription wait while nobod
 - **Install, restart and uninstall wait for running work.** The engine starts nothing new and finishes its turns, checks, merges and releases, for at most `10` minutes. After that nothing is changed and you choose again. `--now`, or **Interrupt** in the app, does not wait.
 - **An engine that is too busy to answer** is tried again for `5` s, and then reported as busy. Try again in a moment.
 - **A newer app updates the engine.** It asks an older engine to finish its running work and restart on the new version. An older app never replaces a newer engine; it says that it needs an update.
+- **Before you go back to an older Brahma, remove the login service.** In the app: **Settings › Engine › Remove**. In a terminal: `brahma engine uninstall`. A version from before the engine service cannot run as one: launchd would start it again every `10` s, without end, and it would never come up. Install the login service again after you return to a current version.
 - **Sandboxed agents wait for the canary after an update** when its probes changed. See [The sandbox canary](/docs/safety/canary/).
 
 ## Check it worked
