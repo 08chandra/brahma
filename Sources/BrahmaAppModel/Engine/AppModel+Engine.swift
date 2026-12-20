@@ -33,6 +33,8 @@ public struct ShownEngineSettings: Equatable, Sendable {
     public var pendingAction: EngineAction? = nil
     /// An action waiting for running work to finish.
     public var waiting: Shown? = nil
+    /// The owner kept the LaunchAgent's program (review M1): `repoint` says which, and only this app's engine is offered.
+    public var repointKept = false
 }
 
 extension EngineStatus {
@@ -46,7 +48,9 @@ extension EngineStatus {
         case .stopping: .engine("Stopping")
         case .stopped: .engine("Stopped")
         case .updatePending: .engine("Updating: running work finishes, then the engine restarts on this version")
-        case .olderElsewhere: .engine("An older Brahma engine from another copy of Brahma is running: choose in Engine settings which one runs")
+        case .olderElsewhere(kept: false):
+            .engine("An older Brahma engine from another copy of Brahma is running: choose in Engine settings which one runs")
+        case .olderElsewhere(kept: true): .engine("Running the older Brahma engine you kept, from another copy of Brahma")
         case .newerEngine: .engine("A newer Brahma engine is running: update this app")
         case .otherBuild: .engine("Another build of Brahma runs the engine: Restart runs this version")
         case .crashLoop: .engine("Stopped after repeated crashes; Recheck starts it again")
@@ -56,7 +60,9 @@ extension EngineStatus {
 
     var isProblem: Bool {
         switch self {
-        case .failed, .crashLoop, .stopped, .newerEngine, .otherBuild, .olderElsewhere: true
+        case .failed, .crashLoop, .stopped, .newerEngine, .otherBuild: true
+        // Kept by the owner (review M1): their choice, not a problem.
+        case .olderElsewhere(let kept): !kept
         case .starting, .service, .suspended, .waitingForLock, .stopping, .updatePending: false
         }
     }
@@ -111,17 +117,33 @@ extension AppModel {
                 rows.append(ShownEngineRow(label: .engine("Starts at login"), value: engine.autostart ? .engine("On") : .engine("Off")))
             }
         }
-        return ShownEngineSettings(
-            state: engine.status.shown(gate: gate), isProblem: engine.status.isProblem, rows: rows, holds: holds,
+        // Review M1. A service that answers is running whatever its build: Restart and Stop are offered.
+        let running: Bool = switch engine.status {
+        case .service, .olderElsewhere, .otherBuild: true
+        default: false
+        }
+        // Another build, and the LaunchAgent names another program: Restart could start either (`restartService` refuses),
+        // so the line names what does run this version.
+        let state: Shown = engine.status == .otherBuild && engine.repointCandidate != nil
+            ? .engine("Another build of Brahma runs the engine: Use this app's engine, below, runs this version")
+            : engine.status.shown(gate: gate)
+        let kept = engine.keptRecordedProgram
+        var settings = ShownEngineSettings(
+            state: state, isProblem: engine.status.isProblem, rows: rows, holds: holds,
             problem: engine.problem.map { gate.line($0, max: 600) },
-            repoint: engine.repointCandidate.map { gate.line("The login service runs \($0.path). Use this app's engine instead?", max: 600) },
+            repoint: engine.repointCandidate.map {
+                kept ? gate.line("You kept the login service's engine: \($0.path). Restart starts that one again.", max: 600)
+                    : gate.line("The login service runs \($0.path). Use this app's engine instead?", max: 600)
+            },
             installer: engine.installerStatus, autostart: engine.autostart, working: engine.working,
-            isRunning: engine.status == .service, logLines: engineLogLines.map { gate.line($0, max: 400) },
+            isRunning: running, logLines: engineLogLines.map { gate.line($0, max: 400) },
             question: engine.pending?.question.map { gate.line($0, max: 200) }, pendingAction: engine.pending?.action,
             waiting: engine.waitingForWork.map {
                 $0 == 1 ? .engine("Waiting for 1 turn or other work to finish first; nothing new starts meanwhile.")
                     : .engine("Waiting for \($0) turns or other work to finish first; nothing new starts meanwhile.")
             })
+        settings.repointKept = kept && engine.repointCandidate != nil
+        return settings
     }
 
     /// Reads the service's log tail again (off the main actor) for Settings › Engine.

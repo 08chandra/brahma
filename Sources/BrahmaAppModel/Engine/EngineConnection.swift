@@ -21,9 +21,9 @@ public enum EngineStatus: Equatable, Sendable {
     /// The service is an older build: it finishes its running work, then restarts on this one (`RestartForUpgrade`).
     case updatePending
     /// The service is an older build that the LaunchAgent's other `brahma` runs (review L3): nothing is asked of it while
-    /// the owner's choice is open, or after they kept that program; a restart would only start it again. Engine settings
-    /// has the choice.
-    case olderElsewhere
+    /// the owner's choice is open (`kept` false: Engine settings has the question), or after they kept that program
+    /// (`kept`: no question is open; a restart starts that program again).
+    case olderElsewhere(kept: Bool)
     /// The service is a newer build than this app (review B4): it is never asked to restart; the app should be updated.
     case newerEngine
     /// The service is another build whose order cannot be told (a `dev` build, a stamp without a build number): never
@@ -166,8 +166,9 @@ public final class EngineConnection {
     @ObservationIgnored private var quietSince: Date?
     /// Why the last start could not be made at all (`installer.launch` threw).
     @ObservationIgnored private var lastLaunchError: String?
-    /// The owner kept the LaunchAgent's other `brahma` (`keepRecordedProgram`): an older service of it is not asked to restart.
-    @ObservationIgnored private var keptRecordedProgram = false
+    /// The owner kept the LaunchAgent's other `brahma` (`keepRecordedProgram`; review M1): `repointCandidate` stays, so
+    /// Settings › Engine still offers this app's engine, and nothing asks any more.
+    public private(set) var keptRecordedProgram = false
     /// An installer or service action is running (Settings › Engine's buttons wait).
     public private(set) var working = false
     /// The last action's failure (raw: drawn through the app-wide gate, `AppModel.shownEngineProblem`).
@@ -362,12 +363,12 @@ public final class EngineConnection {
             // again: nothing is asked until the owner chose this app's engine (the install restarts it) and nothing after
             // they chose to keep the other one.
             if !installerChecked { await checkInstaller() }
-            if repointCandidate == nil, !keptRecordedProgram {
+            if repointCandidate == nil {
                 status = .updatePending
                 await askForUpgrade(engineBuild: engine)
             } else {
                 // Review L3: nothing is updating; an older engine of another program runs, and stays until the owner chooses.
-                status = .olderElsewhere
+                status = .olderElsewhere(kept: keptRecordedProgram)
             }
         } else if engine.isNewer(than: build) {
             status = .newerEngine
@@ -443,8 +444,9 @@ public final class EngineConnection {
     }
 
     /// Starts the service (launchd's job, or an unmanaged run). Nothing to start it with: `stopped` and why.
-    private func launch() async {
-        guard let installer, let program else {
+    /// `recorded`: the LaunchAgent's other program, for a restart of the engine the owner has not switched from (review M1).
+    private func launch(recorded: URL? = nil) async {
+        guard let installer, let program = recorded ?? program else {
             status = .stopped
             problem = problem ?? "this app has no engine program to start (Contents/Helpers/brahma is missing)"
             return
@@ -472,7 +474,9 @@ public final class EngineConnection {
         do {
             switch try await Self.offMain({ try installer.ensureCurrent(program: program) }) {
             case .needsOwner(let recorded): repointCandidate = recorded
-            case .current, .rewrote, .notInstalled: repointCandidate = nil
+            case .current, .rewrote, .notInstalled:
+                repointCandidate = nil
+                keptRecordedProgram = false
             }
         } catch {
             if case ServiceInstallerError.invalid = error {} else { problem = "the login service could not be checked: \(error)" }
@@ -598,7 +602,20 @@ public final class EngineConnection {
     }
 
     /// Stops the service, waits for it to go (at most 30 s), and starts it again; never over running work silently.
-    public func restartService() async { await request(.restart) }
+    ///
+    /// Review M1: a service of another build whose order cannot be told (`otherBuild`), while the LaunchAgent names another
+    /// program: a restart could start either, so none is made; the owner's choice of this app's engine is what runs this
+    /// version.
+    public func restartService() async {
+        if status == .otherBuild, let recorded = repointCandidate {
+            await act {
+                self.problem = "the login service runs another copy of Brahma (\(recorded.path)), so a restart could start that one again; "
+                    + "choose Use this app's engine to run this version"
+            }
+            return
+        }
+        await request(.restart)
+    }
 
     /// Installs the LaunchAgent for this app's `brahma` (a running service is stopped and started again by launchd); never
     /// over running work silently.
@@ -758,6 +775,7 @@ public final class EngineConnection {
         do {
             _ = try await Self.offMain { try installer.install(program: program) }
             repointCandidate = nil
+            keptRecordedProgram = false
             ownerStopped = false
         } catch {
             problem = "the login service was not installed: \(error)"
@@ -769,7 +787,13 @@ public final class EngineConnection {
 
     /// The restart. A service that did not stop in time is not started beside: it goes on (its hold released), and the owner is
     /// told. The stop is the restart's, so its mark is removed: a start that fails is tried again.
+    ///
+    /// Review M1: which program starts. A restart of an older engine from the LaunchAgent's other program
+    /// (`olderElsewhere`) starts that program again, however this home runs it: the switch to this app's is the owner's
+    /// (Use this app's engine), never a side effect.
     private func performRestart(_ hold: Hold?) async {
+        var recorded: URL?
+        if case .olderElsewhere = status { recorded = repointCandidate }
         _ = await shutdown(timeout: .seconds(15))
         let deadline = now() + 30
         while now() < deadline, await isLockHeld() {
@@ -783,7 +807,7 @@ public final class EngineConnection {
             problem = problem ?? "the engine service did not stop within 30 seconds, so it was not restarted; try again, or run brahma engine kill"
             return
         }
-        await launch()
+        await launch(recorded: recorded)
         await poll()
     }
 
@@ -814,9 +838,12 @@ public final class EngineConnection {
     public func repoint() async { await install() }
 
     /// The owner keeps the LaunchAgent's program.
+    /// The owner keeps the LaunchAgent's program (review M1): the choice is recorded and the program stays known, so
+    /// nothing asks again and Settings › Engine still offers this app's engine.
     public func keepRecordedProgram() {
-        if repointCandidate != nil { keptRecordedProgram = true }
-        repointCandidate = nil
+        guard repointCandidate != nil else { return }
+        keptRecordedProgram = true
+        if case .olderElsewhere = status { status = .olderElsewhere(kept: true) }
     }
 
     /// Whether the service starts at login.

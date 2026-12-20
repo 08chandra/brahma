@@ -152,8 +152,12 @@ final class FakeInstaller: ServiceInstalling, @unchecked Sendable {
     /// The next launches throw this.
     var launchError: ServiceInstallerError? { get { lock.withLock { _launchError } } set { lock.withLock { _launchError = newValue } } }
     private var _launchError: ServiceInstallerError?
+    /// The program of each launch.
+    var launched: [URL] { lock.withLock { _launched } }
+    private var _launched: [URL] = []
     func launch(program: URL) throws -> StartOutcome {
         record("launch")
+        lock.withLock { _launched.append(program) }
         if let launchError { throw launchError }
         onLaunch()
         return status() == .notInstalled ? .unmanaged(pid: 4242) : .launchd

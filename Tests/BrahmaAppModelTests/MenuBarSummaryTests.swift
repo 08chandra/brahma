@@ -49,7 +49,8 @@ import BrahmaCore
                       (.some(.stopped), "Engine: stopped"),
                       (.some(.stopping), "Engine: stopping…"),
                       (.some(.updatePending), "Engine: updating to this version…"),
-                      (.some(.olderElsewhere), "Engine: an older one from another copy of Brahma"),
+                      (.some(.olderElsewhere(kept: false)), "Engine: an older one from another copy of Brahma"),
+                      (.some(.olderElsewhere(kept: true)), "Engine: an older one from another copy of Brahma"),
                       (.some(.crashLoop), "Engine: stopped after repeated crashes"),
                       (.some(.failed("x")), "Engine: stopped — x"),
                       (nil, "Engine: not connected")])
