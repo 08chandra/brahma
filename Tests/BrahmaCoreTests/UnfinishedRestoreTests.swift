@@ -41,6 +41,9 @@ import GRDB
         #expect(restore.sentence.hasPrefix("The restore of \(snapshot.lastPathComponent) has not finished."), "\(restore.sentence)")
         #expect(restore.sentence.hasSuffix("brahma restore \(SecretGate.shellQuoted(snapshot.path))"), "\(restore.sentence)")
         #expect(try alert(dead, acme).summary.hasPrefix(restore.sentence))
+        // The owner stops on top of it: the same stop stands, with what it says.
+        try dead.emergencyStop(note: "again", by: "cli", now: Date())
+        #expect(try dead.unfinishedRestore() == restore)
         #expect(try dead.events(afterId: 0, limit: 500).contains { $0.text.hasPrefix(restore.sentence) })
         try dead.close()
 

@@ -28,9 +28,12 @@ struct ServiceLogProcessTests {
         try ServiceLogTests.write("output", bytes: Int(ServiceLog.rotateBytes), to: capture)
         try await Task.sleep(for: .milliseconds(400))
         #expect(try ServiceLogTests.head(capture, 6) == "output")
-        // The timer ends with the log.
+        // The timer ends with the log. A look already under way holds the log until it is done: waited for, or it would empty
+        // the file written next.
+        weak var closing = log
         log = nil
-        _ = log
+        for _ in 0..<600 where closing != nil { try await Task.sleep(for: .milliseconds(50)) }
+        try #require(closing == nil, "the log never went")
         try ServiceLogTests.write("output", bytes: Int(ServiceLog.rotateBytes) + 1, to: capture)
         try await Task.sleep(for: .milliseconds(400))
         #expect(try ServiceLogTests.head(capture, 6) == "output", "no look after the log is gone")
