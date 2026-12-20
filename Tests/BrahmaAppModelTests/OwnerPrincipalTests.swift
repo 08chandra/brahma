@@ -72,8 +72,12 @@ import BrahmaTestSupport
         #expect(server.range(of: "enterAgentProcess()")!.lowerBound < server.range(of: "try Store(path: db")!.lowerBound)
         let hooks = try String(contentsOf: root.appending(path: "Sources/brahma/HookCommand.swift"), encoding: .utf8)
         #expect(hooks.components(separatedBy: "OwnerPrincipal.enterAgentProcess()").count == 3, "both hook commands enter agent mode")
-        #expect(hooks.range(of: "enterAgentProcess()")!.lowerBound < hooks.range(of: "PreToolHook.Context(")!.lowerBound)
-        #expect(hooks.range(of: "enterAgentProcess()", options: .backwards)!.lowerBound < hooks.range(of: "PostToolHook.handle(")!.lowerBound)
+        // Each opens the Store inside its one call (`answer`'s context, `run`), and enters agent mode before it.
+        let enters = hooks.ranges(of: "enterAgentProcess()").map(\.lowerBound)
+        let opens = [try #require(hooks.range(of: "PreToolHook.answer(")).lowerBound, try #require(hooks.range(of: "PostToolHook.run(")).lowerBound]
+        try #require(enters.count == 2)
+        #expect(enters[0] < opens[0] && opens[0] < enters[1] && enters[1] < opens[1])
+        #expect(hooks.ranges(of: "PreToolHook.Context").allSatisfy { $0.lowerBound > opens[0] })
     }
 
     /// Final wave B1 (controller Ruling C6-4 addition): a `PolicyPrincipal` is minted only by the engine's preset evaluator
