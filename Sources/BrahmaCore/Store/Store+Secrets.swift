@@ -107,20 +107,29 @@ extension Store {
             throw WorkError.invalid("\(ask.ref) is not a secret request")
         }
         guard ask.status.isPending else { throw WorkError.conflict("\(ask.ref) is already \(ask.status.rawValue)") }
-        // Read once outside the write: a vault that prompts does so here, not while the database write is held.
-        _ = try priorSecret(companyId: ask.companyId, name: request.name, vault: vault)
         try validateSecret(companyId: ask.companyId, name: request.name, value: value, isTest: isTest)
         // One unit with respect to the pending -> approved transition (4-wire fix round 2, M5): inside ONE write, the ask must
         // still be pending, then the metadata row and the decision, and the vault value is written LAST, only by the provide
         // that won the transition (a second, concurrent provide fails the pending check and never touches the vault). If the
         // vault write fails, the transaction rolls back (row and flag as before, ask still pending). If the commit itself
         // fails after the vault write, the value that was there before is put back (or the new one removed).
+        // Through a `DelegatedSecretVault` the value goes to the vault first, with no transaction open (`storeAhead`): another
+        // program stores it, and the database must not wait for that one. The write then checks the request again.
+        let ahead = try storeAhead(companyId: ask.companyId, [(request.name, value)], vault: vault)
+        // Read once outside the write: a vault that prompts does so here, not while the database write is held.
+        if ahead == nil { _ = try vault.value(companyId: ask.companyId, name: request.name) }
         var prior = PriorSecret.none
         var wroteVault = false
+        let decided: Ask?
         do {
-            return try writer.write { db in
-                guard let current = try Ask.fetchOne(db, key: askId), current.status.isPending else {
-                    throw WorkError.conflict("\(ask.ref) is already \((try Ask.fetchOne(db, key: askId))?.status.rawValue ?? "gone")")
+            decided = try writer.write { db -> Ask? in
+                let current = try Ask.fetchOne(db, key: askId)
+                if let ahead {
+                    guard let current, current.status.isPending, SecretRequests.requested(current) == request,
+                          try ahead.changed(db).isEmpty else { return nil }
+                }
+                guard let current, current.status.isPending else {
+                    throw WorkError.conflict("\(ask.ref) is already \(current?.status.rawValue ?? "gone")")
                 }
                 // Fix round 1, I-1: no protectShort choice here, so the owner's flag on the row is kept; a protected short value is
                 // registered for this process's gates.
@@ -128,16 +137,21 @@ extension Store {
                 if meta.protectShort, value.count < Redactor.minLength { Redactor.protectShortValues([value]) }
                 let decided = try ownerDecide(db: db, askId: askId, approve: true, note: "provided", acknowledgeChange: false, currentHash: nil,
                                               grant: nil, by: .owner(owner), providingSecret: true, now: now)
-                prior = try priorSecret(companyId: ask.companyId, name: request.name, vault: vault)
-                try vault.set(companyId: ask.companyId, name: request.name, value: value)
-                wroteVault = true
+                if ahead == nil {
+                    prior = try vault.value(companyId: ask.companyId, name: request.name).map(PriorSecret.value) ?? .none
+                    try vault.set(companyId: ask.companyId, name: request.name, value: value)
+                    wroteVault = true
+                }
                 try learnSaved(db, meta, value: value, vault: vault)
                 return decided
             }
         } catch {
+            if let ahead { throw undo(ahead, after: error, vault: vault) }
             if wroteVault { putBack(prior, companyId: ask.companyId, name: request.name, vault: vault) }
             throw error
         }
+        if let decided { return decided }
+        throw try lostRequest(askId: askId, ref: ask.ref, ahead, vault: vault)
     }
 
     // MARK: Saving through another program (`DelegatedSecretVault`)
@@ -150,13 +164,10 @@ extension Store {
         case unreadable
     }
 
-    /// The vault's value for the secret now. Through a `DelegatedSecretVault` nothing asks: the value this store holds for the
-    /// row, else a quiet read.
-    func priorSecret(companyId: String, name: String, vault: any SecretVault) throws -> PriorSecret {
-        guard vault is any DelegatedSecretVault else {
-            return try vault.value(companyId: companyId, name: name).map(PriorSecret.value) ?? .none
-        }
-        if let held = redactor.cachedValues()["\(companyId):\(name)"] { return .value(held.value) }
+    /// What a `DelegatedSecretVault` holds for the secret now, without a question: the value this store holds for the row as it
+    /// is, else a quiet read. A value held for an older row is not it: another process has stored a newer one.
+    func priorSecret(companyId: String, name: String, row: SecretMeta?, vault: any SecretVault) throws -> PriorSecret {
+        if let row, let held = redactor.cachedValues()["\(companyId):\(name)"], held.updatedAt == row.updatedAt { return .value(held.value) }
         do {
             return try vault.nonInteractive().value(companyId: companyId, name: name).map(PriorSecret.value) ?? .none
         } catch SecretError.needsPermission { return .unreadable }
@@ -170,6 +181,93 @@ extension Store {
         case .none: try? vault.delete(companyId: companyId, name: name)
         case .unreadable: break
         }
+    }
+
+    /// Secrets a `DelegatedSecretVault` stored before the write that answers their request.
+    struct StoredAhead {
+        struct One {
+            var name: String, value: String, prior: PriorSecret
+            /// The secret's row before the value was stored.
+            var row: SecretMeta?
+        }
+        var companyId: String
+        var secrets: [One] = []
+
+        static func row(_ db: Database, companyId: String, name: String) throws -> SecretMeta? {
+            try SecretMeta.filter(Column("companyId") == companyId && Column("name") == name).fetchOne(db)
+        }
+
+        /// The names that someone stored or removed meanwhile: the vault may hold their value and not this one.
+        func changed(_ db: Database) throws -> Set<String> {
+            var names = Set<String>()
+            for s in secrets where try Self.row(db, companyId: companyId, name: s.name)?.updatedAt != s.row?.updatedAt { names.insert(s.name) }
+            return names
+        }
+    }
+
+    /// Stores `secrets` through a `DelegatedSecretVault` with no transaction open; nil for any other vault, which is written
+    /// inside the answer's own write. All or none: one that fails puts the ones before it back.
+    func storeAhead(companyId: String, _ secrets: [(name: String, value: String)], vault: any SecretVault) throws -> StoredAhead? {
+        guard vault is any DelegatedSecretVault, !secrets.isEmpty else { return nil }
+        var ahead = StoredAhead(companyId: companyId)
+        do {
+            for s in secrets {
+                let row = try writer.read { db in try StoredAhead.row(db, companyId: companyId, name: s.name) }
+                let prior = try priorSecret(companyId: companyId, name: s.name, row: row, vault: vault)
+                try vault.set(companyId: companyId, name: s.name, value: s.value)
+                ahead.secrets.append(.init(name: s.name, value: s.value, prior: prior, row: row))
+            }
+        } catch { throw undo(ahead, after: error, vault: vault) }
+        return ahead
+    }
+
+    /// The answer could not be written: each value that was there before is put back. One that nobody could read stays replaced,
+    /// and one that someone else stored meanwhile is not touched; the error then says so.
+    func undo(_ ahead: StoredAhead, after error: any Error, vault: any SecretVault) -> any Error {
+        var changed = Set<String>()
+        do { changed = try writer.read { db in try ahead.changed(db) } } catch { changed = [] }   // then the old values matter more
+        var left = ahead
+        left.secrets = ahead.secrets.filter { $0.prior == .unreadable || changed.contains($0.name) }
+        let names = Set(left.secrets.map(\.name))
+        for s in ahead.secrets.reversed() where !names.contains(s.name) { putBack(s.prior, companyId: ahead.companyId, name: s.name, vault: vault) }
+        guard !left.secrets.isEmpty else { return error }
+        let why = (error as? WorkError)?.message ?? (error as? SecretError)?.message ?? "\(error)"
+        return WorkError.conflict(why + leave(left, vault: vault))
+    }
+
+    /// The request was answered, withdrawn or changed, or a secret of the same name was, while the value was being stored.
+    func lostRequest(askId: String, ref: String, _ ahead: StoredAhead?, vault: any SecretVault) throws -> WorkError {
+        let status = try ask(id: askId)?.status
+        let why = status?.isPending == true ? "\(ref) or its secret changed while the value was being stored; look at it again"
+            : "\(ref) is already \(status?.rawValue ?? "gone")"
+        return .conflict(why + (ahead.map { leave($0, vault: vault) } ?? ""))
+    }
+
+    /// What was stored for a request that can't be answered: removed when no secret has its name. One that replaced a secret
+    /// stays, and its row is stamped, so that every process reads the new value and redacts it. Returns what to tell the owner.
+    private func leave(_ ahead: StoredAhead, vault: any SecretVault) -> String {
+        var said = ""
+        for s in ahead.secrets {
+            do {
+                let row = try writer.write { db -> SecretMeta? in
+                    guard let row = try StoredAhead.row(db, companyId: ahead.companyId, name: s.name) else { return nil }
+                    let meta = try upsertSecretMeta(db, companyId: ahead.companyId, name: s.name, isTest: row.isTest, now: Store.now())
+                    // Stored by someone else meanwhile: the vault may hold their value, so this store must read it again.
+                    guard row.updatedAt == s.row?.updatedAt else { return row }
+                    if meta.protectShort, s.value.count < Redactor.minLength { Redactor.protectShortValues([s.value]) }
+                    try learnSaved(db, meta, value: s.value, vault: vault)
+                    return row
+                }
+                if let row {
+                    said += row.updatedAt == s.row?.updatedAt ? ". The secret \(s.name) was replaced by the value you entered"
+                        : ". The secret \(s.name) was also stored by someone else meanwhile: set it again to be sure of its value"
+                } else {
+                    try vault.delete(companyId: ahead.companyId, name: s.name)
+                    said += ". The value you entered for \(s.name) was removed again"
+                }
+            } catch { said += ". The value you entered for \(s.name) is still in the Keychain (\(error))" }
+        }
+        return said
     }
 
     /// Called in the write that stores `meta`, so before anyone can see the new row: a value saved through a
@@ -800,6 +898,16 @@ extension Store {
             } catch { report.failed.append((name, "phone alerts: \(error)")) }
         }
         return report
+    }
+
+    /// The credentials of the phone alerts the owner has on that `vault` can't read now. Never asks.
+    package func unreadAlertCredentials(vault: any SecretVault) throws -> [String] {
+        let quiet = vault.nonInteractive()
+        var unread: [String] = []
+        for name in OwnerCredential.names(for: try ownerPrefs().pushProvider) {
+            do { _ = try OwnerCredential.readOwnerCredential(quiet, name) } catch { unread.append(name) }
+        }
+        return unread
     }
 
     /// The app's own part of Load secrets, for what it shows: reads the secrets this store has not loaded with `vault` (macOS

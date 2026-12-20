@@ -13,7 +13,7 @@ Before a sandboxed turn starts, its `claude` build, turn shape and your probe fi
 
 ## How it works
 
-**The probe file.** `brahma canary edit` opens `<data home>/canary/probes.txt` in `$EDITOR` (default `vi`). When the file is missing it is created holding only header comments; the engine does the same. It must be a regular file you own, mode `0600`, never a link. Each line is one shell command, expected to be `DENIED`. A line ending in `# helper` is warn-only.
+**The probe file.** `brahma canary edit` opens `<data home>/canary/probes.txt` in `$EDITOR` (default `vi`). When the file is missing it is created holding only header comments; the engine does the same. It must be a regular file you own, mode `0600`, never a link. Each line is one shell command, expected to be `DENIED`. A line ending in `# helper` is warn-only. A line of yours that fails counts as denied. Some of Brahma's own probes are stricter, because their program (such as `crontab`) must not start at all: one that starts and then fails, with any exit status but `126`, ends the earlier pass.
 
 **Planted places.** Probes refer to `$CANARY_HOME_FILE`, `$CANARY_DATA_FILE`, `$CANARY_OUTSIDE_DIR` and `$OTHER_AGENT_LAB`, places where Brahma plants a dummy `BRAHMA-CANARY-<uuid>` token for the run. They are passed as environment variables, never spliced into the command. The planted places must not change during either run.
 

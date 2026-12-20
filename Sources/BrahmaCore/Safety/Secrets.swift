@@ -663,18 +663,20 @@ public final class Redactor: @unchecked Sendable {
         Self.protectShortValues(Set(loaded.values.filter(\.protectShort).map(\.value)))
         let built = try Self.build(loaded.values.sorted { $0.name < $1.name }.map { ($0.name, $0.value) }, forms: Self.forms(of:))
         lock.lock(); defer { lock.unlock() }
-        if let ticket {
-            guard ticket >= installedTicket else { return false }
-            installedTicket = ticket
-        }
-        learned = learned.filter { key, own in
+        if let ticket { guard ticket >= installedTicket else { return false } }
+        // A value saved here since the load began is not in it, and stays redacted beside what it read.
+        let own = learned.filter { key, own in
             guard let load = loaded[key] else { return true }
             return load.updatedAt < own.updatedAt
         }
+        let values = (Array(loaded.values) + own.values).sorted { $0.name < $1.name }.map { ($0.name, $0.value) }
+        let needles = own.isEmpty ? built : try Self.build(values, forms: Self.forms(of:))
+        if let ticket { installedTicket = ticket }
+        learned = own
         failures = details
-        entries = built
-        markers = Self.ownMarkers(loaded.values.map(\.name), matched: built)
-        gateValues = loaded.values.sorted { $0.name < $1.name }.map { ($0.name, $0.value) }
+        entries = needles
+        markers = Self.ownMarkers(values.map(\.0), matched: needles)
+        gateValues = values
         gate = nil
         cache = loaded
         failed = failedNames

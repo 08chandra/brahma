@@ -13,13 +13,15 @@ public struct EngineStatusReport: Codable, Equatable, Sendable {
     public var drainable: Int?
     public var holds: [HoldLine]
     public var secretsHeldNames: [String]
+    /// The phone-alert credentials the engine can't read (nothing is held for them); nil from a service that does not say.
+    public var alertCredentialsUnread: [String]?
     public var canary: CanaryLine?
     public var doctor: DoctorLine?
     public var installer: InstallerStatus
 
     public init(state: ServiceState, pid: Int32, build: BuildStamp, startedAt: Date, lastTickAt: Date? = nil,
                 runningByCompany: [String: Int] = [:], drainable: Int? = nil, holds: [HoldLine] = [], secretsHeldNames: [String] = [],
-                canary: CanaryLine? = nil, doctor: DoctorLine? = nil, installer: InstallerStatus) {
+                alertCredentialsUnread: [String]? = nil, canary: CanaryLine? = nil, doctor: DoctorLine? = nil, installer: InstallerStatus) {
         self.state = state
         self.pid = pid
         self.build = build
@@ -29,6 +31,7 @@ public struct EngineStatusReport: Codable, Equatable, Sendable {
         self.drainable = drainable
         self.holds = holds
         self.secretsHeldNames = secretsHeldNames
+        self.alertCredentialsUnread = alertCredentialsUnread
         self.canary = canary
         self.doctor = doctor
         self.installer = installer

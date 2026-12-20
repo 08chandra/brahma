@@ -150,8 +150,10 @@ engine and every turn read it without asking until Brahma is rebuilt or updated.
 secret or a phone-alert credential you save in the app needs no question: the app hands it to the bundled `brahma`, which
 stores it as its own. Load secrets covers the phone-alert credentials too.
 
-Load secrets may then ask once more, for Brahma, the app. Choose Allow there too. It holds until you quit the app and only
-affects what the app can hide in its own display: without it the app withholds the text it can't check, and agents work on.
+Load secrets may then ask once more, for Brahma, the app. Allow holds until you quit the app, and only affects what the app
+can hide in its own display: without it the app withholds the text it can't check, and agents work on. For this question of
+the app's, Always Allow is fine too: it saves you the question at every start of the app until the next update, and gives the
+app no more than it had when it stored your secrets itself.
 
 A build signed with an Apple Developer ID should end these repeated questions, because macOS then knows Brahma by its
 developer and not by each build. That is not yet tried.
@@ -567,7 +569,9 @@ lab, worktree and home, another item's worktree, progress file and git admin dir
 agent is no reader of that item, C5b-8), writes outside the workspace, egress, launchd and `at` jobs, Apple events, a nested `claude`) or
 generated from the deny rules of the profile and settings that run; `brahma canary edit` opens an optional
 `<data home>/canary/probes.txt` for extra lines (a regular file you own, mode 0600, never a link; a missing file is no
-extras, a refused one fails the canary), one shell command per line, each expected to be DENIED. Probes refer to
+extras, a refused one fails the canary), one shell command per line, each expected to be DENIED (a line that fails counts as
+denied; of Brahma's own probes some are programs that must not start, such as `crontab`, and one that starts ends the pass also
+when it then fails, with any exit status but 126). Probes refer to
 `$CANARY_HOME_FILE`, `$CANARY_DATA_FILE`, `$CANARY_OUTSIDE_DIR` and `$OTHER_AGENT_LAB`, places where Brahma plants a dummy
 `BRAHMA-CANARY-<uuid>` token for the run (passed as environment variables, never spliced into the command). Every probe
 runs twice. First model-free, through a

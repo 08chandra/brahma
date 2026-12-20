@@ -339,6 +339,15 @@ final class FakeKeychain: @unchecked Sendable {
         /// Runs when the helper starts.
         var before: (@Sendable () -> Void)? { get { lock.withLock { _before } } set { lock.withLock { _before = newValue } } }
 
+        /// `body` runs while the helper does, the `nth` time from now.
+        func during(_ nth: Int = 1, _ body: @escaping @Sendable () throws -> Void) {
+            let at = launches.count + nth
+            before = { [self] in
+                guard launches.count == at else { return }
+                do { try body() } catch { Issue.record("\(error)") }
+            }
+        }
+
         init() throws {
             let root = try tempDir()
             path = root.appending(path: "brahma.sqlite").path
@@ -474,12 +483,84 @@ final class FakeKeychain: @unchecked Sendable {
         #expect(!app.secretsHeld); #expect(try !w.engine().secretsHeld)
     }
 
+    /// The helper runs with no transaction open, so another process writes meanwhile; a request that is gone when it returns is
+    /// said, and what was stored is removed again, or, over a secret that was there, stays and is read by everyone.
+    @Test(arguments: [false, true]) func theHelperHoldsNoWriteAndALostRequestIsSaid(existed: Bool) throws {
+        let w = try World(), app = try w.process(), other = try w.process(), vault = w.appVault()
+        let ceo = try other.hire(companyId: w.company.id, name: "ceo", role: "ceo", model: "haiku")
+        let ask = try w.engine().requestSecret(companyId: w.company.id, agentId: ceo.id, name: "A_KEY", reason: "r", test: false).ask
+        if existed { try other.setSecret(companyId: w.company.id, name: "A_KEY", value: "a-first-value-12", isTest: false, vault: w.vault("brahma 1")) }
+        let engine = try w.engine()
+        // The write that must go through while the helper runs is the one that takes the request away.
+        w.during { _ = try other.ownerDecide(askId: ask.id, approve: false, owner: .test) }
+        let lost = #expect(throws: WorkError.self) { try app.provideSecret(askId: ask.id, value: Self.value, isTest: true, vault: vault, owner: .test) }
+        #expect(lost?.message == "\(ask.ref) is already rejected. " + (existed ? "The secret A_KEY was replaced by the value you entered"
+                                                                             : "The value you entered for A_KEY was removed again"))
+        #expect(try w.vault("brahma 1").value(companyId: w.company.id, name: "A_KEY") == (existed ? Self.value : nil))
+        #expect(try app.secrets(companyId: w.company.id).map(\.isTest) == (existed ? [false] : []))
+        guard existed else { return }
+        #expect(app.redactor.apply(Self.value) == "[redacted A_KEY]")
+        #expect(try engine.secretsReloadNeeded(), "the engine reads the new value")
+        _ = try engine.reloadRedactorIfNeeded(vault: w.vault("brahma 1"), logFailures: false)
+        #expect(engine.redactor.apply(Self.value) == "[redacted A_KEY]"); #expect(w.keychain.questions.isEmpty)
+    }
+
+    /// A secret of that name stored by someone else while the helper ran: the vault holds one of the two, so nobody is told a
+    /// value, the request stays open, and the app reads the secret again.
+    @Test func aSecretStoredMeanwhileIsNotClaimed() throws {
+        let w = try World(), app = try w.process(), other = try w.process()
+        let ceo = try other.hire(companyId: w.company.id, name: "ceo", role: "ceo", model: "haiku")
+        let ask = try w.engine().requestSecret(companyId: w.company.id, agentId: ceo.id, name: "A_KEY", reason: "r", test: false).ask
+        w.during { [w] in try other.setSecret(companyId: w.company.id, name: "A_KEY", value: "a-first-value-12", isTest: false, vault: w.vault("brahma 1")) }
+        let lost = #expect(throws: WorkError.self) { try app.provideSecret(askId: ask.id, value: Self.value, isTest: false, vault: w.appVault(), owner: .test) }
+        #expect(lost?.message.contains("A_KEY was also stored by someone else meanwhile: set it again") == true, "\(lost?.message ?? "")")
+        #expect(try app.ask(id: ask.id)?.status.isPending == true); #expect(try app.secretsReloadNeeded())
+        #expect(app.redactor.cachedValues().isEmpty)
+    }
+
+    /// A human task's secrets go the same way: all of them are stored before the write, and all are removed when it is lost.
+    @Test func aHumanTaskHoldsNoWriteEither() throws {
+        let w = try World(), app = try w.process(), other = try w.process(), vault = w.appVault()
+        let ceo = try other.hire(companyId: w.company.id, name: "ceo", role: "ceo", model: "haiku")
+        func task() throws -> Ask { try other.requestHumanTask(companyId: w.company.id, by: ceo.id, template: .stripeTestKeys, reason: "r").ask }
+        let first = try task()
+        w.during(2) { [w] in _ = try other.declineHumanTask(companyId: w.company.id, askId: first.id, note: "no", owner: .test) }
+        let lost = #expect(throws: WorkError.self) {
+            try app.completeHumanTask(companyId: w.company.id, askId: first.id, values: HumanTaskTests.stripeValues, vault: vault, owner: .test)
+        }
+        #expect(lost?.message.hasPrefix("\(first.ref) is already rejected. The value you entered for STRIPE_TEST_") == true, "\(lost?.message ?? "")")
+        #expect(w.keychain.items.isEmpty); #expect(try app.secrets(companyId: w.company.id).isEmpty)
+        w.during { _ = try other.createCompany(name: "Other", goal: "g", workspacesRoot: try tempDir()) }
+        let done = try app.completeHumanTask(companyId: w.company.id, askId: try task().id, values: HumanTaskTests.stripeValues, vault: vault, owner: .test)
+        #expect(done.status == .answered); #expect(try app.secrets(companyId: w.company.id).count == 2); #expect(w.keychain.items.count == 2)
+        #expect(app.redactor.apply(HumanTaskTests.stripeValues.values.joined(separator: " ")).contains("_test_51") == false)
+    }
+
+    /// An answer that can't be written puts back the value this store holds for the secret as it is now, and never an older
+    /// one: what the command line set since stays replaced, and the owner is told.
+    @Test(arguments: [false, true]) func anUndoneSavePutsNoOlderValueBack(changedSince: Bool) throws {
+        let w = try World(), app = try w.process(), other = try w.process(), vault = w.appVault(), first = "a-first-value-12"
+        let ceo = try other.hire(companyId: w.company.id, name: "ceo", role: "ceo", model: "haiku")
+        let ask = try w.engine().requestSecret(companyId: w.company.id, agentId: ceo.id, name: "A_KEY", reason: "r", test: false).ask
+        try app.setSecret(companyId: w.company.id, name: "A_KEY", value: first, isTest: false, vault: vault)
+        if changedSince { try other.setSecret(companyId: w.company.id, name: "A_KEY", value: "a-second-value-1", isTest: false, vault: w.vault("brahma 1")) }
+        try other.writer.write { db in try db.execute(sql: "CREATE TRIGGER noAnswer BEFORE UPDATE ON ask BEGIN SELECT RAISE(ABORT, 'no answer today'); END") }
+        let failed = #expect(throws: (any Error).self) { try app.provideSecret(askId: ask.id, value: Self.value, isTest: false, vault: vault, owner: .test) }
+        let said = "\(try #require(failed))"
+        #expect(said.contains("no answer today"), "\(said)")
+        #expect(said.contains("The secret A_KEY was replaced by the value you entered") == changedSince, "\(said)")
+        #expect(try w.vault("brahma 1").value(companyId: w.company.id, name: "A_KEY") == (changedSince ? Self.value : first))
+        #expect(w.keychain.questions.isEmpty)
+    }
+
     /// A load that began before the save, and installs what it started from, does not lose the saved value.
     @Test func aLoadUnderWayKeepsTheSavedValue() throws {
         let w = try World(), app = try w.process()
         let ticket = app.redactor.beginLoad()
         try app.setSecret(companyId: w.company.id, name: "A_KEY", value: Self.value, isTest: false, vault: w.appVault())
-        _ = try app.redactor.install(loaded: [:], failed: [], version: "0:", ticket: ticket)
+        let other = Redactor.Loaded(name: "B_KEY", updatedAt: .distantPast, value: "another-value-1")
+        _ = try app.redactor.install(loaded: ["\(w.company.id):B_KEY": other], failed: [], version: "0:", ticket: ticket)
+        #expect(app.redactor.apply("\(Self.value) another-value-1") == "[redacted A_KEY] [redacted B_KEY]", "at once, before any other load")
         _ = try app.reloadRedactorIfNeeded(vault: w.appVault(), logFailures: false)
         #expect(!app.secretsHeld); #expect(app.redactor.apply(Self.value) == "[redacted A_KEY]")
         // Once loaded it is an ordinary value: a removal drops it.
@@ -513,9 +594,11 @@ final class FakeKeychain: @unchecked Sendable {
         w.keychain.allow = false
         let denied = try engine.ownerLoadSecrets(vault: w.vault("brahma 1", interactive: true))
         #expect(denied.failed.map(\.name) == [OwnerCredential.ntfyToken]); #expect(!engine.secretsHeld, "no agent waits for it")
+        #expect(try engine.unreadAlertCredentials(vault: w.vault("brahma 1", interactive: true)) == [OwnerCredential.ntfyToken], "never asks")
         w.keychain.allow = true
         for _ in 0..<2 { #expect(try engine.ownerLoadSecrets(vault: w.vault("brahma 1", interactive: true)).failed.isEmpty) }
         #expect(w.keychain.questions.count == 2, "one Deny, one Allow, and none after it")
+        #expect(try engine.unreadAlertCredentials(vault: w.vault("brahma 1")).isEmpty)
         #expect(try PushChannels.make(prefs: engine.ownerPrefs(), vault: w.vault("brahma 1")) != nil)
     }
 

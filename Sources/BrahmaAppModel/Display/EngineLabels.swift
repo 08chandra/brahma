@@ -22,6 +22,7 @@ public enum EngineLabels {
     /// G10–G12a fix round 1 (MUST 1): the banners drawn while values can't be read.
     public static let valuesUnreadBanner: Shown = .engine("Stored values can't be read — company text is hidden until they can.")
     public static let noSecretStoreBanner: Shown = .engine("Brahma can't read its secrets: no secret store is available in this app.")
+    static let alertsUnreadBanner: Shown = .engine("Brahma can't read the credentials for your phone alerts, so none are sent. Press Load secrets (macOS may ask you to allow it).")
     public static let secretsHeldBanner: Shown = .engine("Brahma can't read some of its secrets; agents are paused. Run `brahma secret load` or press Load secrets in the app.")
     /// G12a review: the startup notice and an error while the values can't be read (an unread gate). A read gate withholds a
     /// text holding a value as any other (D1).

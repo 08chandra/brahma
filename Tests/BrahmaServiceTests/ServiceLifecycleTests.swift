@@ -376,9 +376,20 @@ struct ServiceLifecycleTests {
         h.start(deps, config: config)
         try await h.waitFor { if case .failed = $0 { true } else { false } }
         let client = h.client(), asking = ContinuousClock.now
+        // Who only watches hears of `failed` once, however often it is read again because someone asks.
+        let watcher = h.client(), heard = Recorder<ServiceState>(), events = await watcher.events([.state])
+        let watching = Task { for await event in events { if case .state(let state) = event { heard.append(state) } } }
+        defer { watching.cancel() }
         for _ in 0..<20 { _ = try await client.status() }
         let most = 2 + Int((ContinuousClock.now - asking) / ServiceCore.ownerKeyReadGap)
         #expect(reads.values.count <= most, "\(reads.values.count) reads")
+        let before = reads.values.count
+        for _ in 0..<600 where reads.values.count < before + 2 {
+            _ = try await client.status()
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(reads.values.count >= before + 2)
+        #expect(heard.values.count <= 1, "\(heard.values)")
         readable.append(())
         var state = try await client.status().state
         for _ in 0..<300 where state != .running {
@@ -386,8 +397,59 @@ struct ServiceLifecycleTests {
             state = try await client.status().state
         }
         #expect(state == .running, "\(state)")
+        try await eventually { heard.values.contains(.running) }
+        await watcher.close()
         await client.close()
         #expect(try await h.stop() == 0)
+    }
+
+    /// The status names the phone-alert credentials the engine can't read, with nothing held, until a Load secrets.
+    @Test func statusNamesUnreadAlertCredentials() async throws {
+        let h = try ServiceHarness()
+        _ = try Self.seed(h)
+        let vault = LockedAlerts()
+        try PushSettings.setNtfy(store: h.store, vault: vault, topic: "alerts", server: nil, token: "tk_abcdef123")
+        var deps = h.deps()
+        deps.vault = vault
+        deps.loadSecrets = { store, _ in
+            vault.locked = false
+            _ = try store.ownerLoadSecrets(vault: vault)
+        }
+        h.start(deps)
+        try await h.waitFor { $0 == .running }
+        let client = h.client()
+        func named(_ want: [String]) async throws -> EngineStatusReport {
+            var report = try await client.status()
+            for _ in 0..<300 where report.alertCredentialsUnread != want {
+                try await Task.sleep(for: .milliseconds(50))
+                report = try await client.status()
+            }
+            #expect(report.alertCredentialsUnread == want)
+            return report
+        }
+        #expect(try await named([OwnerCredential.ntfyToken]).secretsHeldNames.isEmpty)
+        let reads = vault.reads
+        for _ in 0..<20 { _ = try await client.status() }
+        #expect(vault.reads <= reads + 1, "not at every status")
+        _ = try await client.send(LoadSecrets(interactive: true), ownerKey: h.ownerKey)
+        _ = try await named([])
+        await client.close()
+        #expect(try await h.stop() == 0)
+    }
+
+    /// A vault whose items another build stored.
+    final class LockedAlerts: SecretVault, @unchecked Sendable {
+        private let inner = MemoryVault(), lock = NSLock()
+        private var _locked = true, _reads = 0
+        var locked: Bool { get { lock.withLock { _locked } } set { lock.withLock { _locked = newValue } } }
+        var reads: Int { lock.withLock { _reads } }
+        func set(companyId: String, name: String, value: String) throws { try inner.set(companyId: companyId, name: name, value: value) }
+        func delete(companyId: String, name: String) throws { try inner.delete(companyId: companyId, name: name) }
+        func value(companyId: String, name: String) throws -> String? {
+            let refused = lock.withLock { _reads += 1; return _locked }
+            if refused { throw SecretError.needsPermission }
+            return try inner.value(companyId: companyId, name: name)
+        }
     }
 
     /// A hash that reads and does not match is a refusal, as before: the service ends, exit 0.

@@ -13,6 +13,7 @@ final class FakeEngineClient: EngineClientProtocol, @unchecked Sendable {
     private var _build = BuildStamp(version: "1", build: "dev")
     private var _doctor: DoctorLine?
     private var _secretsHeld: [String] = []
+    private var _alertsUnread: [String]?
     private var _requests: [String] = []
     private var _connects = 0
     /// A wedged service: requests that need an answer never get one.
@@ -44,6 +45,7 @@ final class FakeEngineClient: EngineClientProtocol, @unchecked Sendable {
     var state: ServiceState { get { lock.withLock { _state } } set { lock.withLock { _state = newValue } } }
     var build: BuildStamp { get { lock.withLock { _build } } set { lock.withLock { _build = newValue } } }
     var doctor: DoctorLine? { get { lock.withLock { _doctor } } set { lock.withLock { _doctor = newValue } } }
+    var alertsUnread: [String]? { get { lock.withLock { _alertsUnread } } set { lock.withLock { _alertsUnread = newValue } } }
     var secretsHeld: [String] { get { lock.withLock { _secretsHeld } } set { lock.withLock { _secretsHeld = newValue } } }
     var requests: [String] { lock.withLock { _requests } }
     var connects: Int { lock.withLock { _connects } }
@@ -64,7 +66,7 @@ final class FakeEngineClient: EngineClientProtocol, @unchecked Sendable {
         guard reachable else { throw EngineClientError.notListening(path: "/scratch/run/engine.sock") }
         return EngineStatusReport(state: state, pid: 4242, build: build, startedAt: Date(timeIntervalSince1970: 0),
                                   drainable: running,
-                                  secretsHeldNames: secretsHeld, canary: canary, doctor: doctor, installer: .unmanaged)
+                                  secretsHeldNames: secretsHeld, alertCredentialsUnread: alertsUnread, canary: canary, doctor: doctor, installer: .unmanaged)
     }
 
     func recheck(ownerKey: Data) async throws {
@@ -77,6 +79,7 @@ final class FakeEngineClient: EngineClientProtocol, @unchecked Sendable {
         while loadHolds { await Task.yield() }
         if let loadSecretsError { throw loadSecretsError }
         secretsHeld = []
+        alertsUnread = []
     }
 
     func shutdown(ownerKey: Data, timeout: Duration) async throws {
@@ -1255,6 +1258,27 @@ final class FakeTime: @unchecked Sendable {
         #expect(await until { c.status == .service })
         model.refreshSecrets()
         #expect(model.secretsBanner?.contains("ANTHROPIC_API_KEY") == true)
+        await model.loadSecrets()
+        #expect(client.requests.contains("LoadSecrets(interactive: true)"))
+        model.refreshSecrets()
+        #expect(model.secretsBanner == nil)
+        await c.close()
+    }
+
+    /// Load secrets is offered also when only a phone-alert credential can't be read, and nothing claims that agents wait.
+    @Test func secretsBannerForAlertCredentialsAlone() async throws {
+        let (store, paths) = try makeHome()
+        let model = AppModel(store: store, paths: paths, secretVault: MemoryVault())
+        let client = FakeEngineClient()
+        client.alertsUnread = ["NTFY_TOKEN"]
+        let c = connection(paths, client: client)
+        model.engine = c
+        c.start()
+        #expect(await until { c.status == .service })
+        model.refreshSecrets()
+        let shown = try #require(model.shownSecretsBanner)
+        #expect(shown == EngineLabels.alertsUnreadBanner && shown.text == AppModel.alertsUnreadBanner)
+        #expect(shown.text.contains("Press Load secrets") && !shown.text.contains("paused"))
         await model.loadSecrets()
         #expect(client.requests.contains("LoadSecrets(interactive: true)"))
         model.refreshSecrets()

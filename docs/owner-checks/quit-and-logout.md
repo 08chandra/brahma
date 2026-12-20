@@ -59,6 +59,9 @@ answers come from Apple's published source, not from a real run, so a difference
 Always choose **Allow**, never Always Allow: that is what this checks. macOS may want your login password with it. Note the
 name in each question: `brahma` is the engine, `Brahma` is the app.
 
+After this check, Always Allow is fine when the app, `Brahma`, asks for a secret: it saves you the question at every start of
+the app until the next update, and gives the app no more than it had when it stored your secrets itself.
+
 | | Do this | You should see |
 | --- | --- | --- |
 | 1 | Open Brahma | One question about `dev.brahma.owner` (the owner key), for Brahma. Until you answer, Settings › Engine says "the engine can't check the owner key". |

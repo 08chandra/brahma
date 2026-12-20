@@ -40,6 +40,13 @@ import BrahmaTestSupport
         #expect(try stored.value(companyId: "c1", name: "A_KEY") == nil)
 
         let owner = try OwnerTestHome(); defer { withExtendedLifetime(owner) {} }
+        // A stored hash that can't be read is neither: the service's words, with the way out.
+        let hash = ownerPaths(owner.url).home.appending(path: "owner/keyhash").path
+        try #require(chmod(hash, 0) == 0)
+        let unread = #expect(throws: SecretError.self) { try Self.vault(owner.url).0.set(companyId: "c1", name: "A_KEY", value: "a-value-1234567") }
+        #expect(unread?.message.contains("can't check the owner key: ") == true, "\(unread?.message ?? "")")
+        #expect(unread?.message.contains("Open the Brahma app, or run brahma owner init in Terminal, and choose Allow if macOS asks.") == true)
+        try #require(chmod(hash, 0o600) == 0)
         for name in TurnEnvironment.variables {
             var environment = cliEnvironment(home: owner.url)
             environment[name] = "a-turn"

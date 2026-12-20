@@ -145,7 +145,7 @@ extension Store {
     /// a live Stripe key is refused), secrets go to the vault (`secretEngine` engine-held, `secretTest` a test key) and are
     /// recorded only as `"<NAME>": "saved"`; text and url values are the ask's answer (JSON, redacted). The template's effect
     /// (`hosting-account` → the account ID, `domain` → the custom domain), the answer and the item restore are one write;
-    /// the vault is written last in it, and put back if the write fails. Owner only: the CLI's `task done` (owner shell) and
+    /// the vault is written last in it, and put back if the write fails (before it through a `DelegatedSecretVault`: `storeAhead`). Owner only: the CLI's `task done` (owner shell) and
     /// the app call it; no agent path does.
     @discardableResult
     public func completeHumanTask(companyId: String, askId: String, values raw: [String: String], vault: any SecretVault,
@@ -160,7 +160,7 @@ extension Store {
             do { try validateSecret(companyId: companyId, name: f.name, value: values[f.name]!, isTest: f.kind == .secretTest) }
             catch let e as SecretError { throw WorkError.invalid(e.message) }
             // Read once outside the write: a vault that prompts does so here, not while the database write is held.
-            _ = try priorSecret(companyId: companyId, name: f.name, vault: vault)
+            if !(vault is any DelegatedSecretVault) { _ = try vault.value(companyId: companyId, name: f.name) }
         }
         var answer: [String: String] = [:]
         // Each value as a reader will see it; the document is then redacted as text only, so it stays JSON.
@@ -169,11 +169,18 @@ extension Store {
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let answerJSON = try redactForEngine(String(decoding: try encoder.encode(answer), as: UTF8.self))
 
+        // As in `provideSecret`: stored first when another program stores them, and the request is then checked again.
+        let ahead = try storeAhead(companyId: companyId, secrets.map { ($0.name, values[$0.name]!) }, vault: vault)
         var priors: [(name: String, value: PriorSecret)] = []
+        let done: Ask?
         do {
-            return try writer.write { db in
-                guard var ask = try Ask.fetchOne(db, key: askId), ask.status.isPending else {
-                    throw WorkError.conflict("\(seen.ref) is already \((try Ask.fetchOne(db, key: askId))?.status.rawValue ?? "gone")")
+            done = try writer.write { db -> Ask? in
+                let current = try Ask.fetchOne(db, key: askId)
+                if let ahead {
+                    guard let current, current.status.isPending, HumanTask.from(current) == task, try ahead.changed(db).isEmpty else { return nil }
+                }
+                guard var ask = current, ask.status.isPending else {
+                    throw WorkError.conflict("\(seen.ref) is already \(current?.status.rawValue ?? "gone")")
                 }
                 // Fix round 1, I-1: no protectShort choice, so an owner-protected row keeps its flag.
                 var saved: [String: SecretMeta] = [:]
@@ -192,16 +199,21 @@ extension Store {
                 try tellRequester(db, ask, text: Self.humanTaskDoneDM(ask, itemKey: key), now: now)
                 // The vault last: only the completion that won the pending -> answered transition writes it.
                 for f in secrets {
-                    priors.append((f.name, try priorSecret(companyId: companyId, name: f.name, vault: vault)))
-                    try vault.set(companyId: companyId, name: f.name, value: values[f.name]!)
+                    if ahead == nil {
+                        priors.append((f.name, try vault.value(companyId: companyId, name: f.name).map(PriorSecret.value) ?? .none))
+                        try vault.set(companyId: companyId, name: f.name, value: values[f.name]!)
+                    }
                     if let meta = saved[f.name] { try learnSaved(db, meta, value: values[f.name]!, vault: vault) }
                 }
                 return ask
             }
         } catch {
+            if let ahead { throw undo(ahead, after: error, vault: vault) }
             for p in priors.reversed() { putBack(p.value, companyId: companyId, name: p.name, vault: vault) }
             throw error
         }
+        if let done { return done }
+        throw try lostRequest(askId: askId, ref: seen.ref, ahead, vault: vault)
     }
 
     /// The requester's own answered human tasks, newest answer first (Task 13: the agent-facing read path for the owner's

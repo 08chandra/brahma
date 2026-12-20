@@ -249,6 +249,11 @@ public enum OwnerKey {
         case unreadable(String)
     }
 
+    /// What the service, and every owner command, says while the stored hash can't be read, with the way out.
+    package static func unreadableText(_ why: String) -> String {
+        "can't check the owner key: \(why). Open the Brahma app, or run brahma owner init in Terminal, and choose Allow if macOS asks."
+    }
+
     /// `verify`, telling a hash that can't be read from one that is missing or does not match. Never asks the owner anything.
     package static func check(paths: BrahmaPaths, store: any OwnerKeyStore) -> Check {
         guard let data = try? Data(contentsOf: url(paths: paths)), let text = String(data: data, encoding: .utf8) else { return .invalid }

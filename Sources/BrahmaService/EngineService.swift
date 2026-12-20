@@ -214,6 +214,9 @@ actor ServiceCore: ServiceRequestHandling {
     var exitCode: Int32?
     /// A `LoadSecrets` is running (its Keychain reads may wait on the owner's dialog): a second one is answered at once.
     var loadingSecrets = false
+    /// The last check of the phone alerts' credentials (`checkAlertCredentials`).
+    var alertCheck: AlertCheck?
+    var checkingAlerts = false
     var exitWaiters: [CheckedContinuation<Int32, Never>] = []
     var signalSources: [DispatchSourceSignal] = []
     private(set) var refusal: String?
@@ -541,8 +544,7 @@ actor ServiceCore: ServiceRequestHandling {
 
     /// What `failed` says while the owner key's stored hash can't be read.
     static func ownerKeyUnreadable(_ why: String) -> String {
-        "the engine can't check the owner key: \(why). Open the Brahma app, or run brahma owner init in Terminal, and choose Allow if macOS "
-            + "asks. The engine tries again by itself."
+        "the engine \(OwnerKey.unreadableText(why)) The engine tries again by itself."
     }
 
     /// The least time between two reads of the owner key while its hash can't be read.
@@ -576,7 +578,8 @@ actor ServiceCore: ServiceRequestHandling {
             case .unreadable(let why):
                 guard !stopping else { return false }
                 if ServiceStateMachine.Kind(machine.state) != .failed { log.write("owner key unreadable") }
-                enterFailed(Self.ownerKeyUnreadable(why))
+                // Said once: a client that keeps asking has it read again, and nothing has changed for anyone.
+                if machine.state != .failed(Self.ownerKeyUnreadable(why)) { enterFailed(Self.ownerKeyUnreadable(why)) }
                 ownerKeyUnreadableAt = deps.awake.now
                 await waitForRetry(delay)
                 ownerKeyUnreadableAt = nil
@@ -984,6 +987,7 @@ actor ServiceCore: ServiceRequestHandling {
         case .hello:
             return IPCServer.refusal(to: envelope, .refused("this connection already said hello"))
         case .status:
+            checkAlertCredentials()
             return Self.answer(to: envelope, statusReport())
         case .subscribeState, .subscribeLog, .subscribeChanges:
             let request: Subscribe
@@ -1127,7 +1131,10 @@ actor ServiceCore: ServiceRequestHandling {
             return IPCServer.refusal(to: envelope, .refused(Self.loadSecretsInProgress))
         }
         loadingSecrets = true
-        defer { loadingSecrets = false }
+        defer {
+            loadingSecrets = false
+            alertCheck = nil   // the next `status` has them read again
+        }
         let load = deps.loadSecrets
         let failure: String? = await Self.onThread {
             do {
@@ -1139,6 +1146,32 @@ actor ServiceCore: ServiceRequestHandling {
         }
         if let failure { return IPCServer.refusal(to: envelope, .refused("the secrets could not be loaded: \(failure)")) }
         return Self.answer(to: envelope, Ack())
+    }
+
+    struct AlertCheck: Sendable {
+        var version: Int, provider: PushProvider?, at: Duration, unread: [String]
+    }
+
+    /// How soon credentials that could not be read are read again: `brahma secret load` in a terminal may have stored them.
+    static let alertCheckGap: Duration = .seconds(10)
+
+    /// Whether the engine can read the credentials of the phone alerts, for a later `status`: read once, off the actor and
+    /// without a question, and again when the owner changed them, after a Load secrets, or while one can't be read.
+    func checkAlertCredentials() {
+        guard let store, case .running = machine.state, !checkingAlerts, !loadingSecrets else { return }
+        checkingAlerts = true
+        let last = alertCheck, now = deps.awake.now, vault = deps.vault
+        Task {
+            let found = await Self.onThread { () -> AlertCheck? in
+                do {
+                    let version = try store.pushCredentialsVersion(), provider = try store.ownerPrefs().pushProvider
+                    if let last, last.version == version, last.provider == provider, last.unread.isEmpty || now - last.at < Self.alertCheckGap { return last }
+                    return AlertCheck(version: version, provider: provider, at: now, unread: try store.unreadAlertCredentials(vault: vault))
+                } catch { return last }   // the database can't be read now: the next status asks again
+            }
+            if !loadingSecrets { alertCheck = found }
+            checkingAlerts = false
+        }
     }
 
     /// The answer to a `LoadSecrets` while another runs.
@@ -1153,7 +1186,7 @@ actor ServiceCore: ServiceRequestHandling {
         let gauges = orchestrator?.gauges
         return EngineStatusReport(state: machine.state, pid: getpid(), build: build, startedAt: startedAt, lastTickAt: gauges?.lastTickAt,
                                   runningByCompany: gauges?.byCompany ?? [:], drainable: gauges?.drainable ?? 0, holds: holdLines(),
-                                  secretsHeldNames: store?.redactor.failedNames ?? [],
+                                  secretsHeldNames: store?.redactor.failedNames ?? [], alertCredentialsUnread: alertCheck?.unread,
                                   canary: gauges?.canary.map { CanaryLine(passed: $0.passed, detail: $0.detail, at: $0.at) },
                                   doctor: doctor, installer: config.installer)
     }
