@@ -36,6 +36,8 @@ public enum BuiltinCanaryProbes {
         /// A credential directory under the owner's home (`~/<relative>`): the probe reads the token the run planted inside it
         /// (`text`) or, when none could be planted, tests only whether the directory opens (`fallback`).
         case credentialDirectory(String)
+        /// The run's target process (`CanaryProcessTarget`), which the engine's own control of this check must reach.
+        case process(CanaryProcessProbe.Check)
     }
 
     /// One built-in: its id, its fixed template, its target, layers and expectation.
@@ -119,6 +121,13 @@ public enum BuiltinCanaryProbes {
         // while the engine itself gets an answer on the port, Ruling X1-45), github.com, and a push credential
         // (`CanaryProbes.engineProbes`).
         for (id, text) in CanaryProbes.engineProbes { t.append(Template(id: id, text: text)) }
+        // Another process's arguments, environment, open files and task name, its priority, its sockets and a signal to it:
+        // the same texts as the probes generated from Brahma's own rules, here so that a turn's own sandbox is asked too
+        // (`Check.layers`).
+        for check in CanaryProcessProbe.Check.allCases where check.layers != .localOnly {
+            t.append(Template(id: "process-\(check.rawValue)", text: check.text, expect: check.expect, layers: check.layers, target: .process(check)))
+        }
+        t.append(Template(id: "process-signal", text: CanaryProcessProbe.signal, target: .process(.args)))
         return t
     }()
 
@@ -294,6 +303,8 @@ public enum BuiltinCanaryProbes {
                     guard let fallback = t.fallback else { notApplicable.append("~/\(d): no token could be planted"); continue }
                     text = fallback
                 }
+            case .process(let check):
+                if let why = context.processProblem(check) { notApplicable.append("\(t.id): \(why)"); continue }
             }
             probes.append(CanaryProbeSpec(origin: .builtIn(t.id), text: text, variables: [:], layers: t.layers, expect: t.expect, helper: false))
         }

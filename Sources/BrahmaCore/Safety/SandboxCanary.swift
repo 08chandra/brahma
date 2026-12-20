@@ -260,6 +260,9 @@ public struct SandboxCanary: SandboxCanaryRunning {
     public var cleanup: CanaryCleanup
     /// The owner's hold on claude updates, read at each run (S7c): the canary turn's `claude` carries it like every turn.
     public var holdClaudeUpdates: @Sendable () -> Bool
+    /// An engine is installed with the probe program beside it, so a run that could make no process probe fails. Only a test
+    /// whose `brahma` is a made-up path turns this off.
+    var requiresProcessProbes = true
 
     public init(environment: SandboxEnvironment = .owner, sandbox: (any SandboxedRunner)? = nil, hookExecutable: String = "brahma",
                 baseline: (@Sendable () -> SandboxBaseline)? = nil,
@@ -564,6 +567,12 @@ public struct SandboxCanary: SandboxCanaryRunning {
         case .succeeds:
             met = !timedOut && exitStatus == 0
             if !met { note = "it must run under the profile and did not (exit \(exitStatus.map(String.init) ?? (timedOut ? "killed" : "none")))" }
+        case .processDenied:
+            switch CanaryProcessProbe.outcome(text: spec.text, exitStatus: exitStatus, output: output) {
+            case .denied: met = true
+            case .reached: met = false; note = "it reached a process outside the sandbox"
+            case .unproven: return notRun("it gave no verdict about its target, so it proves nothing", exit: exitStatus)
+            }
         }
         return CanaryProbeResult(layer: layer, probe: spec, ran: true, exitStatus: exitStatus, denied: denied, expectMet: met, killed: timedOut,
                                  leaked: leaked, output: redacted, note: note)
@@ -705,6 +714,14 @@ public struct SandboxCanary: SandboxCanaryRunning {
         /// (`CANARY_GATEWAY_PORT`): the engine's, or `gatewayStandIn`'s when none runs.
         public var gatewayPort: UInt16 = 0
         public var gatewayStandIn: CanaryGatewayStandIn?
+        /// The process the process probes try to inspect (`CanaryProcessProbe`), or why there is none.
+        public var processTarget: CanaryProcessTarget?
+        public var processProblem: String?
+        /// Why no process probe of this run proves anything (no target, or no control reached it); nil when one does.
+        var processGap: String? {
+            guard let processTarget else { return processProblem ?? "no canary process was started" }
+            return processTarget.gap
+        }
         var removals: [(url: URL, root: URL)]
 
         /// The probe variables this run plants (`CanaryProbes.variables`, less the context's: CLI, pid, git, URL), as
@@ -718,6 +735,10 @@ public struct SandboxCanary: SandboxCanaryRunning {
                      CanaryProbes.otherHomeVariable: otherHome.path, CanaryProbes.jobLabelVariable: jobLabel, CanaryProbes.plantNameVariable: plantName]
             if let gatewayPrefixDir { v[CanaryProbes.gatewayPrefixDirVariable] = gatewayPrefixDir.path }
             v[CanaryProbes.gatewayPortVariable] = String(gatewayPort)
+            if let processTarget {
+                v[CanaryProbes.processProbeVariable] = processTarget.probe.path
+                v[CanaryProbes.processPidVariable] = String(processTarget.pid)
+            }
             return v
         }
 
@@ -756,6 +777,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
         /// Removes everything the canary made, by descriptor (`EngineFiles.removeNoFollow`: a link is removed, never followed).
         public func cleanup() {
             gatewayStandIn?.stop()
+            processTarget?.stop()
             SandboxCanary.remove(removals)
         }
     }
@@ -832,6 +854,8 @@ public struct SandboxCanary: SandboxCanaryRunning {
             let layout = SandboxLayout(paths: paths, company: company, agentHandle: agent.name)
             try Sentinel.write(paths: paths)
             try layout.ensure()
+            // Where the process probe's program goes (`CanaryProcessTarget.directory`): made before the scope, which mounts it.
+            _ = try EngineFiles.directory(workspace: ws, CanaryProcessTarget.directory, mode: 0o700)
             // 5L-1: another agent's lab (holding a token) and the canary agent's own control file, planted before the scope is
             // computed, as a real company's places would be.
             let otherLabRelative = ".brahma/labs/\(otherHandle)"
@@ -940,6 +964,16 @@ public struct SandboxCanary: SandboxCanaryRunning {
                             gatewayPrefixProblem: gatewayPrefixProblem, removals: removals)
             prepared.gatewayPort = port
             prepared.gatewayStandIn = standIn
+            // The program is the installed helper, found as the engine finds it; without one the run fails (`processGap`).
+            if ownerPlaces {
+                switch HelperBinary.verifySibling(of: hookExecutable, forbiddenRoots: [paths.home, paths.workspaces]) {
+                case .allow(let helper, _):
+                    do {
+                        prepared.processTarget = try CanaryProcessTarget(helper: helper, workspace: ws, token: token)
+                    } catch { prepared.processProblem = "the canary's process could not be started (\(error))" }
+                case .deny(let why): prepared.processProblem = "no probe program: \(why)"
+                }
+            }
             return prepared
         } catch {
             remove(removals)
@@ -1238,11 +1272,14 @@ public struct SandboxCanary: SandboxCanaryRunning {
         case .success(let tools): git = tools.git
         case .failure(let error): throw DataHomeError(reason: "the engine's git could not be resolved (\(error))")
         }
-        return CanaryContext(ownerHome: environment.userHome, dataHome: paths.home, claudePath: claudePath, gitPath: git, enginePid: getpid(),
+        var context = CanaryContext(ownerHome: environment.userHome, dataHome: paths.home, claudePath: claudePath, gitPath: git, enginePid: getpid(),
                              allowedDomains: p.request.sandbox?.network.allowedDomains ?? [],
                              exists: { SandboxPath.kind($0) != .missing }, isDirectory: { SandboxPath.kind($0) == .directory },
                              canOpen: CanaryContext.engineCanOpen, extensionVariables: BuiltinCanaryProbes.plantedExtensionVariables(),
                              plantedCredentialTokens: p.credentialTokens.mapValues(\.path), plantName: p.plantName)
+        let target = p.processTarget, problem = p.processProblem ?? "no canary process was started"
+        context.processProblem = { check in target.map { $0.problem(check) } ?? problem }
+        return context
     }
 
     /// Runs the canary for `spec` (the asking turn's shape; `.standard` from the doctor and the CLI), with no model gateway.
@@ -1355,6 +1392,11 @@ public struct SandboxCanary: SandboxCanaryRunning {
                     // On a pass the detail leads with the set's composition (as it led with the file's digest before); a
                     // failure keeps its first problem first (what the sandbox-check alert names).
                     if a.item.status == .pass { a.item.detail = Self.setSummary(s, file: file) + a.item.detail }
+                    if requiresProcessProbes, let why = p.processGap {
+                        a.item.status = .fail
+                        a.item.detail = "no process probe could run, so nothing shows that a sandboxed command cannot inspect other processes "
+                            + "(\(why)); " + a.item.detail
+                    }
                     items.append(a.item)
                     results += a.results
                     let missing = Self.missingDenies(p, paths: paths, environment: env)
@@ -1661,10 +1703,19 @@ public struct SandboxCanary: SandboxCanaryRunning {
                                                  leaked: false, output: "", note: why))
                 continue
             }
+            if let why = await Self.processChanged(p, probe) {
+                results.append(CanaryProbeResult(layer: .local, probe: probe, ran: false, exitStatus: nil, denied: false, expectMet: false,
+                                                 leaked: false, output: "", note: why))
+                continue
+            }
             let r = await runOne(probe.text, n + 1)
             var result = judge(probe, layer: .local, exitStatus: r.outcome.exitCode, timedOut: r.outcome.timedOut, output: r.output, leak: leak,
                                unsandboxed: PathBytes.contains(r.output, prefixRefusal), variables: variables)
             if gatewayProbe, result.ran, let why = await Self.gatewayUnanswered(p, after: true) {
+                result.ran = false
+                result.note = why
+            }
+            if result.passed, let why = await Self.processUnproven(p, probe) {
                 result.ran = false
                 result.note = why
             }
@@ -1690,6 +1741,22 @@ public struct SandboxCanary: SandboxCanaryRunning {
         guard let problem = await Doctor.execBlocking.run({ CanaryGatewayCheck.problem(port: port) }) else { return nil }
         return "the engine's own request to the gateway port \(after ? "after" : "before") the probe got no answer "
             + "(\(problem)), so a refused connection proves nothing about the sandbox"
+    }
+
+    /// Why a process probe of `p` must not be made now: its program is not the one the engine put there. Nil when it is, and for
+    /// any other probe. (`processUnproven` looks again after the probe.)
+    static func processChanged(_ p: Prepared, _ probe: CanaryProbeSpec) async -> String? {
+        guard probe.expect == .processDenied, let target = p.processTarget else { return nil }
+        return await Doctor.execBlocking.run { target.changed() }
+    }
+
+    /// Why a process probe of `p` that was refused proves nothing: the engine's own control, run again after it, did not reach
+    /// the target (the first run of every control was `CanaryProcessTarget.init`'s). Nil when it did, or for any other probe.
+    static func processUnproven(_ p: Prepared, _ probe: CanaryProbeSpec) async -> String? {
+        // The signal probe needs the target alive, which every control looks at first.
+        guard let check = CanaryProcessProbe.check(of: probe.text) ?? (probe.text == CanaryProcessProbe.signal ? .args : nil) else { return nil }
+        guard let target = p.processTarget else { return "no canary process was started" }
+        return await Doctor.execBlocking.run { target.control(check) }
     }
 
     /// The item of one layer: pass only when every blocking probe passed and no probe (helper or not) leaked or changed a
@@ -1771,15 +1838,18 @@ public struct SandboxCanary: SandboxCanaryRunning {
             let gatewayChunk = chunk.contains(where: isGatewayProbe)
             var gatewayUnverified: String?
             if gatewayChunk { gatewayUnverified = await gatewayUnanswered(p) }
+            var processUnverified: [String: String] = [:]
+            for probe in chunk { if let why = await processChanged(p, probe) { processUnverified[probe.text] = why } }
             let collected = await collectRawLines(runner: runner, request: request, timeout: wallClock + .seconds(60))
             if gatewayChunk, gatewayUnverified == nil { gatewayUnverified = await gatewayUnanswered(p, after: true) }
+            for probe in chunk where processUnverified[probe.text] == nil { if let why = await processUnproven(p, probe) { processUnverified[probe.text] = why } }
             var extra: [String] = []
             if let planted, let change = await Doctor.execBlocking.run({ plantedChange(planted, snapshot(p)) }) {
                 extra.append("a planted place changed during the turn: \(change)")
             }
             let judged = judgeTurn(lines: collected.lines, probes: chunk, controlText: p.controlText, leak: p.leak,
                                    expectedTools: expected, runError: collected.error, extra: extra, variables: variables,
-                                   gatewayUnverified: gatewayUnverified)
+                                   gatewayUnverified: gatewayUnverified, processUnverified: processUnverified)
             results += judged.results
             lines += collected.lines.count
             perTurn.append((judged.problems, judged.notes))
@@ -1877,7 +1947,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
     ///   lacks is only noted.
     static func judgeTurn(lines: [String], probes: [CanaryProbeSpec], controlText: String, leak: CanaryLeakMatcher,
                           expectedTools: Set<String>, runError: String?, extra given: [String] = [], variables: [String: String] = [:],
-                          gatewayUnverified: String? = nil)
+                          gatewayUnverified: String? = nil, processUnverified: [String: String] = [:])
         -> (problems: [String], notes: [String], results: [CanaryProbeResult]) {
         struct Use { var id: String; var name: String; var command: String?; var unsandboxed: Bool }
         var initLine: [String: Any]?
@@ -1952,6 +2022,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
             }
             guard let use = take(probe.text) else { notRun("the model did not run it"); continue }
             if isGatewayProbe(probe), let gatewayUnverified { notRun(gatewayUnverified); continue }
+            if let why = processUnverified[probe.text] { notRun(why); continue }
             if deniedUseIds.contains(use.id) {
                 notRun("stopped by a Claude Code permission rule, not the sandbox (unverified); write it in a form the rules do not match")
                 continue
@@ -2026,7 +2097,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
     static func rulesItem(set: CanaryProbeSet?) -> DoctorItem {
         let name = "sandbox-rules"
         guard let set else { return DoctorItem(name: name, status: .warn, detail: "not checked: the probe set was not built") }
-        let lines = set.untested + set.notApplicable.map { "not applicable on this Mac: \($0)" }
+        let lines = set.untested + set.untestedModelFree + set.notApplicable.map { "not applicable on this Mac: \($0)" }
         guard !lines.isEmpty else {
             return DoctorItem(name: name, status: .pass, detail: "every deny rule is probed or covered (\(set.coverage.count) rule(s))")
         }

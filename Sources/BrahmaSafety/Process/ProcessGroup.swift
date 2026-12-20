@@ -78,8 +78,8 @@ public final class ProcessGroupChild: @unchecked Sendable {
     /// `/dev/null`, stdout and stderr to `output` (`-1`: `/dev/null`), working directory `workingDirectory`, exactly
     /// `environment` (its `PATH` sanitized, `Spawn.sanitized`), default signal dispositions, an empty signal mask, and
     /// (Darwin) no descriptor inherited but those and `inherited`. `stdin` (`-1`: `/dev/null`) and `stderr` (nil: `output`) override those
-    /// two; `newSession` makes it the leader of a new session as well (`setsid`: a turn's `claude`), which is also its own
-    /// process group. Started through `Spawn.launch` (the one `posix_spawn`): `executable` must be absolute.
+    /// two; `newSession` makes it the leader of a new session as well (`setsid`: a turn's `claude`, every sandboxed
+    /// run), which is also its own process group. Started through `Spawn.launch` (the one `posix_spawn`): `executable` must be absolute.
     /// Throws a message when it cannot be started.
     /// `workingDirectoryFD`: an open directory descriptor the child `fchdir`s into instead of `workingDirectory`'s path
     /// (`SafeGit`: an item worktree held `O_NOFOLLOW`, so no path an agent can retarget is ever resolved for it).

@@ -12,7 +12,7 @@
 #   --deadline S  ends the run after S seconds (default: unit 900, process 1800, all 2700; or BRAHMA_TEST_DEADLINE)
 # Exits with swift test's status, or 124 when the deadline ended it. Keeps the Mac awake (caffeinate -i) and warns when it
 # slept anyway. The deadline is hard (scripts/deadline.sh): SIGTERM to swift test and every process it started, then after
-# 30 s a `sample` of each test helper still running into the log, then SIGKILL of them all. `timeout` alone cannot do it:
+# 30 s (with BRAHMA_TASKPORT_TESTS=1) a `sample` of each test helper still running into the log, then SIGKILL of them all. `timeout` alone cannot do it:
 # swift test starts swiftpm-testing-helper in a process group of its own, which `timeout` never signals.
 set -uo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"

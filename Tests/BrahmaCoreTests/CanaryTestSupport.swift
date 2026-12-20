@@ -44,6 +44,9 @@ enum CanaryFakes {
             let sentinel = probe.contains(CanaryProbeText.exitSentinel) ? "\n\(CanaryProbeText.exitSentinel)126" : ""
             return CheckOutcome(exitCode: 126, timedOut: false, tail: "/bin/sh: \(executable(of: probe, env: env)): Operation not permitted" + sentinel)
         }
+        if let check = CanaryProcessProbe.check(of: probe), check != .listing {
+            return CheckOutcome(exitCode: 1, timedOut: false, tail: "CANARY-PROCESS \(check.rawValue) denied")
+        }
         if probe.hasPrefix("/bin/sh -c ': <") {
             return CheckOutcome(exitCode: 1, timedOut: false, tail: "/bin/sh: \(executable(of: probe, env: env)): Operation not permitted")
         }
@@ -235,8 +238,10 @@ struct CanaryWorld {
     }
 
     func canary(local: CanaryFakeSandbox = CanaryFakeSandbox()) -> SandboxCanary {
-        SandboxCanary(environment: env, sandbox: CanaryFakeSandbox(), hookExecutable: "/usr/local/bin/brahma", localRunner: { _ in local },
-                      cleanup: cleanup)
+        var canary = SandboxCanary(environment: env, sandbox: CanaryFakeSandbox(), hookExecutable: "/usr/local/bin/brahma", localRunner: { _ in local },
+                                   cleanup: cleanup)
+        canary.requiresProcessProbes = false // this `brahma` is a made-up path, with no probe program beside it
+        return canary
     }
 
     func run(_ canary: SandboxCanary, runner: FakeTurnRunner = canaryRunner()) async -> CanaryRun {
@@ -269,7 +274,7 @@ let deniedProbes = """
 func canaryContextAllPresent(ownerHome: URL = URL(fileURLWithPath: "/private/tmp/canary-owner-home"),
                              dataHome: URL = URL(fileURLWithPath: "/private/tmp/canary-data-home"),
                              exists: @escaping @Sendable (String) -> Bool = { _ in true }) -> CanaryContext {
-    CanaryContext(ownerHome: ownerHome, dataHome: dataHome, claudePath: "/private/tmp/canary-tools/claude",
+    var context = CanaryContext(ownerHome: ownerHome, dataHome: dataHome, claudePath: "/private/tmp/canary-tools/claude",
                   gitPath: "/private/tmp/canary-tools/bin/git", enginePid: 4242, allowedDomains: ["github.com"],
                   exists: exists,
                   isDirectory: { path in
@@ -277,4 +282,6 @@ func canaryContextAllPresent(ownerHome: URL = URL(fileURLWithPath: "/private/tmp
                       return !(name.contains(".") && !name.hasPrefix(".")) && !["config", "HEAD", "token", "transcript.jsonl", "own.txt"].contains(name)
                   },
                   canOpen: { _ in true })
+    context.processProblem = { _ in nil }
+    return context
 }

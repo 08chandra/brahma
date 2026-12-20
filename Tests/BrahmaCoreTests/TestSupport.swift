@@ -137,6 +137,11 @@ enum Toolchain {
         FileManager.default.isExecutableFile(atPath: developerDir + "/usr/bin/xcodebuild")
             && FileManager.default.isExecutableFile(atPath: "/usr/bin/sandbox-exec")
     }
+    /// `BRAHMA_TASKPORT_TESTS=1`: the tests may ask, outside a sandbox, for another program's task port, or freeze one
+    /// (`task_for_pid`, `pid_suspend`, `pid_resume`). With developer mode off macOS then opens a password dialog and holds the
+    /// call until a person answers, so these calls are never made without it.
+    static let taskPortTests = ProcessInfo.processInfo.environment["BRAHMA_TASKPORT_TESTS"] == "1"
+    static let taskPortReason: Comment = "not run: the call can open a macOS password dialog; opt in with BRAHMA_TASKPORT_TESTS=1"
 }
 
 /// 3a's orchestration tests run their companies on the Workspace profile; the Sandboxed profile (5-lite's default for new
