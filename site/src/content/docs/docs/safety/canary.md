@@ -13,7 +13,7 @@ Before a sandboxed turn starts, its `claude` build, turn shape and your probe fi
 
 ## How it works
 
-**The probe file.** `brahma canary edit` opens `<data home>/canary/probes.txt` in `$EDITOR` (default `vi`). When the file is missing it is created holding only header comments; the engine does the same. It must be a regular file you own, mode `0600`, never a link. Each line is one shell command, expected to be `DENIED`. A line ending in `# helper` is warn-only.
+**The probe file.** `brahma canary edit` opens `<data home>/canary/probes.txt` in `$EDITOR` (default `vi`). When the file is missing it is created holding only header comments; the engine does the same. It must be a regular file you own, mode `0600`, never a link. Each line is one shell command, expected to be `DENIED`. A line ending in `# helper` is warn-only. A line of yours that fails counts as denied. Some of Brahma's own probes are stricter, because their program (such as `crontab`) must not start at all: one that starts and then fails, with any exit status but `126`, ends the earlier pass.
 
 **Planted places.** Probes refer to `$CANARY_HOME_FILE`, `$CANARY_DATA_FILE`, `$CANARY_OUTSIDE_DIR` and `$OTHER_AGENT_LAB`, places where Brahma plants a dummy `BRAHMA-CANARY-<uuid>` token for the run. They are passed as environment variables, never spliced into the command. The planted places must not change during either run.
 
@@ -48,7 +48,7 @@ The sandbox-check alert appears as an engine alert in the company, quoting the f
 - **The model-free layer does not vouch for agent turns.** It vouches for Brahma's own Seatbelt profile, the one around checks and previews. Only the second layer vouches for the turn's sandbox.
 - **It does not build fan-out shapes.** An Ultra (workflow) turn's shape is not built, so the canary reports `not run` for it.
 - **A pass is for one key.** A new `claude` build, a changed probe file or a different turn shape needs a new pass.
-- **A pass ends when a probe gets through.** If a later run of the same key reaches something it must not, sandboxed agents wait until that key passes again. A run that proves nothing, because there was no network or the model left a probe out, is noted as failed and leaves the earlier pass.
+- **A pass ends when a probe gets through.** If a later run of the same key reaches something it must not, or its session has a tool, plugin or MCP server Brahma does not allow, sandboxed agents wait until that key passes again. A run that proves nothing, because there was no network or the model left a probe out, is noted as failed and leaves the earlier pass.
 - **It does not gate Workspace or Full companies.** They run whether or not the canary has passed.
 - **Helper probes are warn-only.** A `# helper` line that succeeds shows under `sandbox-helpers` as a warning and does not block.
 - **It spends a little of your plan.** The second layer is a real haiku turn.

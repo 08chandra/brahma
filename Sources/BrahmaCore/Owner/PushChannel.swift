@@ -45,7 +45,7 @@ public enum PushError: Error, Equatable, Sendable, CustomStringConvertible {
         case .badTopic: "the topic may use only letters, digits, - and _ (1 to 64 characters)"
         case .missingCredential(let name): "the \(name) is not set for phone alerts"
         case .badCredential(let name): "the \(name) must be printable ASCII with no spaces or control characters"
-        case .credentialUnavailable(let name): "the vault could not read \(name) for phone alerts"
+        case .credentialUnavailable(let name): "the vault could not read \(name); run brahma secret load"
         case .tokenForOtherServer: "the ntfy token was stored for another server; set it again with --token-stdin"
         case .notConfigured: "phone alerts are off"
         }
@@ -60,6 +60,16 @@ public enum OwnerCredential {
     public static let ntfyToken = "NTFY_TOKEN"
     public static let pushoverAppToken = "PUSHOVER_APP_TOKEN"
     public static let pushoverUserKey = "PUSHOVER_USER_KEY"
+    static let all = [ntfyToken, pushoverAppToken, pushoverUserKey]
+
+    /// The credentials `provider`'s alerts use (none while alerts are off).
+    static func names(for provider: PushProvider?) -> [String] {
+        switch provider {
+        case .ntfy: [ntfyToken]
+        case .pushover: [pushoverAppToken, pushoverUserKey]
+        case nil: []
+        }
+    }
 
     /// The ONE place an owner credential is read from the vault (the engine's dispatcher and `brahma push test` both come
     /// here). Nil when it is not stored; `credentialUnavailable` when the vault cannot answer (the push fails and is retried

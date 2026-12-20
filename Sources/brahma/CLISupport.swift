@@ -185,8 +185,10 @@ func requireOwnerShell(quietly: Bool = false) throws -> OwnerPrincipal {
     let paths = BrahmaPaths.fromEnvironment()
     let running = Store.recordedTurnLeaders(paths: paths)
     if let why = agentTurnRefusal(runningTurnPids: running) { throw refuse(why) }
-    guard OwnerKey.verify(paths: paths, store: try ownerKeyStore(for: paths)) else {
-        throw refuse("owner key missing or invalid; run 'brahma owner init' in Terminal or open the app")
+    switch OwnerKey.check(paths: paths, store: try ownerKeyStore(for: paths)) {
+    case .valid: break
+    case .invalid: throw refuse("owner key missing or invalid; run 'brahma owner init' in Terminal or open the app")
+    case .unreadable(let why): throw refuse(OwnerKey.unreadableText(why))
     }
     // The key is keyed on the canonical data home; the database we are about to open must really live in it.
     guard OwnerKey.databaseIsInsideHome(paths: paths) else {

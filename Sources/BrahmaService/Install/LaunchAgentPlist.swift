@@ -73,7 +73,7 @@ public enum LaunchAgentPlist {
         let name = program.lastPathComponent, dir = program.deletingLastPathComponent().path
         func usable(outside roots: [URL]) -> Bool { ToolPaths.lookup(name, path: dir, forbiddenRoots: roots) != nil }
         if usable(outside: [paths.home, paths.workspaces]) { return nil }
-        let move = "move Brahma.app to /Applications and open it from there"
+        let move = "copy Brahma.app to /Applications and open it from there"
         for (what, root) in [("data folder", paths.home), ("workspaces folder", paths.workspaces)]
         where usable(outside: []) && !usable(outside: [root]) {
             return "the engine program \(program.path) is inside Brahma's \(what) \(root.path), where agents work; \(move)"

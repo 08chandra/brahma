@@ -113,6 +113,9 @@ import Glibc
         #expect(served.status == 200, "\(served.text)")
         hold.open()
         try await rig.settle()
+        // The answer reaches the caller before its charge settles, so the turn may have closed first (`correctClosedTurn`).
+        #expect(await eventually { (try? rig.store.writer.read { db in
+            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM gatewayCharge WHERE state = 'reserved'") }) == 0 }, "the charge never settled")
         let turn = try #require(try rig.turns(eng).last)
         #expect(turn.outcome == .succeeded)
         #expect(turn.authRoute == "gateway" && turn.runtime == "claude")

@@ -31,8 +31,8 @@ protocol KeychainItems: Sendable {
     func attributes(service: String, account: String) -> (status: OSStatus, items: [KeychainItemAttributes])
     /// The item's data; `interactive`: macOS may ask the owner, otherwise a read that would ask fails.
     func data(service: String, account: String, interactive: Bool) -> (status: OSStatus, data: Data?)
-    /// Changes one item's data and attribute in place. Never asks.
-    func update(service: String, account: String, data: Data, generic: Data) -> OSStatus
+    /// Changes one item's attribute in place, and its data when given. Never asks.
+    func update(service: String, account: String, data: Data?, generic: Data) -> OSStatus
     func add(service: String, account: String, data: Data, generic: Data?, access: KeychainItemAccess) throws -> OSStatus
     /// Throws when an item with `access` could not be made: asked before the old item is removed.
     func validate(_ access: KeychainItemAccess) throws
@@ -121,8 +121,9 @@ struct SystemKeychainItems: KeychainItems {
         return (status, status == errSecSuccess ? out as? Data : nil)
     }
 
-    func update(service: String, account: String, data: Data, generic: Data) -> OSStatus {
-        let changes: [String: Any] = [kSecValueData as String: data, kSecAttrGeneric as String: generic]
+    func update(service: String, account: String, data: Data?, generic: Data) -> OSStatus {
+        var changes: [String: Any] = [kSecAttrGeneric as String: generic]
+        if let data { changes[kSecValueData as String] = data }
         return locked {
             withoutQuestions { sec("SecItemUpdate") { SecItemUpdate(query(service, account) as CFDictionary, changes as CFDictionary) } }
         }

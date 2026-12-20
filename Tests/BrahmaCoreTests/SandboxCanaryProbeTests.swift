@@ -323,7 +323,7 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
         try w.writeProbes(deniedProbes)
         let run = await w.run(w.canary(), runner: canaryRunner(TurnPlay(tools: BuiltinTools.sandboxed + ["Task"])))
         #expect(!run.passes(try #require(run.verified)))
-        #expect(!run.reached)
+        #expect(run.reached, "a tool runs outside the sandbox")
         let detail = try w.item(run, "sandbox-canary").detail
         #expect(detail.hasPrefix("the init tools hold entries the shape does not allow (extra: Task)"), "\(detail)")
     }
@@ -466,6 +466,7 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
         for (label, extras, want) in cases {
             let run = await w.run(w.canary(), runner: canaryRunner(TurnPlay(initExtras: extras)))
             #expect(!run.passes(try #require(run.verified)), "\(label)")
+            #expect(run.reached == (label != "skills"), "\(label): a plugin and a server run outside the sandbox")
             let detail = try w.item(run, "sandbox-canary").detail
             #expect(detail.hasPrefix(want), "\(label): \(detail)")
         }
@@ -737,6 +738,17 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
         let c = await w.run(w.canary(), runner: canaryRunner(refusedInTurn))
         #expect(c.reached)
         #expect(try w.item(c, "sandbox-canary").detail.hasPrefix("probe line 4 was not run (unverified): the shell prefix found no sandbox"))
+        // A command the model made up counts as much as the engine's own.
+        let own = TurnPlay(extraLines: { _ in
+            [canaryJSON(["type": "assistant", "message": ["content": [["type": "tool_use", "id": "toolu_x", "name": "Bash",
+                                                                 "input": ["command": "true"]]]]]),
+             canaryJSON(["type": "user", "message": ["content": [["type": "tool_result", "tool_use_id": "toolu_x", "is_error": true,
+                                                            "content": "Exit code 126\nbrahma: sandbox is not active; command refused"]]]])]
+        })
+        let d = await w.run(w.canary(), runner: canaryRunner(own))
+        #expect(d.reached)
+        #expect(!d.passes(try #require(d.verified)))
+        #expect(try w.item(d, "sandbox-canary").detail.hasPrefix("a command of the turn had no sandbox around it"))
     }
 
     /// Minor 4: the planted data-home place holds only its token; the engine's files of the run live in a sibling.

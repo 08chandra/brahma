@@ -49,8 +49,12 @@ extension Store {
     private func loadSecretValues(companyId: String, vault: any SecretVault,
                                   missing: (SecretMeta) throws -> Void) throws -> [(name: String, value: String)] {
         var short = Set<String>()
+        // The app's gates: what its store holds for a row (saved here, or read with the owner's answer) is not read again, since
+        // the item is `brahma`'s and a quiet read of it fails for good.
+        let held = vault is any DelegatedSecretVault ? redactor.cachedValues() : [:]
         let values: [(name: String, value: String)] = try secrets(companyId: companyId).compactMap { meta in
-            guard let value = try vault.value(companyId: companyId, name: meta.name) else {
+            let own = held["\(companyId):\(meta.name)"].flatMap { $0.updatedAt == meta.updatedAt ? $0.value : nil }
+            guard let value = try own ?? vault.value(companyId: companyId, name: meta.name) else {
                 try missing(meta)
                 return nil
             }

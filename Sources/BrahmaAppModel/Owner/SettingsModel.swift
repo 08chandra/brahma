@@ -331,6 +331,12 @@ public final class SettingsModel {
         let (store, transport) = (self.store, pushTransport)
         message = nil
         do {
+            if let delegated = vault as? any DelegatedSecretVault {
+                try await Task.detached { try delegated.sendTestAlert() }.value
+                error = nil
+                message = "Test alert sent."
+                return
+            }
             let result = try await PushDispatcher.sendTest(store: store, vault: vault, transport: transport)
             if result.ok {
                 error = nil
@@ -338,6 +344,8 @@ public final class SettingsModel {
             } else {
                 error = "The test alert failed: " + (result.status.map { "HTTP \($0)" } ?? result.error ?? "no answer")
             }
+        } catch let e as WorkError {
+            error = e.message
         } catch let e as PushError {
             error = e.description
         } catch {

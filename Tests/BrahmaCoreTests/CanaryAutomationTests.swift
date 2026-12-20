@@ -395,7 +395,10 @@ struct AutoWorld {
         bare.unsandboxed = true
         #expect(bare.reached)
         #expect(Self.probe(0, "", expect: .execRefused).reached)
-        #expect(!Self.probe(1, "", expect: .execRefused).reached, "it may have failed for another reason")
+        #expect(Self.probe(1, "", expect: .execRefused).reached, "it started, whatever it then failed of")
+        #expect(!Self.probe(126, "", expect: .execRefused).reached, "the shell's own refusal, in other words")
+        #expect(!Self.probe(127, "", expect: .execRefused).reached, "not found: not run")
+        #expect(!Self.probe(nil, "", expect: .execRefused, ran: false).reached)
         #expect(!Self.probe(0, "", expect: .noModelCall).reached, "no model answered")
         #expect(!Self.probe(1, "", expect: .succeeds).reached)
         #expect(!Self.probe(1, "Operation not permitted").reached)

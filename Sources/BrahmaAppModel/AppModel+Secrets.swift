@@ -1,5 +1,7 @@
 import Foundation
 import BrahmaCore
+import BrahmaKeychain
+import BrahmaService
 
 extension AppModel {
     /// The banner when the app has no secret store (an engine sentence: `EngineLabels.noSecretStoreBanner`).
@@ -8,7 +10,16 @@ extension AppModel {
     /// Updates `secretsBanner`: the engine service's held secrets (`EngineStatusReport.secretsHeldNames`: its redactor is the
     /// one agents run under), then this app's own store's redactor (in-memory; counts the secrets only while held).
     public func refreshSecrets() {
-        secretsBanner = engineSecretsHoldText ?? store.secretsHoldText() ?? (displayGatesUnread ? Self.displayGateUnreadBanner : nil)
+        secretsBanner = engineSecretsHoldText ?? store.secretsHoldText() ?? engineAlertsText
+            ?? (displayGatesUnread ? Self.displayGateUnreadBanner : nil)
+    }
+
+    /// Only a phone-alert credential can't be read: nothing is held, but no alert goes out until the owner loads it.
+    nonisolated static let alertsUnreadBanner = "Brahma can't read the credentials for your phone alerts, so none are sent. Press Load secrets (macOS may ask you to allow it)."
+
+    var engineAlertsText: String? {
+        guard let names = engine?.report?.alertCredentialsUnread, !names.isEmpty else { return nil }
+        return Self.alertsUnreadBanner
     }
 
     /// The service's hold, in the store's words (the names, never a value).
@@ -53,5 +64,13 @@ extension AppModel {
         if let result, !result.failed.isEmpty {
             secretsBanner = "Brahma still can't read: " + result.failed.map(\.name).joined(separator: ", ") + ". Agents stay paused."
         }
+    }
+}
+
+extension PlatformSecretVault.Selection {
+    /// The vault the app saves through: for the Keychain, `brahma` stores and removes (`HelperSecretVault`); a file store (a demo
+    /// home) belongs to no program, so the app writes it itself.
+    package func saving(through helper: OwnerHelper) -> any SecretVault {
+        kind == .keychain ? HelperSecretVault(reading: vault, helper: helper) : vault
     }
 }

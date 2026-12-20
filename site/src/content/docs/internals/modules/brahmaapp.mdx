@@ -23,7 +23,7 @@ This target has no public symbols, so there is no API reference for it. The type
 ## How it connects
 
 - **Calls BrahmaAppModel.** `61` of the `65` files import it. `AppDelegate` builds the `AppModel` and its `EngineConnection`; `MenuBarContent` renders `model.menuBar`; `UNNotificationPoster` implements `NotificationPosting`; every colour in `BrahmaTheme` reads `ThemeHex`.
-- **Calls BrahmaKeychain.** Only `AppDelegate` imports it: `PlatformOwnerKeyStore.resolve` for the owner key, and `PlatformSecretVault.resolve` twice, non-interactive for the engine and interactive for the owner's "Load secrets".
+- **Calls BrahmaKeychain.** Only `AppDelegate` imports it: `PlatformOwnerKeyStore.resolve` for the owner key, and `PlatformSecretVault.resolve` twice, non-interactive for background reads and interactive for the owner's "Load secrets". Over the Keychain both are wrapped in `HelperSecretVault` (BrahmaService), so saves and removals run the bundled `brahma`.
 - **Calls BrahmaMapKit.** `AgentMapPanel` mounts an `OrgView`; `Harness` finds the `MapSKView` for `--map-bench`.
 - **Calls BrahmaCore directly** for the model types the views show, for example `EmergencyStop.buttonTitle` in the menu and `BrahmaPaths.fromEnvironment()` at boot.
 - **Called by nothing.** It is an executable target; `Package.swift` lists its dependencies as `BrahmaAppModel`, `BrahmaKeychain` and `BrahmaMapKit`.

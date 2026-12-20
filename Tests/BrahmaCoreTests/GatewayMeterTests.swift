@@ -61,6 +61,68 @@ import GRDB
         func charges() throws -> [ModelGatewayRig.ChargeRow] { try ModelGatewayRig.charges(store) }
     }
 
+    /// The same for an item that landed meanwhile: its outcome fact, which `brahma results` reads, gets the difference. A request
+    /// made after the landing is not in the fact, and does not change it.
+    @Test func aChargeSettledAfterTheLandingCorrectsTheFact() throws {
+        let rig = try Rig()
+        let item = try rig.store.createWorkItem(companyId: rig.companyId, by: .owner, draft: WorkItemDraft(type: .task, title: "T"))
+        func reserve() throws -> GatewayMeter.Reservation {
+            try rig.meter.reserve(rig.grant(item: item.id), model: "claude-opus-5-5", maxTokens: Self.small.maxTokens, body: Self.ascii(Self.small.bytes))
+        }
+        func fact() throws -> Double { try #require(try rig.store.itemFact(itemId: item.id)).meteredUSD }
+        let first = try reserve(), second = try reserve()
+        func land(_ at: Date) throws { try rig.store.writer.write { db in try OutcomeFactsObserver.fact(db: db, item: item, now: at).save(db) } }
+        try land(Rig.noon)
+        var now = try fact()
+        #expect(abs(now - 2 * Self.small.usd) < 1e-9, "\(now)")
+        rig.meter.settle(first, usage: GatewayUsage(inputTokens: 0, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0))
+        rig.meter.release(second)
+        now = try fact()
+        #expect(abs(now - 0.002) < 1e-9, "\(now)")
+        let late = try reserve()
+        try land(Rig.noon.addingTimeInterval(-60))
+        let before = try fact()
+        rig.meter.release(late)
+        #expect(try fact() == before)
+    }
+
+    /// A charge that settles after its turn has closed corrects the closed row, which held the estimate; an open turn is summed
+    /// at its own end, and another turn's row is left alone.
+    @Test func aChargeSettledAfterItsTurnCorrectsTheTurn() throws {
+        let rig = try Rig(), g = rig.grant()
+        let agent = try rig.store.hire(companyId: rig.companyId, name: "eng", role: "engineer", model: "haiku")
+        func turn(_ id: String, metered: Double?) throws {
+            try rig.store.writer.write { db in
+                try Turn(id: id, agentId: agent.id, companyId: rig.companyId, startedAt: Rig.noon, endedAt: Rig.noon, outcome: .succeeded,
+                         meteredUSD: metered).insert(db)
+            }
+        }
+        func metered(_ id: String) throws -> Double? { try rig.store.writer.read { db in try Turn.fetchOne(db, key: id)?.meteredUSD } }
+        func reserve() throws -> GatewayMeter.Reservation {
+            try rig.meter.reserve(g, model: "claude-opus-5-5", maxTokens: Self.small.maxTokens, body: Self.ascii(Self.small.bytes))
+        }
+        let first = try reserve(), second = try reserve(), third = try reserve()
+        try turn("turn-1", metered: 3 * Self.small.usd)
+        try turn("turn-2", metered: 7)
+        rig.meter.settle(first, usage: GatewayUsage(inputTokens: 0, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0))
+        var now = try #require(try metered("turn-1"))
+        #expect(abs(now - (0.002 + 2 * Self.small.usd)) < 1e-9, "\(now)")
+        rig.meter.release(second)
+        rig.meter.settle(third, usage: nil)
+        now = try #require(try metered("turn-1"))
+        #expect(abs(now - (0.002 + Self.small.usd)) < 1e-9, "\(now)")
+        #expect(try metered("turn-2") == 7)
+
+        let open = try Rig()
+        let charge = try open.meter.reserve(open.grant(), model: "claude-opus-5-5", maxTokens: 10, body: Self.ascii(30))
+        let other = try open.store.hire(companyId: open.companyId, name: "eng", role: "engineer", model: "haiku")
+        try open.store.writer.write { db in
+            try Turn(id: "turn-1", agentId: other.id, companyId: open.companyId, startedAt: Rig.noon, outcome: .inProgress).insert(db)
+        }
+        open.meter.settle(charge, usage: nil)
+        #expect(try open.store.writer.read { db in try Turn.fetchOne(db, key: "turn-1")?.meteredUSD } == nil)
+    }
+
     static let opus = PriceBook.pinned["anthropic/claude-opus-5-5"]!
 
     /// Opus, 1000 output tokens, 3000 body bytes: 1000 input tokens at the cache-write rate ($8) + 1000 at $20 = $0.028.
@@ -432,6 +494,20 @@ import GRDB
         return await eventually(within: seconds) { done.with { $0 } }
     }
 
+    /// The client hangs up mid-stream, and the connection ends. The gateway notices a hang-up only when it writes the next event
+    /// and fails, and the first write after one may still be taken, so events keep coming, as a provider's do. (While the
+    /// provider is quiet the request waits: at most its idle limit, `EgressUpstreamTransport.idleTimeout`, or the turn's end
+    /// and grace, `TurnTokenRegistryTests.inFlightStreamCutAfterGrace`.)
+    static func hangUp(_ peer: TestPeer, _ served: Task<Void, Never>, _ feed: UpstreamFeed) async -> Bool {
+        let done = Locked(false)
+        Task { await served.value; done.with { $0 = true } }
+        peer.close()
+        return await eventually(within: 60) {
+            feed.send(deltaEvent)
+            return done.with { $0 }
+        }
+    }
+
     /// Starts a streamed request on `feed` and reads its head and first event (the reservation is open meanwhile).
     static func startStream(_ rig: ModelGatewayRig, _ feed: UpstreamFeed, token: GatewayToken) async throws -> (TestPeer, Task<Void, Never>) {
         let (peer, served) = rig.connect()
@@ -458,9 +534,7 @@ import GRDB
         let rig = try ModelGatewayRig([.feed(status: 200, headers: ["content-type": "text/event-stream"], feed)])
         let (peer, served) = try await Self.startStream(rig, feed, token: rig.grant())
         #expect(try rig.charges().map(\.state) == ["reserved"], "still streaming: the reservation is open")
-        peer.close()
-        feed.send(Self.deltaEvent)   // cannot be written: the gateway stops relaying and settles
-        #expect(await Self.ends(served), "the connection never ended")
+        #expect(await Self.hangUp(peer, served, feed), "the connection never ended")
         try await Self.expectChargedTheReservation(rig)
         #expect(rig.logLines.contains { $0.contains("settled at estimate: stream ended early") }, "\(rig.logLines)")
         feed.finish()
@@ -538,9 +612,7 @@ import GRDB
         let token = rig.grant()
         for (index, feed) in feeds.enumerated() {
             let (peer, served) = try await Self.startStream(rig, feed, token: token)
-            peer.close()
-            feed.send(Self.deltaEvent)
-            #expect(await Self.ends(served), "the connection never ended")
+            #expect(await Self.hangUp(peer, served, feed), "the connection never ended")
             feed.finish()
         }
         #expect(await eventually { ((try? rig.charges()) ?? []).allSatisfy { $0.state == "estimated" } })

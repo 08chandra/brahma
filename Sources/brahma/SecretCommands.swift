@@ -106,6 +106,7 @@ struct SecretGroup: ParsableCommand {
             }
             guard report.failed.isEmpty else {
                 for f in report.failed { FileHandle.standardError.write(Data("brahma: \(safe(f.name)): \(safe(f.reason))\n".utf8)) }
+                guard store.secretsHeld else { throw fail("could not load \(report.failed.count) secret(s)") }
                 throw fail("could not load \(report.failed.count) secret(s); agents stay paused")
             }
             print("loaded \(report.loaded) secret\(report.loaded == 1 ? "" : "s")")
@@ -164,5 +165,16 @@ struct SecretGroup: ParsableCommand {
             }
             print(shownLine("removed \(fixed: name) from \(selected.name)"))
         }
+    }
+}
+
+/// The app's saves and removals (`SecretHandoff`, `HelperSecretVault`): one request on standard input. The same owner checks as
+/// every owner command, so it is refused inside a turn. No command of the tree (`Brahma.main` starts it), so no help names it: it
+/// changes the vault without the row.
+func runSecretHandoff() throws {
+    try requireOwnerShell()
+    do { try SecretHandoff.read(from: .standardInput).perform(vault: try cliSecretVault(interactive: true)) } catch let e as SecretError {
+        // Fixed: gating it would open the database, which the app may be writing to.
+        throw fail(CLIMessage(fixed: e.message))
     }
 }

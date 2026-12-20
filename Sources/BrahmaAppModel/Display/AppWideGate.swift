@@ -78,6 +78,7 @@ extension AppModel {
         guard let raw = secretsBanner else { return nil }
         if raw == Self.displayGateUnreadBanner { return EngineLabels.valuesUnreadBanner }
         if raw == Self.noSecretStoreBanner { return EngineLabels.noSecretStoreBanner }
+        if raw == Self.alertsUnreadBanner { return EngineLabels.alertsUnreadBanner }
         let gate = appWideGate
         guard gate.isRead, !gate.holds(raw) else { return EngineLabels.secretsHeldBanner }
         return gate.show(raw)

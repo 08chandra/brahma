@@ -163,8 +163,8 @@ public enum KeychainTrust {
 ///
 /// Replacing a value deletes the old item and adds a new one with the current trusted list, never an in-place update: that
 /// also replaces an item written by older code whose access list trusted any application, and changing an existing
-/// item's access list in place needs its change-ACL right, which prompts. A failed add after the delete leaves no value
-/// (the redactor then fails closed until it is set again) and says so.
+/// item's access list in place needs its change-ACL right, which prompts. The add is tried several times; one that fails for
+/// good after the delete leaves no value (the redactor then fails closed until it is set again) and says so.
 public struct KeychainVault: OwnedSecretVault {
     public static let service = "dev.brahma.secrets"
 
@@ -216,8 +216,7 @@ public struct KeychainVault: OwnedSecretVault {
         guard removed.status == errSecSuccess else {
             return OwnerSecretRead(value: value, problem: "it was read, but macOS kept the old Keychain item (OSStatus \(removed.status)), so it will ask again")
         }
-        if let why = items.addFirmly(service: Self.service, account: account(companyId, name), data: Data(value.utf8), generic: nil,
-                                     access: access(name)) {
+        if let why = store(companyId, name, value) {
             return OwnerSecretRead(value: value, problem: "macOS did not store \(name) again after it was read (\(why)), so IT IS NO LONGER IN THE "
                                        + "KEYCHAIN: set it again with brahma secret set")
         }
@@ -228,10 +227,18 @@ public struct KeychainVault: OwnedSecretVault {
         // The access list first: if it cannot be built, the old item is left alone.
         try items.validate(access(name))
         let hadOld = try removeItems(companyId: companyId, name: name)
-        let status = try items.add(service: Self.service, account: account(companyId, name), data: Data(value.utf8), generic: nil, access: access(name))
-        guard status == errSecSuccess else {
-            throw SecretError.vaultFailed("add failed (OSStatus \(status))" + (hadOld ? "; the previous value was removed, set it again" : ""))
+        if let why = store(companyId, name, value) {
+            throw SecretError.vaultFailed("add failed (\(why))" + (hadOld ? "; the previous value was removed, set it again" : ""))
         }
+    }
+
+    /// Adds the item (`addFirmly`). Nil when the value is stored, also when another process of this build stored the same one
+    /// meanwhile (two loads at once: the second add finds an item there), which one quiet read tells.
+    private func store(_ companyId: String, _ name: String, _ value: String) -> String? {
+        guard let why = items.addFirmly(service: Self.service, account: account(companyId, name), data: Data(value.utf8), generic: nil,
+                                        access: access(name)) else { return nil }
+        let now = items.data(service: Self.service, account: account(companyId, name), interactive: false)
+        return now.status == errSecSuccess && now.data == Data(value.utf8) ? nil : why
     }
 
     public func delete(companyId: String, name: String) throws {

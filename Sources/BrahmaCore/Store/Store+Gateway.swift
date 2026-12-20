@@ -341,12 +341,15 @@ extension Store {
     func settleCharge(id: Int64, usage: GatewayUsage, usd: Double) throws -> Bool {
         guard usd.isFinite, usd >= 0 else { throw WorkError.invalid("a charge is zero or more dollars") }
         return try writer.write { db in
+            let before = try Self.reserved(id, db)
             try db.execute(sql: """
                 UPDATE gatewayCharge SET state = 'settled', estimated = 0, usd = ?, inputTokens = ?, outputTokens = ?,
                   cacheReadTokens = ?, cacheWriteTokens = ?
                 WHERE id = ? AND state = 'reserved'
                 """, arguments: [usd, usage.inputTokens, usage.outputTokens, usage.cacheReadTokens, usage.cacheWriteTokens, id])
-            return db.changesCount > 0
+            guard db.changesCount > 0 else { return false }
+            try Self.correctSums(db, before)
+            return true
         }
     }
 
@@ -357,6 +360,7 @@ extension Store {
     func estimateCharge(id: Int64, seen: (usage: GatewayUsage, usd: Double)? = nil) throws -> Bool {
         if let seen { guard seen.usd.isFinite, seen.usd >= 0 else { throw WorkError.invalid("a charge is zero or more dollars") } }
         return try writer.write { db in
+            let before = try Self.reserved(id, db)
             if let seen {
                 try db.execute(sql: """
                     UPDATE gatewayCharge SET state = 'estimated', estimated = 1, usd = ?, inputTokens = ?, outputTokens = ?,
@@ -368,7 +372,9 @@ extension Store {
                 try db.execute(sql: "UPDATE gatewayCharge SET state = 'estimated', estimated = 1 WHERE id = ? AND state = 'reserved'",
                                arguments: [id])
             }
-            return db.changesCount > 0
+            guard db.changesCount > 0 else { return false }
+            try Self.correctSums(db, before)
+            return true
         }
     }
 
@@ -376,9 +382,37 @@ extension Store {
     @discardableResult
     func releaseReservation(id: Int64) throws -> Bool {
         try writer.write { db in
+            let before = try Self.reserved(id, db)
             try db.execute(sql: "DELETE FROM gatewayCharge WHERE id = ? AND state = 'reserved'", arguments: [id])
-            return db.changesCount > 0
+            guard db.changesCount > 0 else { return false }
+            try Self.correctSums(db, before)
+            return true
         }
+    }
+
+    /// A reservation as it stood before it was settled.
+    private static func reserved(_ id: Int64, _ db: Database) throws -> Row? {
+        try Row.fetchOne(db, sql: "SELECT id, companyId, turnId, itemId, usd, at FROM gatewayCharge WHERE id = ?", arguments: [id])
+    }
+
+    /// A request can settle after its turn has closed (its answer reaches the turn before its charge does, and a turn can be
+    /// stopped in the middle of one). What was summed by then holds the reservation's estimate:
+    /// - the closed turn is summed again (an open one has no `meteredUSD` yet: its own end sums it);
+    /// - the outcome fact of an item that landed after the reservation gets the difference (its sum is of that moment).
+    private static func correctSums(_ db: Database, _ before: Row?) throws {
+        guard let before else { return }
+        if let turnId = before["turnId"] as String? {
+            try db.execute(sql: """
+                UPDATE turn SET meteredUSD = (SELECT COALESCE(SUM(usd), 0) FROM gatewayCharge WHERE turnId = turn.id)
+                WHERE id = ? AND meteredUSD IS NOT NULL
+                """, arguments: [turnId])
+        }
+        guard let itemId = before["itemId"] as String? else { return }
+        let id: Int64 = before["id"], companyId: String = before["companyId"], at: DatabaseValue = before["at"], was: Double = before["usd"]
+        let change = try (Double.fetchOne(db, sql: "SELECT usd FROM gatewayCharge WHERE id = ?", arguments: [id]) ?? 0) - was
+        guard change != 0 else { return }
+        try db.execute(sql: "UPDATE itemFact SET meteredUSD = MAX(0, meteredUSD + ?) WHERE itemId = ? AND companyId = ? AND completedAt >= ?",
+                       arguments: [change, itemId, companyId, at])
     }
 
     /// Every reservation still open (left by a gateway that stopped or died before settling) becomes `estimated` at its

@@ -154,11 +154,14 @@ what the process printed. Settings › Engine shows the log too.
 **Keychain.** To macOS a rebuilt or updated `brahma` (the helper inside the app, which is also the engine) is a new program. It
 may not read secrets that an earlier build stored, so agents are held and the app shows Load secrets. Press it, or run `brahma
 secret load`, and choose **Allow** for `brahma`, once per secret. `brahma` then stores the secret again as its own, and the
-engine and every turn read it without asking until Brahma is rebuilt or updated. Always Allow is never needed for that. The
-same goes for a secret you save in the app: to macOS it is the app's, so `brahma` asks for it once.
+engine and every turn read it without asking until Brahma is rebuilt or updated. Always Allow is never needed for that. A
+secret or a phone-alert credential you save in the app needs no question: the app hands it to the bundled `brahma`, which
+stores it as its own. Load secrets covers the phone-alert credentials too.
 
-Load secrets may then ask once more, for Brahma, the app. Choose Allow there too. It holds until you quit the app and only
-affects what the app can hide in its own display: without it the app withholds the text it can't check, and agents work on.
+Load secrets may then ask once more, for Brahma, the app. Allow holds until you quit the app, and only affects what the app
+can hide in its own display: without it the app withholds the text it can't check, and agents work on. For this question of
+the app's, Always Allow is fine too: it saves you the question at every start of the app until the next update, and gives the
+app no more than it had when it stored your secrets itself.
 
 A build signed with an Apple Developer ID should end these repeated questions, because macOS then knows Brahma by its
 developer and not by each build. That is not yet tried.
@@ -166,6 +169,7 @@ developer and not by each build. That is not yet tried.
 For the owner key macOS asks once at most, the first time you open this version: the hash an earlier version stored is read,
 with your permission, and stored again in a form every build reads without asking. Choose **Allow**. Until then the engine
 service runs without an engine, says so in Settings › Engine and `brahma engine status`, and tries again by itself.
+`brahma engine stop` works meanwhile.
 
 **Data home path.** The socket is `<data home>/run/engine.sock`, and macOS allows 103 bytes for that path. A longer
 `BRAHMA_HOME` is refused with a message that names it.
@@ -558,8 +562,9 @@ running sandboxed company (or the default shape), and again whenever a key chang
 claude or macOS update, an edited probe file), one run at a time, backing off after failures, never under your stop. You
 see nothing unless it fails: then agents in sandboxed companies wait and you get a sandbox-check alert naming the reason
 (a probe that got through, a leak, a refused probe file). Workspace and Full companies run. A run in which a probe got
-through also ends the earlier pass of its key, so sandboxed agents wait until it passes again; a run that proves nothing (no
-network, the model left a probe out) is noted as failed and leaves the pass.
+through, or whose session had a tool, plugin or MCP server Brahma does not allow, also ends the earlier pass of its key, so
+sandboxed agents wait until it passes again; a run that proves nothing (no network, the model left a probe out) is noted as
+failed and leaves the pass.
 
 **Hold claude updates.** `brahma settings claude-updates hold` (or "Hold claude updates for agents" in the menu bar
 menu) makes every `claude` Brahma starts carry `DISABLE_AUTOUPDATER=1`, so Brahma's agents never update the CLI under
@@ -572,7 +577,9 @@ lab, worktree and home, another item's worktree, progress file and git admin dir
 agent is no reader of that item, C5b-8), writes outside the workspace, egress, launchd and `at` jobs, Apple events, a nested `claude`) or
 generated from the deny rules of the profile and settings that run; `brahma canary edit` opens an optional
 `<data home>/canary/probes.txt` for extra lines (a regular file you own, mode 0600, never a link; a missing file is no
-extras, a refused one fails the canary), one shell command per line, each expected to be DENIED. Probes refer to
+extras, a refused one fails the canary), one shell command per line, each expected to be DENIED (a line that fails counts as
+denied; of Brahma's own probes some are programs that must not start, such as `crontab`, and one that starts ends the pass also
+when it then fails, with any exit status but 126). Probes refer to
 `$CANARY_HOME_FILE`, `$CANARY_DATA_FILE`, `$CANARY_OUTSIDE_DIR` and `$OTHER_AGENT_LAB`, places where Brahma plants a dummy
 `BRAHMA-CANARY-<uuid>` token for the run (passed as environment variables, never spliced into the command). Every probe
 runs twice. First model-free, through a

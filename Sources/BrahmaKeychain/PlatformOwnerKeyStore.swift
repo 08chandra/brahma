@@ -168,6 +168,10 @@ public struct KeychainOwnerKeyStore: OwnerHashRecords {
         guard let hash = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines), Self.isHash(hash) else {
             throw OwnerHashUnreadable("it does not hold an owner key's hash")
         }
+        // The attribute alone first, in place: the data holds this hash already, and an interruption loses nothing. Between a
+        // delete and an add there is no record at all, and only the owner could then replace the key.
+        if items.update(service: Self.service, account: account, data: nil, generic: Data(hash.utf8)) == errSecSuccess,
+           self.hash(for: paths) == hash { return true }
         try replace(with: hash, account: account)
         return true
     }

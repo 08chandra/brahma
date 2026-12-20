@@ -277,6 +277,22 @@ import BrahmaCore
         #expect(next.status() == .notInstalled)
     }
 
+    /// Final review A: a program the installer would refuse is found out before the choice is saved, so the choice and where the
+    /// plist lies never disagree.
+    @Test func aRefusedProgramLeavesTheAutostartChoiceAlone() throws {
+        let s = try Self.setup()
+        let (program, _) = try Self.programs()
+        try s.installer().install(program: program)
+        // The same home, with the program now inside its workspaces folder.
+        let moved = ServiceInstaller(paths: BrahmaPaths(home: s.paths.home, workspaces: program.deletingLastPathComponent()), launchAgents: s.agents,
+                                     launchctl: s.launchctl, environment: [:], defaultHome: s.fallback, liveService: { _ in nil })
+        let error = #expect(throws: ServiceInstallerError.self) { try moved.setAutostart(false) }
+        #expect(error?.description.contains("copy Brahma.app to /Applications") == true, "\(error?.description ?? "")")
+        #expect(moved.autostart); #expect(FileManager.default.fileExists(atPath: moved.plist.path))
+        #expect(!FileManager.default.fileExists(atPath: moved.parkedPlist.path))
+        #expect(!FileManager.default.fileExists(atPath: s.paths.home.appending(path: ServiceInstaller.autostartName).path))
+    }
+
     /// SVC-7 review m3: only the default data home parks beside the owner's `LaunchAgents` (in `Application Support/Brahma`).
     @Test func defaultHomeParksBesideLaunchAgents() throws {
         let s = try Self.setup()

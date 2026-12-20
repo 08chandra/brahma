@@ -105,15 +105,26 @@ public struct FileOwnerKeyStore: OwnerKeyStore {
 /// Dev/demo/test store: a 0600 file `<dataHome>/owner/keyhash` in a 0700 directory. Selected only by
 /// `BRAHMA_OWNER_KEY_STORE=file`, which the CLI and app refuse for the default data home, so production always uses
 /// the Keychain. Lives inside the data home, so it is weaker still than `FileOwnerKeyStore`.
-public struct HomeFileOwnerKeyStore: OwnerKeyStore {
+public struct HomeFileOwnerKeyStore: OwnerHashRecords {
     public init() {}
 
     func directory(_ paths: BrahmaPaths) -> URL { paths.home.appending(path: "owner", directoryHint: .isDirectory) }
     func file(_ paths: BrahmaPaths) -> URL { directory(paths).appending(path: "keyhash") }
 
     public func hash(for paths: BrahmaPaths) -> String? {
-        (try? String(contentsOf: file(paths), encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if case .hash(let hash) = record(for: paths) { hash } else { nil }
     }
+
+    /// A file that is there and can't be read is an unreadable record, as in the Keychain.
+    package func record(for paths: BrahmaPaths) -> OwnerHashReading {
+        do {
+            return .hash(try String(contentsOf: file(paths), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines))
+        } catch let e as CocoaError where e.code == .fileReadNoSuchFile {
+            return .missing
+        } catch { return .unreadable("the file \(file(paths).path) can't be read") }
+    }
+
+    package func migrateRecord(for paths: BrahmaPaths) throws -> Bool { false }
 
     public func setHash(_ hash: String, for paths: BrahmaPaths) throws {
         let dir = directory(paths)
@@ -236,6 +247,11 @@ public enum OwnerKey {
         case invalid
         /// The stored hash can't be read now (`OwnerHashReading.unreadable`), so the key is neither right nor wrong.
         case unreadable(String)
+    }
+
+    /// What the service, and every owner command, says while the stored hash can't be read, with the way out.
+    package static func unreadableText(_ why: String) -> String {
+        "can't check the owner key: \(why). Open the Brahma app, or run brahma owner init in Terminal, and choose Allow if macOS asks."
     }
 
     /// `verify`, telling a hash that can't be read from one that is missing or does not match. Never asks the owner anything.
