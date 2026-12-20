@@ -355,7 +355,9 @@ extension Store {
                 let r = try ShowRequest.fetchOne(db, sql: "SELECT * FROM showRequest WHERE companyId = ? AND id = ?", arguments: [companyId, request])
                 if let r, r.status == .open, Self.matches(r, caller) { open = r }
             }
-            let message = try router.sendDM(db: db, companyId: companyId, from: sender, to: "owner", text: storedNote, now: now, kind: .showAnswer)
+            // The concierge's note goes to the owner alone, whatever handle it holds; an agent's own is a message of that agent's.
+            let message = try router.sendDM(db: db, companyId: companyId, from: sender, to: "owner", text: storedNote, now: now, kind: .showAnswer,
+                                            parseMentions: caller != .concierge)
             try db.execute(sql: "UPDATE message SET answerVerified = ? WHERE id = ?", arguments: [verified ? 1 : 0, message.id])
             if caller == .concierge {
                 try Self.markConciergeAnswer(db: db, companyId: companyId, messageId: message.id, requestId: request, text: storedNote, now: now)
