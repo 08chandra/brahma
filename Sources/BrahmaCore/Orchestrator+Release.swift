@@ -126,8 +126,9 @@ extension Orchestrator {
     /// The default release runners: the platform sandbox (Seatbelt on macOS, else fail closed) with the checks' baseline for
     /// every step a release runs sandboxed (always the tools install and the provider CLI), the plain group runner for a Full
     /// company's build (as its checks run, PR-5), the real HTTP probe (no redirects) and the production adapters.
-    static func defaultReleaseDependencies(store: Store, paths: BrahmaPaths) -> ReleaseDependencies {
-        let baseline: @Sendable () -> SandboxBaseline = { checkBaseline(store: store, paths: paths) }
+    static func defaultReleaseDependencies(store: Store, paths: BrahmaPaths,
+                                           home: @escaping @Sendable () -> EngineUserHome = { .live }) -> ReleaseDependencies {
+        let baseline: @Sendable () -> SandboxBaseline = { checkBaseline(store: store, paths: paths, home: home()) }
         let sandbox = SandboxRunners.platformDefault(baseline: baseline, proxies: EgressProxyPool(), onStraggler: { report in
             let pids = (report.killed + report.survivors).map(String.init).joined(separator: ", ")
             FileHandle.standardError.write(Data("brahma orchestrator: a release step left processes outside its group (pid \(pids))\n".utf8))
@@ -153,8 +154,9 @@ extension Orchestrator {
 
     /// The default smoke runners: the platform sandbox (Seatbelt on macOS, else fail closed) with the checks' baseline
     /// (`checkBaseline`), and the plain group runner for a Full company's smokes (as its checks run, PR-5).
-    static func defaultSmokeChecks(store: Store, paths: BrahmaPaths, environment: [String: String]) -> SmokeChecks {
-        let baseline: @Sendable () -> SandboxBaseline = { checkBaseline(store: store, paths: paths) }
+    static func defaultSmokeChecks(store: Store, paths: BrahmaPaths, environment: [String: String],
+                                   home: @escaping @Sendable () -> EngineUserHome = { .live }) -> SmokeChecks {
+        let baseline: @Sendable () -> SandboxBaseline = { checkBaseline(store: store, paths: paths, home: home()) }
         let sandbox = SandboxRunners.platformDefault(baseline: baseline, proxies: EgressProxyPool(), onStraggler: { report in
             let pids = (report.killed + report.survivors).map(String.init).joined(separator: ", ")
             FileHandle.standardError.write(Data("brahma orchestrator: a main smoke left processes outside its group (pid \(pids))\n".utf8))

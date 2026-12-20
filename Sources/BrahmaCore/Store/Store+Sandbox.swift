@@ -24,8 +24,14 @@ extension Store {
     /// validated as a turn's scope would be (`SandboxScope.forTurn`/`validate`) against the owner's protected paths, the data
     /// home and every other company's workspace, whether or not they exist yet. A refused patch changes nothing.
     public func updateSandbox(companyId: String, _ patch: SandboxPatch,
-                              userHome: URL = FileManager.default.homeDirectoryForCurrentUser) throws {
-        try updateSandbox(companyId: companyId, patch, userHome: userHome, unless: { _ in false })
+                              userHome: URL? = nil) throws {
+        try updateSandbox(companyId: companyId, patch, userHome: try userHome ?? engineUserHome(), unless: { _ in false })
+    }
+
+    /// The home an engine on this store's data home protects (a store in memory has none: the named one).
+    private func engineUserHome() throws -> URL {
+        guard let dataHome else { return EngineUserHome.live.named }
+        return try EngineUserHome.live.home(dataHome: dataHome)
     }
 
     /// `unless`: checked on the stored row inside the write transaction; true leaves the row as it is (`editSandbox`).
@@ -97,8 +103,9 @@ extension Store {
     /// An owner edit computed from the STORED company (M8): `edit` gets the current row, its patch is validated as
     /// `updateSandbox` does, and the write happens only if the row has not changed meanwhile (else the edit is recomputed from
     /// the new row, a few times). Two edits made at once both land.
-    public func editSandbox(companyId: String, userHome: URL = FileManager.default.homeDirectoryForCurrentUser,
+    public func editSandbox(companyId: String, userHome: URL? = nil,
                             _ edit: (Company) throws -> SandboxPatch) throws {
+        let userHome = try userHome ?? engineUserHome()
         for _ in 0..<5 {
             guard let current = try company(id: companyId) else { throw StoreError.notFound }
             let patch = try edit(current)

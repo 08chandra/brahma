@@ -203,8 +203,9 @@ extension Orchestrator {
     /// `checkRoute`. The baseline is the owner's (`SandboxBaseline.current`) with the data home (and the store's, if
     /// different) as engine homes, every company's workspace listed, and the owner's backup folders and WAL replica
     /// protected (`checkBaseline`).
-    static func defaultCheckRunner(store: Store, paths: BrahmaPaths, ceiling: PermissionProfile? = nil) -> any CheckRunning {
-        let baseline: @Sendable () -> SandboxBaseline = { checkBaseline(store: store, paths: paths) }
+    static func defaultCheckRunner(store: Store, paths: BrahmaPaths, ceiling: PermissionProfile? = nil,
+                                   home: @escaping @Sendable () -> EngineUserHome = { .live }) -> any CheckRunning {
+        let baseline: @Sendable () -> SandboxBaseline = { checkBaseline(store: store, paths: paths, home: home()) }
         let onStraggler: @Sendable (StragglerReport) -> Void = { report in reportStragglers(report, store: store) }
         return SandboxedCheckRunner(sandbox: SandboxRunners.platformDefault(baseline: baseline, proxies: EgressProxyPool(),
                                                                             onStraggler: onStraggler),
@@ -233,8 +234,10 @@ extension Orchestrator {
                                              kind: report.inconclusive ? .error : .work, text: text, createdAt: Store.now()))
     }
 
-    /// The Seatbelt baseline of one check run, taken when it starts (so a backup folder added since is protected).
-    static func checkBaseline(store: Store, paths: BrahmaPaths) -> SandboxBaseline {
+    /// The Seatbelt baseline of one check run, taken when it starts (so a backup folder added since is protected). Every
+    /// sandboxed command of the engine, the CLI, the app and the doctor runs against this one, whose homes `EngineUserHome`
+    /// decides (`SandboxBaselineSourceTests`).
+    static func checkBaseline(store: Store, paths: BrahmaPaths, home: EngineUserHome = .live) -> SandboxBaseline {
         // The backup folders must be known to protect them: a database error fails closed (`problem`), never an empty list
         // (INT-I1).
         var backups: [URL] = []
@@ -242,7 +245,7 @@ extension Orchestrator {
         do { backups = try BackupTargets.requiredProtectedFolders(store: store) } catch {
             problems.append("could not read the backup targets (\(error))")
         }
-        var b = SandboxBaseline.current(paths: paths, otherWorkspaces: [], backupTargets: backups)
+        var b = home.baseline(paths: paths, backupTargets: backups)
         if let home = store.dataHome?.resolvedForSandbox, !b.engineHomes.contains(home) { b.engineHomes.append(home) }
         do {
             let companies = try store.companies()

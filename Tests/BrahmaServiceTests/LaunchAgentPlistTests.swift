@@ -87,6 +87,28 @@ import BrahmaCore
         #expect(bareEnv.isEmpty, "\(bareEnv)")
     }
 
+    /// The variable that names another user home (`EngineUserHome`) never reaches the plist, whichever the data home; an
+    /// unmanaged child gets it only when the data home is not the account's default one, however that is spelled.
+    @Test func anotherUserHomeNeverReachesTheOwnersEngine() throws {
+        let account = try Self.dir("account"), named = try Self.dir("named")
+        let standard = BrahmaPaths.defaultHome(of: account), other = try Self.dir("other")
+        let variable = EngineUserHome.variable
+        let given = [variable: named.path, "HOME": account.path]
+        let program = try FakeTools.script("brahma", "exit 0")
+        for home in [standard, other] {
+            let data = try LaunchAgentPlist.render(program: program, paths: try Self.paths(home), environment: given, defaultHome: standard)
+            #expect(!String(decoding: data, as: UTF8.self).contains(variable), "\(home.path)")
+        }
+        let decided = EngineUserHome(account: account, named: named)
+        func child(_ home: URL, _ decided: EngineUserHome) throws -> String? {
+            UnmanagedLauncher.environment(paths: try Self.paths(home), from: given, defaultHome: standard, home: decided)[variable]
+        }
+        #expect(try child(other, decided) == named.path)
+        #expect(try child(standard, decided) == nil)
+        #expect(try child(URL(fileURLWithPath: standard.path.uppercased()), decided) == nil, "another spelling is the same place")
+        #expect(try child(other, EngineUserHome(account: nil, named: named)) == nil, "an unknown account home passes nothing on")
+    }
+
     /// Ruling 23: the plist pins claude's absolute path; a relative one is never written, and the installer resolves
     /// `claude` on its own PATH (outside the data home and the workspaces) when `BRAHMA_CLAUDE` is not set.
     @Test func claudePathIsAbsolute() throws {

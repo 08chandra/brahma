@@ -49,9 +49,9 @@ import GRDB
         var root: URL { URL(fileURLWithPath: company.workspacePath, isDirectory: true) }
         var git: GitWorkspace { store.gitWorkspace(root: root, companyId: company.id) }
 
-        init(store: Store? = nil, profile: PermissionProfile? = nil) throws {
+        init(store: Store? = nil, profile: PermissionProfile? = nil, checks: (any CheckRunning)? = nil) throws {
             let store = try store ?? Store.inMemory()
-            let runner = SandboxedCheckRunner(sandbox: sandbox, route: Orchestrator.checkRoute(store: store), fallback: fallback)
+            let runner = checks ?? SandboxedCheckRunner(sandbox: sandbox, route: Orchestrator.checkRoute(store: store), fallback: fallback)
             world = try World(store: store, checkRunner: runner)
             var c = try world.company("Acme")
             if let profile {

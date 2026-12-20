@@ -158,6 +158,7 @@ public enum Grants {
             if inClaudeTemp(resolved.path, claudeTmpRoot: environment.claudeTmpRoot) {
                 throw SandboxError.overlapsProtected(path: resolved.path, protected: "/private/tmp/claude* or /private/tmp/b-\(getuid())")
             }
+            try environment.requireHome()
             // The scope a turn of this company would get with only this grant: its checks are the turn's own.
             let layout = SandboxLayout(paths: paths, company: company, agentHandle: "grant-check")
             _ = try SandboxScope.forTurn(layout: layout, paths: paths, otherWorkspaces: otherWorkspaces, backupTargets: backupTargets,

@@ -131,10 +131,15 @@ public struct BrahmaPaths: Sendable, Equatable {
         from(environment: ProcessInfo.processInfo.environment)
     }
 
+    /// The default data home of the user whose home folder is `userHome`.
+    package static func defaultHome(of userHome: URL) -> URL {
+        userHome.appending(path: "Library/Application Support/Brahma", directoryHint: .isDirectory)
+    }
+
     public static func from(environment env: [String: String]) -> BrahmaPaths {
         let userHome = FileManager.default.homeDirectoryForCurrentUser
         let home = env["BRAHMA_HOME"].map { URL(fileURLWithPath: $0, isDirectory: true) }
-            ?? userHome.appending(path: "Library/Application Support/Brahma", directoryHint: .isDirectory)
+            ?? defaultHome(of: userHome)
         let workspaces = env["BRAHMA_WORKSPACES"].map { URL(fileURLWithPath: $0, isDirectory: true) }
             ?? userHome.appending(path: "Brahma", directoryHint: .isDirectory)
         return BrahmaPaths(home: home, workspaces: workspaces)

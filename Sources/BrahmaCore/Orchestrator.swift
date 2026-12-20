@@ -320,7 +320,7 @@ public actor Orchestrator {
     static let hour: TimeInterval = 3600
 
     public init(store: Store, runner: any TurnRunning, paths: BrahmaPaths, config: SchedulerConfig = .init(),
-                mcpExecutable: String, profile: PermissionProfile? = nil, sandboxEnvironment: SandboxEnvironment = .current,
+                mcpExecutable: String, profile: PermissionProfile? = nil, sandboxEnvironment: SandboxEnvironment? = nil,
                 clock: @escaping @Sendable () -> Date = { .now },
                 memory: any MemoryPressureSource = DispatchMemoryPressureSource(),
                 connectivity: any ConnectivityProbe = HTTPSProbe(), disk: any DiskSpace = SystemDiskSpace(),
@@ -431,6 +431,7 @@ public actor Orchestrator {
         self.store = store; self.runner = runner; self.paths = paths; self.config = config
         self.mcpExecutable = mcpExecutable; self.profileCeiling = profile; self.clock = clock
         self.mcpEnvironment = mcpEnvironment
+        let sandboxEnvironment = sandboxEnvironment ?? SandboxEnvironment.engine(paths: paths)
         self.sandboxEnvironment = sandboxEnvironment
         self.memory = memory; self.connectivity = connectivity; self.disk = disk
         // S7c fix round 1 (M1): the engine's own `claude --version` / `--help` (the periodic check, the doctor) carry the owner's
@@ -467,6 +468,7 @@ public actor Orchestrator {
 
     /// Crash recovery: turns left in progress by a previous run are interrupted; their agents return to ready.
     public func start() async throws {
+        try sandboxEnvironment.requireHome()
         try await EngineGitGuard.$engine.withValue(engineId) {
             // Raise the descriptor limit so the egress proxies' pooled sockets cannot starve the engine's own files (A-I2).
             if let raised = FileLimit.raise() { log("file descriptor limit: \(raised)") }

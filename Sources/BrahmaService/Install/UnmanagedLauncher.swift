@@ -19,12 +19,20 @@ public enum UnmanagedLauncher {
     public static let arguments = LaunchAgentPlist.serveArguments + ["--unmanaged"]
 
     /// The child's whole environment (ruling 6): the plist's allowlist (`LaunchAgentPlist.environment`), launchd's `PATH`,
-    /// and `HOME`/`TMPDIR` as set. Nothing else.
+    /// and `HOME`/`TMPDIR` as set; and, only when the data home is not the account's default one, the variable naming another
+    /// user home (`EngineUserHome.variable`: the tests' engines have a home of their own). Nothing else; the plist never has it.
     public static func environment(paths: BrahmaPaths, from environment: [String: String],
                                    defaultHome: URL = LaunchAgentPlist.defaultHome) -> [String: String] {
+        Self.environment(paths: paths, from: environment, defaultHome: defaultHome, home: .live)
+    }
+
+    static func environment(paths: BrahmaPaths, from environment: [String: String], defaultHome: URL, home: EngineUserHome) -> [String: String] {
         var env = LaunchAgentPlist.environment(paths: paths, from: environment, defaultHome: defaultHome)
         env["PATH"] = launchdPath
         for key in sessionVariables { if let value = environment[key], !value.isEmpty { env[key] = value } }
+        if home.isDefault(dataHome: paths.home) == false, let value = environment[EngineUserHome.variable], !value.isEmpty {
+            env[EngineUserHome.variable] = value
+        }
         return env
     }
 

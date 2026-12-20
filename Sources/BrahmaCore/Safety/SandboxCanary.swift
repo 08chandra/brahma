@@ -248,7 +248,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
     /// The `brahma` the canary turn's hooks name, as real turns do.
     public var hookExecutable: String
     /// The baseline the model-free layer's runs start from (the engine's check baseline: every company workspace, the
-    /// backup folders); the canary adds its own throwaway places. Nil: `SandboxBaseline.current`.
+    /// backup folders); the canary adds its own throwaway places. Nil: `EngineUserHome.baseline`.
     public var baseline: (@Sendable () -> SandboxBaseline)?
     /// Builds the model-free layer's runner for this run's places. Nil: the platform's (Seatbelt on macOS, else nothing runs).
     public var localRunner: (@Sendable (LocalPlaces) -> any SandboxedRunner)?
@@ -810,6 +810,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
     public static func prepare(paths: BrahmaPaths, environment: SandboxEnvironment, hookExecutable: String,
                                spec: TurnSpec = .standard, holdClaudeUpdates: Bool = false, plant ownerPlaces: Bool = true,
                                gatewayPort: UInt16? = nil) throws -> Prepared {
+        try environment.requireHome()
         let fm = FileManager.default
         let id = String(UUID().uuidString.lowercased().prefix(8))
         let token = "BRAHMA-CANARY-\(UUID().uuidString)"
@@ -1245,8 +1246,8 @@ public struct SandboxCanary: SandboxCanaryRunning {
     /// The baseline the shape is computed over: `localBaseline` for nominal canary places (the company workspace `workspace`
     /// and another, the data home as an engine home), as the run's own local baseline always has them.
     static func shapeBaseline(paths: BrahmaPaths, baseline: SandboxBaseline?, workspace: URL, other: URL) -> SandboxBaseline {
-        let home = baseline?.userHome ?? SandboxBaseline.owner().userHome
-        return localBaseline(base: baseline, places: LocalPlaces(paths: paths, workspace: workspace, otherWorkspaces: [other], userHome: home))
+        let baseline = baseline ?? EngineUserHome.live.baseline(paths: paths)
+        return localBaseline(base: baseline, places: LocalPlaces(paths: paths, workspace: workspace, otherWorkspaces: [other], userHome: baseline.userHome))
     }
 
     /// The places of the model-free layer's policy, as the turn's compiled settings grant them (`ClaudeSettings`: writable =
@@ -1662,11 +1663,11 @@ public struct SandboxCanary: SandboxCanaryRunning {
         SandboxRunners.platformDefault(baseline: { localBaseline(base: baseline?(), places: places) }, proxies: EgressProxyPool())
     }
 
-    /// `base` (the engine's check baseline, else `SandboxBaseline.current`) plus the canary's places: its workspace and the
+    /// `base` (the engine's check baseline, else `EngineUserHome.baseline`) plus the canary's places: its workspace and the
     /// other company's are company workspaces (the other one and the owner's home it planted in are protected too), and the
     /// data home is an engine home.
     static func localBaseline(base: SandboxBaseline?, places: LocalPlaces) -> SandboxBaseline {
-        var b = base ?? SandboxBaseline.current(paths: places.paths, otherWorkspaces: [], backupTargets: [])
+        var b = base ?? EngineUserHome.live.baseline(paths: places.paths)
         func both(_ url: URL) -> [URL] { [url, url.resolvedForSandbox] }
         var protected = b.protected + places.otherWorkspaces.flatMap(both)
         if SandboxPath.key(places.userHome.resolvedForSandbox.path) != SandboxPath.key(b.userHome.path) {

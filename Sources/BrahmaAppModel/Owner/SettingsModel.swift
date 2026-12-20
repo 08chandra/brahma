@@ -34,7 +34,7 @@ public final class SettingsModel {
     /// The owner's interactive vault (secret values and phone-alert credentials); nil when the app could not open one.
     @ObservationIgnored public var vault: (any SecretVault)?
     /// The owner's home, for the sandbox checks of toolchain paths (tests inject a temp home).
-    @ObservationIgnored public var userHome: URL = FileManager.default.homeDirectoryForCurrentUser
+    @ObservationIgnored public var userHome: URL?
     /// How `Send test` reaches the push service (tests inject a recorder).
     @ObservationIgnored public var pushTransport: any PushTransport = URLSessionPushTransport()
     /// Runs after a company setting changed (the app model's snapshot refresh: the top bar's FULL ACCESS chip reads it).
