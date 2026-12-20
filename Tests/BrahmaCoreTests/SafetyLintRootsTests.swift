@@ -55,7 +55,7 @@ import BrahmaTestSupport
         let baseline = try #require(try SafetyLint.baseline(root: Self.root))
         let totals = baseline.reduce(into: [String: Int]()) { $0[$1.key.rawValue] = $1.value.values.reduce(0, +) }
         #expect(totals == [
-            "alertScope": 0, "companyWorkspace": 2, "descriptor": 352, "dirWalk": 48, "failOpen": 1_046, "fileAPI": 328, "idSubject": 0,
+            "alertScope": 0, "companyWorkspace": 2, "descriptor": 352, "dirWalk": 48, "failOpen": 1_046, "fileAPI": 327, "idSubject": 0,
             "loopbackHTTP": 40, "pathPrefix": 0, "pathRemove": 121, "pathSplit": 0, "prompt": 0, "promptEscape": 430, "publicBool": 0,
             "sandboxPolicy": 12, "slashLiteral": 0, "spawn": 3, "trustedToken": 11, "turnScope": 5, "unixSocket": 49,
         ])

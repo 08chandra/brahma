@@ -35,12 +35,12 @@ import BrahmaTestSupport
     @Test func safetyLintBaselineIsPinned() throws {
         let baseline = try #require(try SafetyLint.baseline(root: Self.root))
         #expect(baseline.count == 20, "\(baseline.keys.map(\.rawValue).sorted())")
-        #expect(baseline.values.reduce(0) { $0 + $1.values.reduce(0, +) } == 2_447)
+        #expect(baseline.values.reduce(0) { $0 + $1.values.reduce(0, +) } == 2_446)
         var byRoot: [String: Int] = [:]
         for files in baseline.values {
             for (path, n) in files { byRoot[Self.originRoot(path), default: 0] += n }
         }
-        #expect(byRoot == ["Sources/BrahmaCore": 2_156, "Sources/BrahmaSafety": 219, "Sources/brahma": 69, "Sources/BrahmaAppModel": 3],
+        #expect(byRoot == ["Sources/BrahmaCore": 2_155, "Sources/BrahmaSafety": 219, "Sources/brahma": 69, "Sources/BrahmaAppModel": 3],
                 "\(byRoot)")
     }
 

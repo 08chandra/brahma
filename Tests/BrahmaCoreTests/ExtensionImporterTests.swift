@@ -121,6 +121,16 @@ import BrahmaTestSupport
         }
     }
 
+    /// An account with no home in the account database: there is no home to import from, and the one Foundation names does not
+    /// stand in for it.
+    @Test func anUnknownAccountHomeIsNoHome() throws {
+        #expect(ExtensionImporter.ownerHome(account: { nil }) == nil)
+        #expect(ExtensionImporter.ownerHome()?.path == HelperBinary.ownerHome()?.path)
+        #expect(throws: ExtensionError.self) { try ExtensionImporter.importHome(nil) }
+        let home = try tempDir()
+        #expect(try ExtensionImporter.importHome(home) == home)
+    }
+
     @Test func binRenamedWithNotice() async throws {
         let f = try PluginFixture()
         try f.bin("lint")

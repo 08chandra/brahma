@@ -28,7 +28,7 @@ struct ModeGroup: AsyncParsableCommand {
                 try requireOwnerShell()
                 signal(SIGPIPE, SIG_IGN)
                 let hook = Bundle.main.executablePath ?? CommandLine.arguments[0]
-                let runner = LiveProbeGates(paths: paths, environment: .owner, runner: ClaudeProcessRunner(claudePath: path),
+                let runner = LiveProbeGates(paths: paths, environment: SandboxEnvironment.engine(paths: paths), runner: ClaudeProcessRunner(claudePath: path),
                                             hookExecutable: hook, holdClaudeUpdates: store.holdClaudeUpdatesForSpawn())
                 for r in try await ProbeGates.runMissing(runner: runner, store: store, fingerprint: key) {
                     print("ran  \(r.shape.rawValue)  \(r.gate)  \(r.passed ? "PASS" : "FAIL")  \(safe(r.detail))")

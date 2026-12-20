@@ -140,25 +140,61 @@ import BrahmaTestSupport
         ],
     ]
 
-    static func hits(_ text: String) -> [String] {
+    static func hits(_ text: String, _ pattern: String = direct) -> [String] {
         text.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.hasPrefix("//") && $0.range(of: direct, options: .regularExpression) != nil }
+            .filter { !$0.hasPrefix("//") && $0.range(of: pattern, options: .regularExpression) != nil }
     }
 
-    @Test func onlyTheListedCallersTakeTheKernelsHome() throws {
+    /// The lines of `Sources` that match, by file.
+    static func scan(_ pattern: String) throws -> [String: [String]] {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         var found: [String: [String]] = [:], scanned = 0
         for case let file as URL in try #require(FileManager.default.enumerator(at: root.appending(path: "Sources"), includingPropertiesForKeys: nil)) {
             guard file.pathExtension == "swift" else { continue }
             scanned += 1
-            let hits = Self.hits(try String(contentsOf: file, encoding: .utf8))
+            let hits = Self.hits(try String(contentsOf: file, encoding: .utf8), pattern)
             if !hits.isEmpty { found[String(file.path.dropFirst(root.path.count + 1))] = hits }
         }
         #expect(scanned > 100)
+        return found
+    }
+
+    @Test func onlyTheListedCallersTakeTheKernelsHome() throws {
+        let found = try Self.scan(Self.direct)
         for (path, hits) in found {
             #expect(hits.sorted() == (Self.allowed[path] ?? []).sorted(), "\(path): use Orchestrator.checkBaseline (or ownerSandboxBaseline)")
         }
         #expect(Set(found.keys) == Set(Self.allowed.keys), "a listed caller is gone: take it off the list")
+    }
+
+    /// `SandboxEnvironment.owner` is the account's home whatever the data home: whatever plants, sweeps or prepares a turn takes
+    /// `SandboxEnvironment.engine(paths:)`. What is left only checks a grant (a turn of the engine checks it again), or names
+    /// where the gateway's prefixes lie.
+    static let ownerEnvironment = #"environment\s*:\s*\.\s*owner\b|SandboxEnvironment\s*=\s*\.\s*owner\b|SandboxEnvironment\s*\.\s*owner\b"#
+
+    static let allowedOwner: [String: [String]] = [
+        "Sources/BrahmaAppModel/Owner/AccessModel.swift": ["@ObservationIgnored public var environment: SandboxEnvironment = .owner"],
+        "Sources/BrahmaCore/Access/Grants.swift": ["environment: SandboxEnvironment = .owner, otherWorkspaces: [URL] = [],"],
+        "Sources/BrahmaCore/Runtime/Claude/ClaudeRuntime.swift": ["userHome: URL? = SandboxEnvironment.owner.userHome) {"],
+        // A default only tests use: the engine, `canary run` and the doctor pass their own.
+        "Sources/BrahmaCore/Safety/SandboxCanary.swift": [
+            "public init(environment: SandboxEnvironment = .owner, sandbox: (any SandboxedRunner)? = nil, hookExecutable: String = \"brahma\",",
+        ],
+        "Sources/BrahmaCore/Store/Store+Grants.swift": [
+            "environment: SandboxEnvironment = .owner, now: Date = Store.now()) throws -> AccessRequest {",
+            "environment: SandboxEnvironment = .owner, now: Date = Store.now(), owner: OwnerPrincipal) throws -> Grant {",
+        ],
+    ]
+
+    @Test func nothingPlantsInTheAccountsHomeUnasked() throws {
+        let found = try Self.scan(Self.ownerEnvironment)
+        for (path, hits) in found {
+            #expect(hits.sorted() == (Self.allowedOwner[path] ?? []).sorted(), "\(path): use SandboxEnvironment.engine(paths:)")
+        }
+        #expect(Set(found.keys) == Set(Self.allowedOwner.keys), "a listed caller is gone: take it off the list")
+        for line in ["SandboxCanary(environment: .owner, sandbox: s)", "let e = SandboxEnvironment.owner", "var e: SandboxEnvironment = .owner"] {
+            #expect(Self.hits(line, Self.ownerEnvironment).count == 1, "\(line)")
+        }
     }
 
     @Test func theScanSeesEverySpelling() {
