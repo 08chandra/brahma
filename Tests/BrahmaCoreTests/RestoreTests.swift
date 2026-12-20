@@ -66,6 +66,34 @@ import BrahmaTestSupport
         #expect(service.latestGood()?.url == snapshot)
     }
 
+    /// Going back to an older Brahma (README): the live database is of a schema this build does not know, and so is the newest
+    /// snapshot. `--latest` takes the newest copy this build can open, and the newer database is kept, whole.
+    @Test func goesBackFromADatabaseOfANewerBrahma() throws {
+        let (env, snapshot, service) = try scenario()
+        try env.store.close()
+        func update(_ database: URL) throws {
+            let queue = try DatabaseQueue(path: database.path)
+            try queue.write { db in try db.execute(sql: "INSERT INTO grdb_migrations(identifier) VALUES ('v99-from-the-future')") }
+            try queue.close()
+        }
+        try update(env.paths.database)
+        let newer = env.paths.dbBackups.appending(path: "brahma-20991231T000000.000Z-hourly.sqlite")
+        try FileManager.default.copyItem(at: snapshot, to: newer)
+        try update(newer)
+        #expect(throws: StoreError.newerSchema(unknown: ["v99-from-the-future"])) {
+            try Store(path: env.paths.database.path, migrations: .apply)
+        }
+        let latest = try #require(service.latestGood())
+        #expect(latest.url == snapshot)
+        let outcome = try service.restore(try service.planRestore(snapshot: latest.url))
+        let reopened = try Store(path: env.paths.database.path, backupsDir: env.paths.backupsDir, migrations: .apply)
+        #expect(try reopened.companies().map(\.name) == ["Acme"])
+        let previous = try #require(outcome.previousCopy)
+        #expect(try env.companyNames(in: previous) == ["Acme", "Later"])
+        let applied = try DatabaseQueue(path: previous.path).read { try String.fetchAll($0, sql: "SELECT identifier FROM grdb_migrations") }
+        #expect(applied.contains("v99-from-the-future"))
+    }
+
     @Test func refusesCorruptSnapshot() throws {
         let (env, snapshot, service) = try scenario()
         let bad = env.paths.dbBackups.appending(path: "brahma-20991231T000000.000Z-manual.sqlite")

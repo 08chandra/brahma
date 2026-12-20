@@ -12,7 +12,7 @@
 
 ## What you do once
 
-1. Save a copy of your data first. An older Brahma cannot open it after this version has.
+1. Save a copy of your data first.
 2. Put Brahma in **Applications** and open it there. The engine does not run from inside the data or the workspaces folder.
 3. Choose **Allow** for the owner key (`dev.brahma.owner`), then press **Load secrets** and choose **Allow** for each secret.
 4. Run `brahma canary run`. Sandboxed companies wait until the new check has passed.
@@ -28,8 +28,12 @@
 
 ## Known limits
 
-- **Going back** to an older Brahma needs two things: remove the login service first (**Settings › Engine › Remove**), and use
-  the copy of your data from before the update. What was done since is not in that copy.
+- **Going back to an older version.** An older Brahma does not open data that a newer one has updated. Before it updates your data, the newer Brahma saves a copy in
+  `<data home>/backups/db`, with `pre-migration` in its name. To go back to it: remove the login service (**Settings › Engine ›
+  Remove**, or `brahma engine uninstall`), quit Brahma and stop its engine, put the older app back in Applications, and run
+  `/Applications/Brahma.app/Contents/Helpers/brahma restore --latest`, then the same with `resume`. `--latest` takes the newest
+  copy that the older Brahma can open. What was done since the update is not in it. Nothing is deleted: the newer data is kept
+  beside it as `brahma.sqlite.pre-restore-<time>`.
 - **After each update** macOS asks about your secrets again, until Brahma is signed with an Apple Developer ID.
 - **A locked or sleeping Mac:** agents stop while it sleeps. On your own Claude subscription they also wait after 30 minutes
   without you, unless you allowed it for the company.

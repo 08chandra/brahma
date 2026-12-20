@@ -144,9 +144,15 @@ starts nothing new, and restarts on the new version, which then updates the data
 stamps counts as a version, so opening a rebuilt app does this to the running engine each time. An older app never replaces
 a newer engine: it says that it needs an update.
 
-**Going back to an older version.** Remove the login service first (Settings › Engine › Remove, or `brahma engine
-uninstall`), and install it again when you return. A version from before the engine service cannot run as one, and launchd
-would start it again every 10 s without end.
+**Going back to an older version.** An older Brahma does not open data that a newer one has updated. Before it updates your data, the newer Brahma saves a copy in
+`<data home>/backups/db`, with `pre-migration` in its name. To go back to it: remove the login service (Settings › Engine ›
+Remove, or `brahma engine uninstall`), quit Brahma and stop its engine, put the older app back in Applications, and run
+`/Applications/Brahma.app/Contents/Helpers/brahma restore --latest`, then the same with `resume`. `--latest` takes the newest
+copy that the older Brahma can open. What was done since the update is not in it. Nothing is deleted: the newer data is kept
+beside it as `brahma.sqlite.pre-restore-<time>`.
+
+The login service has to go first: a version from before the engine service cannot run as one, and launchd would start it again
+every 10 s without end. Install it again when you return.
 
 **Commands that need the engine out of the way** (restoring a backup, `brahma lab clear-taint`, `brahma company
 trust-import`, the hosting probe) pause the service themselves and let it go on afterwards. They cannot move a `brahma run`

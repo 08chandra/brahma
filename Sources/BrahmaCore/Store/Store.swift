@@ -52,7 +52,7 @@ extension StoreError: LocalizedError, CustomStringConvertible {
         case .gitRequired(let stderr): "git is required: \(stderr)"
         case .migrationFailed(let backup, let detail): "the database migration failed (\(detail)); your data was backed up first: \(backup)"
         case .preMigrationBackupFailed(let detail): "the database needs a migration and Brahma could not back it up first (\(detail)); nothing was changed"
-        case .newerSchema(let unknown): "the database was written by a newer Brahma (it has migrations this build does not know: \(unknown.joined(separator: ", "))); run the newer build or restore a backup"
+        case .newerSchema(let unknown): "the database was written by a newer Brahma (it has migrations this build does not know: \(unknown.joined(separator: ", "))); run the newer build, or go back to the last copy this build can open with 'brahma restore --latest' (what was done since is not in it)"
         case .migrationPending(let count): "the database needs \(count) migration(s) for this version of Brahma and this process does not migrate; the engine service updates it when it starts on this version: open this version of Brahma, or run brahma engine restart from it"
         }
     }

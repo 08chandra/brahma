@@ -18,8 +18,14 @@ Touch ID or your password if macOS wants it with a question. Any other question 
 | 3 | If there is a Brahma in **Applications**, move it into the same new folder. | The old app is kept, not deleted. |
 
 Keep these copies until you are content with the new version. They hold your owner key, so keep them off shared disks and
-cloud folders. Your secrets are in the Keychain and not in the copy. **An older Brahma cannot open your data once the new
-version has opened it:** going back means using this copy, so ask us before you do.
+cloud folders. Your secrets are in the Keychain and not in the copy.
+
+**Going back to an older version** (only if you have to; it is no step of this list). An older Brahma does not open data that a newer one has updated. Before it updates your data, the newer Brahma saves a copy in
+`<data home>/backups/db`, with `pre-migration` in its name. To go back to it: remove the login service (**Settings › Engine ›
+Remove**, or `brahma engine uninstall`), quit Brahma and stop its engine, put the older app back in Applications, and run
+`/Applications/Brahma.app/Contents/Helpers/brahma restore --latest`, then the same with `resume`. `--latest` takes the newest
+copy that the older Brahma can open. What was done since the update is not in it. Nothing is deleted: the newer data is kept
+beside it as `brahma.sqlite.pre-restore-<time>`.
 
 ## B. Two test runs you will notice
 
