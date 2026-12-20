@@ -116,6 +116,32 @@ struct LoginPathTests {
         #expect(AwakeTime.uptime() - begun < 15, "the output is not waited on past the drain")
     }
 
+    /// Review L7: the shell runs in a session of its own, so with no controlling terminal: started from a terminal
+    /// (`brahma engine serve` by hand) an interactive shell would otherwise be stopped for the terminal and give nothing.
+    @Test func theShellLeadsASessionOfItsOwn() throws {
+        // getsid(0), asked by a child of the shell (SYS_getsid is 310 on macOS): the shell's own pid when it leads one.
+        let shell = try Self.shell("sid=$(/usr/bin/perl -e 'print syscall(310, 0)'); printf '__BRAHMA_PATH__/sid/%s:/pid/%s__END__' \"$sid\" \"$$\"")
+        guard case .success(let path) = LoginPath.ask(shell: shell, environment: Self.launchd) else { Issue.record("no answer"); return }
+        let parts = path.split(separator: ":").map { String($0.split(separator: "/").last ?? "") }
+        try #require(parts.count == 2)
+        #expect(parts[0] == parts[1], "the shell is its session's leader: \(path)")
+        #expect(Int32(parts[0]) != getsid(0), "not this process's session")
+    }
+
+    /// csh and tcsh refuse `-ilc`: `/bin/zsh` is asked for such an account. And a service told to ask nobody says so.
+    @Test func cshAccountsAreAskedThroughZshAndNobodyAskedIsSaid() throws {
+        let paths = try Self.paths()
+        let roots = [paths.home, paths.workspaces]
+        for shell in ["/bin/csh", "/bin/tcsh"] {
+            let account = LoginPath.Account(user: "o", shell: shell, home: "/Users/o")
+            #expect(LoginPath.shell(account: account, environment: ["SHELL": shell], forbiddenRoots: roots) == "/bin/zsh")
+        }
+        #expect(LoginPath.shell(account: nil, environment: ["SHELL": "/bin/tcsh"], forbiddenRoots: roots) == "/bin/zsh")
+        let quiet = LoginPath.notAsked(environment: ["PATH": "/usr/bin:/bin"])
+        #expect(quiet == LoginPath.Resolved(path: "/usr/bin:/bin", source: .notAsked))
+        #expect(quiet.line == "not asked (BRAHMA_LOGIN_SHELL=none)" && quiet.warning == nil)
+    }
+
     /// The saved copy is honoured only as the engine wrote it: a plain 0600 file of this user with one name, holding a
     /// usable `PATH`.
     @Test func theSavedPathIsReadOnlyFromAPrivatePlainFile() throws {
@@ -345,6 +371,6 @@ struct ServiceLoginPathTests {
 extension ServiceCore {
     /// Tests: another `prepareEnvironment` for the next Recheck.
     func setPrepare(_ prepare: @escaping @Sendable (BrahmaPaths) -> LoginPath.Resolved?) { prepareOverride = prepare }
-}
     /// Tests: another `lookAtEnvironment` for the next Recheck of the running engine.
     func setLook(_ look: @escaping @Sendable (BrahmaPaths) -> LoginPath.Resolved?) { lookOverride = look }
+}

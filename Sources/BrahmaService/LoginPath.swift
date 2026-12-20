@@ -149,12 +149,20 @@ public enum LoginPath {
         return ToolPaths.lookup(url.lastPathComponent, path: url.deletingLastPathComponent().path, forbiddenRoots: forbiddenRoots)
     }
 
+    static let cshFamily: Set<String> = ["csh", "tcsh"]
+    /// How long the output is still read after the shell itself ended (`runInSession`).
+    static let drainAfterExit: Double = 0.3
+
     static func shell(account: Account?, environment: [String: String], forbiddenRoots: [URL]) -> String? {
         let candidates = [account?.shell, account?.shell == nil ? environment["SHELL"] : nil, "/bin/zsh"].compactMap { $0 }
         return candidates.first { candidate in
             guard PathBytes.isAbsolute(candidate) else { return false }
             let url = URL(fileURLWithPath: candidate)
-            return ToolPaths.lookup(url.lastPathComponent, path: url.deletingLastPathComponent().path, forbiddenRoots: forbiddenRoots) != nil
+            // csh and tcsh refuse `-ilc` (`-l` only alone): `/bin/zsh` is asked for such an account, which gives the
+            // system's `PATH` (`/etc/paths`, `/etc/paths.d`: Homebrew's installer puts itself there).
+            let name = url.lastPathComponent
+            guard cshFamily.allSatisfy({ $0 != name }) else { return false }
+            return ToolPaths.lookup(name, path: url.deletingLastPathComponent().path, forbiddenRoots: forbiddenRoots) != nil
         }
     }
 
@@ -179,22 +187,77 @@ public enum LoginPath {
     /// Asks `shell` (a login, interactive shell, as Terminal starts one) for its `PATH`. Blocking, for at most about
     /// `timeout` plus the kill grace and `Spawn.drainAfterExit` (a child the shell left behind holding its output).
     static func ask(shell: String, environment: [String: String], timeout: Duration = LoginPath.timeout) -> Result<String, Problem> {
-        let output: Spawn.Output
-        do {
-            output = try Spawn.run(shell, ["-ilc", command], cwd: URL(fileURLWithPath: "/", isDirectory: true), env: environment,
-                                   stdin: .none, timeout: timeout, outputCap: outputCap, killGrace: .milliseconds(200))
-        } catch {
+        let run: SessionRun
+        do { run = try runInSession(shell, ["-ilc", command], environment: environment, timeout: timeout) } catch {
             return .failure(Problem("the login shell \(shell) could not be started (\(error))"))
         }
         // A shell that printed its answer and then did not end (a startup file's background job) has answered.
-        if let path = marked(in: output.stdout) { return .success(path) }
-        if output.timedOut {
+        if let path = marked(in: run.output) { return .success(path) }
+        guard let status = run.status else {
             return .failure(Problem("the login shell \(shell) did not answer within \(max(1, Int(timeout.components.seconds))) seconds"))
         }
-        if output.status != 0 {
-            return .failure(Problem("the login shell \(shell) ended with status \(output.status) and gave no PATH"))
-        }
+        if status != 0 { return .failure(Problem("the login shell \(shell) ended with status \(status) and gave no PATH")) }
         return .failure(Problem("the login shell \(shell) printed no usable PATH"))
+    }
+
+    /// What a bounded run in a session of its own gave: its output (at most `outputCap` bytes) and its exit status, nil
+    /// when it had not ended at the bound.
+    struct SessionRun {
+        var output: Data
+        var status: Int32?
+    }
+
+    /// Runs `executable` in a session of its own, so with no controlling terminal: an interactive shell started from a
+    /// terminal (`brahma engine serve` by hand) would otherwise take the terminal's job control, be stopped, and give no
+    /// `PATH`. No stdin, stderr dropped, stdout read until the marked answer is complete, the output ends, or `timeout`
+    /// passed. Then the whole session's group is killed and the leader reaped on a thread of its own: nothing it left behind
+    /// (a child holding the output open, one that left the group) is waited for.
+    static func runInSession(_ executable: String, _ arguments: [String], environment: [String: String], timeout: Duration) throws -> SessionRun {
+        let pipe = try Spawn.pipePair()
+        let child: ProcessGroupChild
+        do {
+            child = try ProcessGroupChild.spawn(executable: executable, arguments: [executable] + arguments, environment: environment,
+                                                workingDirectory: URL(fileURLWithPath: "/", isDirectory: true),
+                                                output: pipe.write, stderr: -1, newSession: true)
+        } catch {
+            close(pipe.read); close(pipe.write)
+            throw error
+        }
+        close(pipe.write)
+        defer {
+            close(pipe.read)
+            child.signalGroup(SIGKILL)
+            let reaper = Thread { _ = child.finish() }
+            reaper.name = "brahma login shell reaper"
+            reaper.start()
+        }
+        _ = fcntl(pipe.read, F_SETFL, fcntl(pipe.read, F_GETFL) | O_NONBLOCK)
+        var deadline = AwakeTime.uptime() + Double(timeout.components.seconds) + Double(timeout.components.attoseconds) / 1e18
+        var output = Data(), ended = false, leaderGone = false
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        while !ended, AwakeTime.uptime() < deadline {
+            var waiting = pollfd(fd: pipe.read, events: Int16(POLLIN), revents: 0)
+            let left = max(0, deadline - AwakeTime.uptime())
+            guard poll(&waiting, 1, Int32(min(left, 0.05) * 1000) + 1) > 0 else {
+                // The shell itself ended and something it left behind holds the output open: what it wrote is there within
+                // a moment, and nothing more is waited for.
+                if !leaderGone, child.hasExited() {
+                    leaderGone = true
+                    deadline = min(deadline, AwakeTime.uptime() + drainAfterExit)
+                }
+                continue
+            }
+            let n = buffer.withUnsafeMutableBytes { Foundation.read(pipe.read, $0.baseAddress, $0.count) }
+            if n > 0 {
+                // What is past the cap is read and dropped: the shell is never blocked on a full pipe.
+                if output.count < outputCap { output.append(contentsOf: buffer[0..<min(n, outputCap - output.count)]) }
+            } else if n == 0 || (errno != EAGAIN && errno != EINTR) {
+                ended = true
+            }
+        }
+        // The status, once the shell itself has ended (within the bound).
+        while !child.hasExited(), AwakeTime.uptime() < deadline { usleep(20_000) }
+        return SessionRun(output: output, status: child.hasExited() ? child.waitForExit() : nil)
     }
 
     public struct Problem: Error, Equatable, CustomStringConvertible, Sendable {
@@ -252,6 +315,8 @@ public enum LoginPath {
         return resolved
     }
 
+    /// Only before the engine runs (`EngineService.startEngine`): never on a running engine, whose environments are captured
+    /// already and whose threads read this one. A variable that already has the value is left alone.
     static func apply(_ resolved: Resolved, account: Account?) {
         func set(_ name: String, _ value: String) {
             if ProcessInfo.processInfo.environment[name] != value { setenv(name, value, 1) }
@@ -300,5 +365,3 @@ public enum LoginPath {
         return usable(String(decoding: bytes[0..<got], as: UTF8.self))
     }
 }
-    /// Only before the engine runs (`EngineService.startEngine`): never on a running engine, whose environments are captured
-    /// already and whose threads read this one. A variable that already has the value is left alone.
