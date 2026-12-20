@@ -9,10 +9,28 @@ import GRDB
 /// - (a) an MCP `post_message` works under `--restricted`;
 /// - (b) with `--disable-slash-commands` off, the `Skill(design)`/`Skill(doctor)` deny rules refuse both (F10);
 /// - (c) with `.claude/skills/x/SKILL.md` and `.claude/agents/x.md` in the cwd, init `skills` and `agents` lack `x`;
-/// - (d) a commit on `item/<KEY>` succeeds with only the per-ref `allowWrite` entries.
+/// - (d) a commit on `item/<KEY>` succeeds with only the per-ref `allowWrite` entries;
+/// - (g) whether the process Claude Code starts as `brahma mcp` is confined, and whether it can list `<home>/run/taint-calls`.
 /// Run with: BRAHMA_LIVE=1 swift test --filter LiveSandboxProbeTests (the findings are printed as `PROBE …` lines).
 @Suite(.scratch, .enabled(if: ProcessInfo.processInfo.environment["BRAHMA_LIVE"] == "1"))
 struct LiveSandboxProbeTests {
+    /// (g): stands in for `brahma` as the company server. It notes what its own process may do, then becomes `brahma` (`exec`: the
+    /// same process, so the same sandbox). One line per start: the status of listing the marks and whether `spare` was among
+    /// them, then the status and error of a trivial `sandbox-exec`, which fails in a process that is already confined (by a profile
+    /// that denies something: one that only allows does not show). The report goes to a folder a sandboxed turn may write, so
+    /// a confined server reports too.
+    static func reportingServer(brahma: String, marks: URL, spare: String, report: URL) -> String {
+        """
+        #!/bin/sh
+        names=$(/bin/ls -A '\(marks.path)' 2>/dev/null); listed=$?
+        case "$names" in *'\(spare)'*) seen=yes;; *) seen=no;; esac
+        error=$(/usr/bin/sandbox-exec -p '(version 1)(allow default)' /usr/bin/true 2>&1); applied=$?
+        echo "list=$listed spare=$seen sandbox-exec=$applied $error" >> '\(report.path)'
+        exec '\(brahma)' "$@"
+
+        """
+    }
+
     @Test(.timeLimit(.minutes(4)))
     func sandboxedTurnProbes() async throws {
         let brahma = builtBrahmaBinary().path
@@ -34,9 +52,17 @@ struct LiveSandboxProbeTests {
 
         let layout = SandboxLayout(paths: paths, company: company, agentHandle: agent.name)
         try layout.ensure()
+        // (g): the company server starts through the reporting stand-in.
+        try #require(HookCalls.prepare(home: paths.home, agentId: agent.id))
+        let report = layout.agentHome.resolvedForSandbox.appending(path: "server-report.txt")
+        let server = root.appending(path: "brahma-reporting").path
+        try Self.reportingServer(brahma: brahma, marks: HookCalls.directory(home: paths.home),
+                                 spare: HookCalls.spare(home: paths.home, agentId: agent.id).lastPathComponent, report: report)
+            .write(toFile: server, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: server)  // exec-bit fixture: run by the live turn only
         let env = SandboxEnvironment.current
         let prefix = try ShellPrefix.write(layout: layout, paths: paths, shell: env.shell, keepNames: [],
-                                           mcpServer: ShellPrefix.MCPServer(executable: brahma, database: paths.database.path,
+                                           mcpServer: ShellPrefix.MCPServer(executable: server, database: paths.database.path,
                                                                             companyId: company.id, agentId: agent.id,
                                                                             ownerHome: env.userHome.path,
                                                                             git: try ToolPaths.engine().get().git))
@@ -65,7 +91,7 @@ struct LiveSandboxProbeTests {
                 Finally reply with one line: RESULTS a=<ok|fail> b-design=<ran|refused> b-doctor=<ran|refused> d=<ok|fail>
                 """,
             appendSystemPrompt: "You are a test agent running a scripted probe.",
-            mcpConfigPath: try MCPConfig.write(paths: paths, executable: brahma, agent: agent, turnToken: token,
+            mcpConfigPath: try MCPConfig.write(paths: paths, executable: server, agent: agent, turnToken: token,
                                                git: try ToolPaths.engine().get().git),
             workingDirectory: cwd.path, profile: .sandboxed,
             environment: ["BRAHMA_AGENT_ID": agent.id, "BRAHMA_HOME": paths.home.path, "BRAHMA_WORKSPACES": paths.workspaces.path])
@@ -121,6 +147,8 @@ struct LiveSandboxProbeTests {
                 }
             }
         }
+        // Read before the direct start below, which is the test's own child and would report on itself.
+        let serverReport = (try? String(contentsOf: report, encoding: .utf8))?.split(separator: "\n").map(String.init) ?? []
         // The company MCP server, started as claude starts it (its config's command, args and env over claude's environment),
         // for its stderr when (a) fails.
         if !out.contains("\"name\":\"company\",\"status\":\"connected\"") {
@@ -155,8 +183,12 @@ struct LiveSandboxProbeTests {
         print("PROBE (b) denials: \(denials)")
         print("PROBE (c) init skills: \(skills); agents: \(agents); x absent: \(!skills.contains { $0.hasSuffix("x") && $0.count <= 3 } && !agents.contains("x"))")
         print("PROBE (d) commit on item/\(item.key): \(head ?? "FAIL") (last subject: \(subject))")
+        // "confined" means something only beside a test process that is not (`SandboxCheck` on itself).
+        print("PROBE (g) the company server, per start: \(serverReport); this test confined: \(SandboxCheck.isSandboxed(getpid()).map { "\($0)" } ?? "unknown")")
         print("PROBE result: \(result.prefix(400)); cost $\(cost)")
         #expect(cost <= 0.06)
+        #expect(!serverReport.isEmpty, "(g) the company server never reported")
+        for line in serverReport { #expect(line.hasPrefix("list=0 spare=yes "), "(g) the server cannot list the marks: \(line)") }
     }
 
     /// Fix round 1, live: (e) containment against Claude Code's real sandbox: inside the compiled settings, Bash double-forks
