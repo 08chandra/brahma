@@ -512,6 +512,35 @@ struct AutoWorld {
         #expect(try store.lastCanaryVerdict()?.passed == true, "from here on the record decides")
     }
 
+    /// Such a store with its alert still open, and the failed key then passed by `brahma canary run` alone, before an engine starts
+    /// or under one: every asked key is verified, so no run of the engine's own would ever answer the alert; its look does. Not on
+    /// a pass no newer than the alert: what failed may be another key, whose agent has not asked yet.
+    @Test(arguments: [true, false]) func anEarlierStoresOpenAlertIsAnsweredByTheLook(passedBeforeTheStart: Bool) async throws {
+        let w = try AutoWorld(passes: false, watchSeconds: 0, retryAfter: 3600)
+        let company = try w.world.company("Open", profile: .workspace)
+        let engine = w.world.orchestrator, raised = w.world.clock.now
+        let shape = try #require(await engine.canarySpecShape(.standard))
+        let key = try await engine.canaryKey(gate: try #require(await engine.sandboxCanary), shape: shape)
+        try EngineAlerts.raise(store: w.world.store, text: "Sandbox check failed", now: raised, reason: EngineAlerts.sandboxCheckReason,
+                               scope: .allCompanies(.sandboxCheck))
+        w.world.clock.advance(1)
+        if passedBeforeTheStart {
+            try w.passFromTheCLI(key)
+            try await w.start()
+        } else {
+            try w.world.store.recordCanary(key, cliKey: w.cliKey, detail: "as old as the alert", now: raised, resolveAlert: false)
+            try await w.start()
+            try await w.look()
+            #expect(try await w.verdict("no pass newer than the alert")?.passed == false)
+            #expect(try !w.sandboxCheckAlerts(company, open: true).isEmpty)
+            try w.passFromTheCLI(key)
+            try await w.look()
+        }
+        #expect(try await w.verdict("the failed key passed")?.passed == true)
+        #expect(try w.sandboxCheckAlerts(company, open: true).isEmpty, "the look answers the alert")
+        #expect(w.canary.keys.isEmpty, "no run of the engine's own")
+    }
+
     // MARK: S7c fix round 1
 
     /// M5: a spec run that verified another shape than its key's (the cached compiled shape went stale) forgets that spec's

@@ -339,6 +339,8 @@ final class ServeProcess: @unchecked Sendable {
     init(_ args: [String], env: [String: String], scratch: URL) throws {
         precondition(env["BRAHMA_OWNER_KEY_STORE"] == "file" && env["BRAHMA_SECRET_STORE"] == "file", "built by cliEnvironment(home:)")
         precondition(env[UnmanagedLauncher.environmentSwitch] == "1", "built by cliEnvironment(home:): no engine command reaches launchd")
+        // An engine killed during its sandbox check leaves the check's workspace, with the probe program's copy, to the next start.
+        ScratchScope.current?.allowExecutable(named: "canary-process-probe")
         log = scratch.appending(path: "serve.log")
         try Data().write(to: log)
         let handle = try FileHandle(forWritingTo: log)

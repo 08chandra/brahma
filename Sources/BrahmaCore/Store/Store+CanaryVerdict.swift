@@ -61,10 +61,19 @@ extension Store {
     /// The engine's look at the failures that stand: one of a key it asks for no longer (`unasked`) ends once another check has
     /// passed, and one whose key has a pass (recorded while the failing run was going) ends as the gate takes that pass. Keys
     /// are their `text`; `asked`: those the engine or an agent asks for now; `failing`: those this engine waits to try again.
-    /// With no failure left the open sandbox-check alert is answered.
-    func settleCanaryFailures(asked: Set<String>, failing: Set<String>, now: Date, unasked: (SandboxCanaryKey) -> Bool) throws {
+    /// With no failure left the open sandbox-check alert is answered. `allVerified`: every key asked for now has a pass; in a
+    /// store written before the failures were kept, which cannot say what failed, that answers an alert older than the newest
+    /// pass (nothing else would: a verified key is not run again), and the record starts.
+    func settleCanaryFailures(asked: Set<String>, failing: Set<String>, allVerified: Bool, now: Date,
+                              unasked: (SandboxCanaryKey) -> Bool) throws {
         try writer.write { db in
-            guard let before = try Self.canaryFailures(db) else { return }
+            guard let before = try Self.canaryFailures(db) else {
+                guard allVerified, failing.isEmpty, let alert = try Self.newestSandboxCheckAlert(db), alert.open,
+                      let passed = try Date.fetchOne(db, sql: "SELECT MAX(passedAt) FROM sandboxCanary"), passed > alert.raised else { return }
+                try Self.setCanaryFailures(db, [])
+                try resolveEngineAlerts(db, reasons: [EngineAlerts.sandboxCheckReason], now: now)
+                return
+            }
             var failures: [CanaryFailure] = []
             for var failure in before {
                 let key = failure.key, isAsked = asked.contains(key.text)
@@ -78,6 +87,14 @@ extension Store {
         }
     }
 
+    /// When the newest sandbox-check alert was raised, and whether any is still open.
+    private static func newestSandboxCheckAlert(_ db: Database) throws -> (raised: Date, open: Bool)? {
+        let alerts = Ask.filter(Column("kind") == AskKind.engineAlert
+                                && Column("subjectId") == EngineAlerts.askSubject(reason: EngineAlerts.sandboxCheckReason))
+        guard let newest = try alerts.order(Column("createdAt").desc).fetchOne(db) else { return nil }
+        return (newest.createdAt, try alerts.filter(Column("status") == AskStatus.pendingOwner.rawValue).fetchCount(db) > 0)
+    }
+
     /// The sandbox canary's last verdict as the Store remembers it, which is also what the running engine shows: failed while any
     /// failure stands, else the newest recorded pass; nil when there is neither. A store written before the failures were kept
     /// knows only the alert: failed while it is open, or unless a pass is newer than it.
@@ -87,14 +104,9 @@ extension Store {
             let passed: Date? = pass?["passedAt"]
             if let failures = try Self.canaryFailures(db) {
                 if let last = failures.max(by: { $0.at < $1.at }) { return .init(passed: false, detail: last.detail, at: last.at) }
-            } else {
-                let alerts = Ask.filter(Column("kind") == AskKind.engineAlert
-                                        && Column("subjectId") == EngineAlerts.askSubject(reason: EngineAlerts.sandboxCheckReason))
-                let raised = try alerts.order(Column("createdAt").desc).fetchOne(db)?.createdAt
-                if try alerts.filter(Column("status") == AskStatus.pendingOwner.rawValue).fetchCount(db) > 0 {
-                    return .init(passed: false, detail: "its alert is still open", at: raised)
-                }
-                if let raised, raised >= (passed ?? .distantPast) { return .init(passed: false, detail: "no check passed since", at: raised) }
+            } else if let alert = try Self.newestSandboxCheckAlert(db) {
+                if alert.open { return .init(passed: false, detail: "its alert is still open", at: alert.raised) }
+                if alert.raised >= (passed ?? .distantPast) { return .init(passed: false, detail: "no check passed since", at: alert.raised) }
             }
             return pass.map { .init(passed: true, detail: "claude \($0["cliVersion"] as String? ?? "?")", at: passed) }
         }
