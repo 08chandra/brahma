@@ -164,6 +164,8 @@ extension Store {
             until then an approval is refused. If you reject, Brahma saves them and asks about them next.
             \(stayed.joined(separator: "\n"))
             """
+        let takesOut = q.takesOut.isEmpty ? "" : "\nMerging them also takes \(q.takesOut.prefix(3).map { Self.flat($0, max: 40) }.joined(separator: " and ")) "
+            + "out of main: it is Brahma's own folder, which main should not have."
         let summary = """
             Brahma found uncommitted changes in the main checkout of \(Self.flat(company.name, max: 100)). They were not committed to main: \
             they are saved as \(q.ref) (\(q.commit.prefix(7))) and the checkout was restored to main (\(expectedMain.prefix(7))). \
@@ -171,7 +173,7 @@ extension Store {
 
             Review exactly what would be merged with: git --no-replace-objects diff \(expectedMain) \(q.commit)
             Merge them into main by approving this ask, or with: brahma main accept \(Self.flat(company.name, max: 100)) \(q.ref)
-            Only commit \(q.commit) is merged; if \(q.ref) points anywhere else by then, the accept is refused.
+            Only commit \(q.commit) is merged; if \(q.ref) points anywhere else by then, the accept is refused.\(takesOut)
             Rejecting this ask leaves main as it is; the changes stay on \(q.ref).\(still)
 
             Changed files:

@@ -84,6 +84,21 @@ extension Store {
 }
 
 extension Store {
+    /// `main` at `commit` tracks one of Brahma's own folders (an older engine landed it), so every change that keeps it is sent
+    /// back: where and how the owner has it taken out. One alert per such commit while it is open; it is not closed by the mend, so it
+    /// names the commit it speaks of. Never throws.
+    func alertMainTracksEngineNames(_ names: [String], commit: String, company: Company, now: Date) {
+        bestEffort("telling the owner that main tracks an engine folder") {
+            let name = Store.flat(company.name, max: 100), shown = names.prefix(3).map { Store.flat($0, max: 40) }.joined(separator: " ")
+            try alertOwnerWhilePending(
+                companyId: company.id, reason: "main-engine-names:\(company.id)@\(commit)",
+                text: "\(name): main at \(commit.prefix(7)) has \(shown) among its files, which is Brahma's own folder and never part of main. "
+                    + "Until it is taken out, every other change is sent back. Give an agent a work item for it; or commit it yourself "
+                    + "on a branch, never on main (git rm -r --cached -- \(shown), then git commit; add -c core.hooksPath=/dev/null to each git "
+                    + "command, since what main brought may be a hook), and run brahma merge adopt-main \(name) <that commit>.", now: now)
+        }
+    }
+
     /// An older engine's `main` tracked files in Brahma's own folder, `main` goes on without them, and these are not what it had,
     /// so they were not removed. One alert per such `main` and set of paths while it is open; never throws.
     func alertEngineFolderFiles(_ paths: [String], commit: String, companyId: String, now: Date = Store.now()) {

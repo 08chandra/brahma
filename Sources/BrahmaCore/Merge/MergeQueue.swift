@@ -518,14 +518,7 @@ public actor MergeQueue: EmergencyStopObserver {
                                 let names = try git.listedEngineNames(of: value)
                                 // `main` itself has one (landed by an older engine): nothing lands until a change takes it out.
                                 let inMain = try names?.isEmpty == false ? git.engineNames(trackedBy: base) : []
-                                if let names, !inMain.isEmpty {
-                                    let text = "\(Store.flat(company.name, max: 100)): main \(GitWorkspace.engineNamesRefusal(names)). "
-                                        + "Until a change that does so lands, every other change is sent back."
-                                    bestEffort("telling the owner that main tracks an engine folder") {
-                                        try store.alertOwnerWhilePending(companyId: company.id, reason: "main-engine-names:\(company.id)",
-                                                                         text: text, now: clock())
-                                    }
-                                }
+                                if !inMain.isEmpty { store.alertMainTracksEngineNames(inMain, commit: base, company: company, now: clock()) }
                                 return names
                             }
                         }

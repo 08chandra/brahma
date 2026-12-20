@@ -327,7 +327,7 @@ import GRDB
         #expect(try m.store.asks(companyId: m.company.id).filter { $0.title == Store.quarantineTitle }.isEmpty)
     }
 
-    /// The quarantine's reset does not put a file back that has left the folder, and the
+    /// The quarantine's reset does not put a file back that has left the folder, its ask says what else the merge does, and the
     /// accept takes out a planted file that still stands.
     @Test(arguments: [false, true]) func aQuarantineTakesItOutToo(gone: Bool) throws {
         let m = try MergeFixture()
@@ -339,6 +339,7 @@ import GRDB
         #expect(FileManager.default.fileExists(atPath: hook.path) == !gone)
         #expect(!FileManager.default.fileExists(atPath: m.root.appending(path: "stray.txt").path), "saved and reset")
         let ask = try #require(try m.store.asks(companyId: m.company.id).first { $0.title == Store.quarantineTitle })
+        #expect(ask.summary.contains("Merging them also takes .brahma out of main"), "\(ask.summary)")
         let ref = try #require(Store.quarantineRef(of: ask))
         let head = try m.store.acceptMainCommit(companyId: m.company.id, ref: ref, owner: .test).head
         let left = try m.ws.engineNames(trackedBy: head)
@@ -416,7 +417,7 @@ import GRDB
         let out = try #require(await queue(m).runNextBatch(company: claimed))
         #expect(try out.bounced == items.map { try request(m, $0).id } && out.merged.isEmpty, "\(out)")
         let told = try alerts(m)
-        #expect(told.count == 1 && told.first?.contains("Acme: main has .brahma among its files") == true, "\(told)")
+        #expect(told.count == 1 && told.first?.contains("Acme: main at \(old.prefix(7)) has .brahma among its files") == true, "\(told)")
 
         let c = try m.item("C")
         _ = try m.tools(m.eng3).call(name: "claim_lease", arguments: ["key": .string(c.key)]).text

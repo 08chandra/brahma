@@ -1931,6 +1931,8 @@ public struct GitWorkspace: Sendable {
         /// What is still in the checkout, saved nowhere, and that `main`'s ignore rules do not name: files only the
         /// `.gitignore` moved aside had named, or changed while they were being saved.
         var stayed: [String] = []
+        /// The engine's own folders that `main` tracks (an older engine's landing) and `commit` does not.
+        var takesOut: [String] = []
     }
 
     static func isQuarantineRef(_ ref: String) -> Bool {
@@ -1958,6 +1960,7 @@ public struct GitWorkspace: Sendable {
             let staged = main.withIndex(index)
             try staged.run(["read-tree", expectedMain])
             // The engine's staging never takes `.brahma/` (M2), and anything `main` already tracks there is left out first.
+            let takesOut = try engineNames(trackedBy: expectedMain)
             let mainTree = try dropEngineNames(staged, readFrom: expectedMain)
             let refused = try stageRoot(staged)
             guard refused.isEmpty else { throw RootFilesRefused(files: refused) }
@@ -1981,7 +1984,7 @@ public struct GitWorkspace: Sendable {
                 var i = 0
                 while i + 1 < tokens.count { lines.append("\(tokens[i])\t\(tokens[i + 1])"); i += 2 }
                 let stat = try main.run(["diff", "--stat", "--no-color", expectedMain, commit], maxOutput: 1 << 16).text
-                found = Quarantine(ref: ref, commit: commit, nameStatus: lines, stat: stat)
+                found = Quarantine(ref: ref, commit: commit, nameStatus: lines, stat: stat, takesOut: takesOut)
             }
             try requireCompanyRoot(command: "reset the root checkout")
             try resetRoot(to: expectedMain, leaving: leaving)
