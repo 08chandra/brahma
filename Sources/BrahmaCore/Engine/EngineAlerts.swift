@@ -11,7 +11,8 @@ public enum EngineAlerts {
     /// A system DM to `owner`, an `ActivityEvent(.error)` and the `engineAlert` ask in each company `scope` names, inside the
     /// caller's transaction. `reason` defaults to the current engine hold's reason. `scope` is required (spec §6.7): `.company`
     /// reaches that company only, and an unknown id throws `WorkError.notFound` (nothing is written); `.allCompanies` reaches
-    /// every company, for a named engine-wide reason.
+    /// every company, for a named engine-wide reason. No `@handle` in `text` reaches anyone: it may hold a file's name, a git
+    /// error or an outside service's words, and an agent that chose one must not wake or inform another with it.
     public static func raise(store: Store, db: Database, text: String, now: Date, reason: String? = nil,
                              scope: AlertScope) throws {
         let router = MessageRouter(store: store)
@@ -28,7 +29,7 @@ public enum EngineAlerts {
             companies = try Company.fetchAll(db)
         }
         for company in companies {
-            try router.sendDM(db: db, companyId: company.id, from: .system, to: "owner", text: text, now: now)
+            try router.sendDM(db: db, companyId: company.id, from: .system, to: "owner", text: text, now: now, parseMentions: false)
             try ActivityEvent(companyId: company.id, agentId: nil, turnId: nil, kind: .error, text: text, createdAt: now).insert(db)
             try store.fileEngineAlert(db, company: company, reason: key, text: text, now: now)
         }
