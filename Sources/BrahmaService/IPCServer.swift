@@ -48,7 +48,6 @@ final class ServiceConnection: @unchecked Sendable {
 
     init(wire: WireConnection) { self.wire = wire }
 
-    var fd: Int32 { wire.fd }
     var greeted: Greeted? { lock.withLock { _greeted } }
     func greet(_ greeted: Greeted) { lock.withLock { _greeted = greeted } }
 
