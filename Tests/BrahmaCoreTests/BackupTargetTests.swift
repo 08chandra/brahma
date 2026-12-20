@@ -377,7 +377,7 @@ import GRDB
             while [ $# -gt 0 ]; do if [ "$1" = -o ]; then ls "$2"* > "$TMPDIR/left.log" 2>/dev/null; cp "$TMPDIR/rebuilt.sqlite" "$2"; fi; shift; done
             """], env: ["TMPDIR": scratch.path])
         // What a killed restore left beside the staged file is not read into the rebuilt one.
-        for suffix in BackupService.sidecars { try Data("old".utf8).write(to: URL(fileURLWithPath: env.paths.database.path + ".restoring" + suffix)) }
+        for suffix in ["-wal", "-shm", "-journal"] { try Data("old".utf8).write(to: URL(fileURLWithPath: env.paths.database.path + ".restoring" + suffix)) }
         let staged = try WALShipping.restoreFile(paths: env.paths, replica: "/Volumes/Drive/wal", timestamp: when, tools: tools)
         #expect(try String(contentsOf: scratch.appending(path: "left.log"), encoding: .utf8).isEmpty, "gone before litestream writes")
         #expect(staged == env.paths.home.appending(path: "brahma.sqlite.restoring"))
