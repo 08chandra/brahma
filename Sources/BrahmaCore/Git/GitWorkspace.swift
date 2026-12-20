@@ -2495,12 +2495,19 @@ public struct GitWorkspace: Sendable {
     /// (`isEngineName`), whatever they are (folder, file, link, submodule). A listing that fails or is cut throws: it is
     /// never "none".
     func engineNames(trackedBy commit: String) throws -> [String] {
+        guard let names = try listedEngineNames(of: commit) else {
+            throw GitError.failed(command: "ls-tree", status: -1, stderr: "the top level of \(commit.prefix(7)) cannot be listed (listing too long)")
+        }
+        return names
+    }
+
+    /// `engineNames(trackedBy:)`, nil when the listing is too long to read: that is the tree's own doing, and everything thrown
+    /// (git failed, or was stopped at its bound) is not.
+    func listedEngineNames(of commit: String) throws -> [String]? {
         try Self.validCommit(commit)
         let out = try main.run(["ls-tree", "-z", "--name-only", "--full-tree", commit], maxOutput: planBarrierOutputLimit)
-        guard !out.cut, !out.timedOut else {
-            throw GitError.failed(command: "ls-tree", status: -1, stderr: "the top level of \(commit.prefix(7)) cannot be listed "
-                                  + "(\(out.timedOut ? "timed out" : "listing too long"))")
-        }
+        if out.timedOut { throw GitTimedOut(command: "ls-tree") }
+        guard !out.cut else { return nil }
         return out.stdout.split(separator: 0, omittingEmptySubsequences: true).map { Array($0) }.filter(Self.isEngineName)
             .map { String(decoding: $0, as: UTF8.self) }
     }

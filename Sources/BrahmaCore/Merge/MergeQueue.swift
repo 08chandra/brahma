@@ -422,7 +422,9 @@ public actor MergeQueue: EmergencyStopObserver {
                     let root = URL(fileURLWithPath: company.workspacePath, isDirectory: true)
                     // Plan S combine (should-fix 4): the engine's own snapshot of the root as well as the helper's status, so a
                     // helper that says "clean" over uncommitted work still quarantines it (which saves it) before any reset.
-                    let snapshot = try git.rootBranch() == GitWorkspace.mainRef ? git.rootSnapshot(over: base) : nil
+                    let snapshot = try MergeInfrastructureError.wrapping {
+                        try git.rootBranch() == GitWorkspace.mainRef ? git.rootSnapshot(over: base) : nil
+                    }
                     if let snapshot, !snapshot.refused.isEmpty {
                         try store.raiseRootFilesAlert(company: company, names: git.refusedNames(snapshot.refused, max: 20), now: clock())
                         return .rootFiles
@@ -508,14 +510,15 @@ public actor MergeQueue: EmergencyStopObserver {
                                  mergeBase: mergeBase, mainSide: mainSide)
                 case .built(_, let value):
                     let limits = clientLinkLimits
-                    // The engine's own folders never land (`GitWorkspace.moveMainRef` refuses them too). A tree whose top level
-                    // cannot be listed sends back only this request, like the links below.
-                    do {
-                        let names = try await blocking.tryRun { () throws -> [String] in
-                            try GitLock.withLock(paths: paths, companyId: company.id) {
-                                let names = try git.engineNames(trackedBy: value)
+                    // The engine's own folders never land (`GitWorkspace.moveMainRef` refuses them too). Only a top level that is
+                    // too long to read is the request's doing; a git that fails or is stopped is the company's fault, uncounted.
+                    let names = try await blocking.tryRun { () throws -> [String]? in
+                        try GitLock.withLock(paths: paths, companyId: company.id) {
+                            try MergeInfrastructureError.wrapping {
+                                let names = try git.listedEngineNames(of: value)
                                 // `main` itself has one (landed by an older engine): nothing lands until a change takes it out.
-                                if !names.isEmpty, try !git.engineNames(trackedBy: base).isEmpty {
+                                let inMain = try names?.isEmpty == false ? git.engineNames(trackedBy: base) : []
+                                if let names, !inMain.isEmpty {
                                     let text = "\(Store.flat(company.name, max: 100)): main \(GitWorkspace.engineNamesRefusal(names)). "
                                         + "Until a change that does so lands, every other change is sent back."
                                     bestEffort("telling the owner that main tracks an engine folder") {
@@ -526,12 +529,13 @@ public actor MergeQueue: EmergencyStopObserver {
                                 return names
                             }
                         }
-                        if !names.isEmpty {
-                            await bounce(r, .engineError, "it \(GitWorkspace.engineNamesRefusal(names))")
-                            continue
-                        }
-                    } catch is GitError {
-                        await bounce(r, .engineError, "its top-level files could not be listed, so it cannot be checked for Brahma's own folders")
+                    }
+                    guard let names else {
+                        await bounce(r, .engineError, "it has too many top-level files to list, so it cannot be checked for Brahma's own folders")
+                        continue
+                    }
+                    if !names.isEmpty {
+                        await bounce(r, .engineError, "it \(GitWorkspace.engineNamesRefusal(names))")
                         continue
                     }
                     // Client config files (second review item 3): held for the owner, whatever the autonomy or auto-merge.
