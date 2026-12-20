@@ -25,9 +25,8 @@ import Glibc
             try process.run()
         }
 
-        func finish(_ data: Data) throws -> Int32 {
-            try input.fileHandleForWriting.write(contentsOf: data)
-            try input.fileHandleForWriting.close()
+        func finish(_ data: Data) -> Int32 {
+            feedChildInput(input, data)   // a hook that is gone fails its test, not the whole run (SIGPIPE)
             process.waitUntilExit()
             return process.terminationStatus
         }
@@ -35,12 +34,22 @@ import Glibc
         func end(_ signal: Int32) { kill(process.processIdentifier, signal); process.waitUntilExit() }
     }
 
+    /// Whether `count` calls' files stand, looked for on this test's own thread without giving it up: a hook ends itself at its
+    /// deadline (10 s), and in a busy run a suspended test may go on later than that.
+    private func shown(_ h: Home, _ count: Int) -> Bool {
+        for _ in 0..<1500 {
+            if h.files.count == count { return true }
+            usleep(20_000)
+        }
+        return false
+    }
+
     @Test func aFinishedHookLeavesNothing() async throws {
         let h = try Home()
         let hook = try Hook(h, h.eng)
-        #expect(await eventually { h.files.count == 1 })
+        #expect(shown(h, 1))
         #expect(!h.left(h.eng))
-        #expect(try hook.finish(HookCallsTests.bash("ls")) == 0)
+        #expect(hook.finish(HookCallsTests.bash("ls")) == 0)
         #expect(h.files.isEmpty); #expect(!(try h.fresh(h.eng).sessionTainted))
     }
 
@@ -48,11 +57,11 @@ import Glibc
     @Test func aHookThatEndsWhileWaitedForIsNotCounted() async throws {
         let h = try Home()
         let hook = try Hook(h, h.eng)
-        #expect(await eventually { h.files.count == 1 })
+        #expect(shown(h, 1))
         let (dir, id) = (h.dir, h.eng.id)
         let waiting = Task.detached { HookCalls.settled(home: dir, agentId: id, within: 30) }   // scope-escape: reads this test's own folder
         try await Task.sleep(for: .milliseconds(200))
-        #expect(try hook.finish(HookCallsTests.bash("ls")) == 0)
+        #expect(hook.finish(HookCallsTests.bash("ls")) == 0)
         #expect(await waiting.value == [])
     }
 
@@ -61,11 +70,11 @@ import Glibc
     @Test(arguments: [SIGKILL, SIGSEGV, SIGABRT]) func aHookThatDiesLeavesItsCall(signal: Int32) async throws {
         let h = try Home()
         let dying = try Hook(h, h.eng), clean = try Hook(h, h.eng), others = try Hook(h, h.other)
-        #expect(await eventually { h.files.count == 3 })
+        #expect(shown(h, 3))
         #expect(!h.left(h.eng))
         dying.end(signal)
         #expect(h.left(h.eng), "seen while the other call is at work")
-        #expect(try clean.finish(HookCallsTests.bash("ls")) == 0); #expect(try others.finish(HookCallsTests.bash("ls")) == 0)
+        #expect(clean.finish(HookCallsTests.bash("ls")) == 0); #expect(others.finish(HookCallsTests.bash("ls")) == 0)
         #expect(h.left(h.eng)); #expect(!h.left(h.other)); #expect(h.files.count == 1)
         #expect(h.decide(h.eng) == TaintPolicy.refusal(tool: "decide", source: TaintPolicy.uncheckedSource))
     }
@@ -82,7 +91,7 @@ import Glibc
         // One that gets its input in time answers as before.
         let call = #"{"tool_name":"Agent","tool_input":{}}"#
         let allowed = try Hook(h, h.eng, pre: true)
-        #expect(try allowed.finish(Data(call.utf8)) == 0); #expect(allowed.output.fileHandleForReading.readDataToEndOfFile().isEmpty)
+        #expect(allowed.finish(Data(call.utf8)) == 0); #expect(allowed.output.fileHandleForReading.readDataToEndOfFile().isEmpty)
     }
 
     /// A hook that never gets on ends itself at its deadline with the hook-error flag. A stopped one cannot: it stays locked, and
@@ -90,7 +99,7 @@ import Glibc
     @Test func aHookThatHangsEndsItself() async throws {
         let h = try Home()
         let hanging = try Hook(h, h.eng), stopped = try Hook(h, h.other)
-        #expect(await eventually { h.files.count == 2 })
+        #expect(shown(h, 2))
         // At once: its own alarm may end it while the other one is waited for.
         kill(stopped.process.processIdentifier, SIGSTOP)
         #expect(!h.left(h.other), "stopped, and still locked")
