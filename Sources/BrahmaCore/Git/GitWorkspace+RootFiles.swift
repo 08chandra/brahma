@@ -124,10 +124,10 @@ extension GitWorkspace {
             try treeFiles(commit).filter { $0.bytes.split(separator: UInt8(ascii: "/")).prefix(1).contains { Self.isEngineName(Array($0)) } }
         }
         // All that is read is read before anything goes.
-        let kept = Dictionary(try engineFiles(new).map { (Self.foldedName($0.bytes), $0.id) }, uniquingKeysWith: { first, _ in first })
+        let kept = Dictionary(try engineFiles(new).map { (Self.foldedOnAnyVolume($0.bytes), $0.id) }, uniquingKeysWith: { first, _ in first })
         let hook = Data(CompanyHooks.preCommit.utf8)
         let leaving = try engineFiles(old).filter { file in
-            let name = Self.foldedName(file.bytes)
+            let name = Self.foldedOnAnyVolume(file.bytes)
             return kept[name] != file.id && !(name == Self.ownHook && file.id == Self.blobId(hook, like: file.id))
         }
         let tree = try treeWithoutEngineNames(old)
@@ -138,8 +138,8 @@ extension GitWorkspace {
         return tree
     }
 
-    /// The one file of the engine's that git itself runs (`CompanyHooks.install`), as `foldedName` gives it.
-    private static let ownHook = foldedName(Array(".brahma/hooks/pre-commit".utf8))
+    /// The one file of the engine's that git itself runs (`CompanyHooks.install`), as `foldedOnAnyVolume` gives it.
+    private static let ownHook = foldedOnAnyVolume(Array(".brahma/hooks/pre-commit".utf8))
 
     /// The paths of `files` at which something still stands that is neither a folder nor the engine's own hook.
     private func leftInEngineFolders(_ files: [SavedFile], hook: Data) -> [String] {
@@ -154,7 +154,7 @@ extension GitWorkspace {
                 case .missing, .directory: stands = false
                 case .file(let fd, _, _):
                     close(fd)
-                    own = try Self.foldedName(file.bytes) == Self.ownHook
+                    own = try Self.foldedOnAnyVolume(file.bytes) == Self.ownHook
                         && EngineFiles.readStaged(in: top, relative: parts, limit: hook.count + 1, shown: shown) == hook
                 case .link, .unreachable, .refused: break
                 }

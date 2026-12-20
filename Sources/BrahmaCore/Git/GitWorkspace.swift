@@ -1575,10 +1575,10 @@ public struct GitWorkspace: Sendable {
         guard try !mainIsSymbolic() else {
             throw GitError.failed(command: "update-ref \(Self.mainRef)", status: -1, stderr: "main is a symbolic ref")
         }
+        try refuseEngineNames(in: new)  // before it is recorded: a refused commit is nobody's next `main`
         try recordPending(new)
         // The last moment before `main` moves (the owner's stop is read here; the caller clears the pending record).
         try beforeRefMove(Self.mainRef)
-        try refuseEngineNames(in: new)
         let follows = try checkedOutRef() == Self.mainRef
         let from = try follows ? leaveEngineFolders(of: old, for: new) : old
         let moved = try moveMainRef(from: old, to: new)
@@ -2486,8 +2486,23 @@ public struct GitWorkspace: Sendable {
     /// The engine's own top-level directories (`excludedEntries`), folded.
     static let engineNames: Set<String> = Set(excludedEntries.map { foldedName(Array($0.dropLast().utf8)) })
 
-    /// Whether a top-level name is one of the engine's own directories, by folded name.
-    static func isEngineName(_ bytes: [UInt8]) -> Bool { engineNames.contains(foldedName(bytes)) }
+    /// Whether a top-level name is one of the engine's own directories: by folded name, and without the code points that HFS+
+    /// leaves out of a comparison (an external disk may be one; the set is git's, `core.protectHFS`).
+    static func isEngineName(_ bytes: [UInt8]) -> Bool { engineNames.contains(foldedOnAnyVolume(bytes)) }
+
+    /// `foldedName` of `bytes` without what HFS+ ignores.
+    static func foldedOnAnyVolume(_ bytes: [UInt8]) -> String {
+        var seen = String.UnicodeScalarView()
+        for scalar in String(decoding: bytes, as: UTF8.self).unicodeScalars where !hfsIgnores(scalar) { seen.append(scalar) }
+        return foldedName(Array(String(seen).utf8))
+    }
+
+    private static func hfsIgnores(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x200c...0x200f, 0x202a...0x202e, 0x206a...0x206f, 0xfeff: true
+        default: false
+        }
+    }
 
     // The engine's own folders are never part of `main`. The root's checkout follows `main`, and git writes a tracked file over
     // an ignored one without a word: a landed `.brahma/hooks/post-checkout` would run as the owner (the folder is the

@@ -163,10 +163,14 @@ import GRDB
         let adopt = refusal { try m.store.adoptMain(companyId: m.company.id, commit: commit, now: m.now, owner: .test) }
         let ref = GitWorkspace.quarantinePrefix + "20261220-120000"
         try GitFixture(existing: m.root).git(["update-ref", ref, commit])
+        var pending: [String] = []
         let accept = refusal {
-            _ = try m.ws.mergeQuarantine(ref: ref, commit: commit, expectedMain: before, recordPending: { _ in }, recordMerged: { _ in })
+            _ = try m.ws.mergeQuarantine(ref: ref, commit: commit, expectedMain: before, recordPending: { pending.append($0) }, recordMerged: { _ in })
         }
-        for text in [landing, adopt, accept] { #expect(text.contains("own folder and never part of main"), "\(text)") }
+        try GitFixture(existing: m.root).git(["update-ref", m.ws.branchRef(key: "LAND-1"), commit])
+        let verified = refusal { _ = try m.ws.landVerified(key: "LAND-1", verified: commit, expectedMain: before, recordPending: { pending.append($0) }) }
+        #expect(pending.isEmpty, "a refused commit was recorded as the next main")
+        for text in [landing, adopt, accept, verified] { #expect(text.contains("own folder and never part of main"), "\(text)") }
         #expect(adopt.contains("could not adopt main of Acme"), "\(adopt)")
         #expect(try main(m) == before && company(m).mainCommit == before)
         #expect(try !isPlanted(.forced, m))

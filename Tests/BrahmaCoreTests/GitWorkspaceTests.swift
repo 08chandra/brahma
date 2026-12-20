@@ -345,6 +345,23 @@ import Foundation
         #expect(GitWorkspace.foldedName(Array("\u{00C9}".utf8)) == GitWorkspace.foldedName(Array("e\u{0301}".utf8)))
     }
 
+    /// HFS+ leaves some code points out when it compares names, so there `.bra<U+200C>hma` is the engine's folder. The set is git's
+    /// (`next_hfs_char`); its neighbours make a name of their own.
+    @Test func whatHFSLeavesOutDoesNotHideAnEngineName() {
+        let ignored: [UInt32] = Array(0x200c...0x200f) + Array(0x202a...0x202e) + Array(0x206a...0x206f) + [0xfeff]
+        for value in ignored {
+            let c = String(Unicode.Scalar(value)!)
+            for name in [c + ".brahma", ".bra\(c)hma", ".BRAHMA\(c)\(c)", ".brahma\(c)-t\(c)mp"] {
+                #expect(GitWorkspace.isEngineName(Array(name.utf8)), "U+\(String(value, radix: 16))")
+            }
+            #expect(!GitWorkspace.isEngineName(Array("brah\(c)ma".utf8)))
+        }
+        for value: UInt32 in [0x200b, 0x2010, 0x2029, 0x202f, 0x2069, 0x2070, 0xfefe, 0xff00] {
+            #expect(!GitWorkspace.isEngineName(Array(".bra\(String(Unicode.Scalar(value)!))hma".utf8)), "U+\(String(value, radix: 16))")
+        }
+        #expect(!GitWorkspace.isEngineName([0x2e, 0x62, 0x72, 0x61, 0xff, 0x68, 0x6d, 0x61]), "not UTF-8")
+    }
+
     /// NB1 (fix round 6): the staging holds one checked descriptor at a time (open, check, feed, close, inside the feeder),
     /// so an agent with ten thousand files cannot exhaust the engine's descriptors. Shown with the budget seam: a cap of one
     /// still commits hundreds of files; a cap of zero fails closed.
