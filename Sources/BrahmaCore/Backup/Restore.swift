@@ -18,7 +18,7 @@ public enum RestoreError: Error, Equatable, CustomStringConvertible, LocalizedEr
     public var description: String {
         switch self {
         case .engineRunning: "Brahma is running (the app or 'brahma run'); quit it first"
-        case .dbOpenElsewhere(let pids): "another process has the database open (pid \(pids.map(String.init).joined(separator: ", "))); close it first"
+        case .dbOpenElsewhere(let pids): "another process has the database open (\(DBOpeners.named(pids))); close it first"
         case .corrupt: "that snapshot failed its integrity check"
         case .newerSchema: "that snapshot was written by a newer Brahma; update Brahma first"
         case .notFound: "no such snapshot"
@@ -38,6 +38,39 @@ public enum DBOpeners {
     /// Awake seconds to wait for `lsof` to be gone after SIGKILL. A process that survives it (stuck in the kernel) is abandoned
     /// and the check reported impossible, so a restore never waits on it.
     static let killWait: TimeInterval = 2
+
+    /// Final review F2: how long a restore that suspended the engine service waits for the engine's own processes (its
+    /// turns' `brahma mcp`, its replication) to let go of the database. The suspension already stopped them; this is for one
+    /// still exiting.
+    package static let engineOpenersGrace: TimeInterval = 10
+
+    /// `pid 412 (sqlite3), pid 977`: each opener with its program's name when the system still says it.
+    package static func named(_ pids: [Int32]) -> String {
+        pids.map { pid in name(of: pid).map { "pid \(pid) (\($0))" } ?? "pid \(pid)" }.joined(separator: ", ")
+    }
+
+    /// The program's name as the process table has it (`proc_name`): a name the system gives,
+    /// never the process's own arguments. Nil when the process is gone or cannot be read.
+    package static func name(of pid: Int32) -> String? {
+        #if canImport(Darwin)
+        var buffer = [CChar](repeating: 0, count: 256)
+        let n = proc_name(pid, &buffer, UInt32(buffer.count))
+        guard n > 0 else { return nil }
+        let text = String(decoding: buffer.prefix(Int(n)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        #else
+        // No name elsewhere: the message shows the pid alone.
+        let text = ""
+        #endif
+        // A name is a label in an owner message: printable ASCII only, bounded.
+        let safe = String(text.unicodeScalars.filter { $0.isASCII && $0.value >= 0x20 && $0.value != 0x7F }.prefix(64).map(Character.init))
+        return safe.isEmpty ? nil : safe
+    }
+
+    /// Which of `openers` are the engine service's own: the service's process and its descendants (a running turn's
+    /// `claude` and `brahma mcp`, the engine's replication). Read from the process table's parent links.
+    package static func engineOwn(_ openers: [Int32], service: Int32) -> [Int32] {
+        openers.filter { $0 == service || ProcessAncestry.chain(of: $0).contains(service) }
+    }
 
     /// The processes other than this one that have the database (or its `-wal`/`-shm`) open.
     public static func pids(of db: URL) throws -> [Int32] {
@@ -220,12 +253,24 @@ public struct RestorePlan: Equatable, Sendable {
     public let reposUnchecked: [RepoUnchecked]
     /// The newest data-home snapshot at or before the database snapshot: what `restore(_:withFiles:)` puts the files back to.
     public let homeSnapshot: HomeSnapshotInfo?
+    /// Final review F2: an engine service runs this data home (the restore suspends it), so who has the database open is
+    /// decided inside the suspension, once its turns have stopped.
+    package let underService: Bool
+    /// The engine service's own processes that had the database open when the plan was made (its running turns' helpers,
+    /// its replication): the suspension stops them; they are never an obstacle the owner must clear.
+    package let engineOpeners: [Int32]
     public var warnings: [String] { reposAhead.map(\.warning) + reposUnchecked.map(\.warning) }
+    /// What the owner is told before the restore runs, in place of a pid: the engine's running work is stopped for it.
+    package var engineNotice: String? {
+        engineOpeners.isEmpty ? nil
+            : "the engine is working on this database now; its running turns will be stopped for the restore"
+    }
 
     public init(snapshot: URL, snapshotDate: Date?, reposAhead: [RepoAhead], reposUnchecked: [RepoUnchecked] = [],
-                homeSnapshot: HomeSnapshotInfo? = nil) {
+                homeSnapshot: HomeSnapshotInfo? = nil, underService: Bool = false, engineOpeners: [Int32] = []) {
         self.snapshot = snapshot; self.snapshotDate = snapshotDate; self.reposAhead = reposAhead
         self.reposUnchecked = reposUnchecked; self.homeSnapshot = homeSnapshot
+        self.underService = underService; self.engineOpeners = engineOpeners
     }
 }
 
@@ -290,14 +335,20 @@ extension BackupService {
         // database is let go then; anyone else holding the lock is.
         let probe = probeLock(lockPaths)
         if probe == .held { throw RestoreError.engineRunning }
+        // Final review F2: with a service, its own processes (a running turn's `brahma mcp` keeps the database open, as the
+        // engine's replication does) are not an obstacle here: the suspension stops them, and the check that decides is the
+        // one `restore` makes inside it. Anyone else with the database open is refused now, before anything is changed.
         let service = probe == .service ? EngineLock.recordedHolder(paths: lockPaths) : nil
-        let openers = try DBOpeners.pids(of: database).filter { $0 != service }
-        if !openers.isEmpty { throw RestoreError.dbOpenElsewhere(openers) }
+        let openers = try DBOpeners.pids(of: database)
+        let own = service.map { DBOpeners.engineOwn(openers, service: $0) } ?? []
+        let foreign = openers.filter { !own.contains($0) }
+        if !foreign.isEmpty { throw RestoreError.dbOpenElsewhere(foreign) }
         try validate(snapshot: snapshot)
         let date = explicitDate ?? Self.parse(name: snapshot.lastPathComponent)?.date
         let repos = reposAhead(of: snapshot)
         return RestorePlan(snapshot: snapshot, snapshotDate: date, reposAhead: repos.ahead, reposUnchecked: repos.unchecked,
-                           homeSnapshot: date.flatMap { HomeSnapshot.newest(atOrBefore: $0, paths: lockPaths) })
+                           homeSnapshot: date.flatMap { HomeSnapshot.newest(atOrBefore: $0, paths: lockPaths) },
+                           underService: probe == .service, engineOpeners: own.filter { $0 != service })
     }
 
     /// The newest snapshot taken at or before `date` that passes `validate` (`brahma restore --at`).
@@ -477,7 +528,20 @@ extension BackupService {
             let openers = try DBOpeners.pids(of: database)
             if !openers.isEmpty { throw RestoreError.dbOpenElsewhere(openers) }
         }
-        try openersCheck()
+        // Final review F2: the check that decides. Under a service the engine has just been suspended (its turns stopped,
+        // its Store closed): a process of its own that is still exiting gets `engineOpenersGrace` to let go; whoever has
+        // the database open after that is refused, by name, and nothing was changed.
+        if plan.underService {
+            let deadline = AwakeTime.uptime() + openersGrace
+            while true {
+                let openers = try DBOpeners.pids(of: database)
+                if openers.isEmpty { break }
+                if AwakeTime.uptime() >= deadline { throw RestoreError.dbOpenElsewhere(openers) }
+                Thread.sleep(forTimeInterval: 0.2)
+            }
+        } else {
+            try openersCheck()
+        }
         try validate(snapshot: plan.snapshot)
         if withFiles {
             guard let home = plan.homeSnapshot else {
