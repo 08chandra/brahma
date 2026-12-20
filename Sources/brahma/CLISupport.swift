@@ -107,8 +107,11 @@ func cliSecretVault(interactive: Bool) throws -> any SecretVault {
 }
 
 /// `cliSecretVault` for `CLITextGate`: a refusal is thrown, not printed.
-func resolvedSecretVault(interactive: Bool) throws -> any SecretVault {
-    let selection = try PlatformSecretVault.resolve(paths: BrahmaPaths.fromEnvironment(), interactive: interactive)
+/// `environment` and `paths`: the engine service's own, captured when it started (a request's thread never reads the live
+/// environment); a command's are read now.
+func resolvedSecretVault(interactive: Bool, environment: [String: String]? = nil, paths: BrahmaPaths? = nil) throws -> any SecretVault {
+    let selection = try PlatformSecretVault.resolve(environment: environment ?? ProcessInfo.processInfo.environment,
+                                                    paths: paths ?? BrahmaPaths.fromEnvironment(), interactive: interactive)
     try PlatformSecretVault.refuseMemory(selection)
     if let warning = selection.warning, !cliSecretWarned {
         cliSecretWarned = true

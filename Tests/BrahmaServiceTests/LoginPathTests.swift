@@ -152,6 +152,23 @@ struct LoginPathTests {
         #expect(quiet.line == "not asked (BRAHMA_LOGIN_SHELL=none)" && quiet.warning == nil)
     }
 
+    /// Request threads read the environment the process started with: the copy does not follow the live one (which a
+    /// start changes under them), and it is what the login `PATH` is merged with and what "not asked" reports.
+    @Test func theEnvironmentIsTheOneTheProcessStartedWith() throws {
+        let started = ServiceEnvironment.atStart
+        let name = "BRAHMA_TEST_LATER_\(getpid())_\(UInt32.random(in: 0...UInt32.max))"
+        setenv(name, "1", 1)
+        defer { unsetenv(name) }
+        #expect(ProcessInfo.processInfo.environment[name] == "1")
+        #expect(ServiceEnvironment.atStart[name] == nil && ServiceEnvironment.atStart == started)
+        #expect(LoginPath.notAsked().path == started["PATH"] ?? LoginPath.launchdPath)
+        let paths = try Self.paths()
+        let login = try FakeTools.bin(["node": "exit 0"])
+        let shell = try FakeTools.script("loginshell", "printf '__BRAHMA_PATH__\(login.path)__END__'").path
+        let resolved = LoginPath.resolve(paths: paths, account: Self.me, shell: shell)
+        #expect(resolved.path == ToolEnvironment.mergePath(login: login.path, current: started["PATH"] ?? LoginPath.launchdPath))
+    }
+
     /// The saved copy is honoured only as the engine wrote it: a plain 0600 file of this user with one name, holding a
     /// usable `PATH`.
     @Test func theSavedPathIsReadOnlyFromAPrivatePlainFile() throws {

@@ -140,9 +140,11 @@ public struct EngineServiceDeps: Sendable {
     }
 
     /// The owner-shell check every owner command makes (`requireOwnerShell`): no turn variable in this process's environment,
-    /// and no running turn's leader among its ancestors.
+    /// and no running turn's leader among its ancestors. The environment is the one the process started with
+    /// (`ServiceEnvironment.atStart`): this runs again at every start, also one a request began, and a turn's variables are
+    /// what the process was born with.
     public static func ownerShellRefusal(_ paths: BrahmaPaths) -> String? {
-        OwnerShellGuard.refusal(environment: ProcessInfo.processInfo.environment, ancestors: ProcessAncestry.chain(of: getpid()),
+        OwnerShellGuard.refusal(environment: ServiceEnvironment.atStart, ancestors: ProcessAncestry.chain(of: getpid()),
                                 runningTurnPids: Store.recordedTurnLeaders(paths: paths))
     }
 
@@ -278,6 +280,7 @@ actor ServiceCore: ServiceRequestHandling {
     var refusalLog = RefusalLogLimiter()
 
     init(paths: BrahmaPaths, config: EngineServiceConfig, deps: EngineServiceDeps, build: BuildStamp) {
+        _ = ServiceEnvironment.atStart   // read before any socket is open
         self.paths = paths
         self.config = config
         self.deps = deps

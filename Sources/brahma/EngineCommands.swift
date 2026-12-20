@@ -162,6 +162,9 @@ struct EngineServe: AsyncParsableCommand {
         // reason is on stderr (the log, under launchd). A turn never gets a second engine this way.
         do { try requireOwnerShell() } catch { Darwin.exit(0) }
         signal(SIGPIPE, SIG_IGN)
+        // The environment as the process started, read once, before any socket is open: what request threads read from
+        // here on (`ServiceEnvironment`); the start changes the live one under them.
+        let started = ServiceEnvironment.atStart
         let paths = EngineCLI.paths
         let vault: any SecretVault, keys: any OwnerKeyStore
         do {
@@ -176,7 +179,7 @@ struct EngineServe: AsyncParsableCommand {
         let executable = EngineCLI.program.path
         // Final review F1: `BRAHMA_LOGIN_SHELL` (`LoginPath.environmentKey`) says whom a test's service asks, never the
         // owner's own (the default data home); under `--skip-doctor` (tests) nobody is asked unless it names a shell.
-        let askedShell = LoginPath.asked(environment: EngineCLI.environment, paths: paths), quiet = skipDoctor
+        let askedShell = LoginPath.asked(environment: started, paths: paths), quiet = skipDoctor
         let doctor: @Sendable (String) async -> DoctorReport
         var startDoctor: (@Sendable (String, BrahmaPaths) async -> StartDoctor)?
         var freshDoctor: (@Sendable (String, Store) async -> DoctorReport)?
@@ -213,11 +216,14 @@ struct EngineServe: AsyncParsableCommand {
                 case .account: quiet ? nil : LoginPath.resolve(paths: paths)
                 }
             },
+            // The start itself, right after `prepareEnvironment` set the `PATH`: the one reader of the live environment.
             tools: {
                 ToolEnvironment.serviceTools(environment: ProcessInfo.processInfo.environment, selfExecutable: executable,
                                              forbiddenRoots: [paths.home, paths.workspaces])
             },
-            loadSecrets: { store, interactive in try EngineServe.loadSecrets(store: store, interactive: interactive, background: vault) },
+            loadSecrets: { store, interactive in
+                try EngineServe.loadSecrets(store: store, interactive: interactive, background: vault, environment: started, paths: paths)
+            },
             vault: vault, ownerKeyStore: keys)
         let config = EngineServiceConfig(installer: unmanaged ? .unmanaged : .loaded, installSignalHandlers: true)
         let service = EngineService(paths: paths, config: config, deps: deps, build: EngineCLI.build)
@@ -231,8 +237,10 @@ struct EngineServe: AsyncParsableCommand {
     /// allow `brahma` to read each item (Always Allow: with Allow only this process holds the values, until it stops, and each
     /// turn's `brahma mcp` is held; see `SecretGroup.Load`); otherwise the background store. Throws naming what it
     /// still can't read (the names only), so the app says so.
-    static func loadSecrets(store: Store, interactive: Bool, background: any SecretVault) throws {
-        let vault = interactive ? try resolvedSecretVault(interactive: true) : background
+    /// A request's thread: the store is chosen from the environment the process started with.
+    static func loadSecrets(store: Store, interactive: Bool, background: any SecretVault, environment: [String: String],
+                            paths: BrahmaPaths) throws {
+        let vault = interactive ? try resolvedSecretVault(interactive: true, environment: environment, paths: paths) : background
         let result = try store.ownerLoadSecrets(vault: vault)
         guard result.failed.isEmpty else {
             throw EngineServeError.secretsHeld(result.failed.map(\.name))

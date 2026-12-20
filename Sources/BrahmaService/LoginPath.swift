@@ -298,7 +298,7 @@ public enum LoginPath {
 
     /// The login shell's `PATH` now, else the saved one, else none; merged before this process's own (`mergePath`). A
     /// `PATH` the shell gave is saved. `shell` (tests, and `engine serve`'s hidden switch): asked instead of the account's.
-    public static func resolve(paths: BrahmaPaths, environment: [String: String] = ProcessInfo.processInfo.environment,
+    public static func resolve(paths: BrahmaPaths, environment: [String: String] = ServiceEnvironment.atStart,
                                account: Account? = LoginPath.account(), shell override: String? = nil,
                                timeout: Duration = LoginPath.timeout) -> Resolved {
         let current = environment["PATH"] ?? launchdPath
@@ -327,9 +327,12 @@ public enum LoginPath {
 
     /// `resolve`, then this process's environment set from it: `PATH`, and the account's `USER`, `LOGNAME` and `SHELL`.
     /// Everything the engine starts after this (and every lookup of a tool) sees them, as under the app's in-process engine.
-    public static func prepare(paths: BrahmaPaths, shell override: String? = nil, timeout: Duration = LoginPath.timeout) -> Resolved {
+    /// `environment`: the one the process started with, so a second start (a Recheck after a failed one) merges with the
+    /// same `PATH` as the first and reads nothing of the live block.
+    public static func prepare(paths: BrahmaPaths, environment: [String: String] = ServiceEnvironment.atStart,
+                               shell override: String? = nil, timeout: Duration = LoginPath.timeout) -> Resolved {
         let account = LoginPath.account()
-        let resolved = resolve(paths: paths, account: account, shell: override, timeout: timeout)
+        let resolved = resolve(paths: paths, environment: environment, account: account, shell: override, timeout: timeout)
         apply(resolved, account: account)
         return resolved
     }
@@ -338,7 +341,8 @@ public enum LoginPath {
     /// already and whose threads read this one. A variable that already has the value is left alone.
     static func apply(_ resolved: Resolved, account: Account?) {
         func set(_ name: String, _ value: String) {
-            if ProcessInfo.processInfo.environment[name] != value { setenv(name, value, 1) }
+            // One variable is read (`getenv`), never the whole block.
+            if getenv(name).map({ String(cString: $0) }) != value { setenv(name, value, 1) }
         }
         if resolved.source == .loginShell || resolved.source == .saved { set("PATH", resolved.path) }
         guard let account else { return }
@@ -348,7 +352,7 @@ public enum LoginPath {
     }
 
     /// Nobody is asked (`Asked.nobody`): the `PATH` this process has, and its environment as it is.
-    public static func notAsked(environment: [String: String] = ProcessInfo.processInfo.environment) -> Resolved {
+    public static func notAsked(environment: [String: String] = ServiceEnvironment.atStart) -> Resolved {
         Resolved(path: environment["PATH"] ?? launchdPath, source: .notAsked)
     }
 

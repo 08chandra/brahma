@@ -50,6 +50,26 @@ import BrahmaService
         return out.sorted { $0.0 < $1.0 }
     }
 
+    /// The service process changes its live environment at a start (`LoginPath.apply`) while socket threads run, so its
+    /// code reads the copy taken when the process started (`ServiceEnvironment.atStart`). The live block is read in three
+    /// places, each the start itself or before any socket: the copy's own definition, `apply`'s `getenv` of the one
+    /// variable it is about to set, and `engine serve`'s tool lookup right after the `PATH` is set. (`Install/` is the
+    /// app's and the CLI's client side, never the service's request threads.)
+    @Test func theServiceReadsTheEnvironmentItStartedWith() throws {
+        let live = #"ProcessInfo\.processInfo\.environment|\bgetenv\("#
+        func count(_ text: String) -> Int { Self.code(text).matches(of: try! Regex(live)).count }
+        var found: [String: Int] = [:]
+        for (path, text) in try Self.swiftFiles(under: "Sources/BrahmaService") where !path.hasPrefix(Self.installDir) {
+            let n = count(text)
+            if n > 0 { found[path] = n }
+        }
+        #expect(found == ["Sources/BrahmaService/ServiceEnvironment.swift": 1, "Sources/BrahmaService/LoginPath.swift": 1], "\(found)")
+        // `engine serve`: the commands' accessor (read by commands, and by serve before the service exists) and the tools.
+        let serve = try String(contentsOf: Self.root.appending(path: "Sources/brahma/EngineCommands.swift"), encoding: .utf8)
+        #expect(count(serve) == 2, "a new reader of the live environment in the engine commands: is it on a request's thread?")
+        #expect(Self.code(serve).contains("ServiceEnvironment.atStart"))
+    }
+
     /// Only `Install/` reaches launchd; outside it a mention is on the reviewed list, and only the canary cleanup (and the
     /// constant's own definition) names the fixed tool.
     @Test func launchctlOnlyInInstall() throws {
