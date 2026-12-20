@@ -235,6 +235,22 @@ extension Store {
         }
     }
 
+    /// The alert of such files after `main` was restored and the root could not follow. Here nothing goes on by itself: the queue is held until
+    /// the owner resumes it, and the reset that the resume asks for overwrites the very files that could not be saved. So the
+    /// order is told: move them, reset, resume. It takes the place of an open alert of the other kind, which promises more.
+    func raiseRootFilesAlert(company: Company, names: String, restoredTo recorded: String, savedAs ref: String, now: Date) throws {
+        try writer.write { db in
+            try resolveEngineAlerts(db, reasons: [Self.rootFilesAlertReason(company.id)], now: now)
+            try EngineAlerts.raise(
+                store: self, db: db, text: "\(company.name): main is back at \(recorded.prefix(7)), but \(Self.rootFilesWait), so the checkout still holds "
+                    + "the other files and merges are held: \(names). Do this in this order. 1. Move each of these files out of the checkout: "
+                    + "Brahma has no copy of them, and the reset can overwrite them. 2. Save what else you need (your other changes are in \(ref)), "
+                    + "then reset the checkout to main (git reset --hard main) and take out untracked files that are left. "
+                    + "3. Run brahma merge resume \(company.name).",
+                now: now, reason: Self.rootFilesAlertReason(company.id), scope: .company(company.id))
+        }
+    }
+
     /// One alert per company that names the files (`names`, `GitWorkspace.refusedNames`). It resolves itself: the queue looks
     /// at the root again before its next batch, and goes on once every file can be saved.
     func raiseRootFilesAlert(company: Company, names: String, now: Date = Store.now()) throws {

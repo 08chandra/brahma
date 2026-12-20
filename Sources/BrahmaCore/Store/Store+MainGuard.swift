@@ -207,7 +207,8 @@ extension Store {
                     + "its files still hold the other tip", now: now)
             }
             bestEffort("telling the owner which root files cannot be saved") {
-                try raiseRootFilesAlert(company: company, names: root.refusedNames(restore.refused, max: 20), now: now)
+                try raiseRootFilesAlert(company: company, names: root.refusedNames(restore.refused, max: 20), restoredTo: recorded,
+                                        savedAs: restore.ref, now: now)
             }
         } else if !restore.rootReset {
             try? raiseMainHeadAlert(company: company, ref: restore.rootRef.map { Self.flat($0, max: 200) }, now: now)

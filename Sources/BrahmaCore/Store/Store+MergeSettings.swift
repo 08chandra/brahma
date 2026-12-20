@@ -12,6 +12,12 @@ extension Store {
     static let rootBehindRefusal = "the workspace root does not match main yet: save your own edits, reset the root to main "
         + "(git reset --hard main), then resume again. Releasing the hold now would quarantine the old files, and accepting that would undo what landed"
 
+    /// The same while the root holds files that cannot be saved (`names`): the reset overwrites them, so they go first.
+    static func rootFilesRefusal(_ names: String) -> String {
+        "\(rootFilesWait): \(names). Move each of them out of the checkout first: Brahma has no copy of them, and the reset can "
+            + "overwrite them. Then reset the root to main (git reset --hard main), and resume again"
+    }
+
     /// What a hold says when a landing could not be recorded (the queue lifts it itself once the record succeeds).
     static let unrecordedLandingMarker = "landed but could not be recorded"
     /// The journal's `error` of a batch whose record or hold is still to be done; the rest is the hold's reason.
@@ -177,7 +183,7 @@ extension Store {
 
     /// Owner only: releases the merge hold. A hold set because the root checkout did not follow `main` is released only once the
     /// root matches `main` again (clean checkout on `main`); otherwise the next batch would quarantine the old files as the owner's
-    /// edits, and accepting that would revert what landed.
+    /// edits, and accepting that would revert what landed. The refusal names the files there that cannot be saved, if any.
     @discardableResult
     public func resumeMergeQueue(companyId: String, by sender: Sender, now: Date = Store.now()) throws -> Bool {
         try ProcessRole.refuseInAgentProcess()  // final wave B3 (item 28)
@@ -190,8 +196,14 @@ extension Store {
         if PathBytes.hasPrefix(hold, Self.rootBehindHoldPrefix) {
             let git = gitWorkspace(root: URL(fileURLWithPath: company.workspacePath, isDirectory: true), companyId: companyId)
             let matches: Bool
-            do { matches = try git.rootBranch() == GitWorkspace.mainRef && !git.isDirty(in: URL(fileURLWithPath: company.workspacePath, isDirectory: true)) }
+            var unsaved: [UnsafeEngineFile] = []
+            do {
+                let onMain = try git.rootBranch() == GitWorkspace.mainRef
+                if onMain, let head = try git.head(of: GitWorkspace.mainRef) { unsaved = try git.rootSnapshot(over: head).refused }
+                matches = try onMain && unsaved.isEmpty && !git.isDirty(in: URL(fileURLWithPath: company.workspacePath, isDirectory: true))
+            }
             catch { throw WorkError.conflict("\(Self.rootBehindRefusal) (the root could not be read: \(Self.flat("\(error)", max: 120)))") }
+            guard unsaved.isEmpty else { throw WorkError.conflict(Self.rootFilesRefusal(git.refusedNames(unsaved, max: 3))) }
             guard matches else { throw WorkError.conflict(Self.rootBehindRefusal) }
         }
         try setMergeHold(companyId: companyId, reason: nil, now: now)

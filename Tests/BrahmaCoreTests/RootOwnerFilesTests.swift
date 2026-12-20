@@ -231,7 +231,8 @@ import GRDB
     }
 
     /// The guard: `main` goes back and what can be saved is saved, but the root stays as it is, the queue holds and one alert
-    /// names the file. (It is not the alert about a root on another branch.)
+    /// names the file. (It is not the alert about a root on another branch.) The queue does not go on by itself then, so the alert
+    /// and the refused resume tell the order that loses nothing: move the file, reset, resume.
     @Test(arguments: Odd.allCases) func restoreLeavesARootWithAFileThatCannotBeSaved(_ odd: Odd) throws {
         let m = try MergeFixture()
         let f = GitFixture(existing: m.root)
@@ -239,8 +240,14 @@ import GRDB
         let (recorded, tip) = try foreign(f, ["foreign.txt": "nobody reviewed this"])
         try f.write("draft.txt", "not committed")
         let name = try plant(odd, f)
+        // An alert of the queue's is open already; its "goes on by itself" must not stay.
+        try m.store.raiseRootFilesAlert(company: m.company, names: "an earlier look", now: m.now)
         guard case .restored(let ref, let to) = try MainGuardTests().check(m) else { Issue.record("expected a restore"); return }
         #expect(to == recorded)
+        func resume() throws { try m.store.resumeMergeQueue(companyId: m.company.id, by: .owner, now: m.now) }
+        var refusal = ""
+        do { try resume() } catch { refusal = "\(error)" }
+        #expect(refusal.contains(name) && refusal.contains("out of the checkout first"), "\(refusal)")
         #expect(try f.git(["rev-parse", "refs/heads/main"]) == recorded)
         #expect(try f.git(["rev-parse", "\(ref)^"]) == tip)
         #expect(try f.git(["show", "\(ref):draft.txt"]) == "not committed")
@@ -249,8 +256,19 @@ import GRDB
         let hold = try #require(try m.store.company(id: m.company.id)?.mergeHold)
         #expect(hold.hasPrefix(Store.rootBehindHoldPrefix), "\(hold)")
         let alerts = try MainGuardTests().openAlerts(m, reason: Store.rootFilesAlertReason(m.company.id))
-        #expect(alerts.count == 1 && alerts.first?.summary.contains(name) == true, "\(alerts)")
+        let told = try #require(alerts.first?.summary)
+        #expect(alerts.count == 1 && told.contains(name) && told.contains(ref) && !told.contains("by itself"), "\(told)")
+        let steps = ["Move each", "git reset --hard main", "brahma merge resume"].compactMap { told.range(of: $0)?.lowerBound }
+        #expect(steps.count == 3 && steps == steps.sorted(), "\(told)")
         #expect(try MainGuardTests().openAlerts(m, reason: Store.mainHeadAlertReason(m.company.id)).isEmpty)
+        // The owner does as told: the file is kept, and the queue is free.
+        let kept = try tempDir().appending(path: "kept")
+        try FileManager.default.moveItem(at: f.root.appending(path: name), to: kept)
+        try f.git(["reset", "--hard", "--quiet", "main"])
+        try FileManager.default.removeItem(at: f.root.appending(path: "draft.txt"))
+        try resume()
+        #expect(try m.store.company(id: m.company.id)?.mergeHold == nil)
+        #expect(FileManager.default.contents(atPath: kept.path) == Data("the owner's own bytes".utf8))
     }
 
     /// The owner's own commands say which file is in the way, and move nothing.
