@@ -33,8 +33,27 @@ func ownerPaths(_ home: URL) -> BrahmaPaths {
 /// and secret stores, so the CLI never touches the login Keychain; and the unmanaged switch, so no `brahma engine` command
 /// ever reads the owner's `~/Library/LaunchAgents` or runs `launchctl` (`UnmanagedLauncher.noLaunchd`; pinned by
 /// `ServiceGuardTests.testsNeverReachLaunchd`).
+/// Nothing a test starts plants in the owner's home: the process gets a home of its own beside its data home
+/// (`EngineUserHome.variable`: an engine on a data home that is not the account's default one follows it), made here.
 func cliEnvironment(home: URL) -> [String: String] {
     let paths = ownerPaths(home)
+    let user = home.appending(path: "user", directoryHint: .isDirectory)
+    try? FileManager.default.createDirectory(at: user, withIntermediateDirectories: true)   // missing: `ownHomeProblem` says so
     return ["BRAHMA_HOME": paths.home.path, "BRAHMA_WORKSPACES": paths.workspaces.path, "PATH": "/usr/bin:/bin",
-            "BRAHMA_OWNER_KEY_STORE": "file", "BRAHMA_SECRET_STORE": "file", UnmanagedLauncher.environmentSwitch: "1"]
+            "BRAHMA_OWNER_KEY_STORE": "file", "BRAHMA_SECRET_STORE": "file", UnmanagedLauncher.environmentSwitch: "1",
+            "CFFIXED_USER_HOME": user.path]
+}
+
+/// Why a `brahma` started with `env` could reach the owner's real home, or nil: it needs a user home of its own, an existing
+/// folder beside its data home (`cliEnvironment(home:)`), and never the account's.
+func ownHomeProblem(_ env: [String: String]) -> String? {
+    guard let home = env["CFFIXED_USER_HOME"], !home.isEmpty else { return "no user home of its own" }
+    guard let data = env["BRAHMA_HOME"], !data.isEmpty else { return "no data home of its own" }
+    var isDirectory: ObjCBool = false
+    guard FileManager.default.fileExists(atPath: home, isDirectory: &isDirectory), isDirectory.boolValue else { return "its user home does not exist" }
+    let scratch = SandboxPathLite.resolve(URL(fileURLWithPath: data).deletingLastPathComponent().path)
+    guard SandboxPathLite.resolve(home).hasPrefix(scratch + "/") else { return "its user home is not beside its data home" }
+    guard let pw = getpwuid(getuid()), let account = pw.pointee.pw_dir else { return "the account's home is unknown" }
+    let real = SandboxPathLite.resolve(String(cString: account)).lowercased()
+    return scratch.lowercased() == real || SandboxPathLite.resolve(home).lowercased() == real ? "its user home is the owner's" : nil
 }

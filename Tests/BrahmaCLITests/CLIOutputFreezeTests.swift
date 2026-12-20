@@ -33,6 +33,7 @@ import BrahmaService
         // SVC-7 review fix 5: no command here reaches launchd (`UnmanagedLauncher.noLaunchd`).
         var environment = env
         environment[UnmanagedLauncher.environmentSwitch] = "1"
+        precondition(ownHomeProblem(environment) == nil, "built by cliEnvironment(home:): \(ownHomeProblem(environment) ?? "")")
         p.environment = environment
         let out = Pipe(), err = Pipe()
         p.standardOutput = out; p.standardError = err; p.standardInput = FileHandle.nullDevice
@@ -116,8 +117,7 @@ import BrahmaService
 
     @Test func helpIsUnchanged() throws {
         let root = try tempDir()
-        let env = ["BRAHMA_HOME": root.appending(path: "home").path, "BRAHMA_WORKSPACES": root.appending(path: "ws").path,
-                   "PATH": "/usr/bin:/bin", "COLUMNS": Self.width]
+        let env = cliEnvironment(home: root).merging(["COLUMNS": Self.width]) { $1 }
         let dump = try Self.run(["--experimental-dump-help"], env: env)
         try #require(dump.status == 0, "\(dump.stderr)")
         let paths = try Self.commandPaths(Data(dump.stdout.utf8))

@@ -11,7 +11,7 @@ import BrahmaCore
     /// `engine start` under the unmanaged switch spawns `engine serve --unmanaged` (the allowlisted environment, its own
     /// session); the service says it runs unmanaged, `engine status` shows it, and `engine stop` stops it.
     @Test func unmanagedRunsServiceAndReportsUnmanaged() async throws {
-        let owner = try OwnerTestHome(short: true)
+        let owner = try OwnerTestHome(short: true, stopped: true)
         let paths = ownerPaths(owner.url)
         var env = cliEnvironment(home: owner.url)
         env["BRAHMA_CLAUDE"] = try FakeTools.script("claude", "exit 1").path
@@ -33,9 +33,28 @@ import BrahmaCore
         #expect(ServiceLockRecord.live(paths) == nil)
     }
 
+    /// An engine served for a test plants its sandbox canary in the home it was given, so never in the owner's (an unmanaged
+    /// child is given the same one: `ServiceInstallerProcessTests.unmanagedSpawnCarriesEnv`). The other tests here serve a
+    /// stopped home, where no canary starts.
+    @Test func aServedEnginePlantsInTheHomeItWasGiven() async throws {
+        let owner = try OwnerTestHome(short: true)
+        var env = cliEnvironment(home: owner.url)
+        let given = try #require(env["CFFIXED_USER_HOME"])
+        // The canary's turn never ends, so what it planted is still there to be seen.
+        env["BRAHMA_CLAUDE"] = try FakeTools.script("claude", "case \" $* \" in *\" --version \"*) echo '2.1.0 (Claude Code)';; *\" -p \"*) exec /bin/sleep 60;; esac").path
+        let serve = try ServeProcess(["engine", "serve", "--unmanaged", "--skip-doctor"], env: env, scratch: try tempDir())
+        defer { serve.kill() }
+        let planted = await eventually(within: .seconds(60)) {
+            ((try? FileManager.default.contentsOfDirectory(atPath: given)) ?? []).contains { $0.hasPrefix(".brahma-canary-") }
+        }
+        #expect(planted, "no canary in the home the engine was given: \(serve.output())")
+        #expect(try runBrahma(["engine", "stop"], env: env).status == 0)
+        #expect(await serve.exitCode(within: .seconds(30)) == 0, "\(serve.output())")
+    }
+
     /// SVC-7 review m2: `engine restart` stops the running service over its socket, waits for it, and starts a new one.
     @Test func restartStartsANewService() async throws {
-        let owner = try OwnerTestHome(short: true)
+        let owner = try OwnerTestHome(short: true, stopped: true)
         let paths = ownerPaths(owner.url)
         var env = cliEnvironment(home: owner.url)
         env["BRAHMA_CLAUDE"] = try FakeTools.script("claude", "exit 0").path
@@ -96,7 +115,7 @@ import BrahmaCore
     /// cleared when a service starts, and never written by a death the service cannot see (SIGKILL): the app then starts it
     /// again instead of showing Stopped.
     @Test func ownerStopMarkerFollowsHowTheServiceEnded() async throws {
-        let owner = try OwnerTestHome(short: true)
+        let owner = try OwnerTestHome(short: true, stopped: true)
         let paths = ownerPaths(owner.url)
         var env = cliEnvironment(home: owner.url)
         env["BRAHMA_CLAUDE"] = try FakeTools.script("claude", "exit 0").path
@@ -134,7 +153,7 @@ import BrahmaCore
     /// SVC-7 review m2: refused while the engine is suspended for an owner command (the service keeps running, still
     /// suspended), and refused when the live service's status cannot be read (never a restart on a guess).
     @Test func restartRefusedWhileSuspendedOrUnanswered() async throws {
-        let owner = try OwnerTestHome(short: true)
+        let owner = try OwnerTestHome(short: true, stopped: true)
         let paths = ownerPaths(owner.url)
         var env = cliEnvironment(home: owner.url)
         env["BRAHMA_CLAUDE"] = try FakeTools.script("claude", "exit 0").path
@@ -216,7 +235,7 @@ import BrahmaCore
     /// serve` that holds the engine lock (`EngineLock.holder`: pid, start time and a `brahma` executable), and the service
     /// exits 0.
     @Test func stopWithoutDatabaseSignalsServicePid() async throws {
-        let owner = try OwnerTestHome(short: true)
+        let owner = try OwnerTestHome(short: true, stopped: true)
         let paths = ownerPaths(owner.url)
         var env = cliEnvironment(home: owner.url)
         env["BRAHMA_CLAUDE"] = try FakeTools.script("claude", "exit 0").path
@@ -302,6 +321,7 @@ func run(_ executable: String, _ arguments: [String], env: [String: String]? = n
 func runBrahma(_ args: [String], env: [String: String]) throws -> CLIRun {
     precondition(env["BRAHMA_OWNER_KEY_STORE"] == "file" && env["BRAHMA_SECRET_STORE"] == "file", "built by cliEnvironment(home:)")
     precondition(env[UnmanagedLauncher.environmentSwitch] == "1", "built by cliEnvironment(home:): no engine command reaches launchd")
+    precondition(ownHomeProblem(env) == nil, "built by cliEnvironment(home:): \(ownHomeProblem(env) ?? "")")
     return try run(brahmaExecutableURL().path, args, env: env)
 }
 
@@ -324,10 +344,15 @@ func initOwnerKey(home: URL) throws -> Int32 {
 /// the owner's home, so `<home>/run/engine.sock` fits `sun_path`.
 final class OwnerTestHome: @unchecked Sendable {
     let url: URL
-    init(initOwner: Bool = true, short: Bool = false) throws {
+    /// `stopped`: `brahma stop` was run in it, so an engine served there schedules no turn and starts no sandbox canary.
+    init(initOwner: Bool = true, short: Bool = false, stopped: Bool = false) throws {
         _ = toolPathsInstalled
         url = short ? try Scratch.homeDir() : try tempDir()
         if initOwner { try #require(try initOwnerKey(home: url) == 0, "brahma owner init failed under script") }
+        if stopped {
+            let stop = try runBrahma(["stop"], env: cliEnvironment(home: url))
+            try #require(stop.status == 0, "brahma stop failed: \(stop.stdout)\(stop.stderr)")
+        }
     }
 }
 
@@ -339,7 +364,9 @@ final class ServeProcess: @unchecked Sendable {
     init(_ args: [String], env: [String: String], scratch: URL) throws {
         precondition(env["BRAHMA_OWNER_KEY_STORE"] == "file" && env["BRAHMA_SECRET_STORE"] == "file", "built by cliEnvironment(home:)")
         precondition(env[UnmanagedLauncher.environmentSwitch] == "1", "built by cliEnvironment(home:): no engine command reaches launchd")
-        // An engine killed during its sandbox check leaves the check's workspace, with the probe program's copy, to the next start.
+        precondition(ownHomeProblem(env) == nil, "built by cliEnvironment(home:): \(ownHomeProblem(env) ?? "")")
+        // Also under the owner's stop an engine compiles its canary's turn in the data home (nothing in the user's home); one
+        // killed meanwhile leaves the probe program's copy there.
         ScratchScope.current?.allowExecutable(named: "canary-process-probe")
         log = scratch.appending(path: "serve.log")
         try Data().write(to: log)
