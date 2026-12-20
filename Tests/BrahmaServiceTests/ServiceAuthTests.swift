@@ -479,6 +479,79 @@ struct ServiceAuthTests {
         #expect(try await h.stop() == 0)
     }
 
+    /// `n` greeted connections that each sent `request` with no valid proof, and what came back (nil: closed).
+    private func greeted(_ n: Int, _ h: ServiceHarness, then request: some WireRequest, junkProof: Bool = false) async throws
+        -> (wires: [WireConnection], answers: [Envelope?]) {
+        let build = h.build
+        var wires: [WireConnection] = [], answers: [Envelope?] = []
+        for _ in 0..<n {
+            let wire = try WireConnection.connect(h.paths)
+            wires.append(wire)
+            answers.append(try await onOwnThread {
+                try wire.write(try RequestCodec.envelope(Hello(role: .app, build: build, pid: getpid()), id: 1, ownerKey: nil, nonce: Data()))
+                _ = try RequestCodec.welcome(try #require(try wire.read(until: AwakeTime.deadline(after: .seconds(10)))))
+                var envelope = try RequestCodec.envelope(request, id: 2, ownerKey: nil, nonce: Data())
+                if junkProof { envelope.proof = "AAAA" }
+                try wire.write(envelope)
+                return try wire.read(until: AwakeTime.deadline(after: .seconds(10)))
+            })
+        }
+        return (wires, answers)
+    }
+
+    /// Final review A item 3: a `proof` on a subscription that needs none is not checked, so it does not count as proved.
+    @Test func junkProofDoesNotEscapeTheSubscriptionCap() async throws {
+        let h = try ServiceHarness()
+        var config = ServiceHarness.fast
+        config.connectionGrace = .seconds(600)
+        h.start(config: config)
+        try await h.waitFor { $0 == .running }
+        let (wires, answers) = try await greeted(ServiceCore.maxUnprovedSubscribers + 1, h, then: Subscribe(streams: [.state]), junkProof: true)
+        defer { wires.forEach { $0.close() } }
+        for answer in answers.dropLast() { _ = try RequestCodec.response(try #require(answer), to: Subscribe.self) }
+        #expect(throws: WireError.refused("too many event subscriptions without the owner's proof")) {
+            _ = try RequestCodec.response(try #require(answers.last ?? nil), to: Subscribe.self)
+        }
+        #expect(try await h.stop() == 0)
+    }
+
+    /// Final review A item 3: more connections than there are slots, each kept alive with `StatusRequest`s and no proof, do
+    /// not keep the owner out; and a connection whose proof was checked is never closed to make room for them.
+    @Test func unprovedConnectionsGiveWayAndProvedOnesStay() async throws {
+        let h = try ServiceHarness()
+        var config = ServiceHarness.fast
+        config.connectionGrace = .zero
+        h.start(config: config)
+        try await h.waitFor { $0 == .running }
+        let owner = h.client()
+        let before = try await owner.connect()
+        _ = try await owner.send(Recheck(), ownerKey: h.ownerKey)
+        let (wires, answers) = try await greeted(IPCServer.maxConnections * 2, h, then: StatusRequest())
+        defer { wires.forEach { $0.close() } }
+        #expect(answers.allSatisfy { $0 != nil }, "each was served in its turn")
+        _ = try await owner.status()
+        #expect(try await owner.connect().nonce == before.nonce, "the owner's connection was never closed")
+        // Another owner's client, with every slot of the unproved share taken: `stop()` connects and sends `Shutdown`.
+        #expect(try await h.stop() == 0)
+        await owner.close()
+    }
+
+    /// The same for subscriptions: at the cap the one quiet for longest goes, and the new one is served.
+    @Test func oldestUnprovedSubscriptionGivesWay() async throws {
+        let h = try ServiceHarness()
+        var config = ServiceHarness.fast
+        config.connectionGrace = .zero
+        h.start(config: config)
+        try await h.waitFor { $0 == .running }
+        let (wires, answers) = try await greeted(ServiceCore.maxUnprovedSubscribers + 1, h, then: Subscribe(streams: [.state]))
+        defer { wires.forEach { $0.close() } }
+        for answer in answers { _ = try RequestCodec.response(try #require(answer), to: Subscribe.self) }
+        let first = wires[0]
+        let end: Envelope? = try await onOwnThread { try first.read(until: AwakeTime.deadline(after: .seconds(10))) }
+        #expect(end == nil, "the first one was closed")
+        #expect(try await h.stop() == 0)
+    }
+
     /// SVC-5 fix-check: a greeted connection that sends nothing for `connectionIdleTimeout` is closed (idle connections cannot
     /// fill the cap and lock the owner out); one with an event subscription stays open.
     @Test func idleGreetedConnectionClosedSubscriberKept() async throws {

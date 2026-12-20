@@ -25,13 +25,18 @@ public struct EngineServiceConfig: Sendable {
     /// A greeted connection with no request in this long (none in flight, no subscription) is closed, so idle connections
     /// cannot hold every slot (`IPCServer.maxConnections`) and lock the owner out (SVC-5 fix-check).
     public var connectionIdleTimeout: Duration
+    /// How long a connection with no checked proof is safe from being closed to make room for another
+    /// (`IPCServer.reservedForProved`).
+    public var connectionGrace: Duration
     /// How long an upgrade drain waits for running work (`upgradeDrain`; tests shorten it).
     public var drainTimeout: Duration
 
     public init(tickInterval: Duration = .seconds(1), lockRetryFirst: Duration = .seconds(1), lockRetryMax: Duration = .seconds(30),
                 stopTimeout: Duration = .seconds(15), installer: InstallerStatus = .unmanaged, installSignalHandlers: Bool = false,
-                connectionIdleTimeout: Duration = .seconds(60), drainTimeout: Duration = EngineServiceConfig.upgradeDrain) {
+                connectionIdleTimeout: Duration = .seconds(60), connectionGrace: Duration = .seconds(5),
+                drainTimeout: Duration = EngineServiceConfig.upgradeDrain) {
         self.connectionIdleTimeout = connectionIdleTimeout
+        self.connectionGrace = connectionGrace
         self.drainTimeout = drainTimeout
         self.tickInterval = tickInterval
         self.lockRetryFirst = lockRetryFirst
@@ -299,7 +304,7 @@ actor ServiceCore: ServiceRequestHandling {
             serviceLock = nil
             return refuseBeforeStart("the engine socket could not be opened: \(error)")
         }
-        let server = IPCServer(listener: listener, handler: self, idleTimeout: config.connectionIdleTimeout)
+        let server = IPCServer(listener: listener, handler: self, idleTimeout: config.connectionIdleTimeout, grace: config.connectionGrace)
         self.server = server
         server.start()
         if config.installSignalHandlers { installSignalHandlers() }
@@ -853,11 +858,15 @@ actor ServiceCore: ServiceRequestHandling {
 
     func closed(_ connection: ServiceConnection) async {
         connection.markClosed()
-        subscribers[ObjectIdentifier(connection)] = nil
-        unprovedSubscribers.remove(ObjectIdentifier(connection))
-        changeFeed.unsubscribe(ObjectIdentifier(connection))
+        dropSubscriber(ObjectIdentifier(connection))
         // SVC-6 review 2: the suspends this connection carried end with it.
         await connectionClosed(ObjectIdentifier(connection))
+    }
+
+    func dropSubscriber(_ id: ObjectIdentifier) {
+        subscribers[id] = nil
+        unprovedSubscribers.remove(id)
+        changeFeed.unsubscribe(id)
     }
 
     func handle(_ envelope: Envelope, connection: ServiceConnection) async -> Envelope? {
@@ -888,6 +897,7 @@ actor ServiceCore: ServiceRequestHandling {
                 break
             }
         }
+        if case .refuse = verdict {} else if row.proof == .required { connection.markProved() }
         switch verdict {
         case .refuse(let refusal):
             if row.proof == .required { logRefusal(row.key) }
@@ -917,12 +927,22 @@ actor ServiceCore: ServiceRequestHandling {
             let request: Subscribe
             do { request = try envelope.decodeStrict(Subscribe.self) } catch { return IPCServer.refusal(to: envelope, .refused("malformed request")) }
             // SVC-5 fix-check: subscriptions with no owner proof (the state stream) are capped, so they cannot hold the slots.
+            // Proved means the row needs the proof, so it was checked: a `proof` on a row that needs none says nothing. At the
+            // cap, the one that did nothing for longest goes, so none keeps its place for good.
             let id = ObjectIdentifier(connection)
-            if envelope.proof == nil, subscribers[id] == nil, unprovedSubscribers.count >= Self.maxUnprovedSubscribers {
-                return IPCServer.refusal(to: envelope, .refused("too many event subscriptions without the owner's proof"))
+            let proved = RequestPolicy.table.contains { $0.key == key && $0.proof == .required }
+            if proved {
+                unprovedSubscribers.remove(id)
+            } else if subscribers[id] == nil {
+                if unprovedSubscribers.count >= Self.maxUnprovedSubscribers {
+                    let held = unprovedSubscribers.compactMap { subscribers[$0]?.connection }
+                    guard let gone = server?.closeIdlest(of: held) else {
+                        return IPCServer.refusal(to: envelope, .refused("too many event subscriptions without the owner's proof"))
+                    }
+                    dropSubscriber(ObjectIdentifier(gone))
+                }
+                unprovedSubscribers.insert(id)
             }
-            if envelope.proof == nil, subscribers[id] == nil { unprovedSubscribers.insert(id) }
-            if envelope.proof != nil { unprovedSubscribers.remove(id) }
             subscribers[id] = (connection, request.streams)
             connection.keepOpenWhileIdle()   // a subscription is idle by design
             // Plan P Task 6 (POL-2): the change feed sends the counters (the current ones first) while the stream is asked for.

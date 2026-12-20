@@ -11,6 +11,11 @@ protocol ServiceRequestHandling: Sendable {
     func closed(_ connection: ServiceConnection) async
 }
 
+private extension Duration {
+    /// This duration in `DispatchTime`'s nanoseconds.
+    var uptimeNanoseconds: UInt64 { UInt64(components.seconds) * 1_000_000_000 + UInt64(components.attoseconds / 1_000_000_000) }
+}
+
 /// One client's connection (spec §6.4.4): the nonce its proofs are made over, what its `Hello` said and who sent it (read
 /// once, then and only then), the request ids it used, its nudge allowance, and a serial queue for everything written to it
 /// (answers and events stay in order, and a slow client never blocks the service's actor).
@@ -36,6 +41,8 @@ final class ServiceConnection: @unchecked Sendable {
     /// is idle (an event subscription): the idle close (`IPCServer.idleTimeout`).
     private var lastActive = DispatchTime.now().uptimeNanoseconds
     private var keptOpen = false
+    private let opened = DispatchTime.now().uptimeNanoseconds
+    private var proved = false
     private var closed = false
     private let outbound = DispatchQueue(label: "brahma.engine.connection")
 
@@ -75,6 +82,20 @@ final class ServiceConnection: @unchecked Sendable {
     /// Exempts the connection from the idle close (an event subscription, a suspend's holder).
     func keepOpenWhileIdle() { lock.withLock { keptOpen = true } }
 
+    /// Whether a request on this connection carried an owner proof that the service checked (a request whose row needs none
+    /// never counts, whatever its `proof` field says). Only such a connection is never closed to make room.
+    var isProved: Bool { lock.withLock { proved } }
+    func markProved() { lock.withLock { proved = true } }
+
+    /// When something last happened here, for a connection with no checked proof that has been open for at least `grace`; nil
+    /// for one that must not be closed to make room.
+    func evictable(grace: Duration) -> UInt64? {
+        lock.withLock {
+            guard !proved, DispatchTime.now().uptimeNanoseconds &- opened >= grace.uptimeNanoseconds else { return nil }
+            return lastActive
+        }
+    }
+
     /// Whether the connection ended (`markClosed`, as the service learns of it): a suspend that lands after it ends at once.
     var isClosed: Bool { lock.withLock { closed } }
     func markClosed() { lock.withLock { closed = true } }
@@ -84,7 +105,7 @@ final class ServiceConnection: @unchecked Sendable {
         lock.withLock {
             guard !keptOpen, inFlight == 0 else { return false }
             let idle = DispatchTime.now().uptimeNanoseconds &- lastActive
-            return idle >= UInt64(timeout.components.seconds) * 1_000_000_000 + UInt64(timeout.components.attoseconds / 1_000_000_000)
+            return idle >= timeout.uptimeNanoseconds
         }
     }
 
@@ -144,24 +165,30 @@ final class IPCServer: @unchecked Sendable {
     static let helloTimeout: Duration = .seconds(5)
     static let maxConnections = 32
     static let maxInFlight = 8
+    /// Connections with no checked owner proof share `maxConnections` less these: past that, one more closes the one of them
+    /// that did nothing for longest, so none keeps its slot for good (by asking for `status` now and then, or by subscribing)
+    /// and the owner's `Shutdown` and the app still get in.
+    static let reservedForProved = 4
+    /// How long a connection is safe from being closed to make room: time enough for its `Hello` and its first proof.
+    private let grace: Duration
     /// SVC-5 fix-check: a greeted connection idle this long is closed (`EngineServiceConfig.connectionIdleTimeout`), so idle
     /// connections cannot fill `maxConnections` and lock the owner out.
     private let idleTimeout: Duration
     /// The accept loop's pause after a failure that may last (tests count it).
     private let pause: @Sendable () -> Void
 
-    init(listener: Int32, handler: any ServiceRequestHandling, idleTimeout: Duration = .seconds(60),
+    init(listener: Int32, handler: any ServiceRequestHandling, idleTimeout: Duration = .seconds(60), grace: Duration = IPCServer.helloTimeout,
          pause: @escaping @Sendable () -> Void = { usleepOnThread(milliseconds: 50) }) {
         self.listener = listener
         self.handler = handler
         self.idleTimeout = idleTimeout
+        self.grace = grace
         self.pause = pause
     }
 
     /// Looks at `connection` every `idleTimeout` while it is open, and closes it once it is idle that long.
     private func watchIdle(_ connection: ServiceConnection) {
-        let nanos = UInt64(idleTimeout.components.seconds) * 1_000_000_000 + UInt64(idleTimeout.components.attoseconds / 1_000_000_000)
-        DispatchQueue.global().asyncAfter(deadline: .now() + .nanoseconds(Int(nanos))) { [weak self] in
+        DispatchQueue.global().asyncAfter(deadline: .now() + .nanoseconds(Int(idleTimeout.uptimeNanoseconds))) { [weak self] in
             guard let self else { return }
             let open = self.lock.withLock { !self.stopping && self.connections[ObjectIdentifier(connection)] != nil }
             guard open else { return }
@@ -224,6 +251,7 @@ final class IPCServer: @unchecked Sendable {
             enum Admission { case added, full, stopping }
             let admission: Admission = lock.withLock {
                 guard !stopping else { return .stopping }
+                makeRoom()
                 guard connections.count < Self.maxConnections else { return .full }
                 connections[ObjectIdentifier(connection)] = connection
                 return .added
@@ -239,6 +267,28 @@ final class IPCServer: @unchecked Sendable {
                 serve(connection)
             }
         }
+    }
+
+    /// Closes connections without a checked proof while they hold more than their share (`reservedForProved`). Under `lock`.
+    private func makeRoom() {
+        while connections.values.filter({ !$0.isProved }).count >= Self.maxConnections - Self.reservedForProved {
+            guard let idlest = Self.idlest(of: Array(connections.values), grace: grace) else { return }
+            connections.removeValue(forKey: ObjectIdentifier(idlest))   // its reader closes the descriptor
+            idlest.shutDown()
+        }
+    }
+
+    /// The connection of `candidates` to close when room is needed: no checked proof, past its grace, quiet for longest.
+    private static func idlest(of candidates: [ServiceConnection], grace: Duration) -> ServiceConnection? {
+        candidates.compactMap { c in c.evictable(grace: grace).map { (c, $0) } }.min { $0.1 < $1.1 }?.0
+    }
+
+    /// Closes the one of `candidates` that did nothing for longest (`idlest`); nil when none may be closed.
+    func closeIdlest(of candidates: [ServiceConnection]) -> ServiceConnection? {
+        guard let idlest = Self.idlest(of: candidates, grace: grace) else { return nil }
+        lock.withLock { _ = connections.removeValue(forKey: ObjectIdentifier(idlest)) }
+        idlest.shutDown()
+        return idlest
     }
 
     private func serve(_ connection: ServiceConnection) {
