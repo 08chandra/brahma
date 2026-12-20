@@ -326,9 +326,10 @@ import GRDB
 
     // MARK: The staged file
 
-    /// What SQLite left beside a staged file that died with its restore is not read into the next one. The journal here is the silent
-    /// case: the next snapshot is as long as the first, and would come out as the first one, whole and with its integrity check ok.
-    @Test(arguments: BackupService.sidecars) func theStagedFileMeetsNoOldLog(suffix: String) throws {
+    /// What SQLite left beside a staged file that died with its restore is not read into the next one. The journal and the log here
+    /// are the silent cases: the next snapshot is as long as the first, and would come out with the first one's pages (or the log's),
+    /// whole and with its integrity check ok. The names are written out: an entry gone from `BackupService.sidecars` must fail here.
+    @Test(arguments: ["-wal", "-shm", "-journal"]) func theStagedFileMeetsNoOldLog(suffix: String) throws {
         let env = try BackupEnv(), service = env.service()
         _ = try env.company("Acme")
         let first = try service.snapshot(reason: .manual)
@@ -336,27 +337,42 @@ import GRDB
         let second = try service.snapshot(reason: .manual)
         try env.store.close()
         let left = URL(fileURLWithPath: env.paths.database.path + ".restoring" + suffix)
-        try (suffix == "-journal" ? hotJournal(takes: second, backTo: first) : Data("old".utf8)).write(to: left)
+        try (suffix == "-journal" ? hotJournal(takes: second, backTo: first) : log(of: first, suffix)).write(to: left)
         _ = try service.restore(try service.planRestore(snapshot: second))
         #expect(BackupService.integrity(of: env.paths.database) == ["ok"])
         #expect(try open(env).companies().map(\.goal) == ["Newer"])
         #expect(!FileManager.default.fileExists(atPath: left.path))
     }
 
-    /// One that can't be removed is refused before anything is replaced.
-    @Test func aLogThatCantBeRemovedIsRefused() throws {
+    /// One that can't be removed is refused before anything is copied over it, whatever SQLite would make of it.
+    @Test(arguments: ["-wal", "-shm", "-journal"]) func aLogThatCantBeRemovedIsRefused(suffix: String) throws {
         let env = try BackupEnv(), service = env.service()
         _ = try env.company("Acme")
         let snapshot = try service.snapshot(reason: .manual)
         _ = try env.company("Later")
         try env.store.close()
-        let left = env.paths.database.path + ".restoring-journal"
+        let left = env.paths.database.path + ".restoring" + suffix
         try Data("old".utf8).write(to: URL(fileURLWithPath: left))
         try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: left)
         defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: left) }
-        #expect(throws: RestoreError.self) { _ = try service.restore(try service.planRestore(snapshot: snapshot)) }
+        do {
+            _ = try service.restore(try service.planRestore(snapshot: snapshot))
+            Issue.record("restored beside an old \(suffix)")
+        } catch { #expect("\(error)".contains("an older brahma.sqlite.restoring could not be removed"), "\(error)") }
         #expect(try env.companyNames(in: env.paths.database) == ["Acme", "Later"])
         #expect(!FileManager.default.fileExists(atPath: env.paths.database.path + ".restoring"))
+    }
+
+    /// The `-wal` or `-shm` of a copy of `file` with one committed change, as a killed writer in WAL mode leaves it.
+    func log(of file: URL, _ suffix: String) throws -> Data {
+        let copy = try tempDir().appending(path: "brahma.sqlite.restoring")
+        try FileManager.default.copyItem(at: file, to: copy)
+        let pool = try DatabasePool(path: copy.path)
+        try pool.write { db in try db.execute(sql: "UPDATE company SET goal = 'From the old log'") }
+        let log = try Data(contentsOf: URL(fileURLWithPath: copy.path + suffix))
+        try pool.close()
+        try #require(!log.isEmpty)
+        return log
     }
 
     /// SQLite's rollback journal holding every page of `old` that differs from `file`, as a killed writer leaves it.
