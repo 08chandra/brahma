@@ -1,6 +1,8 @@
 import ArgumentParser
 import Foundation
 import BrahmaCore
+import BrahmaService
+import BrahmaEngineClient
 
 struct Doctor: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
@@ -58,6 +60,13 @@ struct Doctor: AsyncParsableCommand {
         // B9: the engine's tools by absolute path (resolved when the store was opened, as the engine does at its start).
         let tools = BrahmaCore.Doctor.toolPathsItem()
         print("\(tools.status.rawValue.uppercased().padding(toLength: 4, withPad: " ", startingAt: 0))  \(tools.name)  \(safe(tools.detail))")
+        // Final review F1: the engine service's own PATH (this shell's is not it): where it is from, a warning when it is
+        // launchd's only. Printed when a service answers; never a failure of the doctor.
+        if ServiceLockRecord.live(paths) != nil, case .success(let service) = await EngineCLI.status(paths: paths),
+           let toolPath = service.toolPath {
+            let status: DoctorItem.Status = toolPath.warning == nil ? .pass : .warn
+            print("\(status.rawValue.uppercased().padding(toLength: 4, withPad: " ", startingAt: 0))  engine-path  \(safe(toolPath.warning ?? toolPath.detail))")
+        }
         // Plan S Task S8 (B4): the sandboxed helper beside this executable, verified as the engine verifies it at start.
         let helperVerdict: Decision<URL>
         do {

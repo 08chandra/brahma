@@ -58,6 +58,8 @@ public enum LaunchAgentPlist {
             if let value = environment[key], !value.isEmpty { out[key] = value }
         }
         if let claude = environment["BRAHMA_CLAUDE"], PathBytes.isAbsolute(claude) { out["BRAHMA_CLAUDE"] = claude }
+        // Final review F1: whom the service asks for the login `PATH`, when the owner (or a test) said so.
+        if let shell = LoginPath.carried(environment[LoginPath.environmentKey]) { out[LoginPath.environmentKey] = shell }
         return out
     }
 

@@ -33,6 +33,8 @@ import BrahmaService
         // SVC-7 review fix 5: no command here reaches launchd (`UnmanagedLauncher.noLaunchd`).
         var environment = env
         environment[UnmanagedLauncher.environmentSwitch] = "1"
+        // Final review F1: nor does a service started here run the owner's own login shell.
+        environment[LoginPath.environmentKey] = "none"
         p.environment = environment
         let out = Pipe(), err = Pipe()
         p.standardOutput = out; p.standardError = err; p.standardInput = FileHandle.nullDevice

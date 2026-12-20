@@ -36,5 +36,7 @@ func ownerPaths(_ home: URL) -> BrahmaPaths {
 func cliEnvironment(home: URL) -> [String: String] {
     let paths = ownerPaths(home)
     return ["BRAHMA_HOME": paths.home.path, "BRAHMA_WORKSPACES": paths.workspaces.path, "PATH": "/usr/bin:/bin",
-            "BRAHMA_OWNER_KEY_STORE": "file", "BRAHMA_SECRET_STORE": "file", UnmanagedLauncher.environmentSwitch: "1"]
+            "BRAHMA_OWNER_KEY_STORE": "file", "BRAHMA_SECRET_STORE": "file", UnmanagedLauncher.environmentSwitch: "1",
+            // Final review F1: a service a test starts never runs the owner's own login shell.
+            LoginPath.environmentKey: "none"]
 }

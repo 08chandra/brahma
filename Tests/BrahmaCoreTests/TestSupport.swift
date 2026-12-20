@@ -79,7 +79,9 @@ func ownerPaths(_ home: URL) -> BrahmaPaths {
 func cliEnvironment(home: URL) -> [String: String] {
     let paths = ownerPaths(home)
     return ["BRAHMA_HOME": paths.home.path, "BRAHMA_WORKSPACES": paths.workspaces.path, "PATH": "/usr/bin:/bin",
-            "BRAHMA_OWNER_KEY_STORE": "file", "BRAHMA_SECRET_STORE": "file", "BRAHMA_ENGINE_UNMANAGED": "1"]
+            "BRAHMA_OWNER_KEY_STORE": "file", "BRAHMA_SECRET_STORE": "file", "BRAHMA_ENGINE_UNMANAGED": "1",
+            // Final review F1: a service a test starts never runs the owner's own login shell.
+            "BRAHMA_LOGIN_SHELL": "none"]
 }
 
 /// Runs `brahma owner init` under a pseudo-terminal (`script`), the only way to satisfy its TTY check.

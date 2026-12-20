@@ -45,6 +45,18 @@ extension AppModel {
         guard case .failed(let message)? = engine?.status else { return nil }
         return appWideGate.show(message)
     }
+
+    /// Final review F1: the engine runs without the login shell's `PATH` (it could not be read and none is saved): tools may
+    /// be missing in turns, checks, previews and deploys. The service's own sentence (it names the shell and why), through
+    /// the app-wide gate; the engine's fixed one while the stored values can't be read.
+    public var shownToolPathWarning: Shown? {
+        guard let warning = engine?.report?.toolPath?.warning else { return nil }
+        let gate = appWideGate
+        return gate.isRead ? gate.show(warning) : EngineLabels.toolPathWarningHidden
+    }
+
+    /// The banner's notice: the startup notice, else the engine's `PATH` warning.
+    public var shownBannerNotice: Shown? { shownStartupNotice ?? shownToolPathWarning }
 }
 
 /// G10–G12a fix round 1: a display gate's generation token, for a view to watch (`onChange`) without holding the gate or a

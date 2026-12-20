@@ -24,6 +24,9 @@ final class FakeEngineClient: EngineClientProtocol, @unchecked Sendable {
     /// The sandbox canary's verdict the status carries.
     var canary: CanaryLine? { get { lock.withLock { _canary } } set { lock.withLock { _canary = newValue } } }
     private var _canary: CanaryLine?
+    /// Where the engine's `PATH` is from, as the status carries it.
+    var toolPath: ToolPathLine? { get { lock.withLock { _toolPath } } set { lock.withLock { _toolPath = newValue } } }
+    private var _toolPath: ToolPathLine?
     /// A Load secrets that waits (the owner's Keychain dialog) until this is cleared.
     var loadHolds: Bool { get { lock.withLock { _loadHolds } } set { lock.withLock { _loadHolds = newValue } } }
     private var _loadHolds = false
@@ -64,7 +67,8 @@ final class FakeEngineClient: EngineClientProtocol, @unchecked Sendable {
         guard reachable else { throw EngineClientError.notListening(path: "/scratch/run/engine.sock") }
         return EngineStatusReport(state: state, pid: 4242, build: build, startedAt: Date(timeIntervalSince1970: 0),
                                   drainable: running,
-                                  secretsHeldNames: secretsHeld, canary: canary, doctor: doctor, installer: .unmanaged)
+                                  secretsHeldNames: secretsHeld, canary: canary, doctor: doctor, installer: .unmanaged,
+                                  toolPath: toolPath)
     }
 
     func recheck(ownerKey: Data) async throws {

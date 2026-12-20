@@ -52,7 +52,7 @@ private struct Shell: View {
                                  recheckEngine: { Task { await model.recheckEngine() } },
                                  startEngine: { Task { await model.engine?.startService() } },
                                  openEngineSettings: { model.select(.settingsEngine) },
-                                 notice: model.shownStartupNotice,
+                                 notice: model.shownBannerNotice,
                                  hold: model.shownHoldBanner,
                                  canRetryHold: model.canRetryEngine, retryHold: { Task { await model.retryEngine() } },
                                  secrets: model.shownSecretsBanner, loadSecrets: { Task { await model.loadSecrets() } },

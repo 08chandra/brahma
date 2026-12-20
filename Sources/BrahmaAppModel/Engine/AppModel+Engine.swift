@@ -90,6 +90,9 @@ extension AppModel {
                 rows.append(ShownEngineRow(label: .engine("Doctor"),
                                            value: .engine("\(doctor.passed) passed, \(doctor.warned) warnings, \(doctor.failed) failed")))
             }
+            if let toolPath = report.toolPath {
+                rows.append(ShownEngineRow(label: .engine("Tools PATH"), value: gate.line(toolPath.detail, max: 400)))
+            }
             if let canary = report.canary {
                 let when = canary.at.map { " " + $0.formatted(.dateTime.month().day().hour().minute()) } ?? ""
                 rows.append(ShownEngineRow(label: .engine("Sandbox canary"),
