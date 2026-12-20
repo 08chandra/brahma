@@ -74,6 +74,18 @@ import BrahmaCore
         #expect(throws: Never.self) { try launches.write(program: good) }
     }
 
+    /// Final review A, item 7: the owner's own engine never runs without its checks.
+    @Test func skipDoctorIsForOtherHomesOnly() throws {
+        let s = try Self.setup()
+        #expect(UnmanagedLauncher.skipDoctorRefusal(paths: s.paths, defaultHome: s.fallback) == nil)
+        let link = try tempDir().appending(path: "link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: s.fallback)
+        for home in [s.fallback, link] {
+            let paths = BrahmaPaths(home: home, workspaces: s.paths.workspaces)
+            #expect(UnmanagedLauncher.skipDoctorRefusal(paths: paths, defaultHome: s.fallback)?.contains("default data home") == true, "\(home.path)")
+        }
+    }
+
     @Test func installWritesAndBootstraps() throws {
         let s = try Self.setup()
         let (program, _) = try Self.programs()

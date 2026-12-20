@@ -42,7 +42,7 @@ public struct SystemPeerInspector: PeerInspecting {
 
 /// The service's authorization of one request (spec §6.4.4, D-R11 items 3–5, and ruling 12's table, `RequestPolicy`). In order:
 /// 1. the client's role may send it (`Row.roles`);
-/// 2. the peer uid is the service's (checked when the connection is accepted, item 3);
+/// 2. the peer uid is the service's (item 3: read from the socket when the connection is accepted, checked at its `Hello`);
 /// 3. for a request that needs a proof, the peer read at `Hello` does not descend from a running turn's leader (item 4;
 ///    the leaders unreadable: refused, fail closed);
 /// 4. the owner proof verifies (item 5) over the connection's nonce, with the owner key whose hash the owner-key store holds;

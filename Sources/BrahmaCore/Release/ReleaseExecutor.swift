@@ -616,9 +616,18 @@ public actor ReleaseExecutor: EmergencyStopObserver {
     /// reload pending, none failed, the value long enough to be redacted). Otherwise nothing runs (`again` says what next).
     private func readToken(_ r: Release, plan: DeployPlan, stage: String, again: String) async throws -> String {
         let (companyId, secret, store, vault) = (r.companyId, plan.tokenSecret, self.store, self.vault)
-        let token: String? = await blocking.run { try? vault.value(companyId: companyId, name: secret) }
-        guard let token, !token.isEmpty else {
-            throw Failure(stage: stage, detail: "no token", reason: "the provider token \(secret) could not be read")
+        let read: Result<String?, any Error> = await blocking.run { Result { try vault.value(companyId: companyId, name: secret) } }
+        let stored: String?
+        switch read {
+        case .success(let value): stored = value
+        case .failure(SecretError.needsPermission):
+            throw Failure(stage: stage, detail: "token not readable", reason: "the Keychain did not let Brahma read the provider token \(secret): "
+                          + "press Load secrets in the app or run `brahma secret load`, then \(again)")
+        case .failure(let error):
+            throw Failure(stage: stage, detail: "token not readable", reason: "the provider token \(secret) could not be read (\(error))")
+        }
+        guard let token = stored, !token.isEmpty else {
+            throw Failure(stage: stage, detail: "no token", reason: "no provider token \(secret) is stored: set it, then \(again)")
         }
         guard ChildEnvironment.droppedSecretNames([secret: token]).isEmpty else {
             throw Failure(stage: stage, detail: "token name", reason: "the provider token \(secret) cannot be passed to a \(stage) step")

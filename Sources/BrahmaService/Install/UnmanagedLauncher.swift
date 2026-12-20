@@ -56,6 +56,12 @@ public enum UnmanagedLauncher {
         ServiceInstaller(paths: paths, launchAgents: paths.runDir, launchctl: NoLaunchctl(), environment: environment, managed: false, role: role)
     }
 
+    /// Why `engine serve --skip-doctor` may not be used with `paths`, or nil: the owner's own engine always runs its checks.
+    public static func skipDoctorRefusal(paths: BrahmaPaths, defaultHome: URL = LaunchAgentPlist.defaultHome) -> String? {
+        guard LaunchAgentPlist.isDefault(home: LaunchAgentPlist.canonicalHome(paths.home), defaultHome: defaultHome) else { return nil }
+        return "--skip-doctor is refused for the default data home: it is for test homes only"
+    }
+
     /// Why the unmanaged switch may not be used with `paths` (ruling 9), or nil: never for the default home, and never while
     /// the workspaces root is the default `~/Brahma` (compared canonically and case-insensitively: on this disk `~/brahma`,
     /// the repo, is the same directory).

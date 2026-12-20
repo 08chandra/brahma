@@ -39,7 +39,7 @@ import Glibc
              deploySandbox: (any SandboxedRunner)? = nil,
              http: FakeHTTPProbe = FakeHTTPProbe([FakeHTTPProbe.ok(200, body: "<html><title>Lumen</title></html>")]),
              files: [String: String] = ["README.md": "Lumen\n"], sleep: (@Sendable (Duration) async -> Void)? = nil,
-             helper: HelperClient? = nil, smokeBudget: Duration? = nil, configure: (inout FakeHostingAdapter) -> Void = { _ in }) throws {
+             helper: HelperClient? = nil, smokeBudget: Duration? = nil, engineVault: (MemoryVault) -> any SecretVault = { $0 }, configure: (inout FakeHostingAdapter) -> Void = { _ in }) throws {
             root = try tempDir()
             let data = root.appending(path: "data", directoryHint: .isDirectory)
             hostRoot = root.appending(path: "host", directoryHint: .isDirectory)
@@ -56,7 +56,7 @@ import Glibc
             if let sleep { deps.sleep = sleep }
             if let helper { deps.helper = helper }
             if let smokeBudget { deps.smokeBudget = smokeBudget }
-            w = try World(store: store, vault: vault, smokeSandbox: smokeSandbox, releaseDeps: deps)
+            w = try World(store: store, vault: engineVault(vault), smokeSandbox: smokeSandbox, releaseDeps: deps)
             company = try w.company("Lumen", profile: profile)
             devops = try w.hire(company, "devops-1", role: "devops")
             f = GitFixture(existing: URL(fileURLWithPath: company.workspacePath, isDirectory: true))
@@ -439,6 +439,32 @@ import Glibc
         let third = try pending.proposeAndApprove("0.2.0")
         await pending.advance()
         #expect(try pending.reload(third).status == .deployed)
+    }
+
+    /// Final review A, item 7: the release says why it has no token: the Keychain refused, the read failed, or none is stored.
+    @Test func aTokenTheKeychainRefusesIsNotAMissingOne() async throws {
+        var scripted: ScriptedVault?
+        let fx = try Fx(engineVault: { inner in
+            let vault = ScriptedVault(inner: inner)
+            scripted = vault
+            return vault
+        })
+        let vault = try #require(scripted)
+        func release(_ version: String) async throws -> String? {
+            let approved = try fx.proposeAndApprove(version)
+            await fx.advance()
+            return try fx.reload(approved).failedReason
+        }
+        vault.needPermission = true
+        #expect(try await release("0.1.0") == "the Keychain did not let Brahma read the provider token CLOUDFLARE_API_TOKEN: "
+                + "press Load secrets in the app or run `brahma secret load`, then propose again")
+        vault.needPermission = false
+        vault.unavailable = true
+        #expect(try await release("0.2.0")?.hasPrefix("the provider token CLOUDFLARE_API_TOKEN could not be read (") == true)
+        vault.unavailable = false
+        try fx.vault.delete(companyId: fx.company.id, name: "CLOUDFLARE_API_TOKEN")
+        #expect(try await release("0.3.0") == "no provider token CLOUDFLARE_API_TOKEN is stored: set it, then propose again")
+        #expect(try fx.deploySteps().isEmpty)
     }
 
     @Test func nodeModulesNeverStaged() async throws {

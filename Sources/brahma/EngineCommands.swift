@@ -163,6 +163,10 @@ struct EngineServe: AsyncParsableCommand {
         // reason is on stderr (the log, under launchd). A turn never gets a second engine this way.
         let environment = EngineCLI.environment
         let paths = EngineCLI.paths
+        if skipDoctor, let why = UnmanagedLauncher.skipDoctorRefusal(paths: paths) {
+            FileHandle.standardError.write(Data("brahma engine: \(why); not serving\n".utf8))
+            Darwin.exit(0)
+        }
         let vault: any SecretVault, keys: any OwnerKeyStore
         do {
             vault = try cliSecretVault(interactive: false)
