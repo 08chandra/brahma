@@ -136,6 +136,10 @@ starts nothing new, and restarts on the new version, which then updates the data
 stamps counts as a version, so opening a rebuilt app does this to the running engine each time. An older app never replaces
 a newer engine: it says that it needs an update.
 
+**Going back to an older version.** Remove the login service first (Settings › Engine › Remove, or `brahma engine
+uninstall`), and install it again when you return. A version from before the engine service cannot run as one, and launchd
+would start it again every 10 s without end.
+
 **Commands that need the engine out of the way** (restoring a backup, `brahma lab clear-taint`, `brahma company
 trust-import`, the hosting probe) pause the service themselves and let it go on afterwards. They cannot move a `brahma run`
 in a terminal: stop that one first.

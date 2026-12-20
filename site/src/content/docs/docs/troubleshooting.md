@@ -21,7 +21,7 @@ claude --version
 brahma doctor
 ```
 
-**Fix.** Install or update the `claude` CLI so that `claude` is on your `PATH` and `claude --version` prints `2.1.312` or newer. If it lives somewhere your `PATH` does not cover, set `BRAHMA_CLAUDE` to its full path in the environment Brahma starts from, then restart the engine: `brahma engine restart`, or run `brahma run` again if you use the terminal engine. Settings › Engine in the app has **Restart** too. A version newer than the tested minimum gives `WARN  version`; the `probe` check below it says whether it still works. After any change, run `brahma doctor` again: the engine requires a passing report, reused for `24` hours per `claude` version.
+**Fix.** Install or update the `claude` CLI so that `claude` is on your `PATH` and `claude --version` prints `2.1.312` or newer. The engine service takes its `PATH` from your login shell at every start (and keeps the last one that worked), so tools from Homebrew or nvm are found as in a new Terminal window. `brahma engine status` says which is in use on its `tools PATH` line, and `brahma doctor` warns with `engine-path` when the shell gave none: then check that a new Terminal window opens without an error, and press **Retry** or run `brahma engine restart`. If your login shell cannot answer, set `BRAHMA_LOGIN_SHELL` to another shell's full path (or to `none`, to keep the system `PATH`) in the environment you install or start the engine from. If `claude` lives somewhere your `PATH` does not cover, set `BRAHMA_CLAUDE` to its full path in the environment Brahma starts from, then restart the engine: `brahma engine restart`, or run `brahma run` again if you use the terminal engine. Settings › Engine in the app has **Restart** too. A version newer than the tested minimum gives `WARN  version`; the `probe` check below it says whether it still works. After any change, run `brahma doctor` again: the engine requires a passing report, reused for `24` hours per `claude` version.
 
 If `flags` fails with `missing flag: ...`, the installed `claude` lacks a flag Brahma passes on every turn. Update the CLI. If `sideload-allowed` fails, an administrator's managed settings set `disableSideloadFlags`, which makes the CLI ignore `--plugin-dir` and `--mcp-config`; Brahma cannot run under it.
 
@@ -54,6 +54,10 @@ brahma engine logs --stderr
 ```
 
 **Fix.** Commands that switch or restart the engine, and the app, try a busy engine again for `5` s before they say so, so wait a moment and try once more. If it is not running, `brahma engine start` starts it. If it hangs, `brahma engine kill` ends it and signals the processes it recorded; then start it again. After repeated crashes it stops starting itself: read the log, then press **Recheck** in the app or run `brahma engine start`.
+
+The app starts an engine that is not running by itself. After `3` starts that nobody answered it stops and shows **Failed** with the reason: the engine's own refusal ("The engine service does not start: ..."), or "The engine service is running (pid <n>) but does not answer", which `brahma engine kill` ends. Fix what it names, then press **Retry**. A data home whose path is too long for the engine's socket is refused at once: set `BRAHMA_HOME` to a shorter one.
+
+If you went back to an older Brahma and left the login service installed, launchd keeps starting a program that cannot serve. Open a current version and use **Settings › Engine › Remove**, or run its `brahma engine uninstall`. Without one, `launchctl bootout gui/$(id -u)/dev.brahma.engine` stops it, and deleting `~/Library/LaunchAgents/dev.brahma.engine.plist` keeps it from coming back at login.
 
 ### Keychain prompt loops
 
