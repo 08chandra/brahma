@@ -201,10 +201,12 @@ import GRDB
             try #require(up.status == .pendingInternal && up.internalApproverId == ceo.id)
             let filed = try Self.dms(cf, moved, to: cf.fx.cto), rerouted = try Self.dms(cf, moved, to: ceo), escalated = try Self.dms(cf, raised, to: ceo)
             #expect(filed.contains { $0.text.contains("needs your decision") } && rerouted.contains { $0.text.contains("rerouted to you") }
-                    && escalated.contains { $0.text.contains("was escalated to you by @cto: not mine") }, "\(filed) \(rerouted) \(escalated)")
+                    && escalated.contains { $0.text.contains("was escalated to you by @cto (") && $0.text.hasSuffix("\"not mine\"") }, "\(filed) \(rerouted) \(escalated)")
             for m in filed + rerouted + escalated {
                 #expect(m.taintedOrigin == tainted && m.taintSource == (tainted ? "https://evil.example" : nil), "\(m)")
                 #expect(m.text.contains("askmark") == !tainted && m.text.contains("(untrusted)") == tainted, "\(m.text)")
+                // The hand-over is known by how its line begins.
+                #expect(Store.askRelayRef(m) == (tainted ? (escalated.contains(m) ? raised.ref : moved.ref) : nil), "\(m.text)")
             }
         }
     }
