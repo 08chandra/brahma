@@ -270,11 +270,30 @@ extension Store {
         return String(m.text[r].prefix { $0 != " " })
     }
 
+    /// It goes to `handle` alone (`parseMentions: false`): the title and the reason are an agent's words, and a handle in them
+    /// would put the engine's line into that agent's inbox and wake it.
+    ///
+    /// For an approver the engine's words come first and whole, with the beginning `askRelayRef` knows; the agent's come last, quoted
+    /// and named as such (`quotedTitle`, `quoted`), so that a title or a reason cannot pass as the engine's own sentence.
     func tellOfAsk(_ db: Database, _ ask: Ask, to handle: String, text: String, now: Date) throws {
-        let message = try MessageRouter(store: self).sendDM(db: db, companyId: ask.companyId, from: .system, to: handle, text: text, now: now)
+        let message = try MessageRouter(store: self).sendDM(db: db, companyId: ask.companyId, from: .system, to: handle, text: text, now: now,
+                                                            parseMentions: false)
         guard ask.carriesTaint else { return }
         try db.execute(sql: "UPDATE message SET taintedOrigin = 1, taintSource = ? WHERE id = ? AND companyId = ?",
                        arguments: [ask.taintSource, message.id, ask.companyId])
+    }
+
+    /// An agent's words inside a line of the engine's, in quotation marks they cannot close: the display string of the owner's
+    /// lines (one line, NFKC, hidden and reading-order characters dropped, brackets inert), every kind of double quote a `'`.
+    static func quoted(_ text: String, max: Int = 500) -> String {
+        let marks: Set<Unicode.Scalar> = ["\u{201C}", "\u{201D}", "\u{201E}", "\u{201F}", "\u{00AB}", "\u{00BB}", "\u{301D}", "\u{301E}", "\u{301F}"]
+        let scalars = GlobalSearch.TextGate.display(text, inert: true).unicodeScalars.map { marks.contains($0) ? "'" : $0 }
+        return "\"\(flat(String(String.UnicodeScalarView(scalars)), max: max))\""
+    }
+
+    /// The title of `ask` for its approver: the requester's words `quoted`, or the engine's `(untrusted)` for a tainted ask.
+    static func quotedTitle(_ ask: Ask) -> String {
+        ask.carriesTaint ? ask.listedTitle : quoted(ask.title, max: maxAskTitle)
     }
 
     /// An ask's title as the owner's lines show it (`enterPendingOwner`): gated final display string, flagged when an agent's
@@ -335,12 +354,14 @@ extension Store {
         return out
     }
 
-    /// DMs the requester when the ask reaches a final status (unless the engine filed it).
+    /// DMs the requester when the ask reaches a final status (unless the engine filed it). To the requester alone: the note in it
+    /// is the approver's (or the owner's), and a handle in that reaches nobody.
     @discardableResult
     func tellRequester(_ db: Database, _ ask: Ask, text: String, now: Date) throws -> Message? {
         guard ask.requesterId != "system", let requester = try Agent.fetchOne(db, key: ask.requesterId),
               requester.state != .killed else { return nil }
-        return try MessageRouter(store: self).sendDM(db: db, companyId: ask.companyId, from: .system, to: requester.name, text: text, now: now)
+        return try MessageRouter(store: self).sendDM(db: db, companyId: ask.companyId, from: .system, to: requester.name, text: text, now: now,
+                                                     parseMentions: false)
     }
 
     /// O19 final review (independent review, item 1, and its re-review): the taint the requester's DM of a decision carries, or
@@ -516,7 +537,8 @@ extension Store {
         if let approver {
             ask.internalApproverId = approver.id
             try ask.insert(db)
-            let text = "\(ask.ref) needs your decision: \(try Store.displayTitle(db, ask)): \(ask.listedTitle) (decide with the decide tool)"
+            let text = "\(ask.ref) needs your decision: \(try Store.displayTitle(db, ask)) (decide with the decide tool). "
+                + "Its title as its requester wrote it: \(Store.quotedTitle(ask))"
             try tellOfAsk(db, ask, to: approver.name, text: text, now: now)
         } else if announce {
             // The caller's values (read from its vault), else the engine's loaded copy (fix round 2).

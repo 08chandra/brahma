@@ -5,7 +5,7 @@ import Foundation
 @testable import BrahmaFoundation
 
 /// Plan S combine (final review, should-fix 4): the helper's "clean" is never the only thing between the owner's uncommitted
-/// work in a company root and a `reset --hard` + `clean -fd` of it. A helper that lies "clean" loses nothing: the engine
+/// work in a company root and a reset of it. A helper that lies "clean" loses nothing: the engine
 /// saves the root's work itself (restore) or verifies it and refuses (adopt, accept, the merge queue's quarantine check).
 @Suite(.scratch) struct RootCleanTrustTests {
     /// A root on `main` moved by a foreign commit, with uncommitted work on top: a tracked file edited and a new file.

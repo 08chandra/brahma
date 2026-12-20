@@ -355,7 +355,9 @@ extension Store {
                 let r = try ShowRequest.fetchOne(db, sql: "SELECT * FROM showRequest WHERE companyId = ? AND id = ?", arguments: [companyId, request])
                 if let r, r.status == .open, Self.matches(r, caller) { open = r }
             }
-            let message = try router.sendDM(db: db, companyId: companyId, from: sender, to: "owner", text: storedNote, now: now, kind: .showAnswer)
+            // The concierge's note goes to the owner alone, whatever handle it holds; an agent's own is a message of that agent's.
+            let message = try router.sendDM(db: db, companyId: companyId, from: sender, to: "owner", text: storedNote, now: now, kind: .showAnswer,
+                                            parseMentions: caller != .concierge)
             try db.execute(sql: "UPDATE message SET answerVerified = ? WHERE id = ?", arguments: [verified ? 1 : 0, message.id])
             if caller == .concierge {
                 try Self.markConciergeAnswer(db: db, companyId: companyId, messageId: message.id, requestId: request, text: storedNote, now: now)
@@ -444,6 +446,7 @@ extension Store {
 
     /// A concierge run that ended with text and no `show` call: the text (flattened, at most 600 characters, gated as that
     /// final string) as a `showAnswer` from Brahma with no refs, `answerVerified = false`; the request becomes `answered`.
+    /// It goes to the owner alone: a handle in it, from whatever the concierge read, reaches no agent.
     @discardableResult
     func answerShowWithText(_ request: ShowRequest, text: String, knownValues: [(name: String, value: String)], now: Date) throws -> Bool {
         let gate = GlobalSearch.TextGate(knownValues: knownValues)
@@ -453,7 +456,8 @@ extension Store {
         return try writer.write { db in
             guard let r = try ShowRequest.fetchOne(db, sql: "SELECT * FROM showRequest WHERE companyId = ? AND id = ?",
                                                    arguments: [request.companyId, request.id]), r.status == .open else { return false }
-            let message = try router.sendDM(db: db, companyId: r.companyId, from: .system, to: "owner", text: final, now: now, kind: .showAnswer)
+            let message = try router.sendDM(db: db, companyId: r.companyId, from: .system, to: "owner", text: final, now: now, kind: .showAnswer,
+                                            parseMentions: false)
             try db.execute(sql: "UPDATE message SET answerVerified = 0 WHERE id = ?", arguments: [message.id])
             try Self.markConciergeAnswer(db: db, companyId: r.companyId, messageId: message.id, requestId: r.id, text: final, now: now)
             try db.execute(sql: "UPDATE showRequest SET status = 'answered', answerMessageId = ? WHERE companyId = ? AND id = ?",

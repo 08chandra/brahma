@@ -37,6 +37,7 @@ extension Store {
     static let quarantineCategory = "engine-code"
 
     static func mainHeadAlertReason(_ companyId: String) -> String { "mainhead:\(companyId)" }
+    static func rootFilesAlertReason(_ companyId: String) -> String { "rootfiles:\(companyId)" }
     static func mergeFailureAlertReason(_ itemId: String) -> String { "mergefail:\(itemId)" }
     static func mergeHoldAlertReason(_ companyId: String) -> String { "mergehold:\(companyId)" }
     static func mergeTamperAlertReason(_ companyId: String) -> String { "mergetamper:\(companyId)" }
@@ -138,7 +139,8 @@ extension Store {
 
     /// Never commits a dirty root checkout: its changes go to a quarantine ref, the checkout is restored to `main`, and the
     /// owner gets one ask (reserved category `engine-code`) naming the ref, pinning the quarantine commit's full SHA (subject
-    /// and payload) and quoting what changed.
+    /// and payload) and quoting what changed. Throws `GitWorkspace.RootFilesRefused`, with nothing done, when a file there
+    /// cannot be saved.
     func quarantineRoot(company: Company, git: GitWorkspace, expectedMain: String, now: Date) throws {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
@@ -152,6 +154,16 @@ extension Store {
             return ReviewDigest.quotePrefix + status + "\t" + ReviewDigest.flat(parts.last ?? line, max: 300)
         }
         if q.nameStatus.count > 200 { files.append(ReviewDigest.quotePrefix + "… and \(q.nameStatus.count - 200) more") }
+        var stayed = q.stayed.prefix(50).map { ReviewDigest.quotePrefix + ReviewDigest.flat($0, max: 300) }
+        if q.stayed.count > 50 { stayed.append(ReviewDigest.quotePrefix + "… and \(q.stayed.count - 50) more") }
+        let still = stayed.isEmpty ? "" : """
+
+
+            These files are still in the checkout and are saved nowhere: only the .gitignore that was moved aside named them, or they \
+            changed while Brahma was saving. Before you approve, move them out of the checkout or name them in .git/info/exclude; \
+            until then an approval is refused. If you reject, Brahma saves them and asks about them next.
+            \(stayed.joined(separator: "\n"))
+            """
         let summary = """
             Brahma found uncommitted changes in the main checkout of \(Self.flat(company.name, max: 100)). They were not committed to main: \
             they are saved as \(q.ref) (\(q.commit.prefix(7))) and the checkout was restored to main (\(expectedMain.prefix(7))). \
@@ -160,7 +172,7 @@ extension Store {
             Review exactly what would be merged with: git --no-replace-objects diff \(expectedMain) \(q.commit)
             Merge them into main by approving this ask, or with: brahma main accept \(Self.flat(company.name, max: 100)) \(q.ref)
             Only commit \(q.commit) is merged; if \(q.ref) points anywhere else by then, the accept is refused.
-            Rejecting this ask leaves main as it is; the changes stay on \(q.ref).
+            Rejecting this ask leaves main as it is; the changes stay on \(q.ref).\(still)
 
             Changed files:
             \(files.joined(separator: "\n"))
@@ -210,6 +222,45 @@ extension Store {
         try EngineAlerts.raise(
             store: self, text: "\(company.name): main checkout is on \(ref ?? "a detached HEAD"); switch it back to main. "
                 + "Brahma merges nothing there until you do.", now: now, reason: reason, scope: .company(company.id))
+    }
+
+    /// What a batch that did not start says while the root checkout holds files that cannot be saved.
+    static let rootFilesWait = "the main checkout holds files Brahma cannot save"
+
+    /// Whether the owner has been told of such files and nothing has ended it yet.
+    func rootFilesAlertOpen(companyId: String) throws -> Bool {
+        try writer.read { db in
+            try Ask.filter(Column("kind") == AskKind.engineAlert && Column("status") == AskStatus.pendingOwner.rawValue
+                           && Column("subjectId") == Store.engineAlertKey(Self.rootFilesAlertReason(companyId)) && Column("companyId") == companyId).fetchCount(db) > 0
+        }
+    }
+
+    /// The alert of such files after `main` was restored and the root could not follow. Here nothing goes on by itself: the queue is held until
+    /// the owner resumes it, and the reset that the resume asks for overwrites the very files that could not be saved. So the
+    /// order is told: move them, reset, resume. It takes the place of an open alert of the other kind, which promises more.
+    func raiseRootFilesAlert(company: Company, names: String, restoredTo recorded: String, savedAs ref: String, now: Date) throws {
+        try writer.write { db in
+            try resolveEngineAlerts(db, reasons: [Self.rootFilesAlertReason(company.id)], now: now)
+            try EngineAlerts.raise(
+                store: self, db: db, text: "\(company.name): main is back at \(recorded.prefix(7)), but \(Self.rootFilesWait), so the checkout still holds "
+                    + "the other files and merges are held: \(names). Do this in this order. 1. Move each of these files out of the checkout: "
+                    + "Brahma has no copy of them, and the reset can overwrite them. 2. Save what else you need (your other changes are in \(ref)), "
+                    + "then reset the checkout to main (git reset --hard main) and take out untracked files that are left. "
+                    + "3. Run brahma merge resume \(company.name).",
+                now: now, reason: Self.rootFilesAlertReason(company.id), scope: .company(company.id))
+        }
+    }
+
+    /// One alert per company that names the files (`names`, `GitWorkspace.refusedNames`). It resolves itself: the queue looks
+    /// at the root again before its next batch, and goes on once every file can be saved.
+    func raiseRootFilesAlert(company: Company, names: String, now: Date = Store.now()) throws {
+        guard try !rootFilesAlertOpen(companyId: company.id) else { return }
+        try EngineAlerts.raise(
+            store: self, text: "\(company.name): \(Self.rootFilesWait), so it leaves the checkout as it is and merges nothing into main: \(names). "
+                + "For each: move it out of the checkout; or, if git does not track it, name it in .git/info/exclude (not in .gitignore); "
+                + "or give yourself the right to read it; or, if it has another hard link, replace it by a copy of itself. "
+                + "Brahma looks again before the next merge and goes on by itself.",
+            now: now, reason: Self.rootFilesAlertReason(company.id), scope: .company(company.id))
     }
 
     // MARK: Recording

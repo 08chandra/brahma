@@ -200,8 +200,9 @@ import GRDB
         #expect(try String(contentsOf: hooks.appending(path: "pre-commit"), encoding: .utf8) == "the engine's")
     }
 
-    /// `main` goes on in one place only (`moveMainRef`). The others put it back where it was recorded (`restoreMain`), or make
-    /// it from an import that was checked whole.
+    /// `main` goes on in one place only (`moveMainRef`). The exceptions: `restoreMain` puts it back to the recorded head, never on
+    /// to a new one (the record passed `moveMainRef`, or is an older engine's, which the queue and the owner's adopt mend; a
+    /// refusal there would leave an unreviewed `main` standing), and the import makes it from a tree that was checked whole.
     @Test func mainMovesInOnePlace() throws {
         var moves: [String] = []
         for file in try SourceCorpus.files(under: "Sources", root: EngineGitGuardTests.packageRoot) {
@@ -228,6 +229,24 @@ import GRDB
     }
 
     // MARK: A company whose main has one already
+
+    /// The owner's other way out: adopting a commit without it. The root is judged like any other, with a file of the owner's kept,
+    /// and the queue goes on. The planted file stays in the folder: a reset takes nothing out of the engine's own folders.
+    @Test func theOwnerCanAdoptACommitWithoutIt() async throws {
+        let m = try MergeFixture()
+        let i = try await m.approved(file: "src/a.txt")
+        let clean = try main(m), f = GitFixture(existing: m.root)
+        _ = try landedByAnOlderEngine(m)
+        try f.write("notes.txt", "the owner's")
+        #expect(throws: WorkError.self) { try m.store.adoptMain(companyId: m.company.id, commit: clean, now: m.now, owner: .test) }
+        try f.write(".git/info/exclude", String(contentsOf: m.root.appending(path: ".git/info/exclude"), encoding: .utf8) + "\nnotes.txt\n")
+        #expect(try m.store.adoptMain(companyId: m.company.id, commit: clean, now: m.now, owner: .test) == clean)
+        #expect(try String(contentsOf: m.root.appending(path: "notes.txt"), encoding: .utf8) == "the owner's")
+        #expect(try isPlanted(.forced, m))
+        let claimed = try company(m)
+        let out = try #require(await queue(m).runNextBatch(company: claimed))
+        #expect(try out.merged == [request(m, i).id], "\(out)")
+    }
 
     /// Every change that keeps it is sent back with the way out, the owner is told once, and the change that takes it out lands.
     @Test func aMainThatHasOneIsMendedByAChangeThatTakesItOut() async throws {
