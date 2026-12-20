@@ -287,24 +287,25 @@ actor ServiceCore: ServiceRequestHandling {
     /// recorded, then the crash-loop check; (3)–(8) the engine (`startEngine`). Then it serves until a shutdown.
     func run() async -> Int32 {
         if let why = SourceTreeGuard.refusal(root: paths.home, what: "the data home", variable: "BRAHMA_HOME") {
-            return refuseBeforeStart(why)
+            return refuseBeforeStart(why, cause: "the data home is a source tree", record: false)
         }
         let socketPath = paths.serviceSocket.path
         let socketBytes = socketPath.utf8.count
         guard socketBytes <= LocalSocket.maxPathBytes else {
-            return refuseBeforeStart("the engine socket \(socketPath) is \(socketBytes) bytes long, and macOS allows at most "
-                + "\(LocalSocket.maxPathBytes); set BRAHMA_HOME to a shorter data home")
+            return refuseBeforeStart(EngineSocket.tooLong(path: socketPath), cause: "the socket path is too long", record: false)
         }
-        do { try DataHomeGuard.lockDown(paths: paths) } catch { return refuseBeforeStart("the data home is refused: \(error)") }
+        do { try DataHomeGuard.lockDown(paths: paths) } catch {
+            return refuseBeforeStart("the data home is refused: \(error)", cause: "the data home is refused")
+        }
         // SVC-5 review fix 1: a process inside an agent turn never takes `service.lock` (it would keep the real service out)
         // and never runs the engine: refused before anything is held, exit 0 (no respawn: it is not launchd's).
         if let why = deps.ownerShellRefusal(paths) {
             ownerShellRefused = true
-            return refuseBeforeStart(why)
+            return refuseBeforeStart(why, cause: "started inside an agent turn", record: false)
         }
         let acquired: ServiceLock.Acquired
         do { acquired = try ServiceLock.acquire(paths: paths) } catch {
-            return refuseBeforeStart("the engine service lock is refused: \(error)")
+            return refuseBeforeStart("the engine service lock is refused: \(error)", cause: "the service lock is refused")
         }
         let lock: ServiceLock
         switch acquired {
@@ -321,6 +322,8 @@ actor ServiceCore: ServiceRequestHandling {
         openLog()
         log.write("service started", ["pid": .int(Int64(getpid()))])
         clearOwnerStop()
+        // Final review F4: this run holds the service lock, so an earlier run's refusal no longer stands.
+        do { try ServiceRefusal.clear(paths) } catch { log.write("refusal record left", ["error": .error(error)]) }
         let listener: Int32
         do throws(LocalSocketError) {
             let socketURL = paths.serviceSocket
@@ -330,7 +333,7 @@ actor ServiceCore: ServiceRequestHandling {
             // launchd on the same refusal). `service.lock` is released first.
             log.write("socket refused")
             serviceLock = nil
-            return refuseBeforeStart("the engine socket could not be opened: \(error)")
+            return refuseBeforeStart("the engine socket could not be opened: \(error)", cause: "the socket could not be opened")
         }
         let server = IPCServer(listener: listener, handler: self, idleTimeout: config.connectionIdleTimeout)
         self.server = server
@@ -352,12 +355,16 @@ actor ServiceCore: ServiceRequestHandling {
     }
 
     /// A refusal before anything started (ruling 7): to stderr, and to the log when `<home>/logs` is already there. Exit 0:
-    /// no crash, no respawn.
-    func refuseBeforeStart(_ why: String) -> Int32 {
+    /// no crash, no respawn. Final review F4: the log line says which refusal (`cause`, the engine's fixed words; the
+    /// sentence itself may quote a path and stays out of the log), and with `record` the sentence is left in
+    /// `ServiceRefusal` for the app that started this service (never from inside a turn, never into a data home that was
+    /// refused as a source tree, and never creating anything: a run directory that is not there gets no record).
+    func refuseBeforeStart(_ why: String, cause: StaticString, record: Bool = true) -> Int32 {
         refusal = why
         say(why)
         if !logOpened, let logs = existingLogsDirectory(), logs { openLog() }
-        if logOpened { log.write("refused before start") }
+        if logOpened { log.write("refused before start", ["cause": .cause(cause)]) }
+        if record { ServiceRefusal.record(why, paths: paths) }
         return 0
     }
 

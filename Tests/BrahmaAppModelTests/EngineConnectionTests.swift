@@ -266,7 +266,7 @@ final class FakeTime: @unchecked Sendable {
                     key: Data? = Data("k".utf8), build: BuildStamp = appBuild) -> EngineConnection {
         EngineConnection(paths: paths, client: client, installer: installer, program: Self.program, build: build,
                          ownerKeyStore: nil, ownerKey: { key }, pollInterval: .seconds(1), upgradeAsks: asks,
-                         stoppedByOwner: { [ownerStop] _ in ownerStop.value },
+                         stoppedByOwner: { [ownerStop] _ in ownerStop.value }, socketProblem: { _ in nil },
                          sleep: { [clock = time ?? self.time] in try await clock.sleep($0) }, now: { [clock = time ?? self.time] in clock.now })
     }
 
@@ -708,8 +708,10 @@ final class FakeTime: @unchecked Sendable {
         #expect(!at.isEmpty, "kickstarted after the grace: \(at)")
         #expect(at.allSatisfy { $0 - gone >= EngineConnection.launchGrace }, "launchd was given the grace first: \(at)")
         #expect(zip(at, at.dropFirst()).allSatisfy { $1 - $0 >= EngineConnection.launchGrace }, "\(at)")
-        #expect(c.status == .starting)
-        #expect(installer.calls.count > reads + 10, "the installer is read again while nothing answers")
+        // Final review F4: not for ever. After `quietLaunchLimit` kickstarts with no answer the app says so and stops.
+        #expect(at.count == EngineConnection.quietLaunchLimit, "\(at)")
+        #expect(installer.calls.count == reads + EngineConnection.quietLaunchLimit)
+        #expect(failure(c)?.hasPrefix("The engine service was started 3 times and did not come up.") == true)
         // It answers again.
         client.reachable = true
         #expect(await until { c.status == .service })

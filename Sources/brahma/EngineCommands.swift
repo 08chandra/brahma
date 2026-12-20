@@ -169,6 +169,8 @@ struct EngineServe: AsyncParsableCommand {
             keys = try ownerKeyStore(for: paths)
         } catch {
             FileHandle.standardError.write(Data("brahma engine: the secret or owner-key store did not open (\(safe("\(error)"))); not serving\n".utf8))
+            // Final review F4: the app that started this service reads why it does not come up.
+            ServiceRefusal.record("the secret or owner-key store did not open (\(safe("\(error)")))", paths: paths)
             Darwin.exit(0)
         }
         let executable = EngineCLI.program.path

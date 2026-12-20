@@ -22,6 +22,8 @@ public enum LogField: Sendable {
     /// A request's policy key (engine-defined names).
     case request(RequestPolicy.Key)
     case role(ClientRole)
+    /// A cause in the engine's own fixed words (a literal: never text built at run time).
+    case cause(StaticString)
 
     /// The value as written, and whether it is free text (an id): free text is written only through the secret gate.
     var rendered: (text: String, free: Bool) {
@@ -33,6 +35,7 @@ public enum LogField: Sendable {
         case .state(let state): (Self.caseName(state), false)
         case .request(let key): (key.rawValue, false)
         case .role(let role): (role.rawValue, false)
+        case .cause(let word): (word.description, false)
         case .error(let error): (String(describing: type(of: error)) + (ErrorText.code(error).map { " (\($0))" } ?? ""), false)
         }
     }

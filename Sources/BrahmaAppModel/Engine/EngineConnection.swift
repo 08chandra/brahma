@@ -154,6 +154,10 @@ public final class EngineConnection {
     public private(set) var repointCandidate: URL?
     /// The LaunchAgent was looked at (`checkInstaller`) since this connection began.
     @ObservationIgnored private var installerChecked = false
+    /// Starts by this connection since a service last answered (`quietLaunchLimit`).
+    @ObservationIgnored private var quietLaunches = 0
+    /// This connection stopped starting the service: it never came up (`notComingUp`).
+    @ObservationIgnored private var gaveUp = false
     /// The owner kept the LaunchAgent's other `brahma` (`keepRecordedProgram`): an older service of it is not asked to restart.
     @ObservationIgnored private var keptRecordedProgram = false
     /// An installer or service action is running (Settings › Engine's buttons wait).
@@ -200,6 +204,13 @@ public final class EngineConnection {
     @ObservationIgnored let upgradeAsks: UpgradeAsks
     /// Whether the owner stopped the service (`OwnerStopMarker`); tests pass their own.
     @ObservationIgnored let stoppedByOwner: @Sendable (BrahmaPaths) -> Bool
+    /// Why the service refused to start, as it recorded it (`ServiceRefusal`).
+    @ObservationIgnored let refusal: @Sendable (BrahmaPaths) -> String?
+    /// The pid of a live service (it holds `service.lock`), whether or not it answers.
+    @ObservationIgnored let livePid: @Sendable (BrahmaPaths) -> Int32?
+    /// Why no service can serve this data home at all (`EngineConnection.socketPathProblem`; tests' homes have long paths and
+    /// no real socket).
+    @ObservationIgnored let socketProblem: @Sendable (BrahmaPaths) -> String?
     /// A Load secrets is running (review B5): a second one is answered at once.
     @ObservationIgnored private(set) var loadingSecrets = false
 
@@ -215,6 +226,9 @@ public final class EngineConnection {
                 build: BuildStamp, ownerKeyStore: (any OwnerKeyStore)?, ownerKey: @escaping @Sendable () -> Data?,
                 pollInterval: Duration = .seconds(1), upgradeAsks: UpgradeAsks = .shared,
                 stoppedByOwner: @escaping @Sendable (BrahmaPaths) -> Bool = OwnerStopMarker.exists,
+                refusal: @escaping @Sendable (BrahmaPaths) -> String? = ServiceRefusal.read,
+                livePid: (@Sendable (BrahmaPaths) -> Int32?)? = nil,
+                socketProblem: @escaping @Sendable (BrahmaPaths) -> String? = EngineConnection.socketPathProblem,
                 sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
                 now: @escaping @Sendable () -> Double = { AwakeTime.uptime() }) {
         self.paths = paths
@@ -227,8 +241,36 @@ public final class EngineConnection {
         self.pollInterval = pollInterval
         self.upgradeAsks = upgradeAsks
         self.stoppedByOwner = stoppedByOwner
+        self.refusal = refusal
+        self.livePid = livePid ?? { ServiceLockRecord.live($0)?.pid }
+        self.socketProblem = socketProblem
         self.sleep = sleep
         self.now = now
+    }
+
+    // MARK: A service that does not come up (final review F4)
+
+    /// How many starts by this connection go unanswered before it stops starting and says why.
+    static let quietLaunchLimit = 3
+
+    /// Why no service will ever answer at this data home, known without starting one: its socket path is too long.
+    public nonisolated static func socketPathProblem(_ paths: BrahmaPaths) -> String? {
+        let path = paths.serviceSocket.path
+        return path.utf8.count > LocalSocket.maxPathBytes ? "The engine can't run for this data home: " + EngineSocket.tooLong(path: path) + "." : nil
+    }
+
+    /// What the owner reads after `quietLaunchLimit` unanswered starts: the service's own reason when it left one
+    /// (`ServiceRefusal`); a service that runs and does not answer, called that, with the way out; else where to look.
+    func notComingUp() -> String {
+        // A live service first: it removed any earlier refusal when it started, so one that is there is not its own.
+        if let pid = livePid(paths) {
+            return "The engine service is running (pid \(pid)) but does not answer. In Terminal, run brahma engine kill to end it, then press Retry."
+        }
+        if let why = refusal(paths) {
+            return "The engine service does not start: \(why). Fix that, then press Retry."
+        }
+        return "The engine service was started \(quietLaunches) times and did not come up. In Terminal, run brahma engine logs --stderr "
+            + "to see why (or brahma engine serve to watch it start), then press Retry."
     }
 
     /// Whether the service answered at the last poll.
@@ -289,6 +331,8 @@ public final class EngineConnection {
         lastState = read.state
         lastLaunch = nil
         goneSince = nil
+        quietLaunches = 0
+        gaveUp = false
         let engine = welcome.build
         if !engine.mismatches(build) {
             status = EngineStatus(read.state)
@@ -331,6 +375,11 @@ public final class EngineConnection {
     /// kill`) never leaves the app at `starting`.
     private func unreachable() async {
         await readInstaller()
+        // Final review F4: a data home no service can serve is said at once; nothing is started for it.
+        if let why = socketProblem(paths) {
+            status = .failed(why)
+            return
+        }
         if ownerStopped {
             status = .stopped
             return
@@ -358,6 +407,13 @@ public final class EngineConnection {
             status = .starting
             return
         }
+        // Final review F4: never "Starting" for ever. After `quietLaunchLimit` starts with no answer nothing more is
+        // started from here; the state says why (read again at every poll) until a service answers or the owner retries.
+        if quietLaunches >= Self.quietLaunchLimit {
+            gaveUp = true
+            status = .failed(notComingUp())
+            return
+        }
         await launch()
     }
 
@@ -370,6 +426,7 @@ public final class EngineConnection {
         }
         lastLaunch = now()
         lastState = nil
+        quietLaunches += 1
         status = .starting
         do {
             _ = try await Self.offMain { try installer.launch(program: program) }
@@ -406,6 +463,15 @@ public final class EngineConnection {
 
     /// The owner's Retry: the service runs its doctor again (`Recheck`). Review B5: what happened, told apart (`RecheckOutcome`).
     public func recheck() async -> RecheckOutcome {
+        // Final review F4: no service came up and this connection stopped starting one: Retry starts it again.
+        if gaveUp {
+            gaveUp = false
+            quietLaunches = 0
+            lastLaunch = nil
+            problem = nil
+            await launch()
+            return .requested
+        }
         guard let key = ownerKey() else {
             problem = "this app has no owner key to ask the engine service"
             return .notSent
@@ -478,6 +544,8 @@ public final class EngineConnection {
     public func startService() async {
         ownerStopped = false
         lastLaunch = nil
+        quietLaunches = 0
+        gaveUp = false
         await act { await self.launch() }
         await poll()
     }
@@ -740,6 +808,9 @@ public final class EngineConnection {
         problem = nil
         pending = nil
         actionCancelled = false
+        // An owner's action starts the count of unanswered starts again (final review F4).
+        quietLaunches = 0
+        gaveUp = false
         await body()
         working = false
     }
