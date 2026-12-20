@@ -136,6 +136,34 @@ final class Upstream {
         #expect(try env.main == good)
     }
 
+    /// A local `main` that an older engine let follow such a commit: the remote's removal is followed although the engine has
+    /// written its own hook over the planted one. What blocks the way otherwise is told.
+    @Test(.tags(.process), .enabled(if: LoopbackGitServer.available))
+    func theRemotesRemovalIsFollowedAndABlockIsTold() async throws {
+        let env = try Env()
+        defer { env.server.stop() }
+        try env.store.addTrustedLogin("alice", companyId: env.company.id, owner: OwnerPrincipal.test)
+        let rm = try env.remoteMain()
+        let bad = try env.upstream.commit([".brahma/hooks/pre-commit": "#!/bin/sh\necho planted\n"])
+        try env.upstream.push()
+        try env.fx.git(["pull", "-q", "--ff-only", env.upstream.bare.path, "main"])
+        try env.store.recordMainCommit(companyId: env.company.id, commit: bad)
+        try env.fx.write(".brahma/hooks/pre-commit", CompanyHooks.preCommit)
+        try env.upstream.git(["rm", "-r", "-q", "--", ".brahma"])
+        let good = try env.upstream.commit(["new.txt": "theirs\n"])
+        env.says(good, author: "alice", verified: true)
+        try env.upstream.push()
+        let mine = try env.fx.write("new.txt", "the owner's\n")
+        for _ in 0..<2 { _ = try await rm.fetch(companyId: env.company.id) }
+        #expect(try env.main == bad, "the owner's file is in the way")
+        let told = try env.alerts().map(\.summary)
+        #expect(told.count == 1 && told.first?.contains("the local main cannot follow the remote main to \(good.prefix(12))") == true, "\(told)")
+        try FileManager.default.removeItem(at: mine)
+        _ = try await rm.fetch(companyId: env.company.id)
+        #expect(try env.main == good)
+        #expect(try String(contentsOf: env.fx.root.appending(path: ".brahma/hooks/pre-commit"), encoding: .utf8) == CompanyHooks.preCommit)
+    }
+
     // MARK: Rewound (Review Focus 1)
 
     /// The remote `main` was force-pushed past the trusted tip: the company is marked `import: github (main rewritten at <tip>)`,

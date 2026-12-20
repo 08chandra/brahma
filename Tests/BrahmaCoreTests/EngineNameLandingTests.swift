@@ -76,9 +76,10 @@ import GRDB
         try m.exec("UPDATE workItem SET verifiedCommit = ? WHERE id = ?", [commit, i.id])
         try m.exec("UPDATE mergeRequest SET headCommit = ? WHERE itemId = ?", [commit, i.id])
     }
-    /// What an older engine left: `main` is, and is recorded at, a commit that tracks `.brahma/hooks/post-checkout`.
-    func landedByAnOlderEngine(_ m: MergeFixture) throws -> String {
-        let old = try main(m), commit = try planted(m), f = GitFixture(existing: m.root)
+    /// What an older engine left: `main` is, and is recorded at, a commit that tracks `path`.
+    @discardableResult
+    func landedByAnOlderEngine(_ m: MergeFixture, path: String = ".brahma/hooks/post-checkout") throws -> String {
+        let old = try main(m), commit = try planted(m, path: path), f = GitFixture(existing: m.root)
         try f.git(["update-ref", "refs/heads/main", commit])
         try f.git(["read-tree", "-m", "-u", old, commit])
         try m.store.recordMainCommit(companyId: m.company.id, commit: commit)
@@ -231,7 +232,7 @@ import GRDB
     // MARK: A company whose main has one already
 
     /// The owner's other way out: adopting a commit without it. The root is judged like any other, with a file of the owner's kept,
-    /// and the queue goes on. The planted file stays in the folder: a reset takes nothing out of the engine's own folders.
+    /// the planted file leaves the engine's folder, and the queue goes on.
     @Test func theOwnerCanAdoptACommitWithoutIt() async throws {
         let m = try MergeFixture()
         let i = try await m.approved(file: "src/a.txt")
@@ -242,10 +243,119 @@ import GRDB
         try f.write(".git/info/exclude", String(contentsOf: m.root.appending(path: ".git/info/exclude"), encoding: .utf8) + "\nnotes.txt\n")
         #expect(try m.store.adoptMain(companyId: m.company.id, commit: clean, now: m.now, owner: .test) == clean)
         #expect(try String(contentsOf: m.root.appending(path: "notes.txt"), encoding: .utf8) == "the owner's")
-        #expect(try isPlanted(.forced, m))
+        #expect(try !isPlanted(.forced, m))
         let claimed = try company(m)
         let out = try #require(await queue(m).runNextBatch(company: claimed))
         #expect(try out.merged == [request(m, i).id], "\(out)")
+    }
+
+    /// An approved item whose commit takes every engine name out of `main`.
+    func mending(_ m: MergeFixture) async throws -> WorkItem {
+        let i = try m.item("Mend")
+        _ = try m.tools(m.eng3).call(name: "claim_lease", arguments: ["key": .string(i.key)]).text
+        let wt = m.ws.worktreePath(key: i.key), names = try m.ws.engineNames(trackedBy: main(m))
+        try GitFixture.plainGit(["rm", "-r", "--cached", "--quiet", "--"] + names, in: wt)
+        try GitFixture.plainGit(["commit", "--quiet", "--no-verify", "-m", "take it out"], in: wt)
+        _ = try m.tools(m.eng3).call(name: "submit_for_review", arguments: ["key": .string(i.key), "summary": .string("took it out")]).text
+        try await m.cycle()
+        try m.approve(try m.fresh(i))
+        return try m.fresh(i)
+    }
+
+    enum Since: String, CaseIterable, Sendable { case ownHook, mode, text, folder, temporary, link }
+
+    /// What became of the planted file since never blocks the change that takes it out. It goes while its bytes are the
+    /// planted ones; another stays, and the owner reads its path; the engine's own hook and folder stay, and nobody is told.
+    @Test(arguments: Since.allCases) func theMendingChangeLandsWhateverBecameOfTheFile(_ since: Since) async throws {
+        let m = try MergeFixture(), fm = FileManager.default
+        let path = switch since {
+        case .ownHook: ".brahma/hooks/pre-commit"
+        case .mode, .text, .link: ".brahma/hooks/post-checkout"
+        case .folder: ".brahma"
+        case .temporary: ".brahma-tmp/planted"
+        }
+        try landedByAnOlderEngine(m, path: path)
+        let file = m.root.appending(path: path), outside = try tempDir().appending(path: "outside")
+        switch since {
+        case .ownHook: try CompanyHooks.preCommit.write(to: file, atomically: true, encoding: .utf8)
+        case .mode: try fm.setAttributes([.posixPermissions: 0o744], ofItemAtPath: file.path)
+        case .text: try "echo changed\n".write(to: file, atomically: true, encoding: .utf8)
+        case .folder:
+            try fm.removeItem(at: file)
+            try m.write(".brahma/notes/kept.md", "a note", in: m.root)
+        case .temporary: break
+        case .link:
+            try fm.removeItem(at: file)
+            try "#!/bin/sh\necho planted\n".write(to: outside, atomically: true, encoding: .utf8)
+            try fm.createSymbolicLink(at: file, withDestinationURL: outside)
+        }
+        let i = try await mending(m)
+        let claimed = try company(m)
+        let out = try #require(await queue(m).runNextBatch(company: claimed))
+        #expect(try out.merged == [request(m, i).id], "\(out)")
+        let left = try m.ws.engineNames(trackedBy: main(m))
+        #expect(left.isEmpty)
+        #expect(try GitFixture(existing: m.root).git(["ls-files", "--", ".brahma", ".brahma-tmp"]).isEmpty, "the root's index")
+        let told = try alerts(m).filter { $0.contains("Brahma did not remove them") }
+        switch since {
+        case .ownHook: #expect(try String(contentsOf: file, encoding: .utf8) == CompanyHooks.preCommit && told.isEmpty)
+        case .mode, .temporary: #expect(!fm.fileExists(atPath: file.path) && told.isEmpty)
+        case .text: #expect(try String(contentsOf: file, encoding: .utf8) == "echo changed\n" && told.count == 1 && told[0].contains("\(file.path). "), "\(told)")
+        case .folder: #expect(try String(contentsOf: file.appending(path: "notes/kept.md"), encoding: .utf8) == "a note" && told.isEmpty)
+        case .link: #expect(try fm.destinationOfSymbolicLink(atPath: file.path) == outside.path && fm.fileExists(atPath: outside.path) && told.count == 1)
+        }
+        #expect(try !m.ws.isDirty(in: m.root))
+    }
+
+    /// The files go before the ref moves. A ref that then cannot be moved leaves `main` naming files that are gone, which nobody
+    /// takes for a change: the next batch runs as ever, and lands.
+    @Test(arguments: [".brahma/hooks/post-checkout", ".brahma-tmp/planted"])
+    func aMoveThatFailsAfterTheFilesWentIsTriedAgain(_ path: String) async throws {
+        let m = try MergeFixture()
+        let old = try landedByAnOlderEngine(m, path: path)
+        let i = try await mending(m)
+        let lock = m.root.appending(path: ".git/refs/heads/main.lock")
+        try Data().write(to: lock)
+        let claimed = try company(m)
+        let first = try #require(await queue(m).runNextBatch(company: claimed))
+        #expect(try first.requeued == [request(m, i).id] && request(m, i).requeues == 0, "\(first)")
+        #expect(try main(m) == old && !FileManager.default.fileExists(atPath: m.root.appending(path: path).path))
+        #expect(try !m.ws.isDirty(in: m.root) && !m.ws.rootSnapshot(over: old).differs)
+        try FileManager.default.removeItem(at: lock)
+        let second = try #require(await queue(m).runNextBatch(company: claimed))
+        #expect(try second.merged == [request(m, i).id], "\(second)")
+        #expect(try m.store.asks(companyId: m.company.id).filter { $0.title == Store.quarantineTitle }.isEmpty)
+    }
+
+    /// The quarantine's reset does not put a file back that has left the folder, and the
+    /// accept takes out a planted file that still stands.
+    @Test(arguments: [false, true]) func aQuarantineTakesItOutToo(gone: Bool) throws {
+        let m = try MergeFixture()
+        let old = try landedByAnOlderEngine(m), git = m.store.gitWorkspace(root: m.root, companyId: m.company.id)
+        let hook = m.root.appending(path: ".brahma/hooks/post-checkout")
+        if gone { try FileManager.default.removeItem(at: hook) }
+        try m.write("stray.txt", "the owner's", in: m.root)
+        try m.store.quarantineRoot(company: m.company, git: git, expectedMain: old, now: m.now)
+        #expect(FileManager.default.fileExists(atPath: hook.path) == !gone)
+        #expect(!FileManager.default.fileExists(atPath: m.root.appending(path: "stray.txt").path), "saved and reset")
+        let ask = try #require(try m.store.asks(companyId: m.company.id).first { $0.title == Store.quarantineTitle })
+        let ref = try #require(Store.quarantineRef(of: ask))
+        let head = try m.store.acceptMainCommit(companyId: m.company.id, ref: ref, owner: .test).head
+        let left = try m.ws.engineNames(trackedBy: head)
+        #expect(try left.isEmpty && main(m) == head)
+        #expect(!FileManager.default.fileExists(atPath: hook.path))
+        #expect(try String(contentsOf: m.root.appending(path: "stray.txt"), encoding: .utf8) == "the owner's")
+    }
+
+    /// A foreign `main` that was checked out in the root: the guard puts `main` back, and what it had planted goes with it.
+    @Test func aRestoreTakesItOutToo() throws {
+        let m = try MergeFixture()
+        let before = try main(m)
+        try Way.forced.commit(in: m.root)
+        #expect(try main(m) != before && isPlanted(.forced, m), "the fixture holds")
+        guard case .restored = try MainGuardTests().check(m) else { Issue.record("not restored"); return }
+        #expect(try main(m) == before && !isPlanted(.forced, m))
+        #expect(try !m.ws.isDirty(in: m.root))
     }
 
     /// Every change that keeps it is sent back with the way out, the owner is told once, and the change that takes it out lands.

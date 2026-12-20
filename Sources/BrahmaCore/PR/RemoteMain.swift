@@ -245,7 +245,7 @@ public actor RemoteMain: RemoteMainFetching {
     /// first (a `main` moved outside Brahma is the guard's to report), the expected head recorded before `main` moves, the
     /// fast-forward with the root checkout following, then the recorded head. Anything else leaves `main` where it was.
     private func advanceMain(company: Company, from known: String, to tip: String, git: GitWorkspace) async throws {
-        let (store, paths) = (self.store, self.paths)
+        let (store, paths, now) = (self.store, self.paths, clock())
         try await blocking.tryRun {
             try GitLock.withLock(paths: paths, companyId: company.id) {
                 try store.checkMain(company: company, git: git)
@@ -260,7 +260,14 @@ public actor RemoteMain: RemoteMainFetching {
                 case .ok, .mainMovedRootBehind:
                     try store.recordMainCommit(companyId: company.id, commit: tip)
                     try store.clearPendingMainCommit(companyId: company.id, ifEqual: tip)
-                case .blockedByLocalChanges, .notFastForward, .rootNotOnMain:
+                case .blockedByLocalChanges:
+                    try store.clearPendingMainCommit(companyId: company.id, ifEqual: tip)
+                    try store.alertOwnerWhilePending(
+                        companyId: company.id, reason: "remotemain-blocked:\(company.id)",
+                        text: "\(company.name): the local main cannot follow the remote main to \(tip.prefix(12)), because files in the main checkout are "
+                            + "in the way; it stays at \(known.prefix(12)). Run git status in \(Store.flat(company.workspacePath, max: 200)) and move "
+                            + "them out, or commit them elsewhere. Brahma tries again at the next fetch.", now: now)
+                case .notFastForward, .rootNotOnMain:
                     try store.clearPendingMainCommit(companyId: company.id, ifEqual: tip)
                 }
             }

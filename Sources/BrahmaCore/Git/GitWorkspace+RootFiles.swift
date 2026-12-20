@@ -78,18 +78,105 @@ extension GitWorkspace {
     /// Sets the index and the tracked files of the root checkout to `commit`, then takes out `leaving` (`savedFiles`). The caller
     /// holds main's lock and has checked the root (`requireCompanyRoot`) and saved what it held. The index goes first, by
     /// itself: `reset --hard` deletes what the old index tracked and `commit` does not, unseen, and a file the owner added by
-    /// force though it is ignored was never saved. So only `removeSaved` takes a file out, and it looks at each.
+    /// force though it is ignored was never saved. So only `removeSaved` takes a file out, and it looks at each. What `commit`
+    /// tracks in the engine's own folders (an older engine's `main`) is not written: it would come back on every reset.
     func resetRoot(to commit: String, leaving: [SavedFile]) throws {
-        try main.run(["read-tree", "--reset", commit])
-        try main.run(["reset", "--hard", "--quiet", "--no-recurse-submodules", commit])
+        let tree = try treeWithoutEngineNames(commit)
+        try main.run(["read-tree", "--reset", tree])
+        if tree == commit {
+            try main.run(["reset", "--hard", "--quiet", "--no-recurse-submodules", commit])
+        } else {
+            try main.run(["read-tree", "--reset", "-u", "--no-recurse-submodules", tree])
+        }
         removeSaved(leaving)
+    }
+
+    // MARK: The engine's own folders in an older engine's `main`
+
+    /// `commit` itself when it tracks none of the engine's folders, else its tree without them.
+    private func treeWithoutEngineNames(_ commit: String) throws -> String {
+        guard try !engineNames(trackedBy: commit).isEmpty else { return commit }
+        try BrahmaPaths.ensurePrivateDirectory(gitTemp)
+        let index = gitTemp.appending(path: "brahma-names-\(UUID().uuidString).index")
+        defer { bestEffort("removing a private index") { _ = try EngineFiles.removeNoFollow(index, under: gitTemp) } }
+        let staged = main.withIndex(index)
+        try staged.run(["read-tree", commit])
+        return try dropEngineNames(staged, readFrom: commit)
+    }
+
+    /// Before the root checkout (on `main` at `old`) goes to `new`, every time: what `old` tracks in the engine's own folders and
+    /// `new` does not leaves them, and the tree that git then goes from is returned: `old` without those folders (`old` itself
+    /// when it tracks none, which is every `main` but an older engine's). So git neither looks nor writes there: a planted file
+    /// that has been changed since does not block the way, and a folder that stands where `old` had a file or a link stays.
+    ///
+    /// A file goes only while it is, byte for byte, what `old` has (its mode may differ), reached through no link. One that
+    /// differs stays, and the owner is told its path, because it may still run; the engine's own hook, which the engine writes
+    /// over a planted one, is neither removed nor told.
+    ///
+    /// Files first, then the index, then (the caller) the ref. While `main` still names them, every later follow finds them
+    /// again, so an engine that dies in between, or a ref that cannot be moved, leaves nothing behind that is not looked for
+    /// again; a missing one is no change to anybody (`rootSnapshot`, `quarantineRoot` and `isDirty` leave these folders out).
+    /// With the ref first, `main` would be clean, nothing would name the files any more, and a planted hook would run for ever.
+    func leaveEngineFolders(of old: String, for new: String) throws -> String {
+        let names = try engineNames(trackedBy: old)
+        guard !names.isEmpty else { return old }
+        func engineFiles(_ commit: String) throws -> [SavedFile] {
+            try treeFiles(commit).filter { $0.bytes.split(separator: UInt8(ascii: "/")).prefix(1).contains { Self.isEngineName(Array($0)) } }
+        }
+        // All that is read is read before anything goes.
+        let kept = Dictionary(try engineFiles(new).map { (Self.foldedName($0.bytes), $0.id) }, uniquingKeysWith: { first, _ in first })
+        let hook = Data(CompanyHooks.preCommit.utf8)
+        let leaving = try engineFiles(old).filter { file in
+            let name = Self.foldedName(file.bytes)
+            return kept[name] != file.id && !(name == Self.ownHook && file.id == Self.blobId(hook, like: file.id))
+        }
+        let tree = try treeWithoutEngineNames(old)
+        removeSaved(leaving, anyMode: true)
+        let left = leftInEngineFolders(leaving, hook: hook)
+        if !left.isEmpty { onEngineFolderFilesLeft?(left, old) }
+        try main.run(["rm", "-r", "-f", "--cached", "--ignore-unmatch", "--quiet", "--"] + names)
+        return tree
+    }
+
+    /// The one file of the engine's that git itself runs (`CompanyHooks.install`), as `foldedName` gives it.
+    private static let ownHook = foldedName(Array(".brahma/hooks/pre-commit".utf8))
+
+    /// The paths of `files` at which something still stands that is neither a folder nor the engine's own hook.
+    private func leftInEngineFolders(_ files: [SavedFile], hook: Data) -> [String] {
+        var left: [String] = []
+        for file in files where file.mode != "160000" {
+            let name = String(decoding: file.bytes, as: UTF8.self), shown = root.appending(path: name).path
+            let parts = file.bytes.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false).map(Array.init)
+            var own = false, stands = true
+            bestEffort("looking at what is left in the engine's folder") {
+                let top = try EngineFiles.openWalked(workspace: root, "")
+                switch EngineFiles.staged(in: top, relative: parts, shown: shown) {
+                case .missing, .directory: stands = false
+                case .file(let fd, _, _):
+                    close(fd)
+                    own = try Self.foldedName(file.bytes) == Self.ownHook
+                        && EngineFiles.readStaged(in: top, relative: parts, limit: hook.count + 1, shown: shown) == hook
+                case .link, .unreachable, .refused: break
+                }
+            }
+            if stands && !own { left.append(shown) }
+        }
+        return left
+    }
+
+    /// The id git gives a blob of `data`, in the hash that `id` is in.
+    private static func blobId(_ data: Data, like id: String) -> String {
+        let whole = Data("blob \(data.count)\u{0}".utf8) + data
+        func hex(_ digest: some CryptoKit.Digest) -> String { digest.map { String(format: "%02x", $0) }.joined() }
+        return id.count == 64 ? hex(SHA256.hash(data: whole)) : hex(Insecure.SHA1.hash(data: whole))
     }
 
     /// Removes each of `files` from the root checkout if it is still exactly what was saved; anything else stays (the next look
     /// at the root finds it and saves it). Never throws: the saved commit and its ask stand whatever is left here. Each file is
     /// read through descriptors (`EngineFiles.staged`) and unlinked relative to the directory it was found in, which is reached
-    /// without following a link; a directory is never removed, so empty ones may stay.
-    private func removeSaved(_ files: [SavedFile]) {
+    /// without following a link; a directory is never removed, so empty ones may stay. `anyMode`: whether it is executable does
+    /// not matter.
+    private func removeSaved(_ files: [SavedFile], anyMode: Bool = false) {
         guard !files.isEmpty else { return }
         testHook?("saved")
         var places: [String: [String: SavedFile]] = [:]
@@ -108,8 +195,8 @@ extension GitWorkspace {
                     _ = try EngineFiles.removeFilesNoFollow(under: root, place, maxDepth: 1, maxEntries: .max, enter: { _ in false },
                                                             shouldRemove: { name, st in
                         guard let file = entries[name] else { return false }
-                        return file.id.count == 64 ? Self.isStill(file, in: top, found: st, hashing: SHA256())
-                            : Self.isStill(file, in: top, found: st, hashing: Insecure.SHA1())
+                        return file.id.count == 64 ? Self.isStill(file, anyMode: anyMode, in: top, found: st, hashing: SHA256())
+                            : Self.isStill(file, anyMode: anyMode, in: top, found: st, hashing: Insecure.SHA1())
                     })
                 }
             }
@@ -118,7 +205,8 @@ extension GitWorkspace {
 
     /// Whether `file` is, in the open root `top`, still the bytes and mode that were saved, and the entry `found` there. The hash
     /// is git's own object id (SHA-1 in most repositories): it is compared with the id git gave the saved blob.
-    private static func isStill(_ file: SavedFile, in top: EngineFiles.OpenDirectory, found: stat, hashing start: some HashFunction) -> Bool {
+    private static func isStill(_ file: SavedFile, anyMode: Bool, in top: EngineFiles.OpenDirectory, found: stat,
+                                hashing start: some HashFunction) -> Bool {
         var hash = start
         let parts = file.bytes.split(separator: UInt8(ascii: "/")).map(Array.init)
         switch EngineFiles.staged(in: top, relative: parts, shown: String(decoding: file.bytes, as: UTF8.self)) {
@@ -129,7 +217,7 @@ extension GitWorkspace {
         case .file(let fd, let size, let executable):
             defer { close(fd) }
             var opened = stat()
-            guard file.mode == (executable ? "100755" : "100644"), fstat(fd, &opened) == 0,
+            guard anyMode ? file.mode != "120000" : file.mode == (executable ? "100755" : "100644"), fstat(fd, &opened) == 0,
                   opened.st_dev == found.st_dev, opened.st_ino == found.st_ino else { return false }
             hash.update(data: Data("blob \(size)\u{0}".utf8))
             var buffer = [UInt8](repeating: 0, count: 256 * 1024)

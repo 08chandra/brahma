@@ -767,6 +767,8 @@ public struct GitWorkspace: Sendable {
     /// `run/exports` (or a checkout or export there moved while git or tar wrote into it). Nothing was created or removed
     /// through it. The store files the engine alert.
     public var onUnsafeEngineFile: (@Sendable (UnsafeEngineFile) -> Void)?
+    /// The paths left standing in the engine's own folders after `main` at that commit tracked them (`leaveEngineFolders`).
+    var onEngineFolderFilesLeft: (@Sendable (_ paths: [String], _ commit: String) -> Void)?
     /// Tests only: called with an engine checkout's place once it is created, right before git or tar is run into it.
     var checkoutProbe: (@Sendable (URL) -> Void)?
     /// Tests only: called with the place after its last check, the moment before git or tar is started on it.
@@ -1576,6 +1578,9 @@ public struct GitWorkspace: Sendable {
         try recordPending(new)
         // The last moment before `main` moves (the owner's stop is read here; the caller clears the pending record).
         try beforeRefMove(Self.mainRef)
+        try refuseEngineNames(in: new)
+        let follows = try checkedOutRef() == Self.mainRef
+        let from = try follows ? leaveEngineFolders(of: old, for: new) : old
         let moved = try moveMainRef(from: old, to: new)
         guard moved.status == 0 else {
             throw GitError.failed(command: "update-ref \(Self.mainRef)", status: moved.status, stderr: String(moved.stderr.prefix(2000)))
@@ -1583,9 +1588,7 @@ public struct GitWorkspace: Sendable {
         guard try head(of: Self.mainRef) == new else {
             throw GitError.failed(command: "update-ref \(Self.mainRef)", status: -1, stderr: "main is not at \(new.prefix(7)) after the update")
         }
-        if try checkedOutRef() == Self.mainRef {
-            _ = try main.run(["read-tree", "-m", "-u", old, new], allowFailure: true)
-        }
+        if follows { _ = try main.run(["read-tree", "-m", "-u", from, new], allowFailure: true) }
     }
 
     /// The author's checkout follows a branch the engine moved (when it is still on that branch); never throws.
@@ -2509,14 +2512,18 @@ public struct GitWorkspace: Sendable {
             + "out and commit that: git rm -r --cached -- \(shown.joined(separator: " "))"
     }
 
-    /// The one way `main` goes on to a commit that the root's checkout then follows (a landing, the owner's adopt and accept,
-    /// the remote main): the compare-and-swap, its status left to the caller, and never to a tree that holds an engine name.
-    /// The caller holds main's lock.
-    func moveMainRef(from current: String, to commit: String) throws -> GitCommand.Output {
+    func refuseEngineNames(in commit: String) throws {
         let names = try engineNames(trackedBy: commit)
         guard names.isEmpty else {
             throw GitError.failed(command: "update-ref \(Self.mainRef)", status: -1, stderr: "\(commit.prefix(7)) \(Self.engineNamesRefusal(names))")
         }
+    }
+
+    /// The one way `main` goes on to a commit that the root's checkout then follows (a landing, the owner's adopt and accept,
+    /// the remote main): the compare-and-swap, its status left to the caller, and never to a tree that holds an engine name.
+    /// The caller holds main's lock, and has called `leaveEngineFolders` when the checkout will follow.
+    func moveMainRef(from current: String, to commit: String) throws -> GitCommand.Output {
+        try refuseEngineNames(in: commit)
         return try main.run(["update-ref", "--no-deref", Self.mainRef, commit, current], allowFailure: true)
     }
 
@@ -3269,6 +3276,12 @@ public struct GitWorkspace: Sendable {
             let out = try main.run(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], allowFailure: true)
             guard out.status == 0, !out.text.isEmpty else { throw GitError.failed(command: "status", status: -1, stderr: "the root checkout has no head commit") }
             head = out.text
+            // The helper leaves out `.brahma` in that spelling alone; a file of another engine name that an older engine's `main`
+            // tracks and that has left the folder (`leaveEngineFolders`) would look deleted for ever.
+            if try engineNames(trackedBy: head).contains(where: { $0 != ".brahma" }) {
+                let snapshot = try rootSnapshot(over: head)
+                return snapshot.differs || !snapshot.refused.isEmpty
+            }
         }
         return try dirtyCheck(key.map { .item(key: $0) } ?? .root, head)
     }

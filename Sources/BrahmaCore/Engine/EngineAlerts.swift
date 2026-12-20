@@ -84,6 +84,19 @@ extension Store {
 }
 
 extension Store {
+    /// An older engine's `main` tracked files in Brahma's own folder, `main` goes on without them, and these are not what it had,
+    /// so they were not removed. One alert per such `main` and set of paths while it is open; never throws.
+    func alertEngineFolderFiles(_ paths: [String], commit: String, companyId: String, now: Date = Store.now()) {
+        bestEffort("telling the owner what is left in the engine's folder") {
+            let name = Store.flat(try company(id: companyId)?.name ?? companyId, max: 100)
+            let shown = paths.prefix(20).map { Store.flat($0, max: 400) }.joined(separator: ", ") + (paths.count > 20 ? " and \(paths.count - 20) more" : "")
+            try alertOwnerWhilePending(
+                companyId: companyId, reason: "engine-folder:\(companyId)@\(commit):\(StableHash.fnv1a64(paths.joined(separator: "\n")))",
+                text: "\(name): main at \(commit.prefix(7)) had files in Brahma's own folder. These are no longer what main had, so Brahma did not "
+                    + "remove them: \(shown). Each may still run as you (git runs the hooks in .brahma/hooks). Look at it and delete it.", now: now)
+        }
+    }
+
     /// The reason that keys a company's alert about git checkouts the engine could not set up.
     static func worktreeSetupAlertReason(_ companyId: String) -> String { "worktree-setup:\(companyId)" }
 

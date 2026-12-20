@@ -132,6 +132,7 @@ extension GitWorkspace {
             }
             let resets = onMain && refused.isEmpty
             let leaving = try resets ? savedFiles(in: saved, notIn: recorded) : []
+            if resets { _ = try leaveEngineFolders(of: foreignTip, for: recorded) }
             let zero = String(repeating: "0", count: saved.count)
             var ref: String?
             for n in 1...999 {
@@ -192,6 +193,8 @@ extension GitWorkspace {
         }
         // The root is `current`, so what `current` has and `commit` does not may go; a file `commit` no longer ignores stays.
         let leaving = try onMain ? savedFiles(in: current, notIn: commit) : []
+        try refuseEngineNames(in: commit)
+        if onMain { _ = try leaveEngineFolders(of: current, for: commit) }
         guard try moveMainRef(from: current, to: commit).status == 0 else { return false }
         if onMain { try resetRoot(to: commit, leaving: leaving) }
         return true
@@ -212,7 +215,9 @@ extension GitWorkspace {
             // (the company's fault) would leave the root half-advanced and the next batch would commit that as the owner's edits.
             // Here nothing is touched until the two-tree update is known to be possible (`read-tree --dry-run` never overwrites an
             // edit or an untracked file), then `main` moves by compare-and-swap, then the root follows (3a's `moveMainLocked`).
-            guard try main.run(["read-tree", "-m", "-u", "-n", current, commit], allowFailure: true).status == 0 else {
+            try refuseEngineNames(in: commit)
+            let from = try MergeInfrastructureError.wrapping { try leaveEngineFolders(of: current, for: commit) }
+            guard try main.run(["read-tree", "-m", "-u", "-n", from, commit], allowFailure: true).status == 0 else {
                 return .blockedByLocalChanges
             }
             let moved = try moveMainRef(from: current, to: commit)
@@ -228,7 +233,7 @@ extension GitWorkspace {
             // `read-tree` that cannot run at all (no temporary space, git cannot be started) is the same as one that fails.
             do {
                 try followProbe?()
-                guard try main.run(["read-tree", "-m", "-u", current, commit], allowFailure: true).status == 0 else {
+                guard try main.run(["read-tree", "-m", "-u", from, commit], allowFailure: true).status == 0 else {
                     return .mainMovedRootBehind
                 }
             } catch {
