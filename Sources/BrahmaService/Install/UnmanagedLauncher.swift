@@ -34,7 +34,9 @@ public enum UnmanagedLauncher {
     /// this process reaps it when it exits, so no zombie is left behind.
     public static func spawn(program: URL, paths: BrahmaPaths, environment: [String: String] = ProcessInfo.processInfo.environment,
                              defaultHome: URL = LaunchAgentPlist.defaultHome) throws -> Int32 {
-        if let why = LaunchAgentPlist.programRefusal(program) { throw ServiceInstallerError.invalid(why) }
+        if let why = LaunchAgentPlist.programRefusal(program) ?? LaunchAgentPlist.placeRefusal(program, paths: paths) {
+            throw ServiceInstallerError.invalid(why)
+        }
         let log = try ServiceLog.captureFileForRun(paths: paths)
         defer { do { try log.close() } catch { FileHandle.standardError.write(Data("brahma: the engine log did not close: \(error)\n".utf8)) } }
         let child = try ProcessGroupChild.spawn(executable: program.path, arguments: [program.path] + arguments,

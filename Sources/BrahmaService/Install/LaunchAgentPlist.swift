@@ -66,6 +66,22 @@ public enum LaunchAgentPlist {
         PathBytes.isAbsolute(program.path) ? nil : "the engine program must be an absolute path, not '\(program.path)'"
     }
 
+    /// Why the engine may not run from where `program` lies, or nil (`ToolPaths`' rules, as for every tool Brahma runs): an
+    /// agent can write inside the data home's and the workspaces root's places, and what runs as the engine holds the owner's
+    /// key and secrets.
+    static func placeRefusal(_ program: URL, paths: BrahmaPaths) -> String? {
+        let name = program.lastPathComponent, dir = program.deletingLastPathComponent().path
+        func usable(outside roots: [URL]) -> Bool { ToolPaths.lookup(name, path: dir, forbiddenRoots: roots) != nil }
+        if usable(outside: [paths.home, paths.workspaces]) { return nil }
+        let move = "move Brahma.app to /Applications and open it from there"
+        for (what, root) in [("data folder", paths.home), ("workspaces folder", paths.workspaces)]
+        where usable(outside: []) && !usable(outside: [root]) {
+            return "the engine program \(program.path) is inside Brahma's \(what) \(root.path), where agents work; \(move)"
+        }
+        return "the engine program \(program.path) is not one Brahma can trust: it and its folder must belong to you or the system, "
+            + "and no one else may be able to write to them; \(move)"
+    }
+
     /// The plist (XML): `ProgramArguments` = `[program, engine, serve]`; `EnvironmentVariables` = `environment(paths:from:)`
     /// of what it is given, so a variable outside the allowlist never reaches the file; `RunAtLoad` true and
     /// `KeepAlive.SuccessfulExit = false` (restarted after a crash or the upgrade exit 75, never after a clean stop; it implies

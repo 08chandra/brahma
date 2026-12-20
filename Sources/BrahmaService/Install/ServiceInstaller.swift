@@ -240,6 +240,8 @@ public struct ServiceInstaller: Sendable {
     /// is started again, and so is a loaded job's service when launchd does not take the old plist back. The stop is this
     /// switch's, not the owner's: the mark the service leaves as it stops (`OwnerStopMarker`) is removed.
     func replace(program: URL) throws -> InstallerStatus {
+        // Before anything is stopped: a program that will be refused leaves the running service alone.
+        try check(program: program)
         let previous = installedPlist.flatMap { url in
             EngineFiles.readNoFollow(url, under: url.deletingLastPathComponent(), limit: 256 * 1024).map { (url: url, data: $0) }
         }
@@ -507,9 +509,15 @@ public struct ServiceInstaller: Sendable {
         return env
     }
 
+    /// Throws unless `program` is an executable the engine may run from (`LaunchAgentPlist.placeRefusal`).
+    private func check(program: URL) throws {
+        guard isExecutable(program.path) else { throw ServiceInstallerError.invalid("the engine program \(program.path) is not an executable file") }
+        if let why = LaunchAgentPlist.placeRefusal(program, paths: paths) { throw ServiceInstallerError.invalid(why) }
+    }
+
     /// Writes the plist for `program` (0644, atomic) to the active location (made when missing) and removes it from the other.
     func write(program: URL) throws {
-        guard isExecutable(program.path) else { throw ServiceInstallerError.invalid("the engine program \(program.path) is not an executable file") }
+        try check(program: program)
         let data = try LaunchAgentPlist.render(program: program, paths: paths, environment: pinnedEnvironment(), defaultHome: defaultHome)
         let target = activePlist, other = autostart ? parkedPlist : plist
         let dirURL = target.deletingLastPathComponent()

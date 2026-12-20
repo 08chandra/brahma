@@ -46,6 +46,34 @@ import BrahmaCore
         (try FakeTools.script("brahma", "exit 0"), try FakeTools.bin(["brahma": "exit 0 # another build"]).appending(path: "brahma"))
     }
 
+    /// Final review A, item 4: a program an agent could have written never becomes the engine, by a plist or unmanaged; the
+    /// message says where to put the app, and a running service is not stopped for it.
+    @Test func programInsideTheHomeOrTheWorkspacesIsRefused() throws {
+        let s = try Self.setup()
+        let (good, _) = try Self.programs()
+        let launches = s.installer(liveService: { _ in 77 }, stopService: { _ in Issue.record("stopped for a refused program") })
+        for (root, what) in [(s.paths.home, "data folder"), (s.paths.workspaces, "workspaces folder")] {
+            let dir = root.appending(path: "Acme/Brahma.app/Contents/Helpers", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let inside = dir.appending(path: "brahma")
+            defer { do { try FileManager.default.removeItem(at: inside) } catch { Issue.record("\(error)") } }
+            try FileManager.default.copyItem(at: good, to: inside)
+            let link = try tempDir().appending(path: "brahma")
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: inside)
+            for program in [inside, link] {
+                for attempt in [{ _ = try launches.install(program: program) }, { try launches.write(program: program) },
+                                { _ = try UnmanagedLauncher.spawn(program: program, paths: s.paths, environment: [:], defaultHome: s.fallback) }] {
+                    let error = #expect(throws: ServiceInstallerError.self) { try attempt() }
+                    let text = error?.description ?? ""
+                    #expect(text.contains(what) && text.contains("/Applications"), "\(text)")
+                }
+            }
+        }
+        #expect(s.launchctl.calls.allSatisfy { !"\($0)".contains("bootstrap") }, "\(s.launchctl.calls)")
+        #expect(!launches.hasPlist)
+        #expect(throws: Never.self) { try launches.write(program: good) }
+    }
+
     @Test func installWritesAndBootstraps() throws {
         let s = try Self.setup()
         let (program, _) = try Self.programs()
