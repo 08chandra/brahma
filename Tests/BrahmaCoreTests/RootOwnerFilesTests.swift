@@ -50,9 +50,11 @@ import GRDB
 
     /// The engine lists with the `.gitignore` in the checkout, so it never saves what that names; the reset puts `main`'s back.
     /// A clean after it deleted those files, without a word. `forced`: the owner also ran `git add -f`, so the old index holds
-    /// the file and the reset itself deleted it.
-    @Test(arguments: [false, true]) func quarantineKeepsWhatOnlyTheUncommittedIgnoreFileNamed(forced: Bool) throws {
-        let f = try GitFixture(files: ["a.txt": "one"])
+    /// the file and the reset itself deleted it. `inMain`: `main` has a `.gitignore` and the owner edited it, which is where the
+    /// clean deleted the files; a new one still stood while it ran.
+    @Test(arguments: [false, true], [false, true])
+    func quarantineKeepsWhatOnlyTheUncommittedIgnoreFileNamed(forced: Bool, inMain: Bool) throws {
+        let f = try GitFixture(files: inMain ? ["a.txt": "one", ".gitignore": "build/"] : ["a.txt": "one"])
         let main = try f.git(["rev-parse", "main"])
         try f.write(".gitignore", "notes.txt\nlocal/\n")
         try f.write("notes.txt", "the owner's notes")
@@ -60,7 +62,7 @@ import GRDB
         if forced { try f.git(["add", "-f", "notes.txt", "local"]) }
         let q = try #require(try f.ws.quarantineRoot(expectedMain: main, stamp: Self.stamp))
         #expect(try files(f, q.commit) == ["a.txt", ".gitignore"], "the two files were never saved")
-        #expect(text(f, ".gitignore") == nil, "the saved file left the checkout")
+        #expect(text(f, ".gitignore") == (inMain ? "build/" : nil), "the checkout has main's, or none")
         #expect(text(f, "notes.txt") == "the owner's notes")
         #expect(text(f, "local/deep/settings") == "the owner's settings")
         #expect(q.stayed == ["local/deep/settings", "notes.txt"])
