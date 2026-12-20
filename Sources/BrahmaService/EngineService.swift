@@ -235,6 +235,8 @@ actor ServiceCore: ServiceRequestHandling {
     /// Plan P Task 6 (POL-2): pushes the change counters to the connections subscribed to `changes`.
     let changeFeed: ChangeFeed
     var orchestrator: Orchestrator?
+    /// The engine in its crash recovery, not running yet: a change of the hold reaches it, and it says itself what it runs.
+    var recoveringEngine: Orchestrator?
     var engineTask: Task<Void, Never>?
     var startTask: Task<Void, Never>?
     var lockRetry: Task<Void, Never>?
@@ -265,6 +267,8 @@ actor ServiceCore: ServiceRequestHandling {
     // Task 16: suspend, upgrade hold, upgrade drain.
     /// The reasons the service holds the engine for (`ServiceHolds`).
     var holds = ServiceHolds()
+    /// How many changes of the hold went to an engine (`applyHold`).
+    var holdChanges: UInt64 = 0
     /// The processes that hold a suspend, by pid (ruling 13), and the order they came in.
     var suspenders: [Int32: Suspender] = [:]
     var suspendOrder: [Int32] = []
@@ -563,6 +567,8 @@ actor ServiceCore: ServiceRequestHandling {
             return
         }
         let orchestrator = deps.makeOrchestrator(store, tools, holds.text)
+        recoveringEngine = orchestrator
+        defer { recoveringEngine = nil }
         do { try await orchestrator.start() } catch {
             log.write("crash recovery failed", ["error": .error(error)])
             // SVC-7: the engine never runs, but what its host and `start` began does (the model gateway's listener and its
@@ -573,6 +579,12 @@ actor ServiceCore: ServiceRequestHandling {
             enterFailed("Crash recovery failed: \(ErrorText.shown(error))")
             return
         }
+        // The hold as it stands now is in force before the first tick, whatever changed it during the recovery.
+        var applied: String?
+        repeat {
+            applied = holds.text
+            await applyHold()
+        } while applied != holds.text
         // A stop during crash recovery: no engine task; the engine built is shut down (as above), the Store this start opened
         // is closed here, the lock dropped.
         guard !stopping else {
@@ -1117,6 +1129,8 @@ actor ServiceCore: ServiceRequestHandling {
         case .subscribeState, .subscribeLog, .subscribeChanges:
             let request: Subscribe
             do { request = try envelope.decodeStrict(Subscribe.self) } catch { return IPCServer.refusal(to: envelope, .refused("malformed request")) }
+            // `closed` ran already for a client that is gone: nothing would take its subscription out again.
+            if let dropped = dropped(envelope, key, connection) { return dropped }
             // SVC-5 fix-check: subscriptions with no owner proof (the state stream) are capped, so they cannot hold the slots.
             // Proved means the row needs the proof, so it was checked: a `proof` on a row that needs none says nothing. At the
             // cap, the one that did nothing for longest goes, so none keeps its place for good.
@@ -1242,6 +1256,8 @@ actor ServiceCore: ServiceRequestHandling {
     }
 
     func setDoctor(_ report: DoctorReport, unsaved: (any Error)? = nil) {
+        // Two checks at once: the one begun last stands.
+        if let last = lastDoctor, report.isOlder(than: last) { return }
         lastDoctor = report
         // A newer report stands: the start's is not written over it later.
         unsavedStartReport = nil
@@ -1276,6 +1292,8 @@ actor ServiceCore: ServiceRequestHandling {
             }
         }
         if let failure { return IPCServer.refusal(to: envelope, .refused("the secrets could not be loaded: \(failure)")) }
+        // Loaded for an engine that a suspend ended meanwhile: the one that runs now may not hold them.
+        guard self.store === store else { return IPCServer.refusal(to: envelope, Self.changingState) }
         return Self.answer(to: envelope, Ack())
     }
 

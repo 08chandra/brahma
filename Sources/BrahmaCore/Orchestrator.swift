@@ -684,8 +684,16 @@ public actor Orchestrator {
     /// finishes. The service owns the reasons and passes their combined text (Task 16).
     package private(set) var serviceHold: String?
 
-    /// Sets or clears the service's hold (`serviceHold`); it applies from the next tick.
-    package func setServiceHold(_ reason: String?) {
+    /// The service's last change of the hold that arrived (`setServiceHold`).
+    private var lastHoldChange: UInt64 = 0
+
+    /// Sets or clears the service's hold (`serviceHold`); it applies from the next tick. `change` numbers the service's
+    /// changes: one that arrives after a later one is dropped, so the newest stands.
+    package func setServiceHold(_ reason: String?, change: UInt64? = nil) {
+        if let change {
+            guard change > lastHoldChange else { return }
+            lastHoldChange = change
+        }
         guard reason != serviceHold else { return }
         serviceHold = reason
         log(reason.map { "held by the service: \($0)" } ?? "the service's hold is cleared")
@@ -824,6 +832,8 @@ public actor Orchestrator {
 
     /// Synchronous on the actor (no suspension points), so ticks never interleave with each other.
     public func tick() async {
+        // Once the shutdown began nothing new starts: a nudge's tick may come late.
+        guard !registry.isShuttingDown else { return }
         gauges.ticked(at: clock())
         EngineGitGuard.$engine.withValue(engineId) {
             do {

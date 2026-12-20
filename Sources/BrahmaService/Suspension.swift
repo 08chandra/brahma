@@ -167,9 +167,11 @@ extension ServiceCore {
         return value
     }
 
-    /// The engine held with the current reasons (`ServiceHolds`), from its next tick.
+    /// The engine (the one that runs, or the one in its crash recovery) held with the current reasons (`ServiceHolds`), from
+    /// its next tick. Numbered, so that of two changes on their way at once the newer stands.
     func applyHold() async {
-        await orchestrator?.setServiceHold(holds.text)
+        holdChanges += 1
+        await (orchestrator ?? recoveringEngine)?.setServiceHold(holds.text, change: holdChanges)
     }
 
     static let askerGone = WireError.refused("the program that asked is gone, so nothing was done")
@@ -323,8 +325,9 @@ extension ServiceCore {
         return true
     }
 
-    /// `Resume`: only a process that holds a suspend may end it (one of its own). With no suspend standing and the engine
-    /// not suspended, there is nothing to end: acknowledged.
+    /// `Resume`: it ends the suspend of its own connection, never another's (one that comes late, when its connection is closed
+    /// and its suspend over, must not end what the same process suspended since). With no suspend standing and the engine not
+    /// suspended, there is nothing to end: acknowledged.
     func resume(_ envelope: Envelope, peer: PeerIdentity, connection: ServiceConnection) async -> Envelope {
         let id = ObjectIdentifier(connection)
         let refusal: WireError? = await serialized {
@@ -347,8 +350,8 @@ extension ServiceCore {
         }
     }
 
-    /// Ends one of `pid`'s suspends (the one on `connection`, else its latest; all of them when `connection` is nil: the
-    /// process exited). The process's suspend ends with its last one.
+    /// Ends one of `pid`'s suspends (the one on `connection`; all of them when `connection` is nil: the process exited). The
+    /// process's suspend ends with its last one.
     func endSuspend(pid: Int32, connection: ObjectIdentifier?, why: StaticString) async -> WireError? {
         guard var entry = suspenders[pid] else {
             if case .suspended = machine.state {
@@ -357,11 +360,10 @@ extension ServiceCore {
             return nil
         }
         if let connection {
-            if let at = entry.connections.lastIndex(of: connection) {
-                entry.connections.remove(at: at)
-            } else if !entry.connections.isEmpty {
-                entry.connections.removeLast()
+            guard let at = entry.connections.lastIndex(of: connection) else {
+                return .refused("only the connection that suspended the engine can resume it")
             }
+            entry.connections.remove(at: at)
         } else {
             entry.connections = []
         }
