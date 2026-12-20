@@ -6,6 +6,29 @@ import BrahmaSafety
 /// owner's: `git clean` never runs there, since what it calls untracked depends on the `.gitignore` of the moment. A reset puts
 /// `main`'s `.gitignore` back, and a file that only the uncommitted one named was never saved.
 extension GitWorkspace {
+    /// The root checkout holds files the engine cannot save (`stage` refused them: unreadable, another hard link, a link leading
+    /// outside, …). It is not reset while they are there.
+    struct RootFilesRefused: Error, Equatable {
+        var files: [UnsafeEngineFile]
+    }
+
+    /// Each refused file with its reason, by its path in the checkout, at most `max` of them, on one line.
+    func refusedNames(_ files: [UnsafeEngineFile], max: Int) -> String {
+        let names = files.prefix(max).map { file in
+            let name = PathBytes.dropping(file.path, dir: root.path) ?? file.path
+            let reason = PathBytes.dropping(file.problem, suffix: "; left out of the commit") ?? file.problem
+            return "\(Store.flat(name, max: 200)) (\(Store.flat(reason, max: 120)))"
+        }
+        return names.joined(separator: "; ") + (files.count > max ? "; and \(files.count - max) more" : "")
+    }
+
+    /// Refuses `command`, which would reset the root checkout or judge it clean, while files in it cannot be saved.
+    func requireSavable(_ refused: [UnsafeEngineFile], command: String) throws {
+        guard !refused.isEmpty else { return }
+        throw GitError.failed(command: command, status: -1,
+                              stderr: "the main checkout holds files Brahma cannot save: \(refusedNames(refused, max: 3))")
+    }
+
     /// A file as a tree of the engine's records it: the mode (`100644`, `100755`, `120000`) and the blob of its exact bytes.
     struct SavedFile: Equatable, Sendable {
         var bytes: [UInt8]

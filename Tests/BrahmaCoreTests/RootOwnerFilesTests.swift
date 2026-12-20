@@ -100,7 +100,7 @@ import GRDB
         try f.write("new/deep/x.txt", "x")
         try f.write("src/empty.txt", "")
         let tool = try f.write("tool.sh", "#!/bin/sh\n")
-        #expect(chmod(tool.path, 0o755) == 0)
+        try FakeTools.fixtureMode(0o755, at: tool)
         try FileManager.default.createSymbolicLink(atPath: f.root.appending(path: "alias").path, withDestinationPath: "a.txt")
         try f.write("staged.txt", "staged")
         try f.git(["add", "staged.txt"])
@@ -124,7 +124,7 @@ import GRDB
         let ws = changing(f, seen) {
             switch change {
             case .text, .staged: try Data("second".utf8).write(to: draft)
-            case .mode: _ = chmod(draft.path, 0o755)
+            case .mode: try FakeTools.fixtureMode(0o755, at: draft)
             case .link:
                 try FileManager.default.removeItem(at: draft)
                 try FileManager.default.createSymbolicLink(atPath: draft.path, withDestinationPath: "a.txt")
@@ -166,7 +166,142 @@ import GRDB
         #expect(FileManager.default.contents(atPath: twin.path) == Data("the same bytes".utf8))
     }
 
+    // MARK: Files that cannot be saved
+
+    enum Odd: String, CaseIterable, Sendable { case unreadable, hardLink, trackedHardLink, trackedUnreadable, linkOutside }
+
+    /// Puts a file that staging refuses into `f`'s root (over `main`'s `tracked.txt` for a tracked one); its name.
+    private func plant(_ odd: Odd, _ f: GitFixture) throws -> String {
+        let outside = try tempDir().appending(path: "outside.txt")
+        try Data("the owner's own bytes".utf8).write(to: outside)
+        let name = odd == .trackedHardLink || odd == .trackedUnreadable ? "tracked.txt" : "odd.txt"
+        let url = f.root.appending(path: name)
+        if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+        switch odd {
+        case .unreadable, .trackedUnreadable:
+            try Data("the owner's own bytes".utf8).write(to: url)
+            try FakeTools.fixtureMode(0, at: url)
+        case .hardLink, .trackedHardLink: try FileManager.default.linkItem(at: outside, to: url)
+        case .linkOutside: try FileManager.default.createSymbolicLink(at: url, withDestinationURL: outside)
+        }
+        return name
+    }
+
+    /// The planted file is there as it was planted.
+    private func stands(_ odd: Odd, _ name: String, _ f: GitFixture) throws -> Bool {
+        let url = f.root.appending(path: name)
+        switch odd {
+        case .unreadable, .trackedUnreadable: try FakeTools.fixtureMode(0o600, at: url)
+        case .hardLink, .trackedHardLink: break
+        case .linkOutside: guard (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) != nil else { return false }
+        }
+        return text(f, name) == "the owner's own bytes"
+    }
+
+    /// With one such file in the root nothing at all is done there: no ref, no reset, and the owner's other edits stay too.
+    @Test(arguments: Odd.allCases) func quarantineIsRefusedWhileAFileCannotBeSaved(_ odd: Odd) throws {
+        let f = try GitFixture(files: ["a.txt": "one", "tracked.txt": "main's"])
+        let main = try f.git(["rev-parse", "main"])
+        try f.write("a.txt", "edited")
+        try f.write("stray.txt", "stray")
+        let name = try plant(odd, f)
+        #expect(try f.ws.rootSnapshot(over: main).refused.map(\.path) == [f.root.path + "/" + name])
+        var refused: [UnsafeEngineFile] = []
+        do { _ = try f.ws.quarantineRoot(expectedMain: main, stamp: Self.stamp) }
+        catch let refusal as GitWorkspace.RootFilesRefused { refused = refusal.files }
+        #expect(refused.count == 1 && f.ws.refusedNames(refused, max: 3).hasPrefix("\(name) ("), "\(f.ws.refusedNames(refused, max: 3))")
+        #expect(try stands(odd, name, f))
+        #expect(text(f, "a.txt") == "edited" && text(f, "stray.txt") == "stray")
+        #expect(try f.git(["for-each-ref", "refs/brahma/quarantine/"]).isEmpty)
+    }
+
+    /// Too many to commit is for an item; for the root each is named, whatever their number.
+    @Test func manyFilesThatCannotBeSavedAreAllNamed() throws {
+        let f = try GitFixture(files: ["a.txt": "one"])
+        let main = try f.git(["rev-parse", "main"])
+        let outside = try tempDir().appending(path: "outside.txt")
+        try Data("x".utf8).write(to: outside)
+        for n in 1...3 { try FileManager.default.linkItem(at: outside, to: f.root.appending(path: "h\(n)")) }
+        var ws = f.ws
+        ws.unsafeAddLimit = 1
+        let snapshot = try ws.rootSnapshot(over: main)
+        #expect(!snapshot.differs && snapshot.refused.count == 3)
+        #expect(ws.refusedNames(snapshot.refused, max: 2).hasSuffix("; and 1 more"))
+    }
+
+    /// The guard: `main` goes back and what can be saved is saved, but the root stays as it is, the queue holds and one alert
+    /// names the file. (It is not the alert about a root on another branch.)
+    @Test(arguments: Odd.allCases) func restoreLeavesARootWithAFileThatCannotBeSaved(_ odd: Odd) throws {
+        let m = try MergeFixture()
+        let f = GitFixture(existing: m.root)
+        try CheckPinTests.commitMain(m, ["tracked.txt": "main's"])
+        let (recorded, tip) = try foreign(f, ["foreign.txt": "nobody reviewed this"])
+        try f.write("draft.txt", "not committed")
+        let name = try plant(odd, f)
+        guard case .restored(let ref, let to) = try MainGuardTests().check(m) else { Issue.record("expected a restore"); return }
+        #expect(to == recorded)
+        #expect(try f.git(["rev-parse", "refs/heads/main"]) == recorded)
+        #expect(try f.git(["rev-parse", "\(ref)^"]) == tip)
+        #expect(try f.git(["show", "\(ref):draft.txt"]) == "not committed")
+        #expect(try stands(odd, name, f))
+        #expect(text(f, "foreign.txt") == "nobody reviewed this" && text(f, "draft.txt") == "not committed")
+        let hold = try #require(try m.store.company(id: m.company.id)?.mergeHold)
+        #expect(hold.hasPrefix(Store.rootBehindHoldPrefix), "\(hold)")
+        let alerts = try MainGuardTests().openAlerts(m, reason: Store.rootFilesAlertReason(m.company.id))
+        #expect(alerts.count == 1 && alerts.first?.summary.contains(name) == true, "\(alerts)")
+        #expect(try MainGuardTests().openAlerts(m, reason: Store.mainHeadAlertReason(m.company.id)).isEmpty)
+    }
+
+    /// The owner's own commands say which file is in the way, and move nothing.
+    @Test(arguments: Odd.allCases) func adoptAndAcceptRefuseAndNameTheFile(_ odd: Odd) throws {
+        let m = try MergeFixture()
+        let f = GitFixture(existing: m.root)
+        try CheckPinTests.commitMain(m, ["tracked.txt": "main's"])
+        let main = try f.git(["rev-parse", "refs/heads/main"])
+        try f.write("stray.txt", "stray")
+        let git = m.store.gitWorkspace(root: m.root, companyId: m.company.id)
+        try m.store.quarantineRoot(company: m.company, git: git, expectedMain: main, now: m.now)
+        let ref = try f.git(["for-each-ref", "--format=%(refname)", "refs/brahma/quarantine/"])
+        let saved = try f.git(["rev-parse", ref])
+        let name = try plant(odd, f)
+        func refusal(_ body: () throws -> Void) -> String { do { try body(); return "" } catch { return "\(error)" } }
+        let adopt = refusal { _ = try m.store.adoptMain(companyId: m.company.id, commit: saved, now: m.now, owner: .test) }
+        let accept = refusal { _ = try m.store.acceptMainCommit(companyId: m.company.id, ref: ref, owner: .test) }
+        #expect(adopt.contains(name) && adopt.contains("cannot save"), "\(adopt)")
+        #expect(accept.contains(name) && accept.contains("cannot save"), "\(accept)")
+        #expect(try f.git(["rev-parse", "refs/heads/main"]) == main)
+        #expect(try stands(odd, name, f))
+    }
+
     // MARK: The queue
+
+    /// The merge waits, uncounted, with one alert; while it is open no batch is made for another look; the alert ends by itself
+    /// and the merge lands once the owner has moved the file away.
+    @Test func theQueueWaitsForTheOwnerAndGoesOnByItself() async throws {
+        let m = try MergeFixture()
+        let f = GitFixture(existing: m.root)
+        let i = try await m.approved()
+        let main = try f.git(["rev-parse", "refs/heads/main"])
+        let name = try plant(.hardLink, f)
+        func alerts() throws -> [Ask] { try MainGuardTests().openAlerts(m, reason: Store.rootFilesAlertReason(m.company.id)) }
+        try await m.cycle()
+        let first = try alerts()
+        #expect(first.count == 1 && first.first?.summary.contains(name) == true, "\(first)")
+        let batches = try m.store.mergeBatches(companyId: m.company.id).count
+        for _ in 1...3 { m.world.clock.advance(120); try await m.cycle() }
+        #expect(try alerts().count == 1)
+        #expect(try m.store.mergeBatches(companyId: m.company.id).count == batches)
+        #expect(try stands(.hardLink, name, f))
+        #expect(try f.git(["rev-parse", "refs/heads/main"]) == main)
+        #expect(try f.git(["for-each-ref", "refs/brahma/quarantine/"]).isEmpty)
+        let request = try #require(try m.store.latestMergeRequest(itemId: i.id))
+        #expect(request.status == .queued && request.requeues == 0)
+        try FileManager.default.removeItem(at: f.root.appending(path: name))
+        m.world.clock.advance(120)
+        try await m.cycle()
+        #expect(try alerts().isEmpty)
+        #expect(try m.fresh(i).status == .done)
+    }
 
     /// As before: a quarantine the owner accepted and the merge after it leave exactly `main` in the root, and the owner's
     /// ignored file beside it.

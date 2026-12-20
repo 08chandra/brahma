@@ -37,6 +37,7 @@ extension Store {
     static let quarantineCategory = "engine-code"
 
     static func mainHeadAlertReason(_ companyId: String) -> String { "mainhead:\(companyId)" }
+    static func rootFilesAlertReason(_ companyId: String) -> String { "rootfiles:\(companyId)" }
     static func mergeFailureAlertReason(_ itemId: String) -> String { "mergefail:\(itemId)" }
     static func mergeHoldAlertReason(_ companyId: String) -> String { "mergehold:\(companyId)" }
     static func mergeTamperAlertReason(_ companyId: String) -> String { "mergetamper:\(companyId)" }
@@ -138,7 +139,8 @@ extension Store {
 
     /// Never commits a dirty root checkout: its changes go to a quarantine ref, the checkout is restored to `main`, and the
     /// owner gets one ask (reserved category `engine-code`) naming the ref, pinning the quarantine commit's full SHA (subject
-    /// and payload) and quoting what changed.
+    /// and payload) and quoting what changed. Throws `GitWorkspace.RootFilesRefused`, with nothing done, when a file there
+    /// cannot be saved.
     func quarantineRoot(company: Company, git: GitWorkspace, expectedMain: String, now: Date) throws {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
@@ -210,6 +212,29 @@ extension Store {
         try EngineAlerts.raise(
             store: self, text: "\(company.name): main checkout is on \(ref ?? "a detached HEAD"); switch it back to main. "
                 + "Brahma merges nothing there until you do.", now: now, reason: reason, scope: .company(company.id))
+    }
+
+    /// What a batch that did not start says while the root checkout holds files that cannot be saved.
+    static let rootFilesWait = "the main checkout holds files Brahma cannot save"
+
+    /// Whether the owner has been told of such files and nothing has ended it yet.
+    func rootFilesAlertOpen(companyId: String) throws -> Bool {
+        try writer.read { db in
+            try Ask.filter(Column("kind") == AskKind.engineAlert && Column("status") == AskStatus.pendingOwner.rawValue
+                           && Column("subjectId") == Store.engineAlertKey(Self.rootFilesAlertReason(companyId)) && Column("companyId") == companyId).fetchCount(db) > 0
+        }
+    }
+
+    /// One alert per company that names the files (`names`, `GitWorkspace.refusedNames`). It resolves itself: the queue looks
+    /// at the root again before its next batch, and goes on once every file can be saved.
+    func raiseRootFilesAlert(company: Company, names: String, now: Date = Store.now()) throws {
+        guard try !rootFilesAlertOpen(companyId: company.id) else { return }
+        try EngineAlerts.raise(
+            store: self, text: "\(company.name): \(Self.rootFilesWait), so it leaves the checkout as it is and merges nothing into main: \(names). "
+                + "For each: move it out of the checkout; or, if git does not track it, name it in .git/info/exclude (not in .gitignore); "
+                + "or give yourself the right to read it; or, if it has another hard link, replace it by a copy of itself. "
+                + "Brahma looks again before the next merge and goes on by itself.",
+            now: now, reason: Self.rootFilesAlertReason(company.id), scope: .company(company.id))
     }
 
     // MARK: Recording
