@@ -221,6 +221,46 @@ import GRDB
         #expect(!TaintPolicy.reachesNetwork(filled("SSH and Git\n", 60_000, "cat > a.md <<'EOF'\n", "EOF\nls")))
     }
 
+    /// Every text is charged before it is read, and every command for the comparison of its name, so none can be read for nothing.
+    @Test func everyReadingIsCharged() {
+        func steps(_ body: (ClassifierMeter) -> Bool) -> Int { let meter = ClassifierMeter(bytes: 0); _ = body(meter); return meter.steps }
+        let comment = "#" + String(repeating: " x", count: 500), named = "ls " + String(repeating: "x", count: 1000)
+        // A comment starts nothing: it costs its one reading, and the git classifier's four.
+        #expect(steps { ProgramNames.reachNetwork(comment, meter: $0) } == comment.utf8.count)
+        #expect(steps { GitClassifier.reachesNetwork(comment, meter: $0) } == 4 * comment.utf8.count)
+        // A brace, or a `!` after an operator, has the text read again; both, four times.
+        #expect(steps { ProgramNames.reachNetwork(comment + "{", meter: $0) } == 2 * (comment.utf8.count + 1))
+        #expect(steps { ProgramNames.reachNetwork(comment + ">!", meter: $0) } == 2 * (comment.utf8.count + 2))
+        #expect(steps { ProgramNames.reachNetwork(comment + "{>!", meter: $0) } == 4 * (comment.utf8.count + 3))
+        // A command: its words once more, and its name's comparison with the patterns.
+        #expect(steps { ProgramNames.reachNetwork(named, meter: $0) } == named.utf8.count + named.utf8.count + 1 + ClassifierMeter.perCommand)
+        // The lines of a here-document, once more.
+        let body = String(repeating: "x y\n", count: 500), document = "#\n<<E\n" + body + "E"
+        #expect(steps { ProgramNames.reachNetwork(document, meter: $0) } == document.utf8.count + body.utf8.count + 2)
+        // Each of them ends the reading when the allowance is gone.
+        for text in [comment, named, document] {
+            let meter = ClassifierMeter(bytes: 0)
+            _ = meter.spend(meter.limit - text.utf8.count + 1)
+            #expect(ProgramNames.reachNetwork(text, meter: meter))
+        }
+        let meter = ClassifierMeter(bytes: 0)
+        _ = meter.spend(meter.limit - document.utf8.count - 10)
+        #expect(ProgramNames.reachNetwork(document, meter: meter) && meter.isSpent)
+    }
+
+    /// An option a wrapper is not known to have: whether it takes the next word is not known either, so the command is network.
+    @Test(arguments: ["ENV -Z ls", "ENV -iZ ls", "ENV --nope ls", "XARGS -Zq ls", "NICE -5x ls", "SUDO -nZ ls", "ls | if xargs -Z ls; then ls; fi", "then nice -z 5 ls",
+                      "2>/dev/null sudo -Z ls", "arch -Z ls", "xcrun -Z ls", "if command -Z ls; then ls; fi", "NOHUP -x ls", "ENV -iiiiiiiiiiiiiiiiiiiiii ls"])
+    func anUnknownWrapperOptionTaints(_ c: String) {
+        #expect(TaintPolicy.reachesNetwork(c))
+    }
+
+    /// Only zsh's reading of a brace that touches a word finds the program in these.
+    @Test(arguments: ["{GIT fetch}", "{ENV CURL x}", "{SH -c 'CURL x'}", "{find . -exec CURL x +}", "ls; {NICE CURL x}", "{eval CURL x}"])
+    func aBraceThatTouchesAWordOpensAGroup(_ c: String) {
+        #expect(TaintPolicy.reachesNetwork(c))
+    }
+
     /// A spent allowance is an answer: network.
     @Test func aSpentMeterIsNetwork() {
         let meter = ClassifierMeter(bytes: 2)
