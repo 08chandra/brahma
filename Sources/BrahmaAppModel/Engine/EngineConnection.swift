@@ -20,6 +20,10 @@ public enum EngineStatus: Equatable, Sendable {
     case stopped
     /// The service is an older build: it finishes its running work, then restarts on this one (`RestartForUpgrade`).
     case updatePending
+    /// The service is an older build that the LaunchAgent's other `brahma` runs (review L3): nothing is asked of it while
+    /// the owner's choice is open, or after they kept that program; a restart would only start it again. Engine settings
+    /// has the choice.
+    case olderElsewhere
     /// The service is a newer build than this app (review B4): it is never asked to restart; the app should be updated.
     case newerEngine
     /// The service is another build whose order cannot be told (a `dev` build, a stamp without a build number): never
@@ -337,13 +341,18 @@ public final class EngineConnection {
         if !engine.mismatches(build) {
             status = EngineStatus(read.state)
         } else if engine.isOlder(than: build) {
-            status = .updatePending
             // Final review F6: the LaunchAgent is looked at before the first ask (the monitor's own look comes after its
             // first poll). While it names another `brahma` that exists, a restart would only start that older program
             // again: nothing is asked until the owner chose this app's engine (the install restarts it) and nothing after
             // they chose to keep the other one.
             if !installerChecked { await checkInstaller() }
-            if repointCandidate == nil, !keptRecordedProgram { await askForUpgrade(engineBuild: engine) }
+            if repointCandidate == nil, !keptRecordedProgram {
+                status = .updatePending
+                await askForUpgrade(engineBuild: engine)
+            } else {
+                // Review L3: nothing is updating; an older engine of another program runs, and stays until the owner chooses.
+                status = .olderElsewhere
+            }
         } else if engine.isNewer(than: build) {
             status = .newerEngine
         } else {

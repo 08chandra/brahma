@@ -21,7 +21,10 @@ extension EngineConnectionTests {
             c.start()
             #expect(await until(clock) { c.repointCandidate == other })
             #expect(await until(clock) { clock.waits.count >= 5 })
-            #expect(c.status == .updatePending)
+            // Review L3: nothing is updating, and the window does not say so: an older engine of another program runs.
+            #expect(c.status == .olderElsewhere)
+            #expect(c.status.isProblem)
+            #expect(c.status.shown(gate: .unread).text == "An older Brahma engine from another copy of Brahma is running: choose in Engine settings which one runs")
             #expect(!client.requests.contains("RestartForUpgrade"), "\(client.requests)")
             if keep {
                 c.keepRecordedProgram()
@@ -29,6 +32,7 @@ extension EngineConnectionTests {
                 #expect(await until(clock) { clock.waits.count >= waits + 5 })
                 #expect(!client.requests.contains("RestartForUpgrade"), "kept: \(client.requests)")
                 #expect(!installer.calls.contains { $0.hasPrefix("install") })
+                #expect(c.status == .olderElsewhere, "kept: still not an update")
             }
             await c.close()
         }
@@ -45,6 +49,7 @@ extension EngineConnectionTests {
         #expect(await until(clock) { client.requests.contains("RestartForUpgrade") })
         #expect(await until(clock) { clock.waits.count >= 5 })
         #expect(client.requests.filter { $0 == "RestartForUpgrade" }.count == 1)
+        #expect(c.status == .updatePending)
         #expect(installer.calls.filter { $0 == "ensureCurrent" }.count == 1, "the LaunchAgent is looked at once: \(installer.calls)")
         await c.close()
     }
