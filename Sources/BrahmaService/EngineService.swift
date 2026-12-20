@@ -1031,7 +1031,7 @@ actor ServiceCore: ServiceRequestHandling {
             recheck()
             return Self.answer(to: envelope, Ack())
         case .loadSecrets:
-            return await loadSecrets(envelope)
+            return await loadSecrets(envelope, connection)
         case .shutdown:
             let request: Shutdown
             do { request = try envelope.decodeStrict(Shutdown.self) } catch { return IPCServer.refusal(to: envelope, .refused("malformed request")) }
@@ -1049,7 +1049,7 @@ actor ServiceCore: ServiceRequestHandling {
         case .restartForUpgrade:
             return await restartForUpgrade(envelope, connection, under: allowance)
         case .holdForUpgrade:
-            return await holdForUpgrade(envelope, from: greeted.role, under: allowance)
+            return await holdForUpgrade(envelope, connection, from: greeted.role, under: allowance)
         case .releaseHold:
             return await releaseHold(envelope)
         }
@@ -1120,12 +1120,14 @@ actor ServiceCore: ServiceRequestHandling {
     }
 
     /// `LoadSecrets` (ruling 14): on a thread of its own, so the actor keeps answering `status` while a Keychain dialog is up.
-    func loadSecrets(_ envelope: Envelope) async -> Envelope {
+    func loadSecrets(_ envelope: Envelope, _ connection: ServiceConnection) async -> Envelope {
         let request: LoadSecrets
         do { request = try envelope.decodeStrict(LoadSecrets.self) } catch { return IPCServer.refusal(to: envelope, .refused("malformed request")) }
         guard let store, case .running = machine.state else {
             return IPCServer.refusal(to: envelope, .refused("the engine is not running, so it holds no secrets to load"))
         }
+        // A Keychain dialog for a window that is gone would ask the owner about nothing.
+        if let dropped = dropped(envelope, .loadSecrets, connection) { return dropped }
         // Review B5: one load at a time; a second request while one runs (a Keychain dialog may be waiting) is refused.
         guard !loadingSecrets else {
             return IPCServer.refusal(to: envelope, .refused(Self.loadSecretsInProgress))

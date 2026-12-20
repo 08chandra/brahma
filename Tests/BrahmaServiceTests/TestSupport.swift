@@ -35,8 +35,11 @@ final class StubRunner: TurnRunning, @unchecked Sendable {
 
     private var hanging: [(AsyncThrowingStream<StreamEvent, Error>.Continuation, String)] = []
 
-    /// Ends every hanging turn as a success, as if it had finished its work.
-    func finishHanging() {
+    /// The turns this runner holds open. The engine counts a turn as running a moment before it gets here.
+    var hangingCount: Int { lock.withLock { hanging.count } }
+
+    /// Ends every hanging turn as a success, as if it had finished its work; how many there were.
+    @discardableResult func finishHanging() -> Int {
         let turns = lock.withLock {
             defer { hanging = [] }
             return hanging
@@ -47,6 +50,7 @@ final class StubRunner: TurnRunning, @unchecked Sendable {
                                                   apiErrorStatus: nil, sessionId: sid)))
             continuation.finish()
         }
+        return turns.count
     }
 
     /// Nothing of an earlier turn is ever left over here (the protocol's default fails closed).
@@ -206,6 +210,19 @@ final class ServiceHarness: @unchecked Sendable {
         _ = try await client.send(Shutdown(mode: .now), ownerKey: ownerKey)
         await client.close()
         return await exitCode
+    }
+
+    /// How many lines of the service's log hold `text`.
+    func logged(_ text: String) -> Int {
+        do {
+            return try String(contentsOf: paths.logsDir.appending(path: ServiceLog.fileName), encoding: .utf8)
+                .split(separator: "\n").filter { $0.contains(text) }.count
+        } catch { return 0 }   // not written yet
+    }
+
+    /// Returns once the service has seen every client close.
+    func waitForNoConnections() async throws {
+        try await eventuallyAsync { await self.service.core.server?.openConnections == 0 }
     }
 
     /// The entries of `service-starts`, or none.

@@ -192,11 +192,14 @@ struct UpgradeHoldTests {
         #expect(late.outcome == .unfinished && late.seen == [1] && !late.installed)
         #expect(await service.engineHold == nil)
 
-        let waiting = Task { try await drain() }
+        // Bounded: a turn that never ends fails here, saying what still ran (`seen`), not at the suite's limit.
+        let waiting = Task { try await drain(limit: .seconds(60)) }
         try await eventuallyAsync { await service.engineHold == "update waiting" }
-        runner.finishHanging()
+        // The engine counts the turn before the runner has it; one ended before that would hang for good.
+        try await eventually { runner.hangingCount == 1 }
+        #expect(runner.finishHanging() == 1)
         let done = try await waiting.value
-        #expect(done.outcome == .done && done.installed)
+        #expect(done.outcome == .done && done.installed, "\(done.outcome), running at each look: \(done.seen)")
         #expect(done.seen.first == 1 && done.seen.last == 0)
         #expect(await service.engineHold == "update waiting", "held through the switch")
 

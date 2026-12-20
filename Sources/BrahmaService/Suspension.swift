@@ -172,6 +172,17 @@ extension ServiceCore {
         await orchestrator?.setServiceHold(holds.text)
     }
 
+    static let askerGone = WireError.refused("the program that asked is gone, so nothing was done")
+
+    /// The answer (nobody reads it) to a request whose client gave up while it waited for the proof check or another request's
+    /// work, or nil while the client is there. Asked after every wait, right before the request acts: what it would hold, stop
+    /// or ask the owner would be for nobody. Not for `Shutdown`: stopping is the safe direction, whoever still listens.
+    func dropped(_ envelope: Envelope, _ key: RequestPolicy.Key, _ connection: ServiceConnection) -> Envelope? {
+        guard connection.isClosed else { return nil }
+        log.write("request dropped, its client is gone", ["request": .request(key)])
+        return IPCServer.refusal(to: envelope, Self.askerGone)
+    }
+
     /// `Suspend` (ruling 13): from the connecting process only (`holderPid` is the peer read at `Hello`); stacked, one entry per
     /// holder. The first one quits the engine as Quit does, closes the Store and releases `EngineLock`. The connection then
     /// stays open however long the holder's work takes (SVC-6 review 1), and its close ends the suspend (review 2).
@@ -184,15 +195,19 @@ extension ServiceCore {
         let id = ObjectIdentifier(connection)
         connection.keepOpenWhileIdle()
         let refusal: WireError? = await serialized {
-            await self.enterSuspend(pid: request.holderPid, start: greeted.start, reason: request.reason, connection: id)
+            await self.enterSuspend(pid: request.holderPid, start: greeted.start, reason: request.reason, connection: id,
+                                    gone: { connection.isClosed })
         }
         if let refusal { return IPCServer.refusal(to: envelope, refusal) }
-        // The holder gave up (a `Suspend` timeout) and closed before this landed: the suspend ends now, not never.
+        // The holder gave up (a `Suspend` timeout) and closed while the engine stopped: the suspend ends now, not never.
         if connection.isClosed { await connectionClosed(id) }
         return Self.answer(to: envelope, Ack())
     }
 
-    func enterSuspend(pid: Int32, start: Double, reason: String, connection: ObjectIdentifier) async -> WireError? {
+    /// `gone`: whether the holder's connection ended. Asked after every wait and last before the engine is held or stopped: a
+    /// command that gave up (during a long start, say) must not interrupt the running turns for nobody.
+    func enterSuspend(pid: Int32, start: Double, reason: String, connection: ObjectIdentifier,
+                      gone: @Sendable () -> Bool = { false }) async -> WireError? {
         while true {
             switch machine.state {
             case .starting, .doctoring, .recovering:
@@ -219,6 +234,7 @@ extension ServiceCore {
             }
             break
         }
+        if gone() { return dropSuspend(pid) }
         switch machine.state {
         case .suspended:
             addSuspender(pid: pid, start: start, reason: reason, connection: connection)
@@ -226,6 +242,11 @@ extension ServiceCore {
         case .running:
             holds.set(.suspended, Self.suspendText(reason: reason, pid: pid))
             await applyHold()
+            if gone() {
+                holds.clear(.suspended)
+                await applyHold()
+                return dropSuspend(pid)
+            }
             // SVC-6 review 5: an engine that did not stop, or a Store that did not close, keeps the lock: the suspend is
             // refused and the service restarts (exit 1, respawned), so nothing else opens the data home beside it.
             guard await quitEngine() else {
@@ -248,6 +269,11 @@ extension ServiceCore {
         case .starting, .doctoring, .recovering:
             return .refused("the engine is starting; try again in a moment")
         }
+    }
+
+    private func dropSuspend(_ pid: Int32) -> WireError {
+        log.write("suspend dropped, its client is gone", ["pid": .int(Int64(pid))])
+        return Self.askerGone
     }
 
     static func suspendText(reason: String, pid: Int32) -> String { "suspended for \(reason) (pid \(pid))" }

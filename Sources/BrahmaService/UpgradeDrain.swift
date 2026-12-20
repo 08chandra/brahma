@@ -11,6 +11,7 @@ extension ServiceCore {
     func restartForUpgrade(_ envelope: Envelope, _ connection: ServiceConnection, under allowance: RequestPolicy.Allowance?) async -> Envelope? {
         do { _ = try envelope.decodeStrict(RestartForUpgrade.self) } catch { return IPCServer.refusal(to: envelope, .refused("malformed request")) }
         await settle()
+        if let dropped = dropped(envelope, .restartForUpgrade, connection) { return dropped }
         _ = allowance
         endUpdateHolds()
         switch machine.state {

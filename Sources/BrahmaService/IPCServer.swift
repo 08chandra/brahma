@@ -96,7 +96,8 @@ final class ServiceConnection: @unchecked Sendable {
         }
     }
 
-    /// Whether the connection ended (`markClosed`, as the service learns of it): a suspend that lands after it ends at once.
+    /// Whether the connection ended (`markClosed`, as its reader sees the end): a request that waited and lands after it does
+    /// nothing (`ServiceCore.dropped`), but for a stop.
     var isClosed: Bool { lock.withLock { closed } }
     func markClosed() { lock.withLock { closed = true } }
 
@@ -302,6 +303,8 @@ final class IPCServer: @unchecked Sendable {
                 guard let envelope else { break }
                 continuation.yield(envelope)
             }
+            // At once, not when the service next looks: a request of this client may be waiting to act.
+            connection.markClosed()
             continuation.finish()
             self?.forget(connection)
         }
@@ -354,6 +357,9 @@ final class IPCServer: @unchecked Sendable {
             await handler.closed(connection)
         }
     }
+
+    /// How many connections are open (tests).
+    var openConnections: Int { lock.withLock { connections.count } }
 
     private func forget(_ connection: ServiceConnection) {
         lock.withLock { _ = connections.removeValue(forKey: ObjectIdentifier(connection)) }

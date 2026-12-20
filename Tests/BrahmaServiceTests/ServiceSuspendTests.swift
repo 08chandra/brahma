@@ -197,6 +197,91 @@ struct ServiceSuspendTests {
         #expect(ran.value == 0)
     }
 
+    /// An owner's command gives up while the engine is still starting: its suspend waits for the start, finds nobody there, and
+    /// the turn that began meanwhile goes on; the engine never stops and nothing stays held.
+    @Test func aSuspendWhoseClientGaveUpDuringAStartStopsNothing() async throws {
+        let h = try ServiceHarness(), runner = StubRunner(mode: .hangUntilCancelled)
+        let (_, ceo) = try ServiceLifecycleTests.seed(h)
+        let (checked, check) = AsyncStream<Void>.makeStream()
+        h.start(h.deps(runner: runner, doctor: { _ in
+            for await _ in checked {}
+            return passingReport
+        }))
+        try await h.waitFor { $0 == .doctoring }
+        let key = h.ownerKey, paths = h.paths, ran = Counter()
+        let thrown: (any Error)? = try await onOwnThread {
+            do {
+                try EngineSuspension.withEngineSuspended(paths: paths, reason: "test", ownerKey: { key },
+                                                         timeouts: SuspensionTimeouts(suspend: .milliseconds(300))) { _ in ran.next() }
+                return nil
+            } catch { return error }
+        }
+        #expect(thrown.map { "\($0)" }?.contains("the suspend was not acknowledged") == true, "\(String(describing: thrown))")
+        try await h.waitForNoConnections()
+        check.finish()
+        try await eventually { h.logged("suspend dropped") == 1 }
+        try await eventually { runner.hangingCount == 1 }
+        #expect(try h.store.agent(id: ceo.id)?.state == .running, "its turn was not interrupted")
+        #expect(await h.service.state == .running)
+        #expect(h.logged("to=suspended") == 0 && ran.value == 0)
+        #expect(await h.service.engineHold == nil)
+        #expect(await h.service.core.suspenders.isEmpty)
+        #expect(try await h.stop() == 0)
+    }
+
+    /// A client that closes as the engine is being held for its suspend, the last moment before turns are interrupted.
+    @Test func aSuspendWhoseClientGoesAsItIsHeldReleasesTheHold() async throws {
+        let h = try ServiceHarness()
+        h.start()
+        try await h.waitFor { $0 == .running }
+        let asked = Counter(), core = h.service.core
+        let refusal = await core.serialized {
+            await core.enterSuspend(pid: getpid(), start: 0, reason: "test", connection: Self.noConnection, gone: { asked.next() > 1 })
+        }
+        #expect(refusal == ServiceCore.askerGone && asked.value == 2)
+        #expect(await h.service.state == .running)
+        #expect(await h.service.engineHold == nil)
+        #expect(h.logged("to=suspended") == 0)
+        #expect(try await h.stop() == 0)
+    }
+
+    enum Late: CaseIterable { case hold, restart, secrets, shutdown }
+
+    /// The other owner requests that wait and then act, when their client gave up while the proof check waited: a hold, a restart
+    /// and a load of secrets do nothing; a stop stops all the same.
+    @Test(arguments: Late.allCases) func aLateRequestOfAClientThatIsGone(_ late: Late) async throws {
+        let h = try ServiceHarness(), dialog = DialogLock(), loads = Counter()
+        var deps = h.deps()
+        deps.ownerKeyStore = DialogKeyStore(inner: h.keys, dialog: dialog)
+        deps.loadSecrets = { _, _ in loads.next() }
+        h.start(deps)
+        try await h.waitFor { $0 == .running }
+        let key = h.ownerKey, client = h.client()
+        _ = try await client.status()
+        dialog.hold()
+        await #expect(throws: (any Error).self) {
+            switch late {
+            case .hold: _ = try await client.send(HoldForUpgrade(leaseSeconds: 600, holder: "test"), ownerKey: key, timeout: .milliseconds(300))
+            case .restart: _ = try await client.send(RestartForUpgrade(), ownerKey: key, timeout: .milliseconds(300))
+            case .secrets: _ = try await client.send(LoadSecrets(interactive: true), ownerKey: key, timeout: .milliseconds(300))
+            case .shutdown: _ = try await client.send(Shutdown(mode: .now), ownerKey: key, timeout: .milliseconds(300))
+            }
+        }
+        await client.close()
+        try await h.waitForNoConnections()
+        dialog.letGo()
+        guard late != .shutdown else {
+            #expect(await h.exitCode == 0, "stopping is the safe direction")
+            return
+        }
+        try await eventually { h.logged("request dropped") == 1 }
+        #expect(await h.service.state == .running)
+        #expect(await h.service.engineHold == nil)
+        #expect(await h.service.core.leases.isEmpty)
+        #expect(loads.value == 0)
+        #expect(try await h.stop() == 0)
+    }
+
     /// SVC-4 security review TODO: a `Suspend` not acknowledged in time is `serviceUnresponsive` and the body never runs; a
     /// `Resume` not acknowledged in time is `serviceUnresponsive` after the body ran. The service waits behind a key-store
     /// dialog (the proof check), so neither is answered in time.
@@ -222,10 +307,12 @@ struct ServiceSuspendTests {
         }
         #expect(first.map { "\($0)" }?.contains("the suspend was not acknowledged within 400 ms") == true, "\(String(describing: first))")
         #expect(ran.value == 0)
+        // The late suspend lands once the dialog goes, on a connection that is gone: nothing is stopped or held for it.
+        try await h.waitForNoConnections()
         dialog.letGo()
-        // SVC-6 review 2: the late suspend lands once the dialog goes, on a connection that is gone: it ends on its own (nobody
-        // sends a Resume), and the engine runs again.
-        try await h.waitFor { $0 == .running }
+        try await eventually { h.logged("suspend dropped") == 1 }
+        #expect(await h.service.state == .running)
+        #expect(h.logged("to=suspended") == 0, "the engine never stopped")
         #expect(await h.service.core.suspenders.isEmpty)
         // 2. The resume waits behind the dialog: the body ran and its result stands (SVC-6 review 1); the unacknowledged
         // resume is a warning, and the closed connection ends the suspend anyway.

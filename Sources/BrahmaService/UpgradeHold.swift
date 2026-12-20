@@ -11,11 +11,12 @@ import BrahmaEngineClient
 extension ServiceCore {
     static let leaseRange: ClosedRange<Int> = 60...600
 
-    func holdForUpgrade(_ envelope: Envelope, from role: ClientRole, under allowance: RequestPolicy.Allowance?) async -> Envelope {
+    func holdForUpgrade(_ envelope: Envelope, _ connection: ServiceConnection, from role: ClientRole, under allowance: RequestPolicy.Allowance?) async -> Envelope {
         let request: HoldForUpgrade
         do { request = try envelope.decodeStrict(HoldForUpgrade.self) } catch { return IPCServer.refusal(to: envelope, .refused("malformed request")) }
         guard Self.holderLength.contains(request.holder.count) else { return IPCServer.refusal(to: envelope, .refused("malformed request")) }
         await settle()
+        if let dropped = dropped(envelope, .holdForUpgrade, connection) { return dropped }
         let standing = leases[request.holder]
         // While suspended only a renewal is taken (the app retries a new one every 120 s).
         if case .suspended = machine.state, standing == nil {
