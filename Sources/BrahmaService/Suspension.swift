@@ -285,6 +285,8 @@ extension ServiceCore {
         }
         engineTask = nil
         if let store {
+            storeClosing = true
+            defer { storeClosing = false }
             let closed: Result<Void, any Error> = await Self.onThread { Result { try store.close() } }
             if case .failure(let error) = closed {
                 log.write("store close failed", ["error": .error(error)])

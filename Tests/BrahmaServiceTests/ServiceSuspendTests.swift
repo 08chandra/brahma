@@ -224,7 +224,9 @@ struct ServiceSuspendTests {
         #expect(ran.value == 0)
         dialog.letGo()
         // SVC-6 review 2: the late suspend lands once the dialog goes, on a connection that is gone: it ends on its own (nobody
-        // sends a Resume), and the engine runs again.
+        // sends a Resume), and the engine runs again. Its end is waited for: the engine runs before it lands, too.
+        let log = h.paths.logsDir.appending(path: ServiceLog.fileName)
+        try await eventually { try String(contentsOf: log, encoding: .utf8).contains("to=suspended") }
         try await h.waitFor { $0 == .running }
         #expect(await h.service.core.suspenders.isEmpty)
         // 2. The resume waits behind the dialog: the body ran and its result stands (SVC-6 review 1); the unacknowledged

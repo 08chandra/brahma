@@ -195,6 +195,8 @@ actor ServiceCore: ServiceRequestHandling {
         // suspend, a restore, a stop) and reopened for the next.
         didSet { if store !== oldValue { changeFeed.follow(store) } }
     }
+    /// A suspend is closing `store` (`quitEngine`): reads of it fail from some moment on, and it is still set.
+    var storeClosing = false
     /// Plan P Task 6 (POL-2): pushes the change counters to the connections subscribed to `changes`.
     let changeFeed: ChangeFeed
     var orchestrator: Orchestrator?
@@ -944,23 +946,34 @@ actor ServiceCore: ServiceRequestHandling {
         }
         // Off the actor (SVC-5 review fix 3): the turn leaders and the owner key (a Keychain read that may wait behind a
         // dialog holding the same lock) are read on a thread of their own; `status` keeps answering meanwhile. The state may
-        // move meanwhile (SVC-5 fix-check): the verdict is taken again for the state it acts in, a few times at most.
-        var verdict: PeerAuth.Verdict = .refuse(.refused("the engine is changing state; try again"))
+        // move meanwhile (SVC-5 fix-check), and the Store with it: the same kind of state over another Store is after a
+        // suspend and its resume. The verdict is taken again for the state and the Store it acts in, a few times at most.
+        var verdict: PeerAuth.Verdict = .refuse(Self.changingState)
         for _ in 0..<Self.verdictAttempts {
             let paths = self.paths, deps = self.deps, store = self.store, state = machine.state
-            let decided = await Self.onThread {
-                PeerAuth.decide(
+            let (decided, unread) = await Self.onThread { () -> (PeerAuth.Verdict, Bool) in
+                var unread = false
+                let decided = PeerAuth.decide(
                     row: row, role: greeted.role, state: state, buildMismatch: greeted.buildMismatch, hasProof: envelope.proof != nil,
                     notUnderTurn: {
-                        PeerAuth.notUnderTurn(peerPid: greeted.peer.pid, helloAncestors: greeted.ancestors,
-                                              leaders: { try deps.turnLeaders(paths, store) })
+                        PeerAuth.notUnderTurn(peerPid: greeted.peer.pid, helloAncestors: greeted.ancestors, leaders: {
+                            do { return try deps.turnLeaders(paths, store) } catch {
+                                unread = true
+                                throw error
+                            }
+                        })
                     },
                     proofOK: { PeerAuth.proofOK(envelope, nonce: connection.nonce, key: OwnerProofKey.load(paths: paths, store: deps.ownerKeyStore)) })
+                return (decided, unread)
             }
-            if ServiceStateMachine.Kind(machine.state) == ServiceStateMachine.Kind(state) {
-                verdict = decided
-                break
+            guard ServiceStateMachine.Kind(machine.state) == ServiceStateMachine.Kind(state), self.store === store else { continue }
+            // The turns could not be read because their Store is closing: not what to tell the owner, and over in a moment.
+            if unread, storeClosing {
+                do { try await AwakeTime.sleep(for: Self.storeClosingPause) } catch { break }
+                continue
             }
+            verdict = decided
+            break
         }
         if case .refuse = verdict {} else if row.proof == .required { connection.markProved() }
         switch verdict {
@@ -1201,6 +1214,9 @@ actor ServiceCore: ServiceRequestHandling {
 
     /// How many times a request's verdict is taken while the state keeps moving under it.
     static let verdictAttempts = 3
+    /// The pause before it is taken again while the Store closes.
+    static let storeClosingPause: Duration = .milliseconds(200)
+    static let changingState = WireError.refused("the engine is changing state; try again")
     /// At most this many event subscriptions without the owner's proof at once (the rest are refused).
     static let maxUnprovedSubscribers = 16
 
