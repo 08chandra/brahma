@@ -1284,7 +1284,7 @@ enum SafetyLint {
     }
 
     /// SVC-4 lint review: the `unixSocket` pattern catches every evasion the reviewer compiled, and none of its near misses.
-    @Test func unixSocketCatchesEvasions() {
+    @Test func unixSocketCatchesEvasions() throws {
         func hits(_ code: String, in path: String? = nil) -> Int { SafetyLint.unixSocketHits(in: code, path: path).count }
         #expect(hits("let fd = socket(AF_UNIX, SOCK_STREAM, 0)") == 2)
         #expect(hits("_ = connect (fd, address, length)") == 1, "white space before the paren")
@@ -1347,7 +1347,10 @@ enum SafetyLint {
         #expect(hits(sockets, in: helper) == 0)
         #expect(hits(sockets, in: "Sources/brahma-helper/main.swift") == 1, "another file of the helper is not exempt")
         #expect(hits(sockets + "\nlet g = dlsym(h, \"connect\")", in: helper) == 1, "a second lookup")
-        #expect(hits(sockets + "\n" + sockets, in: helper) == 1, "the same lookup twice")
+        let exempt = try #require(SafetyLint.Rule.unixSocketExempt[helper]?.keys.first)
+        #expect(SafetyLint.Rule.unixSocketExempt[helper]?.count == 1)
+        #expect(SafetyLint.regexHits(in: sockets + "\n" + sockets, pattern: exempt).count == 2,
+                "an exact copy fails `unixSocketExemptionsAreLive`, which wants the exempt text once in the file")
         #expect(hits(sockets.replacingOccurrences(of: "\"pid_shutdown_sockets\"", with: "symbol"), in: helper) == 1, "the lookup by a variable name")
         #expect(hits(sockets.replacingOccurrences(of: "pid_shutdown_sockets", with: "connect"), in: helper) == 1, "another name")
         // The SVC-5 security re-check (e): the exempt text in a comment exempts nothing, and a match exempts only a hit inside it.

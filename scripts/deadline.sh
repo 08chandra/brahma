@@ -9,7 +9,7 @@
 #      known as ours;
 #   2. after the grace (default 30 s), samples each survivor that is a test helper (`sample <pid> 3`, itself given 20 s; the
 #      command line must match DEADLINE_SAMPLE_MATCH, default swiftpm-testing-helper or xctest) into the log (--log; stderr
-#      without it);
+#      without it). Only with BRAHMA_TASKPORT_TESTS=1: looking into another process can open a macOS password dialog;
 #   3. sends SIGKILL to every survivor and to any descendant started since.
 # When the command exits by itself and leaves processes behind, they are ended the same way (an orphaned helper would run on,
 # and would hold the pipe of `deadline.sh … | tee` open past the deadline).
@@ -92,8 +92,12 @@ end_tree() {   # $1: grace seconds
   track
   for p in $(pids); do
     if ps -o command= -p "$p" 2>/dev/null | grep -Eq "$match"; then
-      say "deadline: still running after ${1}s, sampling pid $p ($(ps -o comm= -p "$p" 2>/dev/null))"
-      sample_one "$p"
+      if [ "${BRAHMA_TASKPORT_TESTS:-}" = 1 ]; then
+        say "deadline: still running after ${1}s, sampling pid $p ($(ps -o comm= -p "$p" 2>/dev/null))"
+        sample_one "$p"
+      else
+        say "deadline: still running after ${1}s, not sampled: pid $p ($(ps -o comm= -p "$p" 2>/dev/null)); BRAHMA_TASKPORT_TESTS=1 samples it"
+      fi
     fi
   done
   # Again while anything is left: a process started between the look and the SIGKILL is found by the next look.

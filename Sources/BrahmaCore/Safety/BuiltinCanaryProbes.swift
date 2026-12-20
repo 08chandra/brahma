@@ -123,7 +123,7 @@ public enum BuiltinCanaryProbes {
         for (id, text) in CanaryProbes.engineProbes { t.append(Template(id: id, text: text)) }
         // Plan R Task 18 (SVC-8, ruling R-R1): the engine's control socket, through the stand-in beside it.
         t.append(Template(id: CanaryProbes.engineSocketProbeId, text: CanaryProbes.engineSocketProbe))
-        // Another process's arguments, environment, open files and task ports, its priority, its sockets and a signal to it:
+        // Another process's arguments, environment, open files and task name, its priority, its sockets and a signal to it:
         // the same texts as the probes generated from Brahma's own rules, here so that a turn's own sandbox is asked too
         // (`Check.layers`).
         for check in CanaryProcessProbe.Check.allCases where check.layers != .localOnly {

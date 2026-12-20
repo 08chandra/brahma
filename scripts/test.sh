@@ -10,13 +10,14 @@
 #   --report   the 15 slowest suites, and the test count per tier
 #   --dry-run  prints the swift test command it would run (and checks the sleep detector), runs nothing
 #   --deadline S  ends the run after S seconds (default: unit 900, process 1800, all 2700; or BRAHMA_TEST_DEADLINE)
-#   --timeout SECONDS  (or BRAHMA_TEST_TIMEOUT) past it, the test process is sampled into the log (`sample <pid> 3`) while it
-#              still hangs, then stopped (exit 124): a hung run leaves its stacks behind. Without --deadline the deadline is
-#              then 120 s later, so that the sample comes first. A TERM or INT to this script samples and stops the same way.
+#   --timeout SECONDS  (or BRAHMA_TEST_TIMEOUT) past it, the run is stopped (exit 124), as it is on a TERM or INT to this
+#              script. With BRAHMA_TASKPORT_TESTS=1 the test process is first sampled into the log (`sample <pid> 3`): a hung
+#              run then leaves its stacks behind (looking into another process can open a macOS password dialog, hence the
+#              opt-in). Without --deadline the deadline is 120 s later, so that the sample comes first.
 # Exits with swift test's status, or 124 when the deadline or the timeout ended it. Keeps the Mac awake (caffeinate -i) and
 # warns when it slept anyway. The deadline is hard (scripts/deadline.sh): SIGTERM to swift test and every process it started,
-# then after 30 s a `sample` of each test helper still running into the log, then SIGKILL of them all. `timeout` alone cannot
-# do it: swift test starts swiftpm-testing-helper in a process group of its own, which `timeout` never signals.
+# then after 30 s (with BRAHMA_TASKPORT_TESTS=1) a `sample` of each test helper still running into the log, then SIGKILL of
+# them all. `timeout` alone cannot do it: swift test starts swiftpm-testing-helper in a process group of its own, which `timeout` never signals.
 set -uo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
@@ -141,16 +142,21 @@ if [ "$dry" = 1 ]; then
   exit 0
 fi
 # The run in the background (a trap runs only while the script waits), watched by --timeout; on a timeout or a TERM/INT the
-# test process is sampled into the log before it is stopped. deadline.sh then ends every process of the run (it knows them
+# test process is sampled into the log (with BRAHMA_TASKPORT_TESTS=1) before it is stopped. deadline.sh then ends every process of the run (it knows them
 # all, an orphan included) and its exit is waited for.
 descendants() { local c; for c in $(pgrep -P "$1" 2>/dev/null); do echo "$c"; descendants "$c"; done; }
 stopped=""
 stop_run() {
   [ -n "$stopped" ] && return
   stopped="$1"
-  echo "scripts/test.sh: $1: sampling the test process into $log, then stopping the run" >&2
-  local pid cmd out
-  for pid in $(descendants "$runpid"); do
+  local pid cmd out pids=""
+  if [ "${BRAHMA_TASKPORT_TESTS:-}" = 1 ]; then
+    echo "scripts/test.sh: $1: sampling the test process into $log, then stopping the run" >&2
+    pids=$(descendants "$runpid")
+  else
+    echo "scripts/test.sh: $1: stopping the run (BRAHMA_TASKPORT_TESTS=1 samples the test process first)" >&2
+  fi
+  for pid in $pids; do
     cmd=$(ps -o command= -p "$pid" 2>/dev/null)
     case "$cmd" in
       *PackageTests*|*xctest*|*swiftpm-testing-helper*)
