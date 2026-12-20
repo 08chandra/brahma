@@ -339,6 +339,37 @@ struct ServiceLifecycleTests {
         #expect(try await h.stop() == 0)
     }
 
+    /// Final review A item 1d: a stored hash that can't be read now (an earlier build's record, a locked Keychain) says nothing
+    /// about the key. The service stays up with no engine, says what to do, and starts the engine once the hash reads.
+    @Test func unreadableOwnerKeyKeepsTheServiceUpUntilItReads() async throws {
+        let h = try ServiceHarness()
+        let readable = Recorder<Void>()
+        var deps = h.deps()
+        let keys = h.keys
+        deps.ownerKeyCheck = { !readable.values.isEmpty ? OwnerKey.check(paths: $0, store: keys) : .unreadable("the Keychain is locked") }
+        h.start(deps)
+        try await h.waitFor { if case .failed = $0 { true } else { false } }
+        let client = h.client()
+        let report = try await client.status()
+        guard case .failed(let why) = report.state else { Issue.record("\(report.state)"); return }
+        #expect(why.contains("the Keychain is locked") && why.contains("brahma owner init") && why.contains("choose Allow"), "\(why)")
+        #expect(EngineLock.recordedHolder(paths: h.paths) == nil, "no engine, no engine lock")
+        #expect(try h.starts.allSatisfy(\.clean), "waiting is not a crash")
+        readable.append(())
+        try await h.waitFor { $0 == .running }
+        await client.close()
+        #expect(try await h.stop() == 0)
+    }
+
+    /// A hash that reads and does not match is a refusal, as before: the service ends, exit 0.
+    @Test func mismatchedOwnerKeyEndsTheService() async throws {
+        let h = try ServiceHarness()
+        try h.keys.setHash(String(repeating: "0", count: 64), for: h.paths)
+        h.start()
+        #expect(await h.exitCode == 0)
+        #expect(EngineLock.recordedHolder(paths: h.paths) == nil)
+    }
+
     /// SVC-5 review fix 2: a socket that cannot be opened (here a plain file at its name) is a refusal, exit 0, not a crash
     /// launchd would respawn forever; `service.lock` is released and no start is counted.
     @Test func socketEntryRefusedExitsZero() async throws {

@@ -23,10 +23,9 @@ struct LiveKeychainTests {
         let p = try paths(); let store = KeychainOwnerKeyStore()
         defer { store.removeHash(for: p) }
         #expect(store.hash(for: p) == nil)
-        try store.setHash("h1", for: p)
-        try store.setHash("h2", for: p)
-        try store.setHash("h3", for: p)
-        #expect(store.hash(for: p) == "h3")
+        let hashes = ["1", "2", "3"].map { String(repeating: $0, count: 64) }
+        for hash in hashes { try store.setHash(hash, for: p) }
+        #expect(store.hash(for: p) == hashes[2])
         let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: KeychainOwnerKeyStore.service,
                                 kSecAttrAccount as String: p.canonicalHomePath, kSecMatchLimit as String: kSecMatchLimitAll,
                                 kSecReturnAttributes as String: true]

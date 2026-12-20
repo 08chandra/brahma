@@ -237,7 +237,18 @@ public final class EngineConnection {
     public func start() {
         guard monitor == nil else { return }
         // A missing key is made; an existing one is never replaced here (a lost hash is `OwnerKeyRotation`'s, with presence).
-        if let ownerKeyStore { try? OwnerKey.ensure(paths: paths, store: ownerKeyStore) }
+        if let ownerKeyStore {
+            try? OwnerKey.ensure(paths: paths, store: ownerKeyStore)
+            // A hash an earlier build stored is read once here, where the owner just opened the app (macOS may ask), and
+            // stored again in the form the service reads without asking. Off the main actor: the question waits for its
+            // answer. Refused: the service keeps saying what to do, and the next start of the app asks again.
+            if case .unreadable = ownerKeyStore.reading(for: paths) {
+                let paths = self.paths
+                Task.detached {
+                    do { _ = try ownerKeyStore.migrateAsOwner(for: paths) } catch {}   // the service's state says it
+                }
+            }
+        }
         status = .starting
         monitor = Task { [weak self] in await self?.run() }
     }

@@ -102,83 +102,88 @@ public enum KeychainAccessLog {
 
 #if canImport(Security)
 /// A generic-password Keychain item: service `dev.brahma.owner`, account = the canonical (realpath) data-home path (so test
-/// homes never touch the real owner's item). The item is created with an access list that trusts any application,
-/// so both the app and the `brahma` CLI read it without a prompt. Until 5-lite, an agent shell can read it too.
+/// homes never touch the real owner's item).
+///
+/// The hash is read from the item's `kSecAttrGeneric` attribute, never from its data: reading data goes by which build of
+/// which program asks (`KeychainItems`), so the app, the service and every rebuild would each need the owner's answer.
+/// Nothing is given away by that: the hash is the SHA-256 of 32 random bytes, and the owner proof is made with the text of
+/// `owner.key`, not with the hash. Nor is anything easier to forge: a process of this user could always delete the item and add its own.
+///
+/// The data holds the same hash, for a build from before the attribute (it reads nothing else), should the owner go back to
+/// one. This build never reads it, but for the one migration of an item such a build wrote.
 public struct KeychainOwnerKeyStore: OwnerKeyStore {
     public static let service = "dev.brahma.owner"
+    static let label = "Brahma owner key"
+    static let oldForm = "its Keychain record was written by an earlier version of Brahma, and macOS gives that to this version only with your permission"
+    static let twoRecords = "the Keychain holds more than one record of the Brahma owner key for this data home; delete them in Keychain Access (search for dev.brahma.owner), then replace the owner key from the app"
 
-    public init() {}
+    private let items: any KeychainItems
 
-    private func query(_ paths: BrahmaPaths) -> [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: Self.service,
-         kSecAttrAccount as String: paths.canonicalHomePath]
+    public init() { items = SystemKeychainItems() }
+    init(items: any KeychainItems) { self.items = items }
+
+    /// A SHA-256 in lower-case hex (`SHA256.hex`): 64 characters, nothing else.
+    static func isHash(_ text: String) -> Bool {
+        text.utf8.count == 64 && text.utf8.allSatisfy { (0x30...0x39).contains($0) || (0x61...0x66).contains($0) }
     }
 
-    /// Every Security framework call goes through here so `KeychainAccessLog` sees it, under `KeychainInteraction.lock` (never
-    /// while a background secret read has interaction off).
-    private func sec<T>(_ call: String, _ body: () -> T) -> T {
-        KeychainAccessLog.record(call)
-        return KeychainInteraction.lock.withLock { body() }
+    /// Exactly one item, with an attribute of exactly the hash's form; an item with no attribute is an earlier build's.
+    public func reading(for paths: BrahmaPaths) -> OwnerHashReading {
+        let found = items.attributes(service: Self.service, account: paths.canonicalHomePath)
+        if found.status == errSecItemNotFound { return .missing }
+        guard found.status == errSecSuccess else { return .unreadable("the Keychain can't be read now (OSStatus \(found.status))") }
+        guard !found.items.isEmpty else { return .missing }
+        guard found.items.count == 1 else { return .invalid }
+        guard let generic = found.items[0].generic else { return .unreadable(Self.oldForm) }
+        guard let text = String(data: generic, encoding: .utf8), Self.isHash(text) else { return .invalid }
+        return .hash(text)
     }
 
     public func hash(for paths: BrahmaPaths) -> String? {
-        var q = query(paths)
-        q[kSecReturnData as String] = true
-        q[kSecMatchLimit as String] = kSecMatchLimitOne
-        var out: CFTypeRef?
-        guard sec("SecItemCopyMatching", { SecItemCopyMatching(q as CFDictionary, &out) }) == errSecSuccess,
-              let data = out as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+        if case .hash(let hash) = reading(for: paths) { return hash }
+        return nil
     }
 
-    /// Never destructive: an existing item is updated in place, so a failure leaves the old hash exactly as it was.
-    /// (Deleting first and re-adding would lose the old hash whenever the add failed.)
+    /// In place first, so a failure leaves the old hash as it was; an item another build added refuses that, and is replaced
+    /// (`replace`). Never asks: the new hash is at hand.
     public func setHash(_ hash: String, for paths: BrahmaPaths) throws {
-        let data = Data(hash.utf8)
-        let found = sec("SecItemCopyMatching") { SecItemCopyMatching(query(paths) as CFDictionary, nil) }
-        if found == errSecSuccess {
-            let updated = sec("SecItemUpdate") {
-                SecItemUpdate(query(paths) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
-            }
-            if updated == errSecSuccess { return }
-            // The item was created by the other binary (app vs CLI) and the modern update refuses the owner edit;
-            // the legacy modify does not check the owner and also changes the data in place.
-            var q = query(paths)
-            q[kSecReturnRef as String] = true
-            q[kSecMatchLimit as String] = kSecMatchLimitOne
-            var ref: CFTypeRef?
-            guard sec("SecItemCopyMatching", { SecItemCopyMatching(q as CFDictionary, &ref) }) == errSecSuccess, let ref else {
-                throw OwnerKeyError.cannotWrite("Keychain item could not be read for update")
-            }
-            let status = sec("SecKeychainItemModifyAttributesAndData") {
-                data.withUnsafeBytes { raw in
-                    SecKeychainItemModifyAttributesAndData(ref as! SecKeychainItem, nil, UInt32(data.count), raw.baseAddress)
-                }
-            }
-            guard status == errSecSuccess else { throw OwnerKeyError.cannotWrite("Keychain update failed (OSStatus \(status))") }
-            return
-        }
-        var access: SecAccess?
-        guard sec("SecAccessCreate", { SecAccessCreate("Brahma owner key" as CFString, nil, &access) }) == errSecSuccess, let access else {
-            throw OwnerKeyError.cannotWrite("Keychain access list could not be created")
-        }
-        var q = query(paths)
-        q[kSecValueData as String] = Data(hash.utf8)
-        q[kSecAttrAccess as String] = access
-        let status = sec("SecItemAdd") { SecItemAdd(q as CFDictionary, nil) }
-        guard status == errSecSuccess else { throw OwnerKeyError.cannotWrite("Keychain add failed (OSStatus \(status))") }
+        guard Self.isHash(hash) else { throw OwnerKeyError.cannotWrite("not a SHA-256") }
+        let account = paths.canonicalHomePath
+        let found = items.attributes(service: Self.service, account: account)
+        if found.items.count > 1 { throw OwnerKeyError.cannotWrite(Self.twoRecords) }
+        if found.status == errSecSuccess, !found.items.isEmpty,
+           items.update(service: Self.service, account: account, data: Data(hash.utf8), generic: Data(hash.utf8)) == errSecSuccess,
+           self.hash(for: paths) == hash { return }
+        try replace(with: hash, account: account)
     }
 
-    public func removeHash(for paths: BrahmaPaths) {
-        // `SecItemDelete` fails with errSecInvalidOwnerEdit when the item was created by the other binary (app vs
-        // CLI); the legacy per-item delete does not check the owner, so either side can replace the hash.
-        var q = query(paths)
-        q[kSecReturnRef as String] = true
-        q[kSecMatchLimit as String] = kSecMatchLimitAll
-        var out: CFTypeRef?
-        guard sec("SecItemCopyMatching", { SecItemCopyMatching(q as CFDictionary, &out) }) == errSecSuccess,
-              let items = out as? [AnyObject] else { return }
-        for item in items { _ = sec("SecKeychainItemDelete") { SecKeychainItemDelete(item as! SecKeychainItem) } }
+    public func migrateAsOwner(for paths: BrahmaPaths) throws -> Bool {
+        let account = paths.canonicalHomePath
+        let found = items.attributes(service: Self.service, account: account)
+        guard found.status == errSecSuccess, found.items.count == 1, found.items[0].generic == nil else { return false }
+        let old = items.data(service: Self.service, account: account, interactive: true)
+        guard old.status == errSecSuccess, let data = old.data else {
+            throw OwnerKeyError.cannotRead(isPermissionRefusal(old.status) ? "macOS was not given permission to read it" : "OSStatus \(old.status)")
+        }
+        guard let hash = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines), Self.isHash(hash) else {
+            throw OwnerKeyError.cannotRead("it does not hold an owner key's hash")
+        }
+        try replace(with: hash, account: account)
+        return true
     }
+
+    /// Removes the item and adds one with `hash`, trying again a few times: between the two it is only in memory.
+    private func replace(with hash: String, account: String) throws {
+        do { try items.validate(.creator(label: Self.label)) } catch { throw OwnerKeyError.cannotWrite("\(error)") }
+        let removed = items.remove(service: Self.service, account: account)
+        guard removed.status == errSecSuccess else { throw OwnerKeyError.cannotWrite("Keychain delete failed (OSStatus \(removed.status))") }
+        let data = Data(hash.utf8)
+        if let why = items.addFirmly(service: Self.service, account: account, data: data, generic: data, access: .creator(label: Self.label)) {
+            throw OwnerKeyError.cannotWrite("Keychain add failed (\(why))"
+                                            + (removed.found ? "; the record that was there is gone, so replace the owner key from the app" : ""))
+        }
+    }
+
+    public func removeHash(for paths: BrahmaPaths) { _ = items.remove(service: Self.service, account: paths.canonicalHomePath) }
 }
 #endif

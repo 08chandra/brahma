@@ -27,6 +27,16 @@ struct OwnerGroup: ParsableCommand {
             // Plan S step 0 fix round 1: the owner key is never written into a source tree.
             do { try SourceTreeGuard.check(paths: paths) } catch { throw fail("\(error)") }
             let store = try ownerKeyStore(for: paths)
+            // An earlier build's record is read once, here, with the owner at the terminal, and stored again in this build's form.
+            let migrated: Bool
+            do { migrated = try store.migrateAsOwner(for: paths) } catch {
+                throw fail("the owner key's Keychain record could not be read or stored again: \(error). Run brahma owner init again and "
+                    + "choose Allow, or replace the key from the Brahma app")
+            }
+            if migrated, !rotate, OwnerKey.verify(paths: paths, store: store) {
+                print("the owner key at \(OwnerKey.url(paths: paths).path) is unchanged; its Keychain record is now one the engine reads without asking")
+                return
+            }
             do {
                 try OwnerKey.initForCLI(paths: paths, store: store, rotate: rotate)
             } catch OwnerKeyError.proofRequired {

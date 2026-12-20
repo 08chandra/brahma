@@ -73,6 +73,9 @@ public struct EngineServiceDeps: Sendable {
     public var peer: any PeerInspecting
     /// Why the service must not run here (an owner-shell refusal: it was started inside an agent turn), or nil.
     public var ownerShellRefusal: @Sendable (BrahmaPaths) -> String?
+    /// The owner key, checked before each engine start. A hash that can't be read now keeps the service up with no engine until
+    /// it can be (`awaitOwnerKey`); a key that is missing or does not match ends the service, as `engine serve` refuses one.
+    public var ownerKeyCheck: @Sendable (BrahmaPaths) -> OwnerKey.Check
     /// The running turns' leaders (D-R11 item 4), from the open Store when there is one and always from the turn records
     /// (ruling 21: the records alone while the Store is closed). Throws when they cannot be read.
     public var turnLeaders: @Sendable (BrahmaPaths, Store?) throws -> Set<Int32>
@@ -93,6 +96,7 @@ public struct EngineServiceDeps: Sendable {
                 clock: @escaping @Sendable () -> Date = { .now }, awake: any AwakeClock = SystemAwakeClock(),
                 peer: any PeerInspecting = SystemPeerInspector(),
                 ownerShellRefusal: @escaping @Sendable (BrahmaPaths) -> String? = EngineServiceDeps.ownerShellRefusal,
+                ownerKeyCheck: (@Sendable (BrahmaPaths) -> OwnerKey.Check)? = nil,
                 turnLeaders: @escaping @Sendable (BrahmaPaths, Store?) throws -> Set<Int32> = EngineServiceDeps.turnLeaders,
                 exitNow: @escaping @Sendable (Int32) -> Void = { exit($0) }) {
         self.exitNow = exitNow
@@ -108,6 +112,7 @@ public struct EngineServiceDeps: Sendable {
         self.awake = awake
         self.peer = peer
         self.ownerShellRefusal = ownerShellRefusal
+        self.ownerKeyCheck = ownerKeyCheck ?? { OwnerKey.check(paths: $0, store: ownerKeyStore) }
         self.turnLeaders = turnLeaders
     }
 
@@ -380,6 +385,7 @@ actor ServiceCore: ServiceRequestHandling {
     }
 
     func startEngine() async {
+        guard await awaitOwnerKey() else { return }
         move(.doctoring)
         let tools: EngineTools
         switch deps.tools() {
@@ -531,13 +537,52 @@ actor ServiceCore: ServiceRequestHandling {
         return false
     }
 
-    func waitForLockRetry(_ delay: Duration) async {
+    /// What `failed` says while the owner key's stored hash can't be read.
+    static func ownerKeyUnreadable(_ why: String) -> String {
+        "the engine can't check the owner key: \(why). Open the Brahma app, or run brahma owner init in Terminal, and choose Allow if macOS "
+            + "asks. The engine tries again by itself."
+    }
+
+    /// Before anything else of a start: the owner key verifies. While its hash can't be read (a record an earlier build wrote,
+    /// a locked Keychain) the state is `failed` with what to do, and the read is tried again on the lock retry's backoff, or
+    /// at once on a `Recheck`. Missing or not matching: the service ends (exit 0: launchd does not start it again). False
+    /// when the start ends here.
+    func awaitOwnerKey() async -> Bool {
+        var delay = config.lockRetryFirst
+        while !stopping {
+            let check = deps.ownerKeyCheck, paths = self.paths
+            switch await Self.onThread({ check(paths) }) {
+            case .valid:
+                return !stopping
+            case .invalid:
+                log.write("owner key refused")
+                say("owner key missing or invalid; run 'brahma owner init' in Terminal or open the app")
+                Task { await self.shutdown(exitCode: 0) }
+                return false
+            case .unreadable(let why):
+                guard !stopping else { return false }
+                if ServiceStateMachine.Kind(machine.state) != .failed { log.write("owner key unreadable") }
+                enterFailed(Self.ownerKeyUnreadable(why))
+                await waitForRetry(delay)
+                delay = min(delay * 2, config.lockRetryMax)
+            }
+        }
+        return false
+    }
+
+    /// Waits `delay` of awake time, or until `lockRetry` is cancelled (a `Recheck`, a stop, the lock holder's exit).
+    func waitForRetry(_ delay: Duration) async {
         let awake = deps.awake
         let retry = Task {
             let deadline = awake.now + delay
-            do { try await awake.sleep(until: deadline) } catch { return }   // cancelled: retry now (a Recheck, a stop, the holder's exit)
+            do { try await awake.sleep(until: deadline) } catch { return }
         }
         lockRetry = retry
+        await retry.value
+        lockRetry = nil
+    }
+
+    func waitForLockRetry(_ delay: Duration) async {
         // Task 16: the holder's exit (the pid in the lock file) retries at once, without waiting out the backoff.
         if lockHolderWatch == nil, let holder = EngineLock.recordedHolder(paths: paths), holder != getpid() {
             lockHolderWatch = ProcessExitWatch(pid: holder, start: ProcessTable.entry(holder)?.start) { [weak self] in
@@ -545,8 +590,7 @@ actor ServiceCore: ServiceRequestHandling {
                 Task { await self.lockHolderExited() }
             }
         }
-        await retry.value
-        lockRetry = nil
+        await waitForRetry(delay)
     }
 
     func lockHolderExited() {
@@ -1015,7 +1059,7 @@ actor ServiceCore: ServiceRequestHandling {
 
     /// `Recheck` (ruling 14: the doctor runs off the actor and posts its result back):
     /// - `crashLoop`: the starts forgotten (`CrashLoopGuard.reset`), this start recorded again, the normal path from the doctor;
-    /// - `failed`: the normal path from the doctor;
+    /// - `failed`: the normal path from the doctor (the owner key is read again at once when that is what failed);
     /// - `waitingForLock`: the lock is tried now;
     /// - `running`: a fresh doctor report for `status`.
     func recheck() {
@@ -1026,6 +1070,7 @@ actor ServiceCore: ServiceRequestHandling {
             countStart()
             beginStart()
         case .failed:
+            lockRetry?.cancel()   // a start waiting to read the owner key again
             beginStart()
         case .waitingForLock:
             lockRetry?.cancel()

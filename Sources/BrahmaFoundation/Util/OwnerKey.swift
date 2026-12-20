@@ -25,9 +25,31 @@ extension BrahmaPaths {
 /// `BrahmaKeychain` target so BrahmaCore stays portable. The only redirect is `BRAHMA_OWNER_KEY_STORE=file` for
 /// temp/demo data homes (`HomeFileOwnerKeyStore`, refused for the default home); nothing skips the check.
 public protocol OwnerKeyStore: Sendable {
+    /// The stored hash, or nil when there is none that counts. Never asks the owner anything.
     func hash(for paths: BrahmaPaths) -> String?
+    /// The same read with the reason there is no hash. Never asks the owner anything.
+    func reading(for paths: BrahmaPaths) -> OwnerHashReading
     func setHash(_ hash: String, for paths: BrahmaPaths) throws
     func removeHash(for paths: BrahmaPaths)
+    /// An owner action only (the app's start, `brahma owner init`): stores a hash that an earlier build stored in a form this
+    /// one reads only with the owner's permission, so macOS may ask, once. It stores THAT hash again, never one computed from
+    /// `owner.key`. True when it did; false when there was nothing to do.
+    func migrateAsOwner(for paths: BrahmaPaths) throws -> Bool
+}
+
+/// What an `OwnerKeyStore` holds for a home.
+public enum OwnerHashReading: Equatable, Sendable {
+    case hash(String)
+    case missing
+    /// Something is stored that can't be the hash (a wrong form, or two records where there must be one): nothing verifies.
+    case invalid
+    /// A record is there and can't be read without the owner, or the store can't be read now: says nothing about the key.
+    case unreadable(String)
+}
+
+extension OwnerKeyStore {
+    public func reading(for paths: BrahmaPaths) -> OwnerHashReading { hash(for: paths).map { .hash($0) } ?? .missing }
+    public func migrateAsOwner(for paths: BrahmaPaths) throws -> Bool { false }
 }
 
 /// Process-local store for unit tests.
@@ -98,6 +120,8 @@ public struct HomeFileOwnerKeyStore: OwnerKeyStore {
 public enum OwnerKeyError: Error, Equatable {
     case alreadyExists
     case cannotWrite(String)
+    /// The stored hash could not be read, even with the owner asked (`migrateAsOwner`).
+    case cannotRead(String)
     /// A hash is stored (or rotation was asked for) and the current key file does not verify against it.
     case proofRequired
     /// Storing the new hash failed and the previous hash could not be put back: the stored hash no longer matches
@@ -169,7 +193,7 @@ public enum OwnerKey {
     /// the app (user presence), which calls `create(rotate: true)` directly.
     @discardableResult
     public static func initForCLI(paths: BrahmaPaths, store: any OwnerKeyStore, rotate: Bool) throws -> URL {
-        if (rotate || store.hash(for: paths) != nil) && !verify(paths: paths, store: store) {
+        if (rotate || store.reading(for: paths) != .missing) && !verify(paths: paths, store: store) {
             throw OwnerKeyError.proofRequired
         }
         if exists(paths: paths) && !rotate { throw OwnerKeyError.alreadyExists }
@@ -189,13 +213,27 @@ public enum OwnerKey {
 
     /// True only when the file is readable, a stored hash exists, and SHA-256(file contents) equals it
     /// (constant-time compare).
-    public static func verify(paths: BrahmaPaths, store: any OwnerKeyStore) -> Bool {
-        guard let data = try? Data(contentsOf: url(paths: paths)),
-              let text = String(data: data, encoding: .utf8),
-              let stored = store.hash(for: paths) else { return false }
+    public static func verify(paths: BrahmaPaths, store: any OwnerKeyStore) -> Bool { check(paths: paths, store: store) == .valid }
+
+    public enum Check: Equatable, Sendable {
+        case valid
+        /// No key file, no stored hash, or they do not match.
+        case invalid
+        /// The stored hash can't be read now (`OwnerHashReading.unreadable`), so the key is neither right nor wrong.
+        case unreadable(String)
+    }
+
+    /// `verify`, telling a hash that can't be read from one that is missing or does not match. Never asks the owner anything.
+    public static func check(paths: BrahmaPaths, store: any OwnerKeyStore) -> Check {
+        guard let data = try? Data(contentsOf: url(paths: paths)), let text = String(data: data, encoding: .utf8) else { return .invalid }
         let key = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else { return false }
-        return constantTimeEqual(SHA256.hex(key), stored.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard !key.isEmpty else { return .invalid }
+        switch store.reading(for: paths) {
+        case .unreadable(let why): return .unreadable(why)
+        case .missing, .invalid: return .invalid
+        case .hash(let stored):
+            return constantTimeEqual(SHA256.hex(key), stored.trimmingCharacters(in: .whitespacesAndNewlines)) ? .valid : .invalid
+        }
     }
 
     /// The database must be a regular path inside the canonical data home: not a symlink, and its realpath must not

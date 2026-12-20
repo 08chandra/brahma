@@ -161,8 +161,6 @@ struct EngineServe: AsyncParsableCommand {
     func run() async throws {
         // Ruling 7: a refusal before the service runs exits 0, so launchd does not start it again every few seconds; the
         // reason is on stderr (the log, under launchd). A turn never gets a second engine this way.
-        do { try requireOwnerShell() } catch { Darwin.exit(0) }
-        signal(SIGPIPE, SIG_IGN)
         let environment = EngineCLI.environment
         let paths = EngineCLI.paths
         let vault: any SecretVault, keys: any OwnerKeyStore
@@ -173,6 +171,17 @@ struct EngineServe: AsyncParsableCommand {
             FileHandle.standardError.write(Data("brahma engine: the secret or owner-key store did not open (\(safe("\(error)"))); not serving\n".utf8))
             Darwin.exit(0)
         }
+        // A stored hash that can't be read without the owner says nothing about the key: the service stays up with no engine,
+        // says so, and checks again (`EngineService.awaitOwnerKey`). Every other refusal ends it here.
+        var checked = true
+        if case .unreadable = OwnerKey.check(paths: paths, store: keys) {
+            checked = false
+            do { try refuseInsideAgentTurn() } catch { Darwin.exit(0) }
+        } else {
+            do { try requireOwnerShell() } catch { Darwin.exit(0) }
+        }
+        let ownerChecked = checked
+        signal(SIGPIPE, SIG_IGN)
         let executable = EngineCLI.program.path
         let doctor: @Sendable (String) async -> DoctorReport
         if skipDoctor {
@@ -194,7 +203,14 @@ struct EngineServe: AsyncParsableCommand {
                                              forbiddenRoots: [paths.home, paths.workspaces])
             },
             loadSecrets: { store, interactive in try EngineServe.loadSecrets(store: store, interactive: interactive, background: vault) },
-            vault: vault, ownerKeyStore: keys)
+            vault: vault, ownerKeyStore: keys,
+            ownerKeyCheck: { paths in
+                let check = OwnerKey.check(paths: paths, store: keys)
+                // This process acts for the owner only once the whole owner check passed (`requireOwnerShell`).
+                guard check == .valid, !ownerChecked else { return check }
+                do { try requireOwnerShell() } catch { return .invalid }
+                return .valid
+            })
         let config = EngineServiceConfig(installer: unmanaged ? .unmanaged : .loaded, installSignalHandlers: true)
         let service = EngineService(paths: paths, config: config, deps: deps, build: EngineCLI.build)
         let code = await service.run()

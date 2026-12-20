@@ -1306,6 +1306,40 @@ final class FakeTime: @unchecked Sendable {
         await again.close()
     }
 
+    /// Final review A item 1c: the app's start, an owner action, migrates a hash that only an earlier build could read.
+    @Test func appLaunchMigratesAnUnreadableHash() async throws {
+        final class OldRecord: OwnerKeyStore, @unchecked Sendable {
+            let inner = InMemoryOwnerKeyStore()
+            let migrated = AsyncStream<Void>.makeStream()
+            private let lock = NSLock()
+            private var old = false
+            func makeOld() { lock.withLock { old = true } }
+            func hash(for paths: BrahmaPaths) -> String? { lock.withLock { old } ? nil : inner.hash(for: paths) }
+            func reading(for paths: BrahmaPaths) -> OwnerHashReading {
+                lock.withLock { old } ? .unreadable("old") : inner.reading(for: paths)
+            }
+            func setHash(_ hash: String, for paths: BrahmaPaths) throws { try inner.setHash(hash, for: paths) }
+            func removeHash(for paths: BrahmaPaths) { inner.removeHash(for: paths) }
+            func migrateAsOwner(for paths: BrahmaPaths) throws -> Bool {
+                lock.withLock { old = false }
+                migrated.continuation.finish()
+                return true
+            }
+        }
+        let (_, paths) = try makeHome()
+        let keys = OldRecord()
+        try OwnerKey.create(paths: paths, store: keys)
+        let before = try String(contentsOf: OwnerKey.url(paths: paths), encoding: .utf8)
+        keys.makeOld()
+        let c = EngineConnection(paths: paths, client: FakeEngineClient(), installer: nil, program: nil, build: Self.appBuild,
+                                 ownerKeyStore: keys, ownerKey: { nil })
+        c.start()
+        for await _ in keys.migrated.stream {}
+        #expect(OwnerKey.verify(paths: paths, store: keys))
+        #expect(try String(contentsOf: OwnerKey.url(paths: paths), encoding: .utf8) == before, "the key itself is untouched")
+        await c.close()
+    }
+
     @Test func appLaunchNeverReplacesAnInvalidKey() async throws {
         let (_, paths) = try makeHome()
         let keys = InMemoryOwnerKeyStore()

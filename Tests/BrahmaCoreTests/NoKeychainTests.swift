@@ -30,7 +30,7 @@ import BrahmaTestSupport
         let tests = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         let needles = ["KeychainOwnerKeyStore", "PlatformOwnerKeyStore.make", "import Security", "SecItem",
                        "KeychainVault", "PlatformSecretVault.resolve(paths", "SecAccess", "SecTrustedApplication", "SecKeychain"]
-        let allowed: Set<String> = ["LiveKeychainTests.swift", "NoKeychainTests.swift", "OwnerKeyTests.swift"]
+        let allowed: Set<String> = ["LiveKeychainTests.swift", "NoKeychainTests.swift", "OwnerKeyTests.swift", "KeychainItemTests.swift"]
         var offenders: [String] = []
         for case let file as URL in try #require(FileManager.default.enumerator(at: tests, includingPropertiesForKeys: nil)) {
             guard file.pathExtension == "swift", !allowed.contains(file.lastPathComponent) else { continue }
@@ -42,6 +42,12 @@ import BrahmaTestSupport
         let ownerTests = try String(contentsOf: tests.appending(path: "BrahmaCoreTests/OwnerKeyTests.swift"), encoding: .utf8)
         #expect(!ownerTests.contains("KeychainOwnerKeyStore()"))
         #expect(!ownerTests.contains("SecItem"))
+        // KeychainItemTests runs the two stores on a stand-in for the Keychain, and only on that.
+        let itemTests = try String(contentsOf: tests.appending(path: "BrahmaCoreTests/KeychainItemTests.swift"), encoding: .utf8)
+        for needle in ["KeychainOwnerKeyStore()", "KeychainVault()", "KeychainVault(interactive", "SystemKeychainItems", "SecItemCopy", "SecItemAdd", "SecItemUpdate",
+                       "SecItemDelete", "SecKeychain", "SecAccess"] {
+            #expect(!itemTests.contains(needle), "\(needle)")
+        }
     }
 
     /// S7 fix round 1 (M12): no test runs a `security` subcommand that reads, writes or unlocks Keychain items, not even one
