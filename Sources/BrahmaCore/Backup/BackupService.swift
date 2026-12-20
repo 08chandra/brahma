@@ -189,11 +189,12 @@ public struct BackupService: Sendable {
         guard flush(handle.fileDescriptor) else { throw BackupError.io("could not write \(url.lastPathComponent) through to the disk (errno \(errno))") }
     }
 
-    /// Through the drive's own cache as well: a plain `fsync` on macOS leaves the drive free to write a later rename first. A
-    /// file system without it gets the plain one.
+    /// Through the drive's own cache as well: a plain `fsync` on macOS leaves the drive free to write a later rename first. Only a
+    /// file system that does not have it gets the plain one; any other error is one.
     static func flush(_ fd: Int32) -> Bool {
         #if canImport(Darwin)
         if fcntl(fd, F_FULLFSYNC) == 0 { return true }
+        guard [ENOTSUP, ENOTTY, EINVAL].contains(errno) else { return false }
         #endif
         return fsync(fd) == 0
     }

@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-import BrahmaCore
+@testable import BrahmaCore
 @testable import BrahmaAppModel
 
 @MainActor @Suite(.scratch) struct MenuBarSummaryTests {
@@ -94,14 +94,12 @@ import BrahmaCore
 
         // SVC-10: a restore that has not finished says so in the banner, and Resume asks first; the ordinary stop does not.
         #expect(model.shownUnfinishedRestore == nil)
-        let sentence = "The restore of x.sqlite has not finished. Run this before you resume: brahma restore /b/x.sqlite"
-        try await store.writer.write { db in
-            try EngineStopRow(since: Date(), by: "unfinished restore", note: sentence + "\nnothing you had turned off was rolled back").insert(db)
-        }
+        let restore = UnfinishedRestore(snapshot: "x.sqlite", path: "/b/x.sqlite", files: "home-x"), note = try restore.note()
+        try await store.writer.write { db in try EngineStopRow(since: Date(), by: "unfinished restore", note: note).insert(db) }
         await model.tick(forceSnapshot: true)
-        #expect(model.stopBanner == sentence)
+        #expect(model.stopBanner == restore.sentence && restore.sentence.hasSuffix("brahma restore /b/x.sqlite --with-files"))
         #expect(model.shownStopBanner == model.shownUnfinishedRestore)
-        #expect(model.appWideGate.isRead ? model.shownStopBanner?.text == sentence : model.shownStopBanner == EngineLabels.unfinishedRestoreBanner)
+        #expect(model.appWideGate.isRead && model.shownStopBanner?.text == restore.sentence)
         await model.resumeAfterStop()
         #expect(model.shownStopBanner == nil && model.shownUnfinishedRestore == nil)
 

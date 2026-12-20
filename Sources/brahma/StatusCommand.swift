@@ -11,8 +11,7 @@ struct Status: ParsableCommand {
         if let stop = try store.engineStopped() {
             print(EmergencyStop.statusLine(stop, timeZone: store.ownerTimeZone()))
             if let restore = stop.unfinishedRestore {
-                let gate = CLITextGate.of(store)
-                print(gate.line(gate(restore.sentence)))
+                print(shownLine(CLIMessage(restore)))
             }
         }
         // Plan X1 Task 15: every pace below is the pacing preset's (its reserve and burst).

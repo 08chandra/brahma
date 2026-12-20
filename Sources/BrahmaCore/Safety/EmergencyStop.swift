@@ -69,12 +69,17 @@ extension Store {
         }
     }
 
-    /// Ends the stop. Returns whether there was one.
+    /// Ends the stop. Returns whether there was one. A restore that has not finished is given up with it: its alerts say so, and no
+    /// longer how to repeat it.
     @discardableResult
     public func resumeAfterStop(now: Date) throws -> Bool {
         try writer.write { db in
-            guard try EngineStopRow.fetchOne(db, key: 1) != nil else { return false }
+            guard let stop = try EngineStopRow.fetchOne(db, key: 1) else { return false }
             try db.execute(sql: "DELETE FROM engineStop WHERE id = 1")
+            if let restore = stop.unfinishedRestore {
+                let zone = try String.fetchOne(db, sql: "SELECT timeZone FROM ownerSettings WHERE id = 1").flatMap { TimeZone(identifier: $0) }
+                try RestoreTelling.replace(db, restore.alert, with: restore.resumed(on: now, zone ?? .current))
+            }
             try Store.recordSettingChange(db: db, companyId: nil, kind: .resume, from: "stopped", to: "running", now: now)
             for c in try Company.fetchAll(db) {
                 try ActivityEvent(companyId: c.id, agentId: nil, turnId: nil, kind: .usage,

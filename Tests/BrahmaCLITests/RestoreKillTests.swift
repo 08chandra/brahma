@@ -113,6 +113,12 @@ struct RestoreKillTests {
         try await Task.sleep(for: .seconds(8))
         #expect(r.snapshots(.hourly) == 1)
 
+        // Without files it is not done, and says so.
+        let half = try runBrahma(["restore", r.snapshot.path], env: r.env)
+        #expect(half.status == 0 && half.stdout.contains(command) && !half.stdout.contains("then 'brahma resume'"), "\(half)")
+        #expect(try runBrahma(["status"], env: r.env).stdout.contains(command))
+        #expect(await r.runs(within: .seconds(60)))
+
         let again = try runBrahma(["restore", r.snapshot.path, "--with-files"], env: r.env)
         #expect(again.status == 0, "\(again.stderr)")
         #expect(try String(contentsOf: r.role, encoding: .utf8) == "before\n")

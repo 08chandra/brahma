@@ -17,7 +17,19 @@ public enum EngineLabels {
     public static let stopConfirm: Shown = .engine("Stop every agent, check, preview and deploy in all companies now? Nothing runs until you resume.")
     public static let stopBanner: Shown = .engine("Everything is stopped. Resume when you're ready.")
     /// The stop of a restore that has not finished, while the sentence naming its snapshot can't be shown.
-    static let unfinishedRestoreBanner: Shown = .engine("A restore has not finished. Run it again before you resume; brahma status in Terminal says how.")
+    /// `UnfinishedRestore.sentence` without the snapshot's name and path.
+    static func unfinishedRestore(_ restore: UnfinishedRestore) -> Shown {
+        switch (restore.rebuiltAt, restore.files != nil) {
+        case (nil, true):
+            .engine("A restore has not finished. Files may be missing, and files you purged may be back, until it is repeated. Automatic backups wait. If no restore is running, run this before you resume: brahma restore <snapshot> --with-files. The snapshot's path can't be shown here.")
+        case (nil, false):
+            .engine("A restore has not finished. Search may miss things until it is repeated. Automatic backups wait. If no restore is running, run this before you resume: brahma restore <snapshot>. The snapshot's path can't be shown here.")
+        case (let time?, true):
+            .engine("A restore has not finished. Files may be missing, and files you purged may be back, until it is repeated. Automatic backups wait. If no restore is running, run this before you resume: brahma restore --at \(time, pattern: "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", timeZone: .gmt) --with-files")
+        case (let time?, false):
+            .engine("A restore has not finished. Search may miss things until it is repeated. Automatic backups wait. If no restore is running, run this before you resume: brahma restore --at \(time, pattern: "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", timeZone: .gmt)")
+        }
+    }
     public static let stopButton: Shown = .engine("STOP EVERYTHING")
     public static let fullWarning: Shown = .engine("Full lets agents do anything your account can, including installing software and reading your files.")
     public static let testKeyCaption: Shown = .engine("Test keys are given to agents as environment variables. Other keys stay with the engine.")

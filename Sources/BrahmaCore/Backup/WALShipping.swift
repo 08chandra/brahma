@@ -177,18 +177,18 @@ public enum WALShipping {
         guard let litestream = tools.litestream else { throw WALShippingError.unavailable }
         try config(paths: paths, replica: replica)
         let staging = stagingURL(paths: paths)
-        try? FileManager.default.removeItem(at: staging)
+        guard BackupService.removeStaged(staging) else { throw WALShippingError.failed("\(staging.lastPathComponent) could not be removed") }
         let result = ExternalTool.run(executable: litestream, arguments: restoreArguments(paths: paths, timestamp: timestamp),
                                       environment: tools.litestreamEnvironment, timeout: restoreTimeout)
         guard result.launched, !result.timedOut, result.status == 0, FileManager.default.fileExists(atPath: staging.path) else {
-            try? FileManager.default.removeItem(at: staging)
+            BackupService.removeStaged(staging)
             let why = result.timedOut ? "it did not finish in time" : String(result.output.suffix(300))
             throw WALShippingError.failed("litestream restore failed: \(why)")
         }
         chmod(staging.path, 0o600)
         // Never preferred over a verified snapshot unless it passes the same kind of check.
         do { try checkRestored(staging) } catch {
-            try? FileManager.default.removeItem(at: staging)
+            BackupService.removeStaged(staging)
             throw error
         }
         return staging

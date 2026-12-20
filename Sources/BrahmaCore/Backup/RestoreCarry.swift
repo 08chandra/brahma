@@ -95,8 +95,8 @@ struct RestoreCarry {
     /// A `taintHold` row (Ruling 23): a company held because a turn's taint could not be recorded stays held after a restore.
     struct TaintHoldRow { var turnId: String, companyId: String, agentId: String, payload: String, createdAt: Date }
     var purgedResources: [PurgedResource] = []
-    /// What a restore that has not finished rolled back, from its stop's note.
-    var rolledBackBefore: [String] = []
+    /// The live database is the one of a restore that has not finished.
+    var unfinished: UnfinishedRestore?
     var purgeLogs: [PurgeLogRow] = []
     var taintHolds: [TaintHoldRow] = []
     /// Agents marked for a full review of every change (`agent.fullReview`): the stricter value (true) wins.
@@ -138,7 +138,7 @@ struct RestoreCarry {
             }
         }
         c.settings = try Settings.read(db)
-        c.rolledBackBefore = try Store.engineStopped(db)?.unfinishedRestore?.rolledBack ?? []
+        c.unfinished = try Store.engineStopped(db)?.unfinishedRestore
         if try has("labTaint") {
             c.labMarks = try Row.fetchAll(db, sql: "SELECT agentId, source, markedAt FROM labTaint")
                 .map { LabMark(agentId: $0["agentId"], source: $0["source"], markedAt: $0["markedAt"]) }
@@ -255,10 +255,10 @@ struct RestoreCarry {
     /// `apply`, returning the files the redone purges leave to remove (`removePurgedFiles`) as well. `redact`: a redactor built from
     /// the data home's secrets (`BackupService.purgeRedactor`), so a purged name's redacted spelling is scrubbed too; nil scrubs the
     /// raw spelling only and says so.
-    /// `unfinished` (`UnfinishedRestore.sentence`): the stop and the alerts say that the restore has not finished; `telling` is what
-    /// turns them into a finished restore's, in its last step. Nil: they are a finished restore's at once.
+    /// `unfinished`: the stop and the alerts say that the restore has not finished; `telling` is what turns them into a finished
+    /// restore's, in its last step. Nil: they are a finished restore's at once.
     static func apply(_ live: Live, to db: Database, snapshot: String, now: Date, gitTempRoot: URL?,
-                      redact: ((String) throws -> String)?, redactorSkipped: [String] = [], unfinished: String? = nil)
+                      redact: ((String) throws -> String)?, redactorSkipped: [String] = [], unfinished: UnfinishedRestore? = nil)
         throws -> (notes: [String], files: [PurgedFiles], telling: RestoreTelling) {
         var files: [PurgedFiles] = []
         var notes: [String] = []
@@ -268,19 +268,22 @@ struct RestoreCarry {
         case .none: rolledBack = []
         case .read(let c):
             rolledBack = Settings.rolledBack(live: c.settings, restored: try Settings.read(db))
-            // The live database is a restore's that has not finished: what that one rolled back no longer shows in it.
-            rolledBack += c.rolledBackBefore.filter { !rolledBack.contains($0) }
         case .unreadable:
             rolledBack = ["the previous database could not be read, so what this restore rolled back is unknown: review every "
                 + "company's agents, profiles, network and access settings, extensions, auto-merge and secrets"]
         }
         // Ruling X1-38: whatever the live database said, built-in providers keep the bindings Brahma ships.
         rolledBack += try reconcileBuiltinProviders(db)
-        let summary = rolledBack.isEmpty
-            ? "nothing you had turned off was rolled back"
-            : UnfinishedRestore.differs + rolledBack.joined(separator: "; ")
+        rolledBack = rolledBack.map(UnfinishedRestore.flat)
+        if case .read(let c) = live, let before = c.unfinished {
+            // What a restore that has not finished rolled back no longer shows in its database. Compared the other way round, the
+            // two say what this snapshot has as the owner had it.
+            let undone = Settings.rolledBack(live: try Settings.read(db), restored: c.settings).map(UnfinishedRestore.flat)
+            rolledBack += before.stillRolledBack(besides: rolledBack, undone: Set(undone),
+                                                 sameSnapshot: unfinished?.snapshot == before.snapshot && unfinished?.time == before.time)
+        }
         // The owner's stop, whatever the snapshot or the live database said: nothing runs until `brahma resume`.
-        let telling = RestoreTelling(snapshot: snapshot, summary: summary, unfinished: unfinished)
+        let telling = try RestoreTelling(snapshot: snapshot, rolledBack: rolledBack, unfinished: unfinished)
         try db.execute(sql: #"INSERT OR REPLACE INTO engineStop (id, since, "by", note) VALUES (1, ?, ?, ?)"#,
                        arguments: [now, telling.first.by, telling.first.note])
         notes += rolledBack.map { "after the restore: \($0)" }
@@ -447,7 +450,7 @@ struct RestoreCarry {
     static let restoreAlertReason = "restore"
 
     static func raiseRestoreAlert(_ db: Database, snapshot: String, summary: String, now: Date) throws {
-        try raiseRestoreAlert(db, text: RestoreTelling(snapshot: snapshot, summary: summary, unfinished: nil).first.alert, now: now)
+        try raiseRestoreAlert(db, text: RestoreTelling.finished(snapshot: snapshot, summary: summary).alert, now: now)
     }
 
     static func raiseRestoreAlert(_ db: Database, text: String, now: Date) throws {

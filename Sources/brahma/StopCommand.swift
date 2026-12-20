@@ -25,6 +25,7 @@ struct StopCommand: ParsableCommand {
         let row = try store.emergencyStop(note: note, by: "cli", now: Date())
         let signalled = EmergencyStop.signalEngineGroups(store: store, paths: paths)
         print(EmergencyStop.statusLine(row, timeZone: store.ownerTimeZone()))
+        if let restore = row.unfinishedRestore { print(shownLine(CLIMessage(restore))) }
         if !signalled.terminated.isEmpty {
             let killed = signalled.killed.isEmpty ? "" : " (\(signalled.killed.count) needed SIGKILL)"
             print("signalled \(signalled.terminated.count) turn process group(s)\(killed)")
@@ -67,7 +68,7 @@ struct ResumeCommand: ParsableCommand {
         try requireOwnerShell()
         let (store, _) = try openStore()
         if !anyway, let restore = try store.unfinishedRestore() {
-            throw fail("\(restore.sentence) (nothing was resumed; to resume all the same: brahma resume --anyway)")
+            throw fail("\(CLIMessage(restore)) (nothing was resumed; to resume all the same: brahma resume --anyway)")
         }
         print(try store.resumeAfterStop(now: Date()) ? "Resumed: agents may run again." : "Not stopped.")
     }

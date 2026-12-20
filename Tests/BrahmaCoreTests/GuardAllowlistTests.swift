@@ -34,16 +34,16 @@ import BrahmaTestSupport
     /// ReleaseExecutor.swift (final review A), two in Store+HumanTasks.swift (secrets saved in the app) and one in OwnerKey.swift, and three
     /// `fileAPI` (two in Store+Sandbox.swift, one in ExtensionImporter.swift: the homes come from `EngineUserHome`), split by the root
     /// each file sat in before Plan R moved anything (a moved file counts under the
-    /// root it came from, through `MovedPaths`).
+    /// root it came from, through `MovedPaths`). Less 22 in Restore.swift and WALShipping.swift: one function removes a staged database.
     @Test func safetyLintBaselineIsPinned() throws {
         let baseline = try #require(try SafetyLint.baseline(root: Self.root))
         #expect(baseline.count == 20, "\(baseline.keys.map(\.rawValue).sorted())")
-        #expect(baseline.values.reduce(0) { $0 + $1.values.reduce(0, +) } == 2_442)
+        #expect(baseline.values.reduce(0) { $0 + $1.values.reduce(0, +) } == 2_420)
         var byRoot: [String: Int] = [:]
         for files in baseline.values {
             for (path, n) in files { byRoot[Self.originRoot(path), default: 0] += n }
         }
-        #expect(byRoot == ["Sources/BrahmaCore": 2_151, "Sources/BrahmaSafety": 219, "Sources/brahma": 69, "Sources/BrahmaAppModel": 3],
+        #expect(byRoot == ["Sources/BrahmaCore": 2_129, "Sources/BrahmaSafety": 219, "Sources/brahma": 69, "Sources/BrahmaAppModel": 3],
                 "\(byRoot)")
     }
 
