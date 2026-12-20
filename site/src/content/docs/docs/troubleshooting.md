@@ -66,11 +66,13 @@ brahma secret list <company>
 brahma notices
 ```
 
-**Fix.** Background reads never prompt, so the prompt comes from an owner action, and the loop is one prompt per secret, per binary build. Run `brahma secret load` (or press **Load secrets** in the app) once in a terminal and answer **Always Allow** to each prompt. The engine then resumes the held turns.
+**Fix.** Background reads never prompt, so the prompt comes from an owner action, and the loop is one prompt per secret, per binary build. Run `brahma secret load` once in a terminal (or press **Load secrets** in the app) and answer **Always Allow** to each prompt for `brahma`. The engine then resumes the held turns. Use the `brahma` inside the app, `Brahma.app/Contents/Helpers/brahma`: it is the one the engine runs, and another build is another program to macOS.
+
+"Allow" is not enough. It covers one read by one process, while the engine after a restart, and every turn's `brahma mcp`, read again and cannot ask. [Secrets](/docs/safety/secrets/) says what "Always Allow" exposes, and how to do without it by setting each secret again.
 
 Why it repeats: each Keychain item trusts only the Brahma binary that wrote it. A rebuilt or re-signed binary is a new application to macOS, so after every rebuild each secret asks once more. With a rebuilt development binary, reading the owner-key hash (service `dev.brahma.owner`) can prompt for the login password on every access; for temp or demo data homes only, `BRAHMA_OWNER_KEY_STORE=file` keeps that hash in a `0600` file instead of the Keychain. If a secret still fails to load, set it again with `brahma secret set <company> <name>` or remove it with `brahma secret rm <company> <name>`; until every secret has loaded, the engine starts no turns, checks or merges.
 
-If the prompt is for the owner key (service `dev.brahma.owner`) rather than a secret, owner commands need `<data home>/owner.key` to match the hash in the Keychain. The Mac app creates the key at launch, or run `brahma owner init` in a terminal. A lost or invalid key can only be replaced from the app.
+If the prompt is for the owner key (service `dev.brahma.owner`) rather than a secret, owner commands need `<data home>/owner.key` to match the hash in the Keychain. The Mac app creates the key at launch, or run `brahma owner init` in a terminal. A lost or invalid key can only be replaced from the app. The engine reads this hash when it starts and for each request that needs your key, and every owner command reads it too, so here as well "Allow" answers one read and "Always Allow" lasts for that build. The item holds only a hash, not the key.
 
 ### A sandboxed turn is denied
 

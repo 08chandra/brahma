@@ -204,7 +204,8 @@ struct EngineServe: AsyncParsableCommand {
     }
 
     /// The app's Load secrets (`LoadSecrets(interactive: true)`, spike 3): the interactive store, so macOS may ask the owner to
-    /// allow `brahma` to read each item (Allow, never Always Allow); otherwise the background store. Throws naming what it
+    /// allow `brahma` to read each item (Always Allow: with Allow only this process holds the values, until it stops, and each
+    /// turn's `brahma mcp` is held; see `SecretGroup.Load`); otherwise the background store. Throws naming what it
     /// still can't read (the names only), so the app says so.
     static func loadSecrets(store: Store, interactive: Bool, background: any SecretVault) throws {
         let vault = interactive ? try resolvedSecretVault(interactive: true) : background
