@@ -21,23 +21,39 @@ claude --version
 brahma doctor
 ```
 
-**Fix.** Install or update the `claude` CLI so that `claude` is on your `PATH` and `claude --version` prints `2.1.312` or newer. If it lives somewhere your `PATH` does not cover, set `BRAHMA_CLAUDE` to its full path in the environment Brahma starts from, then relaunch the app or run `brahma run` again. A version newer than the tested minimum gives `WARN  version`; the `probe` check below it says whether it still works. After any change, run `brahma doctor` again: `brahma run` and the app require a passing report, reused for `24` hours per `claude` version.
+**Fix.** Install or update the `claude` CLI so that `claude` is on your `PATH` and `claude --version` prints `2.1.312` or newer. If it lives somewhere your `PATH` does not cover, set `BRAHMA_CLAUDE` to its full path in the environment Brahma starts from, then restart the engine: `brahma engine restart`, or run `brahma run` again if you use the terminal engine. Settings › Engine in the app has **Restart** too. A version newer than the tested minimum gives `WARN  version`; the `probe` check below it says whether it still works. After any change, run `brahma doctor` again: the engine requires a passing report, reused for `24` hours per `claude` version.
 
 If `flags` fails with `missing flag: ...`, the installed `claude` lacks a flag Brahma passes on every turn. Update the CLI. If `sideload-allowed` fails, an administrator's managed settings set `disableSideloadFlags`, which makes the CLI ignore `--plugin-dir` and `--mcp-config`; Brahma cannot run under it.
 
 ### The lock is held by `brahma run`
 
-**What you see.** `brahma run` prints `another Brahma engine (the Brahma app or 'brahma run') is already using <data home>`. Or, in the app, the engine banner reads "Engine running in terminal (brahma run). Brahma shows live state and your messages still go through; scheduling happens in the terminal. Brahma takes over when it stops."
+**What you see.** `brahma run` prints `the engine service (pid <n>) is running for this data home; stop it first with 'brahma engine stop'`, or `another Brahma engine (the Brahma app or 'brahma run') is already using <data home>`. Or, in the app, the engine banner reads "Engine running in terminal (brahma run). Brahma shows live state and your messages still go through; scheduling happens in the terminal. The engine service takes over when it stops."
 
 **Check.** Only one engine per data home may run: it holds an exclusive lock on `<data home>/orchestrator.lock`. Find the other one:
 
 ```text
-ps -ax | grep -E 'brahma run|Brahma\.app' | grep -v grep
+brahma engine status
 ```
 
-**Fix.** This is not an error. Decide which engine you want. To use the app, stop `brahma run` with Ctrl-C; the app takes over when the lock is released. To use the terminal, quit the app, then run `brahma run`. If no engine is running and the lock still refuses, the previous engine has not exited yet; wait for it, or find it with `ps` and end it. Never delete the lock file while an engine runs: two engines on one database would double-schedule agents.
+Its last line, `lock holder`, gives the process id of the engine that holds the lock.
 
-`brahma restore` also needs the lock free: quit the app and `brahma run` first.
+**Fix.** This is not an error. Decide which engine you want. To use the engine service, stop `brahma run` with Ctrl-C; the service takes over when the lock is released. To use the terminal, run `brahma engine stop`, then `brahma run`. Quitting the app is not enough: it leaves the service running. If the lock still refuses, the previous engine has not exited yet; wait for it, or run `brahma engine kill` if the service hangs. Never delete the lock file while an engine runs: two engines on one database would double-schedule agents.
+
+`brahma restore` also needs the lock. It pauses the service by itself, but it cannot move a `brahma run` in a terminal: stop that first, and quit the app.
+
+### The engine does not answer
+
+**What you see.** A `brahma engine` command says that the engine is busy, or did not answer; or the app says "No engine answers right now."
+
+**Check.**
+
+```text
+brahma engine status
+brahma engine logs --lines 100
+brahma engine logs --stderr
+```
+
+**Fix.** Commands that switch or restart the engine, and the app, try a busy engine again for `5` s before they say so, so wait a moment and try once more. If it is not running, `brahma engine start` starts it. If it hangs, `brahma engine kill` ends it and signals the processes it recorded; then start it again. After repeated crashes it stops starting itself: read the log, then press **Recheck** in the app or run `brahma engine start`.
 
 ### Keychain prompt loops
 

@@ -9,7 +9,7 @@ sidebar:
 
 A company is the unit Brahma governs and runs: one goal, one workspace repository and one org chart of agents that propose work, with the engine verifying it, merging it into main and bringing you what only you can decide. Each company has its own settings: usage mode, autonomy, profile, weight and reserve. Several companies can run at once under one engine and share its slots.
 
-You create a company with `brahma company create` or the app's New company sheet. The engine (`brahma run`, or the app) then schedules its agents.
+You create a company with `brahma company create` or the app's New company sheet. The engine then schedules its agents, with the app open or not.
 
 ## How it works
 
@@ -40,7 +40,7 @@ You create a company with `brahma company create` or the app's New company sheet
 | Database (`brahma.sqlite`), MCP configs | `~/Library/Application Support/Brahma/` | `BRAHMA_HOME` |
 | Company workspaces | `~/Brahma/<company-slug>/` | `BRAHMA_WORKSPACES` |
 
-Only one `brahma run` per data home is allowed (a lock on `orchestrator.lock`).
+Only one engine per data home is allowed, the service or a `brahma run` (a lock on `orchestrator.lock`).
 
 ## In the app
 

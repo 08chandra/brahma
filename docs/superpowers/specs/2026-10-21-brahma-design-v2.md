@@ -184,6 +184,33 @@ ideas, pairing, health holds) is an engine internal, visible read-only under
   holds `OrchestratorLock`; otherwise it is a live client that writes owner
   actions to the DB and retries the lock every 5 s.
 
+**After Plan R (2026-12).** The diagram above is how it was designed; this is
+what changed since:
+- **The app no longer holds the engine.** The Orchestrator runs in a service,
+  `brahma engine serve`, installed as a LaunchAgent (`dev.brahma.engine`) or
+  started by the app without launchd. `EngineHost` is gone; the app's
+  `EngineConnection` starts the service, connects to it and reconnects.
+  `brahma run` (= `brahma engine run`) is the same engine in a terminal, under
+  the same `orchestrator.lock`; the service waits while it holds the lock and
+  takes over when it stops.
+- **There is one Unix socket now**, `<data home>/run/engine.sock` (0600, path
+  at most 103 bytes), for control only: status, stop, pause, upgrade, load
+  secrets, and nudges. What asks the engine to change something carries the
+  owner's proof. The database is still the bus for everything else; turns and
+  `brahma mcp` never use the socket.
+- **Quitting the app leaves the engine running**, unless the owner chose to
+  stop it (⌥ Quit, Stop Engine and Quit).
+- **The service is the only migrator.** A newer app asks an older engine to
+  finish its running work and restart; the app opens the database after that.
+- **Commands that need the lock** (restore, `lab clear-taint`, trust-import)
+  pause the service and let it go on, instead of asking for the app to be quit.
+- **The wall between agents and the engine** is `(deny network*)` in Brahma's
+  own Seatbelt profile, with a named socket deny behind it (R-R1). A turn's
+  Bash runs under Claude Code's sandbox instead; only the owner's live canary
+  proves that one.
+
+Plan: `docs/superpowers/plans/2026-11-21-planR-restructure-service.md`.
+
 ### 3.2 Components (where they live)
 | Component | Target | Status |
 |---|---|---|

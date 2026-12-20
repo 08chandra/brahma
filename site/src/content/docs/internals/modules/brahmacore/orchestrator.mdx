@@ -20,7 +20,7 @@ import SourceLink from '../../../../../components/SourceLink.astro';
 
 ## How it connects
 
-- **Constructed by the CLI and the app.** `brahma run` and the app's `EngineHost` each take the `OrchestratorLock` and build an `Orchestrator(store:...)`.
+- **Constructed by the engine service and the CLI.** `brahma engine serve` and `brahma run` each take the `OrchestratorLock` and build an `Orchestrator(store:...)`. The app never does.
 - **Calls Scheduler and Work.** Per tick: `UsageGate.evaluateParts`, `Scheduler.select`, `ModePolicy.select`.
 - **Calls Sandbox and Turns.** Per turn: `SandboxScope.forTurn`, then `runner.run(request)` on a `TurnRequest`.
 - **Calls Engine, Memory, Handbook and Timers.** `Doctor.run` in the health step, `MemoryIngest.run` and `HandbookRefresh.run` per company, and `store.dueTimers` in the timers step.

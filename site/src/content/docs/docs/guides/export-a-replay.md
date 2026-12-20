@@ -2,7 +2,7 @@
 title: Export a replay
 description: "Write a redacted, self-contained HTML file that shows how items or a week went, to share outside Brahma."
 sidebar:
-  order: 11
+  order: 12
 ---
 
 ## Goal

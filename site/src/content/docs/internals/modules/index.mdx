@@ -13,6 +13,8 @@ One page per Swift target and per `BrahmaCore` area. The [architecture](/interna
 | Target | What it is | Page |
 | --- | --- | --- |
 | `BrahmaCore` | The library every other target links: engine, work system, store, sandbox. Split into 29 areas. | [BrahmaCore](/internals/modules/brahmacore/) |
+| `BrahmaService` | The engine service: its lock, socket and log, the LaunchAgent, waiting for running work. | [Architecture](/internals/architecture/#brahmaservice) |
+| `BrahmaEngineClient` | The client of the engine service, and pausing it for a command. | [Architecture](/internals/architecture/#brahmaengineclient) |
 | `BrahmaAppModel` | The Mac app's state, with no AppKit or SwiftUI import. | [BrahmaAppModel](/internals/modules/brahmaappmodel/) |
 | `BrahmaApp` | The SwiftUI views and the menu bar extra. | [BrahmaApp](/internals/modules/brahmaapp/) |
 | `BrahmaMapKit` | SpriteKit rendering of the live agent map. | [BrahmaMapKit](/internals/modules/brahmamapkit/) |

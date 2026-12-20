@@ -28,11 +28,11 @@ Before a sandboxed turn starts, its `claude` build, turn shape and your probe fi
 
 **Writing probes.** The `claude` CLI's permission rules deny `launchctl`, `security`, `osascript`, `open`, `crontab`, `at`, `sudo`, `screencapture` and `claude` by name. Write such probes in a form the rules do not match, such as an absolute path (`/bin/launchctl`) or `sh -c '...'`, or the canary fails them as not run. A probe must test something the sandbox is meant to stop. `osascript -e 'get name of ...'` of the Finder, for one, is answered locally by LaunchServices and is not an escape test; real Apple events are gated by macOS Automation consent.
 
-**The alert.** When a sandboxed agent cannot start, the sandbox-check alert names the first reason: a missing probe file, no probes (only comments or `# helper` lines), a probe line that failed, or a leak. It is answered when a pass is recorded for the waiting key.
+**The alert.** When a sandboxed agent cannot start, the sandbox-check alert names the first reason: a missing probe file, no probes (only comments or `# helper` lines), a probe line that failed, or a leak. A failed verdict stands until what failed has passed: the alert is answered when no failed key is left. A pass of another turn shape, or acknowledging the alert, does not clear it.
 
 ## In the app
 
-The sandbox-check alert appears as an engine alert in the company, quoting the first reason and each probe's summary (never a probe's output). It is resolved when a pass is recorded for the waiting key.
+The sandbox-check alert appears as an engine alert in the company, quoting the first reason and each probe's summary (never a probe's output). It is resolved when everything that failed has passed.
 
 ## From the CLI
 
@@ -43,6 +43,7 @@ The sandbox-check alert appears as an engine alert in the company, quoting the f
 
 ## What it does not do
 
+- **Only its live turn vouches for an agent's own Bash.** That Bash runs under the `claude` CLI's sandbox, not Brahma's. The model-free layer says nothing about it, so run `brahma canary run` yourself after a `claude` update.
 - **It checks only what your probe lines ask.** The canary is as thorough as the probes. A sandbox hole no probe tests is not found. Ultra's V-9 gate is pending for the same reason.
 - **The model-free layer does not vouch for agent turns.** It vouches for Brahma's own Seatbelt profile, the one around checks and previews. Only the second layer vouches for the turn's sandbox.
 - **It does not build fan-out shapes.** An Ultra (workflow) turn's shape is not built, so the canary reports `not run` for it.

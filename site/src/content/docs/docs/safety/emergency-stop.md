@@ -47,7 +47,7 @@ The emergency stop holds every company at once. Nothing new starts until you res
 - **It does not find strays.** A process an earlier Workspace or Full turn left running outside the recorded process groups is not signalled. Check `ps`.
 - **It does not revoke grants, clear taint or undo merges.** It holds the future; it does not rewind the past. Use `brahma grants revoke`, `brahma lab clear-taint` and a restore for those.
 - **It does not stop the `claude` CLI's own processes outside Brahma,** such as a `claude` session you started yourself.
-- **Stopped is not quit.** The engine keeps running and keeps the lock. To hand the data home to `brahma restore`, quit the app and `brahma run` as well.
+- **Stopped is not quit.** The engine keeps running and keeps the lock. To end the engine itself, run `brahma engine stop` (or press Ctrl-C in a `brahma run` terminal). `brahma engine stop` does not hold anything: when the engine starts again, agents work again.
 
 ## Related
 

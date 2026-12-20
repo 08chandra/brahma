@@ -223,7 +223,7 @@ const next = [
             </dl>
           </Panel>
           <p class="prose">
-            <code>brahma run</code> and the app run the probe themselves when there is no passing one for your{' '}
+            The engine runs the probe itself when there is no passing one for your{' '}
             <code>claude</code> version from the last 24 hours. See <a href="/docs/cli/owner/init/">owner init</a> and{' '}
             <a href="/docs/cli/doctor/">doctor</a>.
           </p>
@@ -283,9 +283,10 @@ const next = [
           <Code code={runSh} lang="sh" title="run.sh" wrap hangingIndent={4} />
           <Code code={watchSh} lang="sh" title="watch.sh" wrap hangingIndent={4} />
           <p class="prose">
-            In the terminal, <code>brahma run</code> prints a line for each state change, turn and message. The app runs
-            the same engine: while <code>brahma run</code> holds it, the app shows a banner and takes over when the
-            terminal engine stops. Reference: <a href="/docs/cli/run/">run</a> · <a href="/docs/cli/log/">log</a> ·{' '}
+            In the terminal, <code>brahma run</code> prints a line for each state change, turn and message. With the app you
+            do not need it: the app starts the engine as a service, which keeps running when you quit the app. While{' '}
+            <code>brahma run</code> holds the engine, the app shows a banner, and the service takes over when the terminal
+            engine stops. See <a href="/docs/guides/run-the-engine/">Run the engine</a>. Reference: <a href="/docs/cli/run/">run</a> · <a href="/docs/cli/log/">log</a> ·{' '}
             <a href="/docs/cli/inbox/">inbox</a> · <a href="/docs/cli/status/">status</a>
           </p>
           <h3 class="sub label">Where to look in the app</h3>

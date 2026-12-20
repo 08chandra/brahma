@@ -24,7 +24,7 @@ Everything that copies the engine's state somewhere else and brings it back. `Ba
 - **Called by Timers.** The system timer registry binds `backup.hourly`, `backup.repos`, `backup.home` and `backup.targets` to the jobs in `BackupJobs`, each run with a `TimerContext`.
 - **Called by Orchestrator.** The engine owns the `WALShipper` and, at start, reads the restore marker through `BackupService.restoreMarker`.
 - **Called by the CLI.** `brahma backup` commands construct `BackupService` directly for manual snapshots and listings.
-- **Calls Handbook and Orchestrator.** A company export writes the handbook mirror through `HandbookExporter.export`; a restore takes the `OrchestratorLock` so no engine runs during the swap.
+- **Calls Handbook and Orchestrator.** A company export writes the handbook mirror through `HandbookExporter.export`; a restore pauses the engine service and takes the `OrchestratorLock`, so no engine runs during the swap.
 - **Calls Util.** `HomeFiles` opens every directory under the data home with `EngineFiles`' descriptor-relative walk.
 
 <ModuleFacts module="BrahmaCore" area="Backup" />

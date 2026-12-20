@@ -7,7 +7,7 @@ sidebar:
 
 ## What it is
 
-Backups live under `<data home>/backups/` and are made by the engine (the app, or `brahma run`) while it runs. They cover the database and the data home's files, and each company's repository as a git bundle. A restore puts a database snapshot back, and carries forward the few things that must never roll back: revocations, taint marks and the stricter of each security setting.
+Backups live under `<data home>/backups/` and are made by the engine while it runs, with the app open or not. They cover the database and the data home's files, and each company's repository as a git bundle. A restore puts a database snapshot back, and carries forward the few things that must never roll back: revocations, taint marks and the stricter of each security setting.
 
 ## How it works
 
@@ -27,7 +27,7 @@ A snapshot that fails its check is deleted and nothing is pruned. A failed backu
 
 **What is included.** The data-home snapshot holds everything under the data home (archives, transcripts, role cards, company files) except `run/`, `backups/`, `tmp/`, `cache/`, `owner/` and `secrets/`, SQLite `-wal`, `-shm` and `-journal` files, `*.lock` files and the live `brahma.sqlite` (which has its own snapshots). SQLite files in it are integrity-checked copies. Links are never followed. Workspaces are backed up only as their git history (the bundles).
 
-**Restore.** Quit the app and `brahma run` first.
+**Restore.** Quit the app and stop `brahma run` first. The engine service can stay: the restore pauses it, and it goes on with the restored database.
 
 ```text
 brahma restore --list                  the database snapshots, newest first (also: brahma backup list)

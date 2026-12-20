@@ -15,7 +15,7 @@ A profile is the set of limits an agent turn runs under. Every company has one, 
 | `workspace` | A tool allow-list (shell, file tools, company tools) started in the workspace. | Runs as your user. **Not a sandbox.** |
 | `full` | Every permission check bypassed. | Runs as your user, anywhere. |
 
-The engine (`brahma run`, or the app) applies the profile to every turn it starts.
+The engine applies the profile to every turn it starts.
 
 ## How it works
 

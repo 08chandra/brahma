@@ -64,9 +64,9 @@ const nodes: Node[] = [
   // Brahma.app
   { id: 'app-views', x: 12, y: 30, w: 200, label: 'BrahmaApp', sub: 'SwiftUI views · menu bar' },
   { id: 'app-map', x: 92, y: 78, w: 120, label: 'BrahmaMapKit', sub: 'SpriteKit agent map' },
-  { id: 'app-model', x: 12, y: 126, w: 200, label: 'BrahmaAppModel', sub: 'AppModel · EngineHost' },
+  { id: 'app-model', x: 12, y: 126, w: 200, label: 'BrahmaAppModel', sub: 'AppModel · EngineConnection' },
   // brahma CLI
-  { id: 'cli-run', x: 268, y: 30, w: 200, label: 'brahma run', sub: 'the engine in a terminal' },
+  { id: 'cli-run', x: 268, y: 30, w: 200, label: 'brahma engine serve', sub: 'the service · or brahma run' },
   { id: 'cli-cmd', x: 268, y: 78, w: 200, label: 'brahma <command>', sub: 'owner commands · exit when done' },
   // Child processes
   { id: 'turn', x: 524, y: 30, w: 188, label: 'claude -p', sub: 'one agent turn · stream-json' },
@@ -93,9 +93,9 @@ const edges: Edge[] = [
   { d: 'M42 60 V125' },
   { d: 'M152 108 V125' },
   // processes → the library
-  { d: 'M170 156 V251' }, // AppModel/EngineHost hosts the Orchestrator while it holds the lock
+  { d: 'M212 141 H230 V38 H267', dashed: true }, // EngineConnection talks to the engine service over its socket
   { d: 'M60 156 V347' }, // AppModel holds a Store
-  { d: 'M268 45 H240 V251' }, // brahma run builds the Orchestrator
+  { d: 'M268 45 H240 V251' }, // brahma engine serve (or brahma run) builds the Orchestrator
   { d: 'M284 108 V347' }, // owner commands open the Store
   // inside the library
   { d: 'M268 267 H299' }, // Orchestrator → runner.run
@@ -117,7 +117,7 @@ const edges: Edge[] = [
 
 const legend = [
   { kind: 'solid', label: 'in-process call' },
-  { kind: 'dashed', label: 'spawns · stdio' },
+  { kind: 'dashed', label: 'process boundary' },
   { kind: 'accent', label: 'the one engine' },
   { kind: 'boundary', label: 'OS sandbox' },
 ];
@@ -140,7 +140,8 @@ const legendBacking = (label: string) => Math.round(label.length * 6.7 + 10);
       <title id="arch-title">How Brahma's processes, library and database fit together</title>
       <desc id="arch-desc">
         Three kinds of process sit over one library. The Mac app (BrahmaApp views, BrahmaMapKit's agent map,
-        BrahmaAppModel) and the brahma CLI (brahma run, owner commands) both link BrahmaCore. In BrahmaCore one
+        BrahmaAppModel) and the brahma CLI (the engine service or brahma run, owner commands) both link BrahmaCore;
+        the app talks to the engine service over a socket. In BrahmaCore one
         Orchestrator actor per machine calls the Scheduler, the Turns area and the Store; Turns compile each
         turn's Sandbox scope. The Orchestrator's TurnRunner spawns a claude -p child process for each agent turn,
         whose Bash runs through a shell prefix (sandbox-exec) and which spawns brahma mcp over stdio; brahma mcp

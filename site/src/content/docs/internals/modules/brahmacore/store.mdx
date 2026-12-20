@@ -21,7 +21,7 @@ import SourceLink from '../../../../../components/SourceLink.astro';
 
 ## How it connects
 
-- **Opened by the CLI, the app and the engine.** `openStore()` in the CLI, `reopenStore()` in the app model and `Orchestrator(store:)` in both hosts share one `Store`.
+- **Opened by the CLI, the app and the engine.** `openStore()` in the CLI, `reopenStore()` in the app model and `Orchestrator(store:)` in the engine each open the one database; only the engine service migrates it.
 - **Called by MCP.** `CompanyTools` writes straight to the store after checking `turnCredentialIsLive`.
 - **Calls Model.** Every operation fetches and persists the model records.
 - **Calls the other areas.** The store's topic files call out rather than in: `MessageRouter` for DMs, `KBAccess` for handbook reads, `Grants.validate` for grants, `WorkPolicy` for who may change an item, `SandboxedCheckRunner` for the smoke check, `GitWorkspace` for the installed git, and `MemoryIngestDoc` for indexing.

@@ -2,7 +2,7 @@
 title: Connect an MCP client
 description: "Pair your own MCP client with Brahma, so it can read your companies and propose work. What it can do, what it can never do, and how to run it safely."
 sidebar:
-  order: 10
+  order: 11
 ---
 
 ## Goal

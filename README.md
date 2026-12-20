@@ -31,12 +31,12 @@ A native SwiftUI app (dark ops-console look) over the same engine.
 - It uses the same data as the CLI (`BRAHMA_HOME`, `BRAHMA_WORKSPACES`).
 - The engine runs as a service (`brahma engine serve`), not inside the app. The app connects to it, starts it when none
   runs, and reconnects if it restarts. Settings › Engine shows its state, holds, doctor and log, and installs it as a
-  login service (`brahma engine install`: it then starts at login and restarts after a crash, with the app open or not).
-  Without the login service the app runs it unmanaged while it is open. While `brahma run` holds the engine lock the
-  service waits, and the app shows a banner; the service takes over when the terminal engine stops.
+  login service. Without the login service the app starts it itself. While `brahma run` holds the engine lock the
+  service waits, and the app shows a banner; the service takes over when the terminal engine stops. See
+  [Running the engine](#running-the-engine).
 - Closing the window keeps Brahma running in the menu bar (pause/resume companies, open, quit). Quit Brahma leaves the
-  engine running, so agents keep working; ⌥ Quit (or Stop Engine and Quit in the menu bar) stops it first (in-flight turns
-  are interrupted and the agents return to ready).
+  engine running, so agents keep working; ⌥ Quit (or Stop Engine and Quit in the menu bar) stops it first, and asks when
+  work is running (in-flight turns are interrupted and the agents return to ready).
 - `BRAHMA_CLAUDE` overrides the `claude` path; otherwise `claude` is found on the PATH read from your login shell.
 
 ## Commands
@@ -44,7 +44,7 @@ A native SwiftUI app (dark ops-console look) over the same engine.
 ```
 brahma company create <name> --goal <text>      prints id + workspace path
 brahma company create <name> --goal <text> --from-repo <folder|https-url>   start from an existing repo
-brahma company trust-import <name> [--yes]      show, then (--yes) lift, an imported repo's taint (owner only, engine stopped)
+brahma company trust-import <name> [--yes]      show, then (--yes) lift, an imported repo's taint (owner only)
 brahma company list
 brahma company pause|resume <name>
 brahma company mode <name> low|balanced|max     concurrency: 2 / 6 / hard cap
@@ -58,12 +58,14 @@ brahma search <company> <query>
 brahma status                                   agents, blockers, last turn, usage
 brahma pause|wake|kill <company> <handle>
 
-brahma run [--hard-cap 16] [--profile workspace|full]
+brahma engine status|start|stop|restart|logs    the engine service (see "Running the engine")
+brahma run [--hard-cap 16] [--profile workspace|full]   the engine in this terminal instead
 ```
 
-`brahma run` is the orchestrator: keep it running in a terminal. It prints every activity event as
-`HH:mm:ss [company] text`. Ctrl-C stops in-flight turns, records them as interrupted, returns the agents to
-`ready` and exits 0. Only one `brahma run` per data home is allowed (a lock on `orchestrator.lock`).
+The engine normally runs as a service; `brahma run` (the same as `brahma engine run`) runs it in a terminal instead. It
+prints every activity event as `HH:mm:ss [company] text`. Ctrl-C stops in-flight turns, records them as interrupted,
+returns the agents to `ready` and exits 0. Only one engine per data home is allowed (a lock on `orchestrator.lock`), and
+`brahma run` refuses to start while the service runs: `brahma engine stop` first.
 
 - `pause` on a running agent lets its current turn finish, then it sleeps. `wake` clears the pause.
 - `kill` is permanent. If the agent is mid-turn in a running orchestrator, that turn is allowed to finish and is
@@ -90,6 +92,76 @@ An ntfy token is only sent to the server it was set for: changing the server or 
 Urgent alerts go at once; the rest wait out quiet hours and arrive as at most one alert every 5 minutes, 30 per day.
 
 `brahma mcp` is internal: each agent turn launches it as that agent's company-tools MCP server.
+
+## Running the engine
+
+The engine is a program of its own, `brahma engine serve`. The app and the CLI are its clients: they talk to it over a
+socket in the data home, and to the database. Closing or quitting the app does not stop it.
+
+```
+brahma engine status                 installed, running, socket, lock holder, holds
+brahma engine start                  start it
+brahma engine stop                   stop it now: running turns are interrupted and recorded
+brahma engine restart [--now]        restart it
+brahma engine logs [-f] [--lines 50] [--stderr]   its log, or what the process printed
+brahma engine install [--now]        install it as a login service and start it
+brahma engine uninstall [--now]      stop it and remove the login service
+brahma engine autostart on|off       start it at login, or not
+brahma engine kill                   kill one that hangs, and signal the processes it recorded
+brahma engine run                    the engine in this terminal (the same as `brahma run`)
+```
+
+All but `status` and `logs` are the owner's. `brahma engine stop` stops the engine; `brahma stop` is the emergency stop,
+which holds every company and leaves the engine running.
+
+**Login service.** Settings › Engine › Install, or `brahma engine install`, hands the engine to launchd: it starts when you
+log in and is started again after a crash, with the app open or not. macOS lists it in System Settings › General › Login
+Items, where you can turn it off; the app then starts the engine itself. An engine you stopped stays stopped until you
+start it, open the app again or log in. Its label is `dev.brahma.engine`, with a suffix for a data home other than the
+default one.
+
+**Quitting.** Quit Brahma (⌘Q, the app menu, the menu bar, the Dock) leaves the engine running, so agents keep working. To
+stop it too, hold ⌥ and click Quit, or use Stop Engine and Quit in the menu bar. When work is running this asks first. A
+logout, restart or shutdown never asks; the engine ends with your session, and work that was running is recorded as
+interrupted at its next start. With the app open or not, turns on your own subscription wait while nobody has touched the Mac
+for 30 minutes, unless the company has your opt-in (see [Billing and models](#billing-and-models)).
+
+**Switching or restarting it waits for running work.** `install`, `uninstall`, `restart` and the same buttons in Settings ›
+Engine hold the engine (nothing new starts) until running turns, checks, merges and releases have finished, for at most 10
+minutes. After that nothing is changed and you choose again; `--now`, or Interrupt in the app, does not wait. An engine too
+busy to take the connection is tried again for 5 s, and then reported as busy.
+
+**Updates.** When a newer app finds an older engine, it asks the engine to restart. The engine finishes its running work,
+starts nothing new, and restarts on the new version, which then updates the database. Every build that `scripts/make-app.sh`
+stamps counts as a version, so opening a rebuilt app does this to the running engine each time. An older app never replaces
+a newer engine: it says that it needs an update.
+
+**Commands that need the engine out of the way** (restoring a backup, `brahma lab clear-taint`, `brahma company
+trust-import`, the hosting probe) pause the service themselves and let it go on afterwards. They cannot move a `brahma run`
+in a terminal: stop that one first.
+
+**Logs.** `<data home>/logs/engine.log`, started afresh over 20 MB with 3 old ones kept; `engine.stderr.log` beside it holds
+what the process printed. Settings › Engine shows the log too.
+
+**Keychain.** The engine reads secrets without asking. After a rebuild macOS may no longer let it: agents are then held and
+the app shows Load secrets. macOS asks for each item on behalf of `brahma`, the helper inside the app. Answer **Allow**, not
+Always Allow.
+
+**Data home path.** The socket is `<data home>/run/engine.sock`, and macOS allows 103 bytes for that path. A longer
+`BRAHMA_HOME` is refused with a message that names it.
+
+**What keeps agents away from the engine.** Commands that Brahma itself runs under Seatbelt (checks, previews, release and
+smoke runs, probes, the canary's model-free layer, helpers) start from `(deny network*)`: that is the wall. A second rule
+denies every engine's socket by name, in case a later rule opens more than it should. A turn's own Bash does not run under
+that profile but under Claude Code's sandbox, which Brahma tells to allow no Unix sockets (`allowAllUnixSockets: false`).
+Only the canary's live turn, which you run, proves that this holds.
+
+**The sandbox canary after an update.** Its probes now include the engine's socket, so the passes recorded before this
+version no longer count: the canary runs once more for each turn shape before sandboxed agents start. A failed verdict
+stands until what failed has passed: a pass of another turn shape, or acknowledging the alert, does not clear it.
+
+**Processes.** `pgrep` and `pkill` do not work inside Brahma's sandbox: both ask a system service that the sandbox blocks. A
+check script that needs to stop what it started should keep the pid (`server & pid=$!; …; kill "$pid"`).
 
 ## Work system
 
@@ -587,7 +659,7 @@ When the engine commits an agent's work it leaves out, and reports, any symbolic
 points outside the checkout: repositories that use such links need them rewritten.
 
 `brahma doctor` checks the installed Claude Code CLI (version, required flags, a real haiku probe turn, and that
-`--resume` keeps the role prompt). `brahma run` and the app require a passing probe, reused for 24 h per CLI version.
+`--resume` keeps the role prompt). The engine requires a passing probe, reused for 24 h per CLI version.
 
 **Owner key and MCP turn tokens.** Owner-write CLI commands (including `doctor`) refuse to run unless
 `<data home>/owner.key` (mode 0600) hashes to the SHA-256 held in the Keychain (service `dev.brahma.owner`, account =
@@ -793,7 +865,7 @@ CTO (or the CEO) gets a ready spike to survey the repo and propose its check, pr
 imported is outside content: until you trust it, every turn of the company (work, plan, review, audit, and your own
 `brahma ext try` trials there) is tainted at launch (`import: <host>`, `import: local` for a folder), so decisions, owner requests, sprint plans, preview, smoke and
 deploy config, deploy proposals and review verdicts are off. `brahma company trust-import <co>` shows the source, the
-imported commit and the secret scan's result; with `--yes` (the engine stopped, after reading the repo or the survey) it
+imported commit and the secret scan's result; with `--yes` (after reading the repo or the survey; it pauses the engine) it
 lifts the mark and ends every tainted session. Agents' labs stay marked until `brahma lab clear-taint <co>`, which refuses
 while the import mark stands (only trust-import ends it). Every new import is tainted again, even of a repo you trusted
 before.
@@ -1282,7 +1354,7 @@ builds from before that change may have left such blobs in `.git/objects` until 
 
 ## Backups
 
-Backups live under `<data home>/backups/` and are made by the engine (the app, or `brahma run`) while it runs:
+Backups live under `<data home>/backups/` and are made by the engine (the service, or `brahma run`) while it runs:
 
 | What | When | Kept |
 | --- | --- | --- |
@@ -1303,7 +1375,8 @@ copies. Links are never followed. Secrets and the owner key are never backed up.
 git history (the bundles): uncommitted files in a workspace are not, and neither are agent labs (separate repositories
 under `.brahma/labs`) or other `.brahma` state outside the workspace's git history.
 
-**Restore.** Quit the app and `brahma run` first.
+**Restore.** Quit the app and stop `brahma run` first. The engine service can stay: the restore pauses it, and it goes
+on with the restored database.
 
 ```
 brahma restore --list                  the database snapshots, newest first (also: brahma backup list)

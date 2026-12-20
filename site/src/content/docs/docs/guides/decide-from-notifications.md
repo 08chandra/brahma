@@ -2,7 +2,7 @@
 title: Decide from notifications
 description: "Turn on Approve and Deny in macOS notifications for plain decisions, and know which asks never get them."
 sidebar:
-  order: 12
+  order: 13
 ---
 
 ## Goal

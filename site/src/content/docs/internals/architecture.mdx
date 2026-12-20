@@ -7,7 +7,7 @@ sidebar:
 
 import ArchitectureDiagram from '../../../components/ArchitectureDiagram.astro';
 
-Brahma is one Swift package. One library, `BrahmaCore`, has the engine, the work system, the store and the sandbox. Two executables link it: the Mac app and the `brahma` CLI. Every process reads and writes the same SQLite database, so the database is the message bus: there is no socket between the app, the CLI and the agents' tools.
+Brahma is one Swift package. One library, `BrahmaCore`, has the engine, the work system, the store and the sandbox. Two executables link it: the Mac app and the `brahma` CLI, which is also the engine service (`brahma engine serve`). Every process reads and writes the same SQLite database, so the database is the message bus. The engine service has one Unix socket in the data home, for control only (status, stop, pause, update); agents' tools never use it.
 
 <ArchitectureDiagram>
   Boxes are Swift targets, BrahmaCore areas or processes. Solid wires are in-process calls; dashed wires cross a process boundary. Accent: the one engine per machine.
@@ -19,7 +19,7 @@ The library every other target links. Its source is split into 29 areas: 28 dire
 
 ### Orchestrator
 
-One actor per machine, across every company. At start it recovers turns an earlier engine left running. Each tick it reaps leases, sweeps reviews, asks and timers, applies the usage gate and the turn budget, then starts turns for the agents the scheduler picks; each turn runs as a child task. A lock file (`OrchestratorLock`) keeps two engines from running against one data home: the app embeds the orchestrator while it holds the lock, and `brahma run` takes the same lock in a terminal. Page: [Orchestrator](/internals/modules/brahmacore/orchestrator/).
+One actor per machine, across every company. At start it recovers turns an earlier engine left running. Each tick it reaps leases, sweeps reviews, asks and timers, applies the usage gate and the turn budget, then starts turns for the agents the scheduler picks; each turn runs as a child task. A lock file (`OrchestratorLock`) keeps two engines from running against one data home: the engine service holds it, and `brahma run` takes the same lock in a terminal, while the service waits. Page: [Orchestrator](/internals/modules/brahmacore/orchestrator/).
 
 ### Scheduler
 
@@ -45,7 +45,7 @@ What a turn may touch (`SandboxScope`), compiled into the settings file and shel
 
 ### BrahmaAppModel
 
-The app's state, with no AppKit or SwiftUI import. `AppModel` holds a `Store` and polls it into an immutable `Snapshot` the views render. `EngineHost` acquires the orchestrator lock and runs the orchestrator inside the app; when `brahma run` holds the lock, the app is a live client and retries. Pages: [BrahmaAppModel](/internals/modules/brahmaappmodel/), [API](/api/brahmaappmodel/documentation/brahmaappmodel/).
+The app's state, with no AppKit or SwiftUI import. `AppModel` holds a `Store` and polls it into an immutable `Snapshot` the views render. `EngineConnection` is the app's side of the engine service: it starts the service, connects to its socket, reconnects after a restart and reports its state. The app never runs the orchestrator itself. Pages: [BrahmaAppModel](/internals/modules/brahmaappmodel/), [API](/api/brahmaappmodel/documentation/brahmaappmodel/).
 
 ### BrahmaApp
 
@@ -57,7 +57,17 @@ SpriteKit rendering of the live agent map and the only target besides the app th
 
 ## The CLI
 
-`brahma` is the second executable over the same library. Owner commands (`brahma status`, `brahma items`, `brahma say`, …) open the store, do their work and exit. `brahma run` builds an orchestrator and runs it in the terminal under the same lock the app uses. `brahma mcp` is the company tools server, one process per turn. The [CLI reference](/docs/cli/) is generated from `brahma --help`. Page: [brahma](/internals/modules/brahma-cli/).
+`brahma` is the second executable over the same library. Owner commands (`brahma status`, `brahma items`, `brahma say`, …) open the store, do their work and exit. `brahma engine serve` is the engine service: launchd or the app starts it, and it keeps running when the app quits. `brahma run` runs an orchestrator in the terminal under the same lock. `brahma mcp` is the company tools server, one process per turn. The [CLI reference](/docs/cli/) is generated from `brahma --help`. Page: [brahma](/internals/modules/brahma-cli/).
+
+## The engine service
+
+### BrahmaService
+
+`EngineService` takes the service lock, opens the database (it is the only process that migrates it), waits for the orchestrator lock, runs the orchestrator and answers the socket. `ServiceInstaller` writes and loads the LaunchAgent. `EngineDrain` lets running work finish before an install, a restart or a removal.
+
+### BrahmaEngineClient
+
+The wire messages, the client the app and the CLI use, and `EngineSuspension`: commands that need the orchestrator lock, such as a restore, pause the service around their work.
 
 ## Platform targets
 

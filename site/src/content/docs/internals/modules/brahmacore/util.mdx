@@ -24,7 +24,7 @@ Small pieces the library stands on. `AwakeTime` is the one clock every timeout c
 - **Called by Backup, Resources and Work.** `HomeFiles`, `ContentVault` and `ProgressFile` all go through `EngineFiles`.
 - **Called by Verify and Safety.** `ProcessCheckRunner` and `SleepGuard` count on `AwakeTime`.
 - **Called by Extensions.** Package tree hashes are `SHA256.hex`.
-- **Implemented by BrahmaKeychain and used by the CLI and the app.** `PlatformOwnerKeyStore` picks the `OwnerKeyStore`; owner commands pass `OwnerKey.verify`, and the app's engine host holds the store.
+- **Implemented by BrahmaKeychain and used by the CLI and the app.** `PlatformOwnerKeyStore` picks the `OwnerKeyStore`; owner commands pass `OwnerKey.verify`, and the app's `EngineConnection` holds the store.
 
 <ModuleFacts module="BrahmaCore" area="Util" />
 

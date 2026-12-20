@@ -1,18 +1,18 @@
 ---
 title: Run from the terminal
-description: "Run the engine with brahma run instead of the app, cap concurrency and profile, and use status, inbox, log, say, why, stop and resume from a second terminal."
+description: "Run the engine with brahma run instead of the service, cap concurrency and profile, and use status, inbox, log, say, why, stop and resume from a second terminal."
 sidebar:
-  order: 8
+  order: 9
 ---
 
 ## Goal
 
-Run the engine in a terminal, watch what it does, and steer the companies from a second terminal.
+Run the engine in a terminal, watch what it does, and steer the companies from a second terminal. You do not have to: normally the engine runs as a service in the background, and `brahma engine status`, `start`, `stop` and `logs` control it from any terminal. See [Run the engine](/docs/guides/run-the-engine/).
 
 ## Before you start
 
 - The `claude` CLI is installed and `brahma doctor` passes. `brahma run` refuses to start without a passing report and says `Run 'brahma doctor' for details.`
-- The app is not running the engine. Only one engine per data home may run; if the app holds the lock, `brahma run` prints `another Brahma engine (the Brahma app or 'brahma run') is already using <data home>`. Quit the app first. The app may be open while `brahma run` holds the lock: it then shows live state and a banner, and takes over when `brahma run` stops.
+- The engine service is not running. Only one engine per data home may run; while the service runs, `brahma run` refuses and says so. Run `brahma engine stop` first; quitting the app is not enough, as it leaves the service running. The app may be open while `brahma run` holds the lock: it then shows live state and a banner, and the service takes over when `brahma run` stops.
 - You have two terminals: one for `brahma run`, one for everything else.
 
 ## Steps
@@ -60,7 +60,7 @@ Run the engine in a terminal, watch what it does, and steer the companies from a
    ```
 
 :::caution
-`brahma stop` halts every agent, check, preview and deploy in all companies at once, and nothing runs until `brahma resume`. Pressing Ctrl-C in the `brahma run` terminal only ends this engine process: the app takes over if it is open, and nothing is marked stopped.
+`brahma stop` halts every agent, check, preview and deploy in all companies at once, and nothing runs until `brahma resume`. Pressing Ctrl-C in the `brahma run` terminal only ends this engine process: a waiting engine service takes over, and nothing is marked stopped.
 :::
 
 ## Check it worked
@@ -73,6 +73,7 @@ Each company is listed with its agents and `inbox: <n> waiting`. The `brahma run
 
 ## Related
 
+- [Run the engine](/docs/guides/run-the-engine/): the service, quitting and updates
 - [Modes and pacing](/docs/concepts/modes-and-pacing/): usage modes, the plan tier and how many turns run at once
 - [Profiles](/docs/safety/profiles/): what `--profile` narrows
 - [Emergency stop](/docs/safety/emergency-stop/): `brahma stop` and `brahma resume`

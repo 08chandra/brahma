@@ -2,7 +2,7 @@
 title: Back up and restore
 description: "Take a verified snapshot now, add an off-machine folder target and copy to it, then restore from a snapshot: dry run first, review what the restore carried forward, accept main and resume."
 sidebar:
-  order: 9
+  order: 10
 ---
 
 ## Goal
@@ -14,7 +14,7 @@ Have a snapshot you took yourself, a copy of the backups outside the Mac, and a 
 - `brahma backup` and `brahma restore` are owner commands.
 - The engine makes backups on its own while it runs: a database snapshot every hour, a repository bundle and a data-home snapshot daily, and a copy to every target daily. This guide covers what you do by hand.
 - For the off-machine target you need an existing, writable folder outside Brahma's data and workspaces: a folder on an external drive or a mounted share. Backups land under `<path>/<hostname>/`.
-- To restore, the engine must not be running: quit the app and stop `brahma run` first.
+- To restore, quit the app and stop any `brahma run` first. The engine service can stay: the restore pauses it.
 
 ## Steps
 
@@ -60,7 +60,7 @@ Have a snapshot you took yourself, a copy of the backups outside the Mac, and a 
 
    The current database is kept next to it as `brahma.sqlite.pre-restore-<time>`. The CLI lists each setting it kept stricter and each row it brought back; read that list.
 
-7. End the stop, then start the engine again (the app, or `brahma run`). A restore comes back stopped: nothing runs until you resume, and the engine re-adopts the repositories after the resume.
+7. End the stop. The engine service went on by itself after the restore; if you use `brahma run`, start it again. A restore comes back stopped: nothing runs until you resume, and the engine re-adopts the repositories after the resume.
 
    ```text
    brahma resume
