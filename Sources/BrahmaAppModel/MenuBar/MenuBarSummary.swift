@@ -90,7 +90,7 @@ public struct MenuBarSummary: Equatable, Sendable {
     private static func engineLine(_ status: EngineStatus?) -> String {
         switch status {
         case .service?: "Engine: running"
-        case .waitingForLock?: "Engine: running in terminal (brahma run)"
+        case .waitingForLock?: EngineHeldText.menu
         case .starting?: "Engine: starting…"
         case .suspended(let reason)?: "Engine: paused — \(reason)"
         case .stopping?: "Engine: stopping…"

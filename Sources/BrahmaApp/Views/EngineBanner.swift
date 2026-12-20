@@ -72,7 +72,7 @@ struct EngineBanner: View {
             switch engine {
             case .waitingForLock:
                 bar(color: BrahmaTheme.ready, icon: "terminal") {
-                    Text(verbatim: "Engine running in terminal (brahma run). Brahma shows live state and your messages still go through; scheduling happens in the terminal. The engine service takes over when it stops.")
+                    GatedText(EngineHeldText.banner)
                 }
             case .failed:
                 bar(color: BrahmaTheme.warning, icon: "exclamationmark.triangle.fill") {
