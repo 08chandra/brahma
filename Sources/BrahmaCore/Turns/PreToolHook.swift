@@ -9,9 +9,9 @@ import Foundation
 /// - `Workflow` on any non-Ultra turn;
 /// - any of them while the session is tainted.
 public enum PreToolHook {
-    /// When Claude Code cuts the hook off, in seconds; the call is then blocked. The hook reads one flag and one database row
-    /// (milliseconds), so the time is for a loaded Mac to start it.
-    public static let cutOff = 15
+    /// How long the hook may take, in awake seconds; past it the answer is a denial. It reads one flag, one folder and one database
+    /// row (milliseconds), so the time is for a loaded Mac.
+    public static let deadline: Double = 10
 
     public enum Decision: Equatable, Sendable {
         case allow
@@ -87,6 +87,16 @@ public enum PreToolHook {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return (try? encoder.encode(value)).map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    /// `brahma hook pre-tool`: `run` under a deadline (`HookDeadline`), at which the hook denies the call and ends. So what Claude
+    /// Code does with a hook it cuts off itself is never what decides. A denial that cannot be written exits 2, which blocks too.
+    public static func answer(deadline: Double = PreToolHook.deadline, input: () -> Data, context: () -> Context) -> String? {
+        HookDeadline.run(deadline, expired: {
+            guard let denial = output(.deny("Brahma: this call could not be checked in \(Int(deadline)) s; try again")) else { return 2 }
+            let bytes = Array((denial + "\n").utf8)
+            return bytes.withUnsafeBytes { write(STDOUT_FILENO, $0.baseAddress, $0.count) } == bytes.count ? 0 : 2
+        }) { run(stdin: input(), context: context()) }
     }
 
     /// Reads the hook input; input it cannot read fails closed.

@@ -11,7 +11,8 @@ import Foundation
 /// PreToolUse hook would fail open (1b fix round 1, C1); an exec-form hook is run directly. `onFailure: "block"` keeps a hook
 /// that cannot run from letting the call through. Both verified live on 2.1.312 (`Doctor.minimumVersion`). `timeout` is in
 /// seconds (Claude Code's own default is 600); by its documentation a hook cut off there has failed, so `onFailure` applies
-/// (`LiveSandboxProbeTests` (f), run by the owner, checks that).
+/// (`LiveSandboxProbeTests` (f), run by the owner, checks that). Until it has been seen the pre-tool hook sets none: it answers
+/// by its own deadline instead (`PreToolHook.answer`).
 public struct HookCommand: Codable, Equatable, Sendable {
     public var type: String
     /// The executable (one path, no shell words).

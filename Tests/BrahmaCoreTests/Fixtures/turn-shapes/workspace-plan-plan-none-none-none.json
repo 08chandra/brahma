@@ -153,7 +153,6 @@
               ],
               "command" : "/usr/local/bin/brahma",
               "onFailure" : "block",
-              "timeout" : 15,
               "type" : "command"
             }
           ],
@@ -323,5 +322,5 @@
     "plansDirectory" : "<WS>/.brahma/plans/<KEY>",
     "workflowKeywordTriggerEnabled" : false
   },
-  "shape" : "f388b51db084f766"
+  "shape" : "4e00a5f8a316ef3f"
 }

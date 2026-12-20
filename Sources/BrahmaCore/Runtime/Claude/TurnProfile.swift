@@ -306,8 +306,7 @@ public enum TurnProfileCompiler {
     /// Task 10 adds the session's taint sources: `--taint-file <flag> --db <db> --agent <id>`.
     public static func preToolHook(executable: String, mode: WorkMode, subagents: Bool, taint: [String] = []) -> HookMatcher {
         HookMatcher(matcher: hookMatcher, hooks: [HookCommand(
-            command: executable, args: ["hook", "pre-tool", "--mode", mode.rawValue] + (subagents ? ["--subagents"] : []) + taint,
-            timeout: PreToolHook.cutOff)])
+            command: executable, args: ["hook", "pre-tool", "--mode", mode.rawValue] + (subagents ? ["--subagents"] : []) + taint)])
     }
 
     /// The pre-tool hook's taint arguments of a request (Task 10; none when the request names no taint sources).

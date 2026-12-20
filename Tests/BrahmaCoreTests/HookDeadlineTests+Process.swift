@@ -70,6 +70,21 @@ import Glibc
         #expect(h.decide(h.eng) == TaintPolicy.refusal(tool: "decide", source: TaintPolicy.uncheckedSource))
     }
 
+    /// The pre-tool hook answers with a denial at its deadline: it never waits for Claude Code to cut it off.
+    @Test func aPreToolHookThatHangsDenies() async throws {
+        let h = try Home()
+        let hanging = try Hook(h, h.eng, pre: true)
+        hanging.process.waitUntilExit()
+        #expect(hanging.process.terminationReason == .exit); #expect(hanging.process.terminationStatus == 0)
+        let answer = try JSONDecoder().decode(JSONValue.self, from: hanging.output.fileHandleForReading.readDataToEndOfFile())
+        let decision = answer.objectValue?["hookSpecificOutput"]?.objectValue
+        #expect(decision?["permissionDecision"] == .string("deny")); #expect(decision?["permissionDecisionReason"]?.stringValue?.contains("could not be checked") == true)
+        // One that gets its input in time answers as before.
+        let call = #"{"tool_name":"Agent","tool_input":{}}"#
+        let allowed = try Hook(h, h.eng, pre: true)
+        #expect(try allowed.finish(Data(call.utf8)) == 0); #expect(allowed.output.fileHandleForReading.readDataToEndOfFile().isEmpty)
+    }
+
     /// A hook that never gets on ends itself at its deadline with the hook-error flag. A stopped one cannot: it stays locked, and
     /// is left behind once killed.
     @Test func aHookThatHangsEndsItself() async throws {

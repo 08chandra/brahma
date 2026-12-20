@@ -186,7 +186,6 @@
               ],
               "command" : "/usr/local/bin/brahma",
               "onFailure" : "block",
-              "timeout" : 15,
               "type" : "command"
             }
           ],
@@ -953,5 +952,5 @@
     "skipWebFetchPreflight" : true,
     "workflowKeywordTriggerEnabled" : false
   },
-  "shape" : "6b7465ec08b061a8+gateway"
+  "shape" : "9f55b45b3387d019+gateway"
 }

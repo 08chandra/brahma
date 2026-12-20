@@ -430,15 +430,16 @@ private func pretty(_ settings: ClaudeSettings) throws -> String {
             let s = settings(r)
             let pre = try #require(s.hooks?["PreToolUse"])
             #expect(pre == [HookMatcher(matcher: "Agent|Task|Workflow",
-                                        hooks: [HookCommand(command: hookExe, args: ["hook", "pre-tool", "--mode", "standard"], timeout: PreToolHook.cutOff)])])
+                                        hooks: [HookCommand(command: hookExe, args: ["hook", "pre-tool", "--mode", "standard"])])])
             for (_, matchers) in s.hooks ?? [:] {
                 for hook in matchers.flatMap(\.hooks) {
-                    #expect(hook.onFailure == "block"); #expect(hook.timeout != nil, "never Claude Code's ten minutes"); #expect(!hook.command.contains(" "), "exec form: one executable")
+                    #expect(hook.onFailure == "block"); #expect(!hook.command.contains(" "), "exec form: one executable")
                 }
             }
             let json = try s.json()
             #expect(json.contains("\"args\":[\"hook\",\"pre-tool\",\"--mode\",\"standard\"]"))
             #expect(json.contains("\"onFailure\":\"block\""))
+            #expect(s.hooks?["PostToolUse"]?.first?.hooks.map(\.timeout) == [PostToolHook.cutOff])
         }
         var forced = standard
         forced.subagents = .forced(model: "haiku", depth: 1, concurrent: 2)

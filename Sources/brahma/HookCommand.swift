@@ -22,13 +22,14 @@ struct HookGroup: ParsableCommand {
             // Ruling C6-3: a turn's hook is an agent process before anything opens a Store.
             OwnerPrincipal.enterAgentProcess()
             signal(SIGPIPE, SIG_IGN)
-            let input = FileHandle.standardInput.readDataToEndOfFile()
-            // A foreign agent is never this turn's: its session counts as tainted (fail closed).
-            let foreign = agent != nil && ProcessInfo.processInfo.environment["BRAHMA_AGENT_ID"].map { $0 != agent } == true
-            // An unknown mode is never Ultra: workflows stay denied.
-            let context = PreToolHook.Context(mode: WorkMode(rawValue: mode) ?? .standard, subagents: subagents,
-                                              tainted: foreign || PreToolHook.Context.tainted(flagFile: taintFile, database: db, agentId: agent))
-            if let out = PreToolHook.run(stdin: input, context: context) { print(out) }
+            let out = PreToolHook.answer(input: { FileHandle.standardInput.readDataToEndOfFile() }, context: {
+                // A foreign agent is never this turn's: its session counts as tainted (fail closed).
+                let foreign = agent != nil && ProcessInfo.processInfo.environment["BRAHMA_AGENT_ID"].map { $0 != agent } == true
+                // An unknown mode is never Ultra: workflows stay denied.
+                return PreToolHook.Context(mode: WorkMode(rawValue: mode) ?? .standard, subagents: subagents,
+                                           tainted: foreign || PreToolHook.Context.tainted(flagFile: taintFile, database: db, agentId: agent))
+            })
+            if let out { print(out) }
         }
     }
 

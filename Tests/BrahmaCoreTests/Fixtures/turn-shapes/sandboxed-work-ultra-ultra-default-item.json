@@ -172,7 +172,6 @@
               ],
               "command" : "/usr/local/bin/brahma",
               "onFailure" : "block",
-              "timeout" : 15,
               "type" : "command"
             }
           ],
@@ -952,5 +951,5 @@
     "workflowKeywordTriggerEnabled" : false,
     "workflowSizeGuideline" : "medium"
   },
-  "shape" : "8b3d18e3e7c72b35"
+  "shape" : "d1f1b0c47d1f99f1"
 }
