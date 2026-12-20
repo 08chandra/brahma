@@ -105,7 +105,7 @@ extension GitWorkspace {
     ///    leaves it to 3a's alert);
     /// 4. a root on `main` is reset to `recorded` (`resetRoot`: the saved files `recorded` does not have go, what was not
     ///    saved stays); a root elsewhere, or one with a file that cannot be saved, is not touched (its files, index and `HEAD`
-    ///    stay).
+    ///    stay, but for the engine's own folders in the index of one on `main`: `leaveForeignEngineFiles`).
     /// Authors and subjects are never read: only the record decides what `main` is.
     func restoreMain(to recorded: String, from foreignTip: String, stamp: String, recordStillStands: () throws -> Bool) throws -> ForeignRestore? {
         try Self.validCommit(recorded); try Self.validCommit(foreignTip)
@@ -132,7 +132,7 @@ extension GitWorkspace {
             }
             let resets = onMain && refused.isEmpty
             let leaving = try resets ? savedFiles(in: saved, notIn: recorded) : []
-            if resets { _ = try leaveEngineFolders(of: foreignTip, for: recorded, rootFollows: true) }
+            try leaveForeignEngineFiles(of: foreignTip, for: recorded, rootOnMain: onMain)
             let zero = String(repeating: "0", count: saved.count)
             var ref: String?
             for n in 1...999 {

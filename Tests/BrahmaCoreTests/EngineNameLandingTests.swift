@@ -382,15 +382,28 @@ import GRDB
         #expect(try String(contentsOf: m.root.appending(path: "stray.txt"), encoding: .utf8) == "the owner's")
     }
 
-    /// A foreign `main` that was checked out in the root: the guard puts `main` back, and what it had planted goes with it.
-    @Test func aRestoreTakesItOutToo() throws {
-        let m = try MergeFixture()
+    /// A foreign `main` that tracks files there: it may be the engine's own that somebody force-added. The guard puts `main` back
+    /// and deletes none of them, from no branch, the index forgets them, and the owner reads the paths, hooks first.
+    @Test(arguments: [true, false]) func aRestoreDeletesNothingThere(onMain: Bool) throws {
+        let m = try MergeFixture(), f = GitFixture(existing: m.root)
         let before = try main(m)
-        try Way.forced.commit(in: m.root)
-        #expect(try main(m) != before && isPlanted(.forced, m), "the fixture holds")
+        for n in 10..<35 { try f.write(".brahma/notes/n\(n).md", "note \(n)") }
+        try GitFixture.plainGit(["add", "-f", "--", ".brahma/notes"], in: m.root)
+        let tip = try Way.forced.commit(in: m.root)
+        #expect(try main(m) == tip && isPlanted(.forced, m), "the fixture holds")
+        if !onMain { try GitFixture.plainGit(["switch", "--quiet", "-c", "elsewhere"], in: m.root) }
         guard case .restored = try MainGuardTests().check(m) else { Issue.record("not restored"); return }
-        #expect(try main(m) == before && !isPlanted(.forced, m))
+        #expect(try main(m) == before && isPlanted(.forced, m))
+        for n in 10..<35 { #expect(try String(contentsOf: m.root.appending(path: ".brahma/notes/n\(n).md"), encoding: .utf8) == "note \(n)") }
+        let told = try alerts(m).filter { $0.contains("main was moved to \(tip.prefix(7)) outside Brahma") }
+        let root = m.root.path
+        #expect(told.count == 1 && told[0].contains("may be its own: \(root)/.brahma/hooks/post-checkout, \(root)/.brahma/notes/n10.md, "), "\(told)")
+        #expect(told.first?.contains("n28.md and 6 more. ") == true, "\(told)")
+        guard onMain else { return }
+        #expect(try f.git(["ls-files", "--", ".brahma"]).isEmpty, "the root's index")
         #expect(try !m.ws.isDirty(in: m.root))
+        try f.git(["reset", "--hard", "--quiet"])
+        #expect(FileManager.default.fileExists(atPath: m.root.appending(path: ".brahma/notes/n10.md").path))
     }
 
     /// git that fails or hangs over a candidate says nothing about it: its request goes back uncounted, as often as it happens,

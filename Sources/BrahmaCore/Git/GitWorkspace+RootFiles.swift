@@ -137,7 +137,19 @@ extension GitWorkspace {
         try requireCompanyRoot(command: "take files out of Brahma's folder")
         removeSaved(leaving, anyMode: true)
         let left = leftInEngineFolders(leaving)
-        if !left.isEmpty { onEngineFolderFilesLeft?(left, old) }
+        if !left.isEmpty { onEngineFolderFilesLeft?(left, old, false) }
+    }
+
+    /// Before `main` goes back from a tip that is not the engine's: what that tip tracks in the engine's own folders leaves the
+    /// index of a root on `main` (a later `reset --hard` of the owner's would delete it), and nothing is deleted. Anybody can
+    /// have force-added files that were there before, the engine's own notes or homes, and they would be equal to the tip's.
+    /// The owner is told the paths, while the tip still names them.
+    func leaveForeignEngineFiles(of tip: String, for recorded: String, rootOnMain: Bool) throws {
+        let names = try engineNames(trackedBy: tip)
+        guard !names.isEmpty else { return }
+        let left = leftInEngineFolders(try engineFiles(of: tip, notIn: recorded))
+        if !left.isEmpty { onEngineFolderFilesLeft?(left, tip, true) }
+        if rootOnMain { try dropFromRootIndex(names) }
     }
 
     private func dropFromRootIndex(_ names: [String]) throws {

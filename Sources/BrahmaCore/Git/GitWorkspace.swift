@@ -767,8 +767,9 @@ public struct GitWorkspace: Sendable {
     /// `run/exports` (or a checkout or export there moved while git or tar wrote into it). Nothing was created or removed
     /// through it. The store files the engine alert.
     public var onUnsafeEngineFile: (@Sendable (UnsafeEngineFile) -> Void)?
-    /// The paths left standing in the engine's own folders after `main` at that commit tracked them (`leaveEngineFolders`).
-    var onEngineFolderFilesLeft: (@Sendable (_ paths: [String], _ commit: String) -> Void)?
+    /// The paths left standing in the engine's own folders after `main` at that commit tracked them: `leaveEngineFolders`, or
+    /// with `foreign` a tip that is not the engine's (`leaveForeignEngineFiles`).
+    var onEngineFolderFilesLeft: (@Sendable (_ paths: [String], _ commit: String, _ foreign: Bool) -> Void)?
     /// Tests only: called with an engine checkout's place once it is created, right before git or tar is run into it.
     var checkoutProbe: (@Sendable (URL) -> Void)?
     /// Tests only: called with the place after its last check, the moment before git or tar is started on it.
