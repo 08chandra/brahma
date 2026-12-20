@@ -253,6 +253,36 @@ import GRDB
         #expect(try out.merged == [request(m, i).id], "\(out)")
     }
 
+    enum Stand: String, CaseIterable, Sendable { case branch, detached, main }
+
+    /// What the alert tells the owner to do, done in the main checkout: there the file stays on disk, and no commit names it
+    /// after the adopt. `main`: the owner commits on `main` after all, and adopts it as it stands.
+    @Test(arguments: Stand.allCases, [false, true]) func theOwnersMendInTheRootTakesTheFileOut(_ stand: Stand, changed: Bool) throws {
+        let m = try MergeFixture(), hook = m.root.appending(path: ".brahma/hooks/post-checkout")
+        try landedByAnOlderEngine(m)
+        if changed { try "echo changed\n".write(to: hook, atomically: true, encoding: .utf8) }
+        func git(_ arguments: String...) throws -> String {
+            try GitFixture.plainGit(["-c", "core.hooksPath=/dev/null"] + arguments, in: m.root)
+        }
+        switch stand {
+        case .branch: _ = try git("switch", "--quiet", "-c", "mend")
+        case .detached: _ = try git("switch", "--quiet", "--detach")
+        case .main: break
+        }
+        _ = try git("rm", "-r", "--quiet", "--cached", "--", ".brahma")
+        _ = try git("commit", "--quiet", "-m", "take it out")
+        let mend = try git("rev-parse", "HEAD")
+        #expect(FileManager.default.fileExists(atPath: hook.path), "the fixture holds: git leaves the file")
+        let adopted = try m.store.adoptMain(companyId: m.company.id, commit: stand == .main ? nil : mend, now: m.now, owner: .test)
+        #expect(try adopted == mend && main(m) == mend && company(m).mainCommit == mend)
+        #expect(FileManager.default.fileExists(atPath: hook.path) == changed)
+        let told = try alerts(m).filter { $0.contains("Brahma did not remove them: \(hook.path). ") }
+        #expect(told.count == (changed ? 1 : 0), "\(told)")
+        _ = try git("switch", "--quiet", "main")
+        #expect(FileManager.default.fileExists(atPath: hook.path) == changed)
+        #expect(try !m.ws.isDirty(in: m.root))
+    }
+
     /// An approved item whose commit takes every engine name out of `main`.
     func mending(_ m: MergeFixture) async throws -> WorkItem {
         let i = try m.item("Mend")

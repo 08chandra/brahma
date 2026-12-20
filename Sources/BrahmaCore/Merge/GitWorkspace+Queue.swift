@@ -132,7 +132,7 @@ extension GitWorkspace {
             }
             let resets = onMain && refused.isEmpty
             let leaving = try resets ? savedFiles(in: saved, notIn: recorded) : []
-            if resets { _ = try leaveEngineFolders(of: foreignTip, for: recorded) }
+            if resets { _ = try leaveEngineFolders(of: foreignTip, for: recorded, rootFollows: true) }
             let zero = String(repeating: "0", count: saved.count)
             var ref: String?
             for n in 1...999 {
@@ -172,7 +172,7 @@ extension GitWorkspace {
     /// The owner's `adopt-main <commit>` (Plan 4a Task 3); the caller holds main's lock (`withMainLock`, not re-entrant).
     /// `main` moves from `current` to `commit` by compare-and-swap (false when it is no longer `current`, or is symbolic) and a
     /// root checkout on `main` follows (`resetRoot`); one with uncommitted edits refuses (`GitError`), since they would be
-    /// overwritten. A root elsewhere is left alone. `commit` must exist in the repository.
+    /// overwritten. A root elsewhere is left alone, but for `leaveEngineFolders`. `commit` must exist in the repository.
     func swapMainLocked(to commit: String, expecting current: String) throws -> Bool {
         try Self.validCommit(commit); try Self.validCommit(current)
         guard try head(of: Self.mainRef) == current, try !mainIsSymbolic() else { return false }
@@ -194,7 +194,7 @@ extension GitWorkspace {
         // The root is `current`, so what `current` has and `commit` does not may go; a file `commit` no longer ignores stays.
         let leaving = try onMain ? savedFiles(in: current, notIn: commit) : []
         try refuseEngineNames(in: commit)
-        if onMain { _ = try leaveEngineFolders(of: current, for: commit) }
+        _ = try leaveEngineFolders(of: current, for: commit, rootFollows: onMain)
         guard try moveMainRef(from: current, to: commit).status == 0 else { return false }
         if onMain { try resetRoot(to: commit, leaving: leaving) }
         return true
@@ -216,7 +216,7 @@ extension GitWorkspace {
             // Here nothing is touched until the two-tree update is known to be possible (`read-tree --dry-run` never overwrites an
             // edit or an untracked file), then `main` moves by compare-and-swap, then the root follows (3a's `moveMainLocked`).
             try refuseEngineNames(in: commit)
-            let from = try MergeInfrastructureError.wrapping { try leaveEngineFolders(of: current, for: commit) }
+            let from = try MergeInfrastructureError.wrapping { try leaveEngineFolders(of: current, for: commit, rootFollows: true) }
             guard try main.run(["read-tree", "-m", "-u", "-n", from, commit], allowFailure: true).status == 0 else {
                 return .blockedByLocalChanges
             }

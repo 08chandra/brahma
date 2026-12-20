@@ -1580,7 +1580,7 @@ public struct GitWorkspace: Sendable {
         // The last moment before `main` moves (the owner's stop is read here; the caller clears the pending record).
         try beforeRefMove(Self.mainRef)
         let follows = try checkedOutRef() == Self.mainRef
-        let from = try follows ? leaveEngineFolders(of: old, for: new) : old
+        let from = try leaveEngineFolders(of: old, for: new, rootFollows: follows)
         let moved = try moveMainRef(from: old, to: new)
         guard moved.status == 0 else {
             throw GitError.failed(command: "update-ref \(Self.mainRef)", status: moved.status, stderr: String(moved.stderr.prefix(2000)))
@@ -2546,7 +2546,7 @@ public struct GitWorkspace: Sendable {
 
     /// The one way `main` goes on to a commit that the root's checkout then follows (a landing, the owner's adopt and accept,
     /// the remote main): the compare-and-swap, its status left to the caller, and never to a tree that holds an engine name.
-    /// The caller holds main's lock, and has called `leaveEngineFolders` when the checkout will follow.
+    /// The caller holds main's lock, and has called `leaveEngineFolders`.
     func moveMainRef(from current: String, to commit: String) throws -> GitCommand.Output {
         try refuseEngineNames(in: commit)
         return try main.run(["update-ref", "--no-deref", Self.mainRef, commit, current], allowFailure: true)
@@ -2558,7 +2558,7 @@ public struct GitWorkspace: Sendable {
     func dropEngineNames(_ staged: GitCommand, readFrom base: String) throws -> String {
         let names = try engineNames(trackedBy: base)
         if !names.isEmpty {
-            try staged.run(["rm", "-r", "--cached", "--ignore-unmatch", "--quiet", "--"] + names)
+            try staged.run(["rm", "-r", "-f", "--cached", "--ignore-unmatch", "--quiet", "--"] + names)  // `-f`: whatever HEAD and the files are
         }
         return try staged.run(["write-tree"]).text
     }

@@ -112,6 +112,11 @@ extension Store {
                 if case .owner = sender, commit == nil || commit == head {
                     let names = try git.engineNames(trackedBy: head)
                     guard names.isEmpty else { throw WorkError.conflict("could not \(command) main of \(name): it \(GitWorkspace.engineNamesRefusal(names))") }
+                    // The owner took the folder out on `main` itself: nothing moves here, and the recorded head is the last that names
+                    // the files.
+                    if let recorded = company.mainCommit, recorded != head, try git.head(of: recorded) != nil {
+                        try git.takeEngineFilesOut(of: recorded, for: head)
+                    }
                 }
                 if case .system = sender {
                     guard try self.company(id: companyId)?.mainCommit == head, commit == nil || commit == head else {

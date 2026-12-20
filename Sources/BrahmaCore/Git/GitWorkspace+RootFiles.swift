@@ -104,10 +104,13 @@ extension GitWorkspace {
         return try dropEngineNames(staged, readFrom: commit)
     }
 
-    /// Before the root checkout (on `main` at `old`) goes to `new`, every time: what `old` tracks in the engine's own folders and
-    /// `new` does not leaves them, and the tree that git then goes from is returned: `old` without those folders (`old` itself
-    /// when it tracks none, which is every `main` but an older engine's). So git neither looks nor writes there: a planted file
-    /// that has been changed since does not block the way, and a folder that stands where `old` had a file or a link stays.
+    /// Before `main` goes on from `old` to `new`, every time: what `old` tracks in the engine's own folders and `new` does not
+    /// leaves them, and the tree that git then goes from is returned: `old` without those folders (`old` itself when it tracks
+    /// none, which is every `main` but an older engine's). So git neither looks nor writes there: a planted file that has been
+    /// changed since does not block the way, and a folder that stands where `old` had a file or a link stays.
+    ///
+    /// `rootFollows`: the root is on `main`, so its index loses the names too. The files go wherever the root stands, on a branch
+    /// or detached: an owner who commits the mend on a branch there and adopts it still has the file, and it would run on.
     ///
     /// A file goes only while it is, byte for byte, what `old` has (its mode may differ), reached through no link. One that
     /// differs stays, and the owner is told its path, because it may still run; the engine's own hook, which the engine writes
@@ -117,32 +120,49 @@ extension GitWorkspace {
     /// again, so an engine that dies in between, or a ref that cannot be moved, leaves nothing behind that is not looked for
     /// again; a missing one is no change to anybody (`rootSnapshot`, `quarantineRoot` and `isDirty` leave these folders out).
     /// With the ref first, `main` would be clean, nothing would name the files any more, and a planted hook would run for ever.
-    func leaveEngineFolders(of old: String, for new: String) throws -> String {
+    func leaveEngineFolders(of old: String, for new: String, rootFollows: Bool) throws -> String {
         let names = try engineNames(trackedBy: old)
         guard !names.isEmpty else { return old }
+        // All that is read is read before anything goes.
+        let tree = try treeWithoutEngineNames(old)
+        try takeEngineFilesOut(of: old, for: new)
+        if rootFollows { try dropFromRootIndex(names) }
+        return tree
+    }
+
+    /// The files' part of `leaveEngineFolders`.
+    func takeEngineFilesOut(of old: String, for new: String) throws {
+        let leaving = try engineFiles(of: old, notIn: new)
+        guard !leaving.isEmpty else { return }
+        try requireCompanyRoot(command: "take files out of Brahma's folder")
+        removeSaved(leaving, anyMode: true)
+        let left = leftInEngineFolders(leaving)
+        if !left.isEmpty { onEngineFolderFilesLeft?(left, old) }
+    }
+
+    private func dropFromRootIndex(_ names: [String]) throws {
+        try main.run(["rm", "-r", "-f", "--cached", "--ignore-unmatch", "--quiet", "--"] + names)
+    }
+
+    /// The files of `old` in the engine's own folders that `new` does not have as they are, the engine's own hook left out.
+    private func engineFiles(of old: String, notIn new: String) throws -> [SavedFile] {
         func engineFiles(_ commit: String) throws -> [SavedFile] {
             try treeFiles(commit).filter { $0.bytes.split(separator: UInt8(ascii: "/")).prefix(1).contains { Self.isEngineName(Array($0)) } }
         }
-        // All that is read is read before anything goes.
         let kept = Dictionary(try engineFiles(new).map { (Self.foldedOnAnyVolume($0.bytes), $0.id) }, uniquingKeysWith: { first, _ in first })
         let hook = Data(CompanyHooks.preCommit.utf8)
-        let leaving = try engineFiles(old).filter { file in
+        return try engineFiles(old).filter { file in
             let name = Self.foldedOnAnyVolume(file.bytes)
             return kept[name] != file.id && !(name == Self.ownHook && file.id == Self.blobId(hook, like: file.id))
         }
-        let tree = try treeWithoutEngineNames(old)
-        removeSaved(leaving, anyMode: true)
-        let left = leftInEngineFolders(leaving, hook: hook)
-        if !left.isEmpty { onEngineFolderFilesLeft?(left, old) }
-        try main.run(["rm", "-r", "-f", "--cached", "--ignore-unmatch", "--quiet", "--"] + names)
-        return tree
     }
 
     /// The one file of the engine's that git itself runs (`CompanyHooks.install`), as `foldedOnAnyVolume` gives it.
     private static let ownHook = foldedOnAnyVolume(Array(".brahma/hooks/pre-commit".utf8))
 
     /// The paths of `files` at which something still stands that is neither a folder nor the engine's own hook.
-    private func leftInEngineFolders(_ files: [SavedFile], hook: Data) -> [String] {
+    private func leftInEngineFolders(_ files: [SavedFile]) -> [String] {
+        let hook = Data(CompanyHooks.preCommit.utf8)
         var left: [String] = []
         for file in files where file.mode != "160000" {
             let name = String(decoding: file.bytes, as: UTF8.self), shown = root.appending(path: name).path
