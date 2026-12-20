@@ -538,11 +538,13 @@ extension Trait where Self == ConditionTrait {
     static var liveTier: Self { .enabled(if: TestTier.live, "live tier: BRAHMA_LIVE=1, owner-run") }
 }
 
-/// A one-shot event a test awaits instead of polling with sleeps. Safe to fire before anyone waits, and to fire twice.
+/// A one-shot event a test awaits instead of polling with sleeps. Safe to fire before anyone waits, and to fire twice. A wait
+/// ends with its task too (a time limit cancels the test), fired or not.
 final class Signal: @unchecked Sendable {
     private let lock = NSLock()
     private var fired = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var waiters: [Int: CheckedContinuation<Void, Never>] = [:]
+    private var lastWait = 0
 
     var isFired: Bool { lock.withLock { fired } }
 
@@ -550,20 +552,25 @@ final class Signal: @unchecked Sendable {
         let resumed: [CheckedContinuation<Void, Never>] = lock.withLock {
             guard !fired else { return [] }
             fired = true
-            defer { waiters = [] }
-            return waiters
+            defer { waiters = [:] }
+            return Array(waiters.values)
         }
         for c in resumed { c.resume() }
     }
 
     func wait() async {
-        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
-            let now: Bool = lock.withLock {
-                if fired { return true }
-                waiters.append(c)
-                return false
+        let id: Int = lock.withLock { lastWait += 1; return lastWait }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                let now: Bool = lock.withLock {
+                    if fired || Task.isCancelled { return true }
+                    waiters[id] = c
+                    return false
+                }
+                if now { c.resume() }
             }
-            if now { c.resume() }
+        } onCancel: {
+            lock.withLock { waiters.removeValue(forKey: id) }?.resume()
         }
     }
 }
