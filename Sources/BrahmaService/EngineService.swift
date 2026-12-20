@@ -1173,8 +1173,11 @@ actor ServiceCore: ServiceRequestHandling {
     func statusReport() -> EngineStatusReport {
         // A `PATH` that is launchd's only counts as one of the doctor's warnings (final review F1).
         let pathLine = toolPath.map { running in
+            // Review M3: a `PATH` found now warns only when the engine runs without a login one. A login `PATH` that differs
+            // in every shell (fnm puts a directory of the shell's pid into it) is only said: no restart would cure a warning.
             toolPathFound
-                ? ToolPathLine(source: LoginPath.foundSource, detail: LoginPath.foundLine, warning: LoginPath.foundWarning)
+                ? ToolPathLine(source: LoginPath.foundSource, detail: LoginPath.foundLine,
+                               warning: running.source == .unavailable ? LoginPath.foundWarning : nil)
                 : ToolPathLine(source: running.source.rawValue, detail: running.line, warning: running.warning)
         }
         let pathWarned = pathLine?.warning == nil ? 0 : 1
