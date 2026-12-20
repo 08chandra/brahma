@@ -20,7 +20,14 @@ import Glibc
     func helperBoundHoldsWhilePoolStarved() async throws {
         let home = try HelperClientTests.home()
         let returned = HelperClientTests.Lines()
+        // Where the time went, should it take too long: the kill (until the sweep starts), the sweep, the rest.
+        let steps = HelperClientTests.Lines()
         let client = HelperClientTests.seatbeltClient(try HelperFake.install("sleeps"), home: home, wall: .seconds(1),
+                                         sweep: { marker, since in
+                                             steps.add("helper gone at \(AwakeTime.uptime())")
+                                             defer { steps.add("swept at \(AwakeTime.uptime())") }
+                                             return SandboxSweep.run(probe: SandboxProbe(machMarker: marker), since: since)
+                                         },
                                          onReturn: { returned.add("\(AwakeTime.uptime())") })
         let call = Task { () -> HelperError? in
             do throws(HelperError) { _ = try await HelperClientTests.selftest(client); return nil } catch { return error }
@@ -39,7 +46,7 @@ import Glibc
         #expect(error == .timedOut, "\(String(describing: error))")
         let bound = 1 + Double(HelperLimits.killGrace.components.seconds) + 2
         let returnedAfter = try #require(returned.all.first.flatMap(Double.init), "the transport never returned") - start
-        #expect(returnedAfter < bound + HelperClientTests.returnSlack, "the transport returned only after \(returnedAfter) s (bound \(bound) s)")
+        #expect(returnedAfter < bound + HelperClientTests.returnSlack, "the transport returned only after \(returnedAfter) s (bound \(bound) s); from \(start): \(steps.all)")
         #expect(try HelperClientTests.callDirs(home).isEmpty)
     }
 

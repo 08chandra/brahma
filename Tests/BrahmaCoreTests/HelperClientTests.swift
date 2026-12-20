@@ -223,7 +223,11 @@ import Glibc
         }
         #expect(results == Array(repeating: true, count: 6), "the 5th and 6th wait for a slot: \(results)")
         #expect(counter.peak == HelperPool.capacity, "peak \(counter.peak)")
-        // With the wait lowered to 0.2 s, the calls that cannot get a slot in time are busy.
+        // With the wait lowered to 0.2 s, the calls that cannot get a slot in time are busy: four hold theirs until the other
+        // two were refused.
+        let refused = Signal()
+        transport.delay = .zero
+        transport.hold = refused
         let impatient = HelperClient(transport: transport, home: home, pool: HelperPool(capacity: 4, maxWait: .milliseconds(200)),
                                      gate: { _ in .allow((), because: "test") })
         let errors = await withTaskGroup(of: HelperError?.self) { group in
@@ -233,10 +237,13 @@ import Glibc
                 }
             }
             var out: [HelperError?] = []
-            for await e in group { out.append(e) }
+            for await e in group {
+                out.append(e)
+                if out.count == 2 { refused.fire() }
+            }
             return out
         }
-        #expect(errors.filter { $0 == .busy }.count == 2, "\(errors)")
+        #expect(errors.prefix(2).allSatisfy { $0 == .busy } && errors.filter { $0 == .busy }.count == 2, "\(errors)")
         #expect(errors.filter { $0 == nil }.count == 4)
         // Waiters are served first in, first out.
         let pool = HelperPool(capacity: 1, maxWait: .seconds(5))

@@ -457,7 +457,9 @@ struct ServiceAuthTests {
     /// SVC-5 fix-check: at most `maxUnprovedSubscribers` event subscriptions without the owner's proof; one more is refused.
     @Test func unprovedSubscriptionsAreCapped() async throws {
         let h = try ServiceHarness()
-        h.start()
+        var config = ServiceHarness.fast
+        config.connectionGrace = .seconds(600)   // past it one of these gives way instead: a busy machine took longer
+        h.start(config: config)
         try await h.waitFor { $0 == .running }
         let build = h.build, n = ServiceCore.maxUnprovedSubscribers + 1
         var open: [WireConnection] = []

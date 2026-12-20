@@ -4,12 +4,13 @@ import Foundation
 /// Plan S Task S8 (spec §10.2): a helper transport for unit tests. It runs the helper's real op code in this process
 /// (`HelperServer.handle`) against temp trees, with no Seatbelt and no child, and speaks the real wire format both ways
 /// (`HelperWire`), so a caller's behaviour tests exercise the same request and response decoding as the live transport.
-/// `delay` holds each call (pool tests); `onCall` sees every op that reached the transport.
+/// `delay` holds each call, `hold` until it is fired (pool tests); `onCall` sees every op that reached the transport.
 struct InProcessHelperTransport: HelperTransport {
     let helperDirectory: URL
     var baseline = SandboxBaseline(userHome: URL(fileURLWithPath: "/nonexistent-brahma-owner-home"), protected: [],
                                    darwinUserTemp: nil, darwinUserCache: nil)
     var delay: Duration = .zero
+    var hold: Signal?
     var onCall: (@Sendable (HelperOp) -> Void)?
     var onReturn: (@Sendable (HelperOp) -> Void)?
     /// The git the engine resolved (`ToolPaths.git`), which the client puts into a worktree op's request (M5).
@@ -51,6 +52,7 @@ struct InProcessHelperTransport: HelperTransport {
         onCall?(op)
         onGit?(git)
         defer { onReturn?(op) }
+        if let hold { await hold.wait() }
         if delay > .zero {
             do { try await Task.sleep(for: delay) } catch { throw .failed("cancelled") }
         }

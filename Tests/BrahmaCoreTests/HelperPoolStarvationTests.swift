@@ -17,7 +17,6 @@ import Foundation
         transport.blockingDelay = .milliseconds(150)
         let pool = HelperPool(capacity: 1, maxWait: .seconds(30))
         let client = HelperClientTests.client(transport, home: home, pool: pool)
-        let start = AwakeTime.uptime()
         // Async callers first: one holds the only slot, the others queue for it.
         let asyncCalls = (0..<3).map { _ in
             Task { () -> HelperError? in
@@ -42,11 +41,10 @@ import Foundation
         var errors: [HelperError?] = []
         for call in asyncCalls { errors.append(await call.value) }
         for call in syncCalls { errors.append(await call.value) }
-        let delivered = AwakeTime.uptime() - start
+        // A release that needs a pool thread waits for the parked callers, so each of them is refused after `maxWait`: the
+        // pool's own clock says it. How long all of it took says only how busy the machine is (41 to 400 s in full runs in
+        // which no call was refused), so it is not asked.
         #expect(errors.allSatisfy { $0 == nil }, "a call was refused (a spurious .busy is a starved release): \(errors)")
-        // End to end, every call delivered: (3 + width) calls of 150 ms one at a time, far below the 30 s a stalled release
-        // would cost (the delivery-time assertion `HelperClientTests.deliveryHangGuard` no longer makes).
-        #expect(delivered < 20, "delivered after \(delivered) s")
         #expect(pool.inUse == 0)
     }
 
@@ -56,20 +54,24 @@ import Foundation
         let home = try HelperClientTests.home()
         var transport = InProcessHelperTransport(helperDirectory: home)
         transport.offPool = true
-        transport.blockingDelay = .milliseconds(1500)
-        let pool = HelperPool(capacity: 1, maxWait: .seconds(30), threadLimit: 1)
+        // The first call stays in the helper until the second was answered.
+        let inside = Signal(), letGo = DispatchSemaphore(value: 0)
+        transport.onCall = { _ in inside.fire(); letGo.wait(); letGo.signal() }
+        defer { letGo.signal() }
+        let wait: Duration = .seconds(120)
+        let pool = HelperPool(capacity: 1, maxWait: wait, threadLimit: 1)
         let client = HelperClientTests.client(transport, home: home, pool: pool)
         let first = Task { () -> HelperError? in
             do throws(HelperError) { try await HelperClientTests.selftest(client).finish(); return nil } catch { return error }
         }
-        let deadline = AwakeTime.uptime() + 20
-        while pool.offPoolThreads == 0, AwakeTime.uptime() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        await waitFor(inside)
         #expect(pool.offPoolThreads == 1)
-        let refusedAt = AwakeTime.uptime()
+        let asked = AwakeTime.now
         var second: HelperError?
         do throws(HelperError) { try await HelperClientTests.selftest(client).finish() } catch { second = error }
         #expect(second == .busy, "\(String(describing: second))")
-        #expect(AwakeTime.uptime() - refusedAt < 5, "the call past the cap waited")
+        #expect(AwakeTime.now - asked < wait, "the call past the cap stood in line")
+        letGo.signal()
         #expect(await first.value == nil)
         #expect(pool.offPoolThreads == 0 && pool.inUse == 0)
         var third: HelperError?

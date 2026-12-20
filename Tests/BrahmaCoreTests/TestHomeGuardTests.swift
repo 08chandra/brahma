@@ -68,7 +68,7 @@ import Foundation
 
     @Test func theGuardSeesALauncherWithoutAHome() throws {
         let source = """
-            func good() { let p = Process(); p.executableURL = brahmaExecutableURL(); p.environment = cliEnvironment(home: home) }
+            func good() { let p = child(); p.executableURL = brahmaExecutableURL(); p.environment = cliEnvironment(home: home) }
             @Test func bad() throws { p.executableURL = builtProduct("brahma"); p.environment = ["BRAHMA_HOME": home.path] }
             private static func alsoBad() { let url = builtBrahmaBinary() }
             // brahmaExecutableURL() in a comment
