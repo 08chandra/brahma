@@ -198,6 +198,15 @@ import Glibc
         },
         Reader("callerTaint") { h in if case .tainted(let why) = h.tools(h.eng).callerTaint { return why == TaintPolicy.uncheckedSource }; return false },
         Reader("refuseUnderTaint") { h in h.decide(h.eng) == TaintPolicy.refusal(tool: "decide", source: TaintPolicy.uncheckedSource) },
+        Reader("PushBranchStage.sessionTainted") { h in
+            let item = try h.store.createWorkItem(companyId: h.company.id, by: .owner, draft: WorkItemDraft(type: .task, title: "pushed"))
+            try h.store.writer.write { try $0.execute(sql: "UPDATE workItem SET ownerId = ? WHERE id = ?", arguments: [h.eng.id, item.id]) }
+            return try PushBranchStage.sessionTainted(try #require(try h.store.workItem(id: item.id)), store: h.store)
+        },
+        Reader("an ask's filing taint") { h in
+            try h.store.requestFromOwner(companyId: h.company.id, by: .agent(h.eng.id), title: "Which?", question: "Which?", requestId: "r-1")
+                .filedTaint == TaintPolicy.uncheckedSource
+        },
         Reader("PreToolHook") { h in PreToolHook.Context.tainted(flagFile: nil, database: h.db, agentId: h.eng.id) },
     ]
 

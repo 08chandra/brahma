@@ -39,12 +39,10 @@ extension Store {
 
     /// The agent id and handle of whoever files an ask: an active agent of the company, or the engine.
     /// S14 fix round 1 (item 5): the requester's session taint source as it files an ask (nil when clean or the engine).
-    static func filingTaint(_ db: Database, requesterId: String) throws -> String? {
-        guard requesterId != "system", let a = try Agent.fetchOne(db, key: requesterId), a.sessionTainted else { return nil }
-        let source = try String.fetchOne(db, sql: """
-            SELECT taintSource FROM turn WHERE agentId = ? AND taintedAt IS NOT NULL ORDER BY taintedAt DESC, rowid DESC LIMIT 1
-            """, arguments: [requesterId])
-        return source.flatMap { $0.isEmpty ? nil : $0 } ?? "outside content"
+    /// (An owner's client has no session.)
+    func filingTaint(_ db: Database, requesterId: String) throws -> String? {
+        guard requesterId != "system", !Sender.isOwnerClientActor(requesterId) else { return nil }
+        return try Store.currentTaint(db: db, agentId: requesterId, home: dataHome)
     }
 
     /// Records the filing taint of an ask the caller filed under a taint its agent row does not show (the turn's flag file):
@@ -512,7 +510,7 @@ extension Store {
         ask.supersedesId = supersedes
         // Plan O review item 3: the taint at filing, kept as filed.
         ask.taintedOrigin = try askTaintAtFiling(db: db, requesterId: requester.id, itemId: itemId)
-        ask.filedTaint = try Store.filingTaint(db, requesterId: requester.id)
+        ask.filedTaint = try filingTaint(db, requesterId: requester.id)
 
         let approver = viaOwner ? nil : try internalApprover(db, company: company, kind: kind, requesterId: requester.id)
         if let approver {
@@ -637,7 +635,7 @@ extension Store {
                           createdActive: active, statusSinceActive: active, createdAt: now, updatedAt: now, requestId: rid)
             ask.expiresActive = expiresInHours.map { active + $0 * 3600 }
             ask.taintedOrigin = try askTaintAtFiling(db: db, requesterId: requester.id, itemId: nil)
-            ask.filedTaint = try Store.filingTaint(db, requesterId: requester.id)
+            ask.filedTaint = try filingTaint(db, requesterId: requester.id)
             try enterPendingOwner(db, ask: &ask, company: company, knownValues: engineKnownValues(db: db, companyId: company.id), now: now)
             try ask.insert(db)
             return ask
