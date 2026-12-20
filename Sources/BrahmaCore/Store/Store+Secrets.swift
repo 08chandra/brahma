@@ -224,15 +224,27 @@ extension Store {
     /// The answer could not be written: each value that was there before is put back. One that nobody could read stays replaced,
     /// and one that someone else stored meanwhile is not touched; the error then says so.
     func undo(_ ahead: StoredAhead, after error: any Error, vault: any SecretVault) -> any Error {
-        var changed = Set<String>()
-        do { changed = try writer.read { db in try ahead.changed(db) } } catch { changed = [] }   // then the old values matter more
+        let changed = changedSince(ahead)
         var left = ahead
         left.secrets = ahead.secrets.filter { $0.prior == .unreadable || changed.contains($0.name) }
         let names = Set(left.secrets.map(\.name))
         for s in ahead.secrets.reversed() where !names.contains(s.name) { putBack(s.prior, companyId: ahead.companyId, name: s.name, vault: vault) }
-        guard !left.secrets.isEmpty else { return error }
+        // Looked at once more: a secret stored since the look above may have had its value replaced or removed just now.
+        let late = changedSince(ahead).subtracting(names).sorted().map(Self.alsoStored).joined()
+        guard !left.secrets.isEmpty || !late.isEmpty else { return error }
         let why = (error as? WorkError)?.message ?? (error as? SecretError)?.message ?? "\(error)"
-        return WorkError.conflict(why + leave(left, vault: vault))
+        return WorkError.conflict(why + leave(left, vault: vault) + late)
+    }
+
+    /// `StoredAhead.changed` now; none when the database can't be read (then the values from before matter more).
+    private func changedSince(_ ahead: StoredAhead) -> Set<String> {
+        var changed = Set<String>()
+        do { changed = try writer.read { db in try ahead.changed(db) } } catch { changed = [] }
+        return changed
+    }
+
+    private static func alsoStored(_ name: String) -> String {
+        ". The secret \(name) was also stored by someone else meanwhile: set it again to be sure of its value"
     }
 
     /// The request was answered, withdrawn or changed, or a secret of the same name was, while the value was being stored.
@@ -260,10 +272,13 @@ extension Store {
                 }
                 if let row {
                     said += row.updatedAt == s.row?.updatedAt ? ". The secret \(s.name) was replaced by the value you entered"
-                        : ". The secret \(s.name) was also stored by someone else meanwhile: set it again to be sure of its value"
+                        : Self.alsoStored(s.name)
                 } else {
                     try vault.delete(companyId: ahead.companyId, name: s.name)
-                    said += ". The value you entered for \(s.name) was removed again"
+                    // `brahma secret set` writes the Keychain first and the row second: one that landed since the look above
+                    // has a row now, and its value may be what was just removed.
+                    let late = StoredAhead(companyId: ahead.companyId, secrets: [.init(name: s.name, value: s.value, prior: .none, row: nil)])
+                    said += changedSince(late).isEmpty ? ". The value you entered for \(s.name) was removed again" : Self.alsoStored(s.name)
                 }
             } catch { said += ". The value you entered for \(s.name) is still in the Keychain (\(error))" }
         }
