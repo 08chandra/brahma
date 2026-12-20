@@ -20,7 +20,9 @@ extension ServiceCore {
         let standing = leases[request.holder]
         // While suspended only a renewal is taken (the app retries a new one every 120 s).
         if case .suspended = machine.state, standing == nil {
-            return IPCServer.refusal(to: envelope, .refused("engine suspended (pid \(suspendOrder.first ?? 0))"))
+            // The last suspend has ended and the engine is coming back: nobody to name.
+            guard let holder = suspendOrder.first else { return IPCServer.refusal(to: envelope, Self.changingState) }
+            return IPCServer.refusal(to: envelope, .refused("engine suspended (pid \(holder))"))
         }
         _ = allowance
         let seconds = min(max(request.leaseSeconds, Self.leaseRange.lowerBound), Self.leaseRange.upperBound)
@@ -86,7 +88,8 @@ extension ServiceCore {
     /// What the hold requests answer: whether a hold stands, the longest lease's rest, and the work still in flight (asked of
     /// the engine itself, after the hold reached it).
     func holdStatus() async -> HoldStatus {
-        let running = await orchestrator?.runningTurnsByCompany() ?? [:], drainable = await orchestrator?.drainableWork() ?? 0
+        let engine = orchestrator ?? recoveringEngine
+        let running = await engine?.runningTurnsByCompany() ?? [:], drainable = await engine?.drainableWork() ?? 0
         return HoldStatus(held: !leases.isEmpty, leaseRemainingSeconds: leaseRemainingSeconds() ?? 0, runningByCompany: running,
                           drainable: drainable)
     }
