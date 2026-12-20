@@ -25,17 +25,21 @@ import Foundation
         }
     }
 
-    /// Run first in each child: the traps every temp dir arms, the engine's tools, and few descriptors to use up.
+    /// Run first in each child: the traps every temp dir arms, the engine's tools, and few descriptors to use up. Foundation
+    /// raises the soft limit by 2304 when a process opens its first `FileHandle`; one is opened here, so that the limit set
+    /// after it stays.
     static func prepareChild() -> Bool {
         _ = keychainTrapArmed
         _ = toolPathsInstalled
+        guard (try? FileHandle(forReadingFrom: URL(fileURLWithPath: "/dev/null")).close()) != nil else { return false }
         var limit = rlimit()
         guard getrlimit(RLIMIT_NOFILE, &limit) == 0 else { return false }
         limit.rlim_cur = 128
         return setrlimit(RLIMIT_NOFILE, &limit) == 0
     }
 
-    static func openDescriptors() -> Int { (0..<Int32(128)).count { fcntl($0, F_GETFD) >= 0 } }
+    /// Counted up to the limit of this moment: whatever raised it, no open descriptor lies above the count.
+    static func openDescriptors() -> Int { (0..<getdtablesize()).count { fcntl($0, F_GETFD) >= 0 } }
 
     @Test func boundedGitGivesTheRightAnswerOrThrows() async throws {
         let root = try GitFixture(files: ["a.txt": "one\n"]).root.path
@@ -82,6 +86,21 @@ import Foundation
                 #expect(GitPipeExhaustionTests.openDescriptors() == before, "\(free) free: a descriptor was left open or closed twice")
                 held.release()
             }
+            // The checks before git is started need descriptors too and refuse first; here they run out after the checks.
+            let open = GitPipeExhaustionTests.openDescriptors()
+            var refused = 0, answered = 0
+            for free in 0...14 {
+                let held = Held()
+                git.tempRootObserver = { _ in held.fill(leaving: free) }
+                do {
+                    let out = try git.run(args, stdin: .data(input))
+                    #expect(out.stdout == expected.stdout, "\(free) free after the checks: \(out.stdout.count) bytes")
+                    answered += 1
+                } catch { refused += 1 }
+                held.release()
+                #expect(GitPipeExhaustionTests.openDescriptors() == open, "\(free) free after the checks: a descriptor was left open or closed twice")
+            }
+            #expect(refused > 2 && answered > 0, "both were met: \(refused) refused, \(answered) answered")
             let held = Held()
             git.tempRootObserver = { _ in held.release(12) }
             held.fill(leaving: 1)
