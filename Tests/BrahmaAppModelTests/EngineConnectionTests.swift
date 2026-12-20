@@ -148,8 +148,16 @@ final class FakeInstaller: ServiceInstalling, @unchecked Sendable {
             return .loaded
         }
     }
+    /// The program the LaunchAgent records when read again (nil: it does not say).
+    var recorded: URL? { get { lock.withLock { _recorded } } set { lock.withLock { _recorded = newValue } } }
+    private var _recorded: URL?
+    func recordedProgram() -> URL? { recorded }
+    /// The next uninstalls throw this.
+    var uninstallError: ServiceInstallerError? { get { lock.withLock { _uninstallError } } set { lock.withLock { _uninstallError = newValue } } }
+    private var _uninstallError: ServiceInstallerError?
     func uninstall() throws {
         record("uninstall")
+        if let uninstallError { throw uninstallError }
         lock.withLock { _status = .notInstalled }
     }
     /// The next launches throw this.
