@@ -88,7 +88,9 @@ extension Store {
     /// back: where and how the owner has it taken out. One alert per such commit while it is open; it is not closed by the mend, so it
     /// names the commit it speaks of. Never throws.
     ///
-    /// The owner's lines are written out whole. Each git runs without hooks, since what `main` brought may be one. The adopt comes
+    /// The owner's lines are written out whole. The branch starts at `main`, not where the checkout stands: an adopt moves `main`
+    /// to whatever it is given, and from another branch it would take the landed work out. After a restore the index may have
+    /// lost the names already (`--ignore-unmatch`). Each git runs without hooks, since what `main` brought may be one. The adopt comes
     /// before the switch back: until then `main` still tracks the files, and git would write them over what stands there now, the
     /// planted pre-commit over the engine's own.
     func alertMainTracksEngineNames(_ names: [String], commit: String, company: Company, now: Date) {
@@ -101,8 +103,8 @@ extension Store {
                     \(name): main at \(commit.prefix(7)) has \(shown) among its files, which is Brahma's own folder and never part of main. \
                     Until it is taken out, every other change is sent back. Give an agent a work item for it, or do it yourself with these \
                     lines, in this order, in the main checkout (\(Store.quoted(company.workspacePath, max: 200))):
-                    \(git) switch -c \(branch)
-                    \(git) rm -r --cached -- \(names.map(SecretGate.shellQuoted).joined(separator: " "))
+                    \(git) switch -c \(branch) main
+                    \(git) rm -r --cached --ignore-unmatch -- \(names.map(SecretGate.shellQuoted).joined(separator: " "))
                     \(git) commit -m "Take \(shown) out"
                     brahma merge adopt-main \(SecretGate.shellQuoted(company.slug)) \(branch)
                     \(git) switch main
