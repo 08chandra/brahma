@@ -27,29 +27,32 @@ extension GitCommand {
         let executable = try Self.executable(command: label)
         // Plan S combine (spawn rule): started through `Spawn` like every engine child (its own process group, in
         // `engineDirectory`, `.data` stdin fed by Spawn's own thread), never a Foundation `Process`.
-        let out = Pipe(), err = Pipe()
-        for fd in [out.fileHandleForReading.fileDescriptor, out.fileHandleForWriting.fileDescriptor,
-                   err.fileHandleForReading.fileDescriptor, err.fileHandleForWriting.fileDescriptor] {
-            _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
+        // `Spawn.pipePair`, never Foundation's `Pipe`: with no descriptor left that one hands back 0 and 0, so git would write
+        // into whatever this process has there, and its output would read as empty.
+        let out: (read: Int32, write: Int32), err: (read: Int32, write: Int32), child: Spawn.Child
+        do {
+            out = try Spawn.pipePair()
+            do { err = try Spawn.pipePair() } catch { close(out.read); close(out.write); throw error }
+        } catch {
+            throw GitError.failed(command: label, status: -1, stderr: "\(error)")
         }
-        let child: Spawn.Child
         do {
             child = try Spawn.start(executable, argv, cwd: engineDirectory, env: environment, stdin: stdin.map { .data($0) } ?? .none,
-                                    stdout: .descriptor(out.fileHandleForWriting.fileDescriptor),
-                                    stderr: .descriptor(err.fileHandleForWriting.fileDescriptor))
+                                    stdout: .descriptor(out.write),
+                                    stderr: .descriptor(err.write))
         } catch {
-            for h in [out.fileHandleForReading, out.fileHandleForWriting, err.fileHandleForReading, err.fileHandleForWriting] { closeQuietly(h) }
+            for fd in [out.read, out.write, err.read, err.write] { close(fd) }
             throw GitError.failed(command: label, status: -1, stderr: "\(error)")
         }
         // Our copies of git's ends: git alone holds the write end of stdout (end of file when it exits).
-        closeQuietly(out.fileHandleForWriting)
-        closeQuietly(err.fileHandleForWriting)
-        let errors = StderrTail(err.fileHandleForReading)
-        return try collect(child, out: out, errors: errors, maxOutput: maxOutput, timeout: timeout)
+        close(out.write); close(err.write)
+        let errors = StderrTail(err.read)
+        defer { close(out.read) }
+        return collect(child, fd: out.read, errors: errors, maxOutput: maxOutput, timeout: timeout)
     }
 
-    private func collect(_ child: Spawn.Child, out: Pipe, errors: StderrTail, maxOutput: Int, timeout: TimeInterval) throws -> BoundedGitOutput {
-        let fd = out.fileHandleForReading.fileDescriptor
+    /// `fd`: the read end of git's stdout; the caller closes it.
+    private func collect(_ child: Spawn.Child, fd: Int32, errors: StderrTail, maxOutput: Int, timeout: TimeInterval) -> BoundedGitOutput {
         let deadline = AwakeTime.uptime() + timeout   // awake time, like every engine timeout
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 64 * 1024)
@@ -88,7 +91,6 @@ extension GitCommand {
         // X6a re-review minor 3: git may write its last bytes and exit between an empty poll and the `isRunning` check; one
         // final non-blocking read to end of file keeps them (never past the cap). Not after a kill: that output is cut anyway.
         if !cut, !timedOut { cut = Self.drainRemaining(fd, into: &data, maxOutput: maxOutput) }
-        closeQuietly(out.fileHandleForReading)
         let signalled = raw & 0x7f != 0 || child.lostTrack
         return BoundedGitOutput(status: signalled ? -1 : ProcessGroupChild.exitCode(raw), stdout: data,
                                 cut: cut, timedOut: timedOut, stderr: errors.text())
@@ -116,25 +118,22 @@ extension GitCommand {
     }
 }
 
-/// Closes a pipe end whose close error says nothing useful (the descriptor is gone either way).
-private func closeQuietly(_ handle: FileHandle) {
-    do { try handle.close() } catch { return }
-}
-
 /// Git's stderr, read on a thread of its own so a chatty git never blocks on it: the first 16 KiB kept, the rest dropped.
 private final class StderrTail: @unchecked Sendable {
     private let lock = NSLock()
     private var kept = Data()
     private let done = DispatchSemaphore(value: 0)
 
-    init(_ handle: FileHandle) {
+    /// Owns `fd` from here on and closes it at end of file.
+    init(_ fd: Int32) {
         Thread { [self] in
-            defer { closeQuietly(handle); done.signal() }
+            defer { close(fd); done.signal() }
+            var buffer = [UInt8](repeating: 0, count: 4096)
             while true {
-                let chunk: Data
-                do { chunk = try handle.read(upToCount: 4096) ?? Data() } catch { return }
-                if chunk.isEmpty { return }
-                lock.withLock { if kept.count < 16 * 1024 { kept.append(chunk.prefix(16 * 1024 - kept.count)) } }
+                let n = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
+                if n < 0, errno == EINTR { continue }
+                if n <= 0 { return }
+                lock.withLock { if kept.count < 16 * 1024 { kept.append(contentsOf: buffer[0..<min(n, 16 * 1024 - kept.count)]) } }
             }
         }.start()
     }

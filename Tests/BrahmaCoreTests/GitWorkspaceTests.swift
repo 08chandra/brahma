@@ -1687,6 +1687,9 @@ import Foundation
         #expect(!GitCommand.supportsAttrSource(versionLine: "git version 2.41.9"))
         #expect(!GitCommand.supportsAttrSource(versionLine: "git version 2.39.5 (Apple Git-154)"))
         #expect(!GitCommand.supportsAttrSource(versionLine: "not git"))
+        // The test process's one install comes first (Ruling F2-7): this line asks for git before the fixture's temp dir would
+        // have installed it, so run alone the test found none.
+        _ = toolPathsInstalled
         #expect(GitCommand.installedSupportsAttrSource, "git 2.52 is installed here")
         // On an older git, anything that reads, writes or compares trees is refused; ref plumbing still works.
         let f = try GitFixture(files: ["a.txt": "one"])

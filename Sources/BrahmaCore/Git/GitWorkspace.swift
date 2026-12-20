@@ -430,11 +430,6 @@ struct GitCommand: Sendable {
         let executable = try Self.executable(command: label)
         let argv = [executable] + args
         spawnObserver?(executable, argv)
-        var feed: (pipe: Pipe, result: FeedResult)?
-        switch stdin {
-        case .none: break
-        case .data, .stream: feed = (Pipe(), FeedResult())
-        }
         // Output goes to files, not pipes: concurrent children cannot hold each other's pipe ends open, and a grandchild
         // that outlives git cannot keep us waiting for end of file.
         tempRootObserver?(tempRoot)
@@ -450,24 +445,33 @@ struct GitCommand: Sendable {
             try? outHandle.close(); try? errHandle.close()
             _ = try? EngineFiles.removeNoFollow(outURL, under: tempRoot); _ = try? EngineFiles.removeNoFollow(errURL, under: tempRoot)
         }
+        // git's input comes through `Spawn.pipePair`, never Foundation's `Pipe`: with no descriptor left that one hands back 0
+        // and 0, so git would read this process's own standard input.
+        var feed: (pipe: (read: Int32, write: Int32), result: FeedResult)?
+        switch stdin {
+        case .none: break
+        case .data, .stream:
+            do { feed = (try Spawn.pipePair(), FeedResult()) } catch {
+                throw GitError.failed(command: label, status: -1, stderr: "\(error)")
+            }
+        }
         // Every git leads its own process group (as Foundation's `Process` made it too) and starts in `engineDirectory`
         // (`Spawn`); a merge's git is also recorded for the owner's stop until it is reaped (`childGroups`); a git anchored to
         // a work tree descriptor (`workTreeDescriptor`, `SafeGit`) is `fchdir`ed into it before exec.
         let grouped: ProcessGroupChild
         do {
-            let input = feed.map { $0.pipe.fileHandleForReading.fileDescriptor } ?? -1
+            let input = feed?.pipe.read ?? -1
             grouped = try ProcessGroupChild.spawn(
                 executable: executable, arguments: argv, environment: environment, workingDirectory: engineDirectory,
                 output: outHandle.fileDescriptor, stdin: input, stderr: errHandle.fileDescriptor, workingDirectoryFD: workTreeDescriptor)
         } catch {
-            if let feed { try? feed.pipe.fileHandleForReading.close(); try? feed.pipe.fileHandleForWriting.close() }
+            if let feed { close(feed.pipe.read); close(feed.pipe.write) }
             throw GitError.failed(command: label, status: -1, stderr: "\(error)")
         }
         if let feed {
             // Only git holds the read end now, so it sees end of file when the feeder closes the write end.
-            try? feed.pipe.fileHandleForReading.close()
-            let writer = StdinPipe(fd: dup(feed.pipe.fileHandleForWriting.fileDescriptor))
-            try? feed.pipe.fileHandleForWriting.close()
+            close(feed.pipe.read)
+            let writer = StdinPipe(fd: feed.pipe.write)   // closes it when it is done
             let result = feed.result
             Thread {
                 defer { writer.finish(); result.done.signal() }
