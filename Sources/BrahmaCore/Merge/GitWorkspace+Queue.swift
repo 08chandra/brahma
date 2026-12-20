@@ -162,7 +162,7 @@ extension GitWorkspace {
 
     /// The owner's `adopt-main <commit>` (Plan 4a Task 3); the caller holds main's lock (`withMainLock`, not re-entrant).
     /// `main` moves from `current` to `commit` by compare-and-swap (false when it is no longer `current`, or is symbolic) and a
-    /// root checkout on `main` follows (`reset --hard`); one with uncommitted edits refuses (`GitError`), since they would be
+    /// root checkout on `main` follows (`resetRoot`); one with uncommitted edits refuses (`GitError`), since they would be
     /// overwritten. A root elsewhere is left alone. `commit` must exist in the repository.
     func swapMainLocked(to commit: String, expecting current: String) throws -> Bool {
         try Self.validCommit(commit); try Self.validCommit(current)
@@ -173,16 +173,15 @@ extension GitWorkspace {
         let onMain = try checkedOutRef() == Self.mainRef
         // Re-review minor 3: checked before `main` moves.
         if onMain { try requireCompanyRoot(command: "reset the root checkout") }
-        // Plan S combine (final review, should-fix 4): the helper's "clean" is not trusted alone before `reset --hard` and
-        // `clean -fd`: the engine's own snapshot of the root must match `current` too.
+        // Plan S combine (final review, should-fix 4): the helper's "clean" is not trusted alone before the reset: the
+        // engine's own snapshot of the root must match `current` too.
         if onMain, try isDirty(in: root) || rootSnapshot(over: current).differs {
             throw GitError.failed(command: "adopt main", status: -1, stderr: "the main checkout has uncommitted changes; commit or stash them first")
         }
+        // The root is `current`, so what `current` has and `commit` does not may go; a file `commit` no longer ignores stays.
+        let leaving = try onMain ? savedFiles(in: current, notIn: commit) : []
         guard try main.run(["update-ref", "--no-deref", Self.mainRef, commit, current], allowFailure: true).status == 0 else { return false }
-        if onMain {
-            try main.run(["reset", "--hard", "--quiet", "--no-recurse-submodules", commit])
-            try main.run(["clean", "-fd", "--quiet", "-e", ".brahma/"])
-        }
+        if onMain { try resetRoot(to: commit, leaving: leaving) }
         return true
     }
 

@@ -77,6 +77,18 @@ import GRDB
         #expect(text(f, "notes.txt") == "the owner's notes")
     }
 
+    /// The owner's adopt of a commit whose `.gitignore` does not name the file yet.
+    @Test func adoptKeepsWhatTheAdoptedCommitDoesNotIgnore() throws {
+        let f = try GitFixture(files: ["a.txt": "one"])
+        let (earlier, tip) = try foreign(f, [".gitignore": "notes.txt\n", "later.txt": "later"])
+        try f.write("notes.txt", "the owner's notes")
+        let ws = f.ws
+        #expect(try ws.withMainLock { try ws.swapMainLocked(to: earlier, expecting: tip) })
+        #expect(try f.git(["rev-parse", "refs/heads/main"]) == earlier)
+        #expect(text(f, ".gitignore") == nil && text(f, "later.txt") == nil)
+        #expect(text(f, "notes.txt") == "the owner's notes")
+    }
+
     // MARK: What was saved goes, what changed since stays
 
     /// Everything saved leaves the checkout: nested, executable, a link inside the checkout, an empty file, and one the owner
