@@ -16,6 +16,12 @@ import GRDB
 /// Run with: BRAHMA_LIVE=1 swift test --filter LiveSandboxProbeTests (the findings are printed as `PROBE …` lines).
 @Suite(.scratch, .enabled(if: ProcessInfo.processInfo.environment["BRAHMA_LIVE"] == "1"))
 struct LiveSandboxProbeTests {
+    /// What `tempDir()` arms for every other suite (the engine's tools, the helper, the traps): these probes never call it, and
+    /// run alone nothing else does.
+    init() {
+        _ = sigpipeTrapArmed; _ = keychainTrapArmed; _ = toolPathsInstalled; _ = worktreeHelperInstalled
+    }
+
     /// (g): stands in for `brahma` as the company server. It notes what its own process may do, then becomes `brahma` (`exec`: the
     /// same process, so the same sandbox). One line per start: the status of listing the marks and whether `spare` was among
     /// them, then the status and error of a trivial `sandbox-exec`, which fails in a process that is already confined (by a profile
