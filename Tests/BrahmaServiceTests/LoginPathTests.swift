@@ -82,7 +82,7 @@ struct LoginPathTests {
         #expect(none.source == .unavailable && none.path == "/usr/bin:/bin:/usr/sbin:/sbin")
         #expect(none.problem == "the login shell \(hang) did not answer within 1 seconds")
         let warning = try #require(none.warning)
-        #expect(warning.contains("may be missing") && warning.contains("did not answer") && warning.contains("Retry"))
+        #expect(warning.contains("may be missing") && warning.contains("did not answer") && warning.contains("restart the engine: Settings › Engine › Restart, or brahma engine restart") && !warning.contains("Retry"))
         #expect(!FileManager.default.fileExists(atPath: paths.runDir.appending(path: LoginPath.fileName).path))
 
         let good = try Self.shell("printf '__BRAHMA_PATH__/opt/homebrew/bin:/usr/bin__END__'")
@@ -263,14 +263,51 @@ struct ServiceLoginPathTests {
         func log() throws -> String { try String(contentsOf: home.logsDir.appending(path: ServiceLog.fileName), encoding: .utf8) }
         #expect(try log().contains("engine PATH from the login shell"))
 
-        // Recheck asks the shell again; one that now hangs leaves the saved PATH in use, and that is said.
+        // Review L1: a Recheck of the running engine asks the shell again and changes nothing of this process. The same
+        // PATH: nothing to say.
+        let processPath = ProcessInfo.processInfo.environment["PATH"]
+        let turnPath = turns.baseEnvironment["PATH"]
+        let looks = Counter()
+        await core.setLook { looks.next(); return LoginPath.resolve(paths: $0, shell: shell) }
+        /// A Recheck, and the status once the look it makes has been taken in (`settled`).
+        func recheck(_ settled: (EngineStatusReport) -> Bool = { _ in true }) async throws -> EngineStatusReport {
+            let before = looks.value
+            _ = try await client.send(Recheck(), ownerKey: h.ownerKey)
+            var last = try await client.status()
+            for _ in 0..<600 {
+                if looks.value > before, settled(last) { break }
+                try await Task.sleep(for: .milliseconds(50))
+                last = try await client.status()
+            }
+            // One more read after the look returned: what it found is in by then.
+            try await Task.sleep(for: .milliseconds(200))
+            return try await client.status()
+        }
+        status = try await recheck()
+        #expect(status.toolPath == ToolPathLine(source: "loginShell", detail: "from the login shell", warning: nil))
+
+        // A shell that now hangs: the engine keeps what it runs with, and that is logged.
         let hang = try FakeTools.script("loginshell", "sleep 600").path
-        await core.setPrepare { LoginPath.prepare(paths: $0, shell: hang, timeout: .milliseconds(300)) }
-        _ = try await client.send(Recheck(), ownerKey: h.ownerKey)
-        try await eventually { try log().contains("engine PATH from the saved copy") }
-        status = try await client.status()
-        #expect(status.toolPath?.source == "saved" && status.toolPath?.warning == nil)
-        #expect(entries(ProcessInfo.processInfo.environment).contains(login))
+        await core.setLook { looks.next(); return LoginPath.resolve(paths: $0, shell: hang, timeout: .milliseconds(300)) }
+        status = try await recheck { $0.toolPath?.source == "saved" }
+        #expect(status.toolPath?.source == "saved" && status.toolPath?.warning == nil, "the saved copy is the PATH it runs with")
+
+        // Another PATH now (a tool installed since): saved for the next start, and said; this process, and what the
+        // engine captured from it, stay as they are.
+        let newBin = try FakeTools.bin(["gh": "exit 0"])
+        let changed = try FakeTools.script("loginshell", "printf '__BRAHMA_PATH__\(newBin.path):\(login):/usr/bin:/bin__END__'").path
+        await core.setLook { looks.next(); return LoginPath.resolve(paths: $0, shell: changed) }
+        status = try await recheck { $0.toolPath?.source == "found" }
+        let line = try #require(status.toolPath)
+        #expect(line.source == "found" && line.detail == "found now; restart the engine to use it")
+        #expect(line.warning?.contains("Settings › Engine › Restart, or brahma engine restart") == true)
+        #expect(line.warning?.contains("Retry") == false)
+        #expect(status.doctor?.warned == 1, "counted among the doctor's warnings")
+        #expect(ProcessInfo.processInfo.environment["PATH"] == processPath, "no setenv on a running engine")
+        #expect(turns.baseEnvironment["PATH"] == turnPath)
+        #expect(await orchestrator.checkBaseEnvironment["PATH"] == turnPath)
+        #expect(try String(contentsOf: home.runDir.appending(path: LoginPath.fileName), encoding: .utf8) == "\(newBin.path):\(login):/usr/bin:/bin")
+        #expect(try log().contains("login shell's PATH differs from the running engine's"))
         await client.close()
         #expect(try await h.stop() == 0)
     }
@@ -296,7 +333,7 @@ struct ServiceLoginPathTests {
         let line = try #require(status.toolPath)
         #expect(line.source == "unavailable")
         let warning = try #require(line.warning)
-        #expect(warning.contains("ended with status 7") && warning.contains("may be missing") && warning.contains("Retry"))
+        #expect(warning.contains("ended with status 7") && warning.contains("may be missing") && warning.contains("restart the engine: Settings › Engine › Restart, or brahma engine restart") && !warning.contains("Retry"))
         #expect(status.doctor?.warned == 1, "counted among the doctor's warnings")
         let log = try String(contentsOf: h.paths.logsDir.appending(path: ServiceLog.fileName), encoding: .utf8)
         #expect(log.contains("engine PATH is launchd's only"))
@@ -309,3 +346,5 @@ extension ServiceCore {
     /// Tests: another `prepareEnvironment` for the next Recheck.
     func setPrepare(_ prepare: @escaping @Sendable (BrahmaPaths) -> LoginPath.Resolved?) { prepareOverride = prepare }
 }
+    /// Tests: another `lookAtEnvironment` for the next Recheck of the running engine.
+    func setLook(_ look: @escaping @Sendable (BrahmaPaths) -> LoginPath.Resolved?) { lookOverride = look }

@@ -23,7 +23,8 @@ extension EngineConnectionTests {
 
         let warning = "The engine could not read your login shell's PATH (the login shell /bin/zsh did not answer within 3 seconds), "
             + "and none is saved from an earlier start. Tools installed outside /usr/bin and /bin (Homebrew, nvm: node, gh, rclone) "
-            + "may be missing in agent turns, checks, previews and deploys. Check that a new Terminal window opens without an error, then Retry."
+            + "may be missing in agent turns, checks, previews and deploys. Check that a new Terminal window opens without an error, then restart the engine: "
+            + "Settings › Engine › Restart, or brahma engine restart."
         client.toolPath = ToolPathLine(source: "unavailable", detail: "launchd's only: the login shell /bin/zsh did not answer within 3 seconds",
                                        warning: warning)
         #expect(await c.poll())

@@ -200,9 +200,17 @@ struct EngineServe: AsyncParsableCommand {
             // this process's environment as it stands (never the one read before that).
             prepareEnvironment: { paths in
                 switch askedShell {
-                case .nobody: nil
+                case .nobody: LoginPath.notAsked()
                 case .shell(let shell): LoginPath.prepare(paths: paths, shell: shell)
                 case .account: quiet ? nil : LoginPath.prepare(paths: paths)
+                }
+            },
+            // Review L1: a Recheck of the running engine asks again and saves; this process is left as it is.
+            lookAtEnvironment: { paths in
+                switch askedShell {
+                case .nobody: nil
+                case .shell(let shell): LoginPath.resolve(paths: paths, shell: shell)
+                case .account: quiet ? nil : LoginPath.resolve(paths: paths)
                 }
             },
             tools: {

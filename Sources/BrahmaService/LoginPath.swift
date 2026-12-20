@@ -50,7 +50,17 @@ public enum LoginPath {
         case saved
         /// Neither: the engine runs on the `PATH` it was started with.
         case unavailable
+        /// Nobody was asked (`BRAHMA_LOGIN_SHELL=none`, a test's or a script's service): the `PATH` it was started with.
+        case notAsked
     }
+
+    /// How the owner restarts the engine (a `PATH` is taken only at a start).
+    public static let restartHow = "Settings › Engine › Restart, or brahma engine restart"
+    /// `ToolPathLine.source` and its texts when a Recheck of a running engine read a `PATH` other than the one it runs with.
+    public static let foundSource = "found"
+    public static let foundLine = "found now; restart the engine to use it"
+    public static let foundWarning = "Your login shell's PATH was read now, and it is not the one the running engine started with. "
+        + "The engine keeps its own until it restarts: \(restartHow)."
 
     public struct Resolved: Equatable, Sendable {
         /// The `PATH` the engine and its children run with: the login entries first, then those it was started with.
@@ -67,9 +77,11 @@ public enum LoginPath {
         /// What the owner reads when tools may be missing (`unavailable`), nil otherwise.
         public var warning: String? {
             guard source == .unavailable else { return nil }
+            // The engine runs without the login `PATH`; it is asked again at its next start.
             return "The engine could not read your login shell's PATH (\(problem ?? "no reason given")), and none is saved from an "
                 + "earlier start. Tools installed outside /usr/bin and /bin (Homebrew, nvm: node, gh, rclone) may be missing in "
-                + "agent turns, checks, previews and deploys. Check that a new Terminal window opens without an error, then Retry."
+                + "agent turns, checks, previews and deploys. Check that a new Terminal window opens without an error, then restart "
+                + "the engine: \(LoginPath.restartHow)."
         }
 
         /// One line for `brahma engine status` and the doctor.
@@ -78,6 +90,7 @@ public enum LoginPath {
             case .loginShell: "from the login shell"
             case .saved: "saved from an earlier start (\(problem ?? "the login shell gave none now"))"
             case .unavailable: "launchd's only: \(problem ?? "the login shell gave none"); tools installed with Homebrew or nvm may be missing"
+            case .notAsked: "not asked (\(LoginPath.environmentKey)=none)"
             }
         }
     }
@@ -240,11 +253,19 @@ public enum LoginPath {
     }
 
     static func apply(_ resolved: Resolved, account: Account?) {
-        if resolved.source != .unavailable { setenv("PATH", resolved.path, 1) }
+        func set(_ name: String, _ value: String) {
+            if ProcessInfo.processInfo.environment[name] != value { setenv(name, value, 1) }
+        }
+        if resolved.source == .loginShell || resolved.source == .saved { set("PATH", resolved.path) }
         guard let account else { return }
-        setenv("USER", account.user, 1)
-        setenv("LOGNAME", account.user, 1)
-        if let shell = account.shell { setenv("SHELL", shell, 1) }
+        set("USER", account.user)
+        set("LOGNAME", account.user)
+        if let shell = account.shell { set("SHELL", shell) }
+    }
+
+    /// Nobody is asked (`Asked.nobody`): the `PATH` this process has, and its environment as it is.
+    public static func notAsked(environment: [String: String] = ProcessInfo.processInfo.environment) -> Resolved {
+        Resolved(path: environment["PATH"] ?? launchdPath, source: .notAsked)
     }
 
     // MARK: The saved copy
@@ -279,3 +300,5 @@ public enum LoginPath {
         return usable(String(decoding: bytes[0..<got], as: UTF8.self))
     }
 }
+    /// Only before the engine runs (`EngineService.startEngine`): never on a running engine, whose environments are captured
+    /// already and whose threads read this one. A variable that already has the value is left alone.

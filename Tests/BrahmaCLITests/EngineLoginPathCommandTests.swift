@@ -29,4 +29,20 @@ extension EngineServeCommandTests {
         let stopped = try runBrahma(["engine", "stop"], env: env)
         #expect(stopped.status == 0, "\(stopped.stderr)")
     }
+
+    /// A service told to ask nobody (every test's) says so in its status.
+    @Test func aServiceThatAsksNobodySaysSo() async throws {
+        let owner = try OwnerTestHome(short: true)
+        let paths = ownerPaths(owner.url)
+        var env = cliEnvironment(home: owner.url)
+        env["BRAHMA_CLAUDE"] = try FakeTools.script("claude", "exit 0").path
+        let serve = try ServeProcess(["engine", "serve", "--unmanaged", "--skip-doctor"], env: env, scratch: try tempDir())
+        defer { serve.kill() }
+        let running = await eventually(within: .seconds(60)) { await serviceStatus(paths, within: .seconds(1))?.state == .running }
+        try #require(running, "the service never ran: \(serve.output())")
+        let status = try runBrahma(["engine", "status"], env: env)
+        #expect(status.stdout.contains("tools PATH: not asked (BRAHMA_LOGIN_SHELL=none)"), "\(status.stdout)")
+        #expect(!FileManager.default.fileExists(atPath: paths.runDir.appending(path: LoginPath.fileName).path))
+        _ = try runBrahma(["engine", "stop"], env: env)
+    }
 }
