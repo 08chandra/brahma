@@ -112,7 +112,7 @@ final class ScriptedChanges: @unchecked Sendable {
     private var slots: [String: Slot] = [:]
     private var live: ((String, String, CompareMode) throws -> RawChanges)?
     private var count = 0
-    private var closed = false, reading = 0
+    private var closed = false, reading = 0, ended: CheckedContinuation<Void, Never>?
 
     /// Readings so far (every call of the source, failures included).
     var reads: Int { lock.withLock { count } }
@@ -142,14 +142,27 @@ final class ScriptedChanges: @unchecked Sendable {
         }
         if let scripted { return try scripted.get() }
         guard let fallback, lock.withLock({ if !closed { reading += 1 }; return !closed }) else { throw WorkError.notFound(Store.refUnavailable) }
-        defer { lock.withLock { reading -= 1 } }
+        defer {
+            lock.withLock { () -> CheckedContinuation<Void, Never>? in
+                reading -= 1
+                guard reading == 0 else { return nil }
+                defer { ended = nil }
+                return ended
+            }?.resume()
+        }
         return try fallback(companyId, key, compare)
     }
 
     /// The test is over: no real reading starts any more, and the ones at work have ended.
     func close() async {
-        lock.withLock { closed = true }
-        while lock.withLock({ reading > 0 }) { try? await Task.sleep(for: .milliseconds(10)) }
+        await withCheckedContinuation { c in
+            let over = lock.withLock {
+                closed = true
+                if reading > 0 { ended = c }
+                return reading == 0
+            }
+            if over { c.resume() }
+        }
     }
 
     private static func id(_ key: String, _ compare: CompareMode) -> String { "\(key)|\(compare)" }
