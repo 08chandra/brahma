@@ -35,6 +35,8 @@ public struct ShownEngineSettings: Equatable, Sendable {
     public var waiting: Shown? = nil
     /// The owner kept the LaunchAgent's program (review M1): `repoint` says which, and only this app's engine is offered.
     public var repointKept = false
+    /// That program is gone or cannot be run (review P1): `repoint` says so, and only this app's engine is offered.
+    public var repointGone = false
 }
 
 extension EngineStatus {
@@ -127,12 +129,13 @@ extension AppModel {
         let state: Shown = engine.status == .otherBuild && engine.repointCandidate != nil
             ? .engine("Another build of Brahma runs the engine: Use this app's engine, below, runs this version")
             : engine.status.shown(gate: gate)
-        let kept = engine.keptRecordedProgram
+        let kept = engine.keptRecordedProgram, gone = engine.repointCandidateGone
         var settings = ShownEngineSettings(
             state: state, isProblem: engine.status.isProblem, rows: rows, holds: holds,
             problem: engine.problem.map { gate.line($0, max: 600) },
             repoint: engine.repointCandidate.map {
-                kept ? gate.line("You kept the login service's engine: \($0.path). Restart starts that one again.", max: 600)
+                gone ? gate.line("The login service's engine (\($0.path)) is gone or can't be run. Use this app's engine instead?", max: 600)
+                    : kept ? gate.line("You kept the login service's engine: \($0.path). Restart starts that one again.", max: 600)
                     : gate.line("The login service runs \($0.path). Use this app's engine instead?", max: 600)
             },
             installer: engine.installerStatus, autostart: engine.autostart, working: engine.working,
@@ -143,6 +146,7 @@ extension AppModel {
                     : .engine("Waiting for \($0) turns or other work to finish first; nothing new starts meanwhile.")
             })
         settings.repointKept = kept && engine.repointCandidate != nil
+        settings.repointGone = gone && engine.repointCandidate != nil
         return settings
     }
 

@@ -21,13 +21,14 @@ extension EngineConnectionTests {
     nonisolated static let day = Date(timeIntervalSince1970: 1_800_000_000)
 
     func quiet(_ paths: BrahmaPaths, client: FakeEngineClient, installer: FakeInstaller, refusal: Text = Text(),
-               livePid: Int32? = nil, realSocketCheck: Bool = false) -> EngineConnection {
+               livePid: Int32? = nil, realSocketCheck: Bool = false, build: BuildStamp = appBuild,
+               isExecutable: @escaping @Sendable (URL) -> Bool = { _ in true }) -> EngineConnection {
         let socketProblem: @Sendable (BrahmaPaths) -> String? = { realSocketCheck ? EngineConnection.socketPathProblem($0) : nil }
-        return EngineConnection(paths: paths, client: client, installer: installer, program: Self.program, build: Self.appBuild,
+        return EngineConnection(paths: paths, client: client, installer: installer, program: Self.program, build: build,
                          ownerKeyStore: nil, ownerKey: { Data("k".utf8) }, pollInterval: .seconds(1), upgradeAsks: asks,
                          stoppedByOwner: { _ in false },
                          refusal: { _ in refusal.value.map { ServiceRefusal.Record(text: $0, at: refusal.at ?? Self.day.addingTimeInterval(5)) } },
-                         wallClock: { Self.day }, livePid: { _ in livePid },
+                         wallClock: { Self.day }, isExecutable: isExecutable, livePid: { _ in livePid },
                          socketProblem: socketProblem,
                          sleep: { [clock = time] in try await clock.sleep($0) }, now: { [clock = time] in clock.now })
     }

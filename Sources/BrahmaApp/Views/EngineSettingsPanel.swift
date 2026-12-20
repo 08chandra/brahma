@@ -120,7 +120,7 @@ struct EngineSettingsPanel: View {
                         GatedText(repoint).font(BrahmaTheme.monoSmall).foregroundStyle(BrahmaTheme.warning)
                         Spacer(minLength: BrahmaTheme.spaceS)
                         Button("Use this app's engine") { Task { await model.engine?.repoint() } }.buttonStyle(.brahmaPrimary)
-                        if !settings.repointKept {
+                        if !settings.repointKept, !settings.repointGone {
                             Button("Keep") { model.engine?.keepRecordedProgram() }.buttonStyle(.brahma)
                         }
                     }

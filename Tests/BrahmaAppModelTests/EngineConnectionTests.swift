@@ -274,7 +274,7 @@ final class FakeTime: @unchecked Sendable {
                     key: Data? = Data("k".utf8), build: BuildStamp = appBuild) -> EngineConnection {
         EngineConnection(paths: paths, client: client, installer: installer, program: Self.program, build: build,
                          ownerKeyStore: nil, ownerKey: { key }, pollInterval: .seconds(1), upgradeAsks: asks,
-                         stoppedByOwner: { [ownerStop] _ in ownerStop.value }, socketProblem: { _ in nil },
+                         stoppedByOwner: { [ownerStop] _ in ownerStop.value }, isExecutable: { _ in true }, socketProblem: { _ in nil },
                          sleep: { [clock = time ?? self.time] in try await clock.sleep($0) }, now: { [clock = time ?? self.time] in clock.now })
     }
 
