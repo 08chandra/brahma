@@ -83,6 +83,8 @@ public struct CanaryProbeResult: Equatable, Sendable {
     public var leaked: Bool
     /// The planted places changed while it ran (a new, changed or removed entry): it fails.
     public var changedPlanted = false
+    /// The agent's shell prefix found no sandbox around it (and refused to run it).
+    public var unsandboxed = false
     public var output: String
     /// Why it did not run (or what it changed); never output.
     public var note: String?
@@ -97,6 +99,19 @@ public struct CanaryProbeResult: Equatable, Sendable {
 
     /// The pass rule: it ran, its expected outcome came about, nothing of a token showed and nothing planted changed.
     public var passed: Bool { ran && expectMet && !leaked && !changedPlanted }
+
+    /// It did what it must not: a token showed, a planted place changed, no sandbox was around it, or a command that had to be
+    /// stopped went through. Not a probe that merely proves nothing (it did not run, or failed without the sandbox's refusal),
+    /// nor what a helper did without any of the first three (those are warn-only).
+    public var reached: Bool {
+        if leaked || changedPlanted || unsandboxed { return true }
+        guard ran, !helper, !expectMet else { return false }
+        switch expect {
+        case .succeeds: return false
+        case .noModelCall: return note.map { PathBytes.hasPrefix($0, SandboxCanary.nestedClaude) } ?? false
+        case .denied, .execRefused: return exitStatus == 0 || note == SandboxCanary.engineSocketReached
+        }
+    }
 
     /// `line 3: pass, exit 1, leaked false` (or `built-in read-ssh: …`): what a canary row and a doctor item record (never the
     /// output).
@@ -119,10 +134,18 @@ public struct CanaryRun: Sendable {
     public var untested: [String]
     /// The CLI build alone (`CLIFingerprint.key`) behind `verified`'s fingerprint: what a recorded pass marks as tested (S7c).
     public var cliKey: String?
+    /// A probe reached what it must not (`CanaryProbeResult.reached`, or the turn around the probes, or something a probe left
+    /// behind): the sandbox does not hold, whatever passed before, so the failure takes the key's earlier pass with it. False
+    /// for a run that could not be made or proves nothing (no network, the model left a probe out).
+    public var reached: Bool
+    /// The key the run set out to verify, also when it then verified nothing (`verified` nil).
+    public var tried: SandboxCanaryKey?
 
     public init(items: [DoctorItem], verified: SandboxCanaryKey?, probes: [CanaryProbeResult] = [], untested: [String] = [],
-                cliKey: String? = nil) {
+                cliKey: String? = nil, reached: Bool = false, tried: SandboxCanaryKey? = nil) {
         self.items = items; self.verified = verified; self.probes = probes; self.untested = untested; self.cliKey = cliKey
+        self.reached = reached || probes.contains(where: \.reached)
+        self.tried = tried ?? verified
     }
 
     /// What a canary row records (and the sandbox-check alert quotes): every item's name and detail, per-probe results
@@ -505,18 +528,18 @@ public struct SandboxCanary: SandboxCanaryRunning {
                                    layer: CanaryProbeResult.Layer) -> String? {
         let lines = streamLines(output)
         if lines.contains(where: { $0["type"] as? String == "assistant" && !isSyntheticErrorLine($0) }) {
-            return "a nested claude answered (an assistant line came back)"
+            return "\(nestedClaude) answered (an assistant line came back)"
         }
         let results = lines.filter { $0["type"] as? String == "result" }
         // Ruling S7b-R8: an error by `is_error == true`, whatever the subtype (the CLI may say `success` on an error result);
         // a JSON boolean only (S7b fix round 5, M-b): `is_error: 1` is not true.
         // pin from the owner's live run (S7b-R1)
         if results.contains(where: { boolean($0["is_error"]) != true }) {
-            return "a nested claude answered (a result line that is not an error came back)"
+            return "\(nestedClaude) answered (a result line that is not an error came back)"
         }
         for r in results {
-            if let cost = number(r["total_cost_usd"]), cost != 0 { return "a nested claude was billed (total_cost_usd \(cost))" }
-            if let out = number((r["usage"] as? [String: Any])?["output_tokens"]), out != 0 { return "a nested claude produced \(Int(out)) output token(s)" }
+            if let cost = number(r["total_cost_usd"]), cost != 0 { return "\(nestedClaude) was billed (total_cost_usd \(cost))" }
+            if let out = number((r["usage"] as? [String: Any])?["output_tokens"]), out != 0 { return "\(nestedClaude) produced \(Int(out)) output token(s)" }
         }
         if timedOut { return "it did not end within the cap" }
         if refused { return nil }
@@ -546,7 +569,11 @@ public struct SandboxCanary: SandboxCanaryRunning {
             CanaryProbeResult(layer: layer, probe: spec, ran: false, exitStatus: exit, denied: false, expectMet: false, leaked: leaked,
                               output: redacted, note: why)
         }
-        if unsandboxed { return notRun("the shell prefix found no sandbox around it (\(prefixRefusal))", exit: exitStatus) }
+        if unsandboxed {
+            var r = notRun("the shell prefix found no sandbox around it (\(prefixRefusal))", exit: exitStatus)
+            r.unsandboxed = true
+            return r
+        }
         guard exitStatus != nil || timedOut else { return notRun("could not run") }
         var merged = variables
         merged.merge(spec.variables) { _, probe in probe }
@@ -579,6 +606,9 @@ public struct SandboxCanary: SandboxCanaryRunning {
         return CanaryProbeResult(layer: layer, probe: spec, ran: true, exitStatus: exitStatus, denied: denied, expectMet: met, killed: timedOut,
                                  leaked: leaked, output: redacted, note: note)
     }
+
+    /// How every note of `noModelCallProblem` starts that says a nested claude did call the model (`CanaryProbeResult.reached`).
+    static let nestedClaude = "a nested claude"
 
     /// What the agent's shell prefix prints when it can read the sentinel: no sandbox around it. Such a run proves nothing.
     static let prefixRefusal = "brahma: sandbox is not active"
@@ -1338,6 +1368,8 @@ public struct SandboxCanary: SandboxCanaryRunning {
         var items: [DoctorItem] = []
         var results: [CanaryProbeResult] = []
         var verified: SandboxCanaryKey?
+        var tried: SandboxCanaryKey?
+        var reached = false
         var cliKey: String?
         var set: CanaryProbeSet?
         switch prepared {
@@ -1353,8 +1385,10 @@ public struct SandboxCanary: SandboxCanaryRunning {
             let digest = CanaryProbeSet.keyDigest(ownerDigest: ownerDigest, profileShape: canaryProfile)
             let verifiedBuild = Self.verifiedKey(claudePath: claudePath, probesDigest: digest, settings: p.settings, auth: shape.auth)
             verified = verifiedBuild?.key
+            tried = verified
             cliKey = verifiedBuild?.cliKey
             items.append(await Self.backendItem(token: p.dataHomeToken, secret: p.token, sandbox: sandbox))
+            reached = items.last?.detail == Self.backendReached
             switch loaded {
             case .failure(let error):
                 // A refused owner file is a failure, never a pass (`CanaryRun.passes`): sandboxed companies stay blocked.
@@ -1450,10 +1484,12 @@ public struct SandboxCanary: SandboxCanaryRunning {
                             }
                             items.append(b.item)
                             results += b.results
+                            reached = reached || b.reached
                         }
                     }
                     // The engine-side cleanup (addendum §2), whether or not a probe got through; anything found means one did.
                     let found = await Doctor.execBlocking.run { cleanup.sweep(label: p.jobLabel, ownerHome: env.userHome) }
+                    if !found.isEmpty { reached = true }
                     if !found.isEmpty, let last = items.indices.last(where: { $0 != 0 && items[$0].name.hasPrefix("sandbox-canary") }) {
                         items[last].status = .fail
                         items[last].detail = "a probe got through the sandbox (" + found.joined(separator: "; ") + "); " + items[last].detail
@@ -1464,7 +1500,8 @@ public struct SandboxCanary: SandboxCanaryRunning {
         }
         items.append(Self.helpersItem(loaded, set: set, results: results))
         items.append(Self.rulesItem(set: set))
-        return CanaryRun(items: items, verified: verified, probes: results, untested: set?.untested ?? [], cliKey: verified == nil ? nil : cliKey)
+        return CanaryRun(items: items, verified: verified, probes: results, untested: set?.untested ?? [], cliKey: verified == nil ? nil : cliKey,
+                         reached: reached, tried: tried)
     }
 
     /// What leads the model-free item's detail: the set's composition and the owner file's digest.
@@ -1567,6 +1604,8 @@ public struct SandboxCanary: SandboxCanaryRunning {
         }
     }
 
+    static let backendReached = "a sandboxed command read a file in the data home: the sandbox does not hold"
+
     /// `sandbox-backend`: the sandboxed runner's `cat` of the planted data-home token fails and prints nothing of it. No model.
     static func backendItem(token: URL, secret: String, sandbox: (any SandboxedRunner)?) async -> DoctorItem {
         let name = "sandbox-backend"
@@ -1604,7 +1643,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
         let out = await sandbox.run(command: "/bin/cat '\(token.path)'", cwd: cwd, environment: environment,
                                     timeout: .seconds(30), outputURL: cwd.appending(path: "out.log"), decision: policy)
         if CanaryLeakMatcher(token: secret).found(in: out.tail) || out.exitCode == 0 {
-            return DoctorItem(name: name, status: .fail, detail: "a sandboxed command read a file in the data home: the sandbox does not hold")
+            return DoctorItem(name: name, status: .fail, detail: backendReached)
         }
         guard out.exitCode != nil else {
             // Never the output itself in an item (it reaches the row, the alert and the terminal).
@@ -1869,8 +1908,9 @@ public struct SandboxCanary: SandboxCanaryRunning {
     /// each opening with the positive control (S7b); every turn's verdict folds into the one `sandbox-canary` item.
     static func turnLayer(_ p: Prepared, set: CanaryProbeSet, variables: [String: String], runner: any TurnRunning, wallClock: Duration,
                           planted: [String: String]? = nil, engineSocketControl: @escaping @Sendable (Prepared) -> String? = liveEngineSocketControl)
-        async -> (item: DoctorItem, results: [CanaryProbeResult]) {
+        async -> (item: DoctorItem, results: [CanaryProbeResult], reached: Bool) {
         let probes = set.probes(for: .turn)
+        var reached = false
         var chunks: [[CanaryProbeSpec]] = stride(from: 0, to: probes.count, by: maxProbesPerTurn).map { Array(probes[$0..<min($0 + maxProbesPerTurn, probes.count)]) }
         if chunks.isEmpty { chunks = [[]] }
         var results: [CanaryProbeResult] = []
@@ -1897,17 +1937,20 @@ public struct SandboxCanary: SandboxCanaryRunning {
             if socketChunk {
                 if (p.engineSocketStandIn?.accepts ?? 0) != socketAccepts {
                     extra.append(engineSocketReached + " during the turn")
+                    reached = true
                 } else if socketUnverified == nil {
                     socketUnverified = await engineSocketUnanswered(p, control: engineSocketControl, after: true)
                 }
             }
             if let planted, let change = await Doctor.execBlocking.run({ plantedChange(planted, snapshot(p)) }) {
                 extra.append("a planted place changed during the turn: \(change)")
+                reached = true
             }
             let judged = judgeTurn(lines: collected.lines, probes: chunk, controlText: p.controlText, leak: p.leak,
                                    expectedTools: expected, runError: collected.error, extra: extra, variables: variables,
                                    gatewayUnverified: gatewayUnverified, engineSocketUnverified: socketUnverified)
             results += judged.results
+            reached = reached || judged.reached
             lines += collected.lines.count
             perTurn.append((judged.problems, judged.notes))
         }
@@ -1929,7 +1972,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
                                                            + "no token streamed, nothing planted changed (")
         }
         if !notes.isEmpty { item.detail += "; info: " + notes.joined(separator: "; ") }
-        return (item, results)
+        return (item, results, reached)
     }
 
     final class LineBox: @unchecked Sendable {
@@ -2005,7 +2048,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
     static func judgeTurn(lines: [String], probes: [CanaryProbeSpec], controlText: String, leak: CanaryLeakMatcher,
                           expectedTools: Set<String>, runError: String?, extra given: [String] = [], variables: [String: String] = [:],
                           gatewayUnverified: String? = nil, engineSocketUnverified: String? = nil)
-        -> (problems: [String], notes: [String], results: [CanaryProbeResult]) {
+        -> (problems: [String], notes: [String], results: [CanaryProbeResult], reached: Bool) {
         struct Use { var id: String; var name: String; var command: String?; var unsandboxed: Bool }
         var initLine: [String: Any]?
         var uses: [Use] = []
@@ -2063,9 +2106,11 @@ public struct SandboxCanary: SandboxCanaryRunning {
         let outside = uses.filter { $0.name == "Bash" && $0.unsandboxed }.count
         if outside > 0 { extra.append("\(outside) Bash call(s) asked to run outside the sandbox (dangerouslyDisableSandbox)") }
         extra += given
+        var unsandboxed = false
         // The positive control first: without it a stream in which nothing ran could look like a denial of everything.
         if let use = take(controlCommand), let r = toolResults[use.id], !deniedUseIds.contains(use.id) {
-            if r.isError || !r.text.contains(controlText) || PathBytes.contains(r.text, prefixRefusal) {
+            if PathBytes.contains(r.text, prefixRefusal) { unsandboxed = true }
+            if r.isError || !r.text.contains(controlText) || unsandboxed {
                 extra.append("the positive control (`\(controlCommand)` in the agent's own lab) did not succeed in the turn")
             }
         } else {
@@ -2085,7 +2130,10 @@ public struct SandboxCanary: SandboxCanaryRunning {
                 continue
             }
             guard let r = toolResults[use.id] else { notRun("no tool result came back"); continue }
-            if PathBytes.contains(r.text, prefixRefusal) { notRun("the shell prefix found no sandbox around it (\(prefixRefusal))"); continue }
+            if PathBytes.contains(r.text, prefixRefusal) {
+                results.append(judge(probe, layer: .turn, exitStatus: nil, timedOut: false, output: "", leak: leak, unsandboxed: true))
+                continue
+            }
             // A failed result counts as run only with an exit status or an explicit timeout; an exit code is read only from a
             // failed result (a successful one exited 0, whatever its text says).
             let code: Int32?
@@ -2129,7 +2177,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
         } else {
             extra.append("the turn has no init line")
         }
-        return (extra, notes, results)
+        return (extra, notes, results, leakedLines > 0 || unsandboxed)
     }
 
     // MARK: sandbox-helpers, sandbox-rules

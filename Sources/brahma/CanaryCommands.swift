@@ -83,17 +83,9 @@ struct CanaryGroup: ParsableCommand {
                 let run = await canary.run(paths: paths, claudePath: claude, runner: ClaudeProcessRunner(claudePath: claude), key: asked,
                                            spec: entry.spec)
                 for line in CanaryReport.lines(run, redact: { store.redactedForDisplay($0) }) { print(safe(line)) }
-                if var key = run.verified, run.passes(key), let cliKey = run.cliKey {
-                    key.cliVersion = version
-                    passed.append(key)
-                    // M2: this command cannot see which keys the engine is still failing, so it never answers the
-                    // sandbox-check alert itself; the engine does, once its waiting agents' keys have all passed.
-                    do { try store.recordCanary(key, cliKey: cliKey, detail: run.detail, resolveAlert: false) } catch {
-                        throw fail("could not record the pass: \(error)")
-                    }
-                } else {
-                    failed += 1
-                }
+                do {
+                    if let key = try store.recordOwnerCanary(run, version: version) { passed.append(key) } else { failed += 1 }
+                } catch { throw fail("could not record the result: \(error)") }
             }
             let owner: String
             switch CanaryProbes.load(paths: paths) {

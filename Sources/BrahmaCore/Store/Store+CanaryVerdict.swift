@@ -39,14 +39,38 @@ extension Store {
         try db.execute(sql: "INSERT OR REPLACE INTO measureMeta (key, value) VALUES (?, ?)", arguments: [canaryFailuresKey, text])
     }
 
-    /// A failed run of `key`. `unasked`: the run already showed that the key will not be asked for as it is.
-    func recordCanaryFailure(_ key: SandboxCanaryKey, detail: String, unasked: Bool = false, now: Date) throws {
+    /// A failed run of `key`. `unasked`: the run already showed that the key will not be asked for as it is. `revoking`: the
+    /// keys whose earlier pass goes with it, in the same write, because a probe reached what it must not (`CanaryRun.reached`):
+    /// from then on no sandboxed turn of such a key starts until it passes again. A run that proves nothing revokes nothing, so
+    /// a bad connection does not stop every company.
+    package func recordCanaryFailure(_ key: SandboxCanaryKey, detail: String, unasked: Bool = false, revoking: [SandboxCanaryKey] = [],
+                                     now: Date = Store.now()) throws {
         let shown: String
         do { shown = try redact(detail) } catch { shown = "its detail cannot be shown until the secrets are loaded" }
         try writer.write { db in
             let others = (try Self.canaryFailures(db) ?? []).filter { $0.key != key }
             try Self.setCanaryFailures(db, others + [CanaryFailure(key, at: now, detail: shown, unasked: unasked)])
+            for gone in revoking {
+                try db.execute(sql: "DELETE FROM sandboxCanary WHERE cliFingerprint = ? AND settingsShape = ? AND osVersion = ? AND macOSBuild = ?",
+                               arguments: [gone.fingerprint, gone.shape, gone.osVersion, gone.macOSBuild])
+            }
         }
+    }
+
+    /// What `brahma canary run` found, recorded as the engine records its own runs: a pass for the key the run verified (with
+    /// `version`, the CLI's), which is returned; else the failure, against the key it tried, whose earlier pass goes when a
+    /// probe got through. A run that got as far as no key has nothing to be kept against. M2: the command cannot see which keys
+    /// the engine is still failing, so it never answers the sandbox-check alert itself; the engine does.
+    package func recordOwnerCanary(_ run: CanaryRun, version: String?, now: Date = Store.now()) throws -> SandboxCanaryKey? {
+        if var key = run.verified, run.passes(key), let cliKey = run.cliKey {
+            key.cliVersion = version
+            try recordCanary(key, cliKey: cliKey, detail: run.detail, now: now, resolveAlert: false)
+            return key
+        }
+        if let key = run.tried {
+            try recordCanaryFailure(key, detail: Store.flat(run.detail, max: 400), revoking: run.reached ? [key] : [], now: now)
+        }
+        return nil
     }
 
     /// `key` passed, in the caller's transaction. A store that kept no failures yet starts to with a pass that answers the alert

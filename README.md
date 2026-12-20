@@ -549,7 +549,9 @@ the turn's shape, the macOS version and the macOS build. The canary runs by itse
 running sandboxed company (or the default shape), and again whenever a key changes (checked every 60 awake seconds: a
 claude or macOS update, an edited probe file), one run at a time, backing off after failures, never under your stop. You
 see nothing unless it fails: then agents in sandboxed companies wait and you get a sandbox-check alert naming the reason
-(a probe that got through, a leak, a refused probe file). Workspace and Full companies run.
+(a probe that got through, a leak, a refused probe file). Workspace and Full companies run. A run in which a probe got
+through also ends the earlier pass of its key, so sandboxed agents wait until it passes again; a run that proves nothing (no
+network, the model left a probe out) is noted as failed and leaves the pass.
 
 **Hold claude updates.** `brahma settings claude-updates hold` (or "Hold claude updates for agents" in the menu bar
 menu) makes every `claude` Brahma starts carry `DISABLE_AUTOUPDATER=1`, so Brahma's agents never update the CLI under

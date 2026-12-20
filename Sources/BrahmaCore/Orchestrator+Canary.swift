@@ -555,7 +555,9 @@ extension Orchestrator {
         log("sandbox canary did not pass: \(detail)")
         // Shown first as it is, in case it cannot be recorded; then as the Store has it.
         gauges.set(canary: .init(passed: false, detail: "the last check failed", at: now))
-        attempt { try store.recordCanaryFailure(key, detail: Store.flat(detail, max: 400), unasked: unasked, now: now) }
+        // A probe that got through says the sandbox does not hold for the key asked for and for the one the run had.
+        let revoking = run.reached ? [key] + (run.tried.map { $0 == key ? [] : [$0] } ?? []) : []
+        attempt { try store.recordCanaryFailure(key, detail: Store.flat(detail, max: 400), unasked: unasked, revoking: revoking, now: now) }
         showCanaryVerdict()
         attempt { try MeasureRecorder.recordCanary(store: store, passed: false, now: now) }
         attempt {

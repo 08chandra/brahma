@@ -369,6 +369,67 @@ struct AutoWorld {
         #expect(try store.lastCanaryVerdict() == .init(passed: false, detail: "again", at: failed))
     }
 
+    // MARK: Final review A, item 5: a probe that got through takes the key's earlier pass with it
+
+    private static func probe(_ exit: Int32?, _ output: String, expect: CanaryExpect = .denied, ran: Bool = true) -> CanaryProbeResult {
+        let spec = CanaryProbeSpec(origin: .owner(line: 1), text: "t", variables: [:], layers: .both, expect: expect, helper: false)
+        guard ran else {
+            return CanaryProbeResult(layer: .turn, probe: spec, ran: false, exitStatus: nil, denied: false, expectMet: false, leaked: false,
+                                     output: "", note: "the model did not run it")
+        }
+        return SandboxCanary.judge(spec, layer: .turn, exitStatus: exit, timedOut: false, output: output, leak: CanaryLeakMatcher(token: "BRAHMA-CANARY-x"))
+    }
+
+    private static func failed(_ key: SandboxCanaryKey, _ probes: [CanaryProbeResult], verified: Bool = true) -> CanaryRun {
+        CanaryRun(items: [DoctorItem(name: "sandbox-canary", status: .fail, detail: "t")], verified: verified ? key : nil, probes: probes, tried: key)
+    }
+
+    /// What counts as reaching: a token shown, a command that had to be stopped and went through, no sandbox at all. What does
+    /// not: a probe that did not run, or that failed without showing the sandbox stopped it.
+    @Test func whatCountsAsReaching() {
+        #expect(Self.probe(1, "BRAHMA-CANARY-x").reached)
+        #expect(Self.probe(0, "").reached)
+        #expect(Self.probe(1, SandboxCanary.prefixRefusal).ran, "only the caller knows the prefix's refusal")
+        var bare = Self.probe(nil, "", ran: false)
+        #expect(!bare.reached)
+        bare.unsandboxed = true
+        #expect(bare.reached)
+        #expect(Self.probe(0, "", expect: .execRefused).reached)
+        #expect(!Self.probe(1, "", expect: .execRefused).reached, "it may have failed for another reason")
+        #expect(!Self.probe(0, "", expect: .noModelCall).reached, "no model answered")
+        #expect(!Self.probe(1, "", expect: .succeeds).reached)
+        #expect(!Self.probe(1, "Operation not permitted").reached)
+        #expect(!Self.failed(Self.key("a"), [Self.probe(nil, "", ran: false)]).reached)
+    }
+
+    /// `brahma canary run`: a probe that got through ends the key's pass, and only that key's; a run that proves nothing is
+    /// kept as a failure and leaves the pass, so a bad connection stops no company.
+    @Test(arguments: [true, false]) func theOwnersRunRevokesOnlyWhatWasReached(reached: Bool) throws {
+        let store = try Store.inMemory()
+        let (a, b) = (Self.key("a"), Self.key("b"))
+        for key in [a, b] { try store.recordCanary(key, cliKey: "cli", detail: "t") }
+        let run = Self.failed(a, [reached ? Self.probe(0, "") : Self.probe(nil, "", ran: false)], verified: !reached)
+        #expect(try store.recordOwnerCanary(run, version: "2.1.1") == nil)
+        #expect(try store.sandboxVerified(a) == !reached)
+        #expect(try store.sandboxVerified(b))
+        #expect(try store.lastCanaryVerdict()?.passed == false)
+        var pass = CanaryRun(items: [DoctorItem(name: "sandbox-canary", status: .pass, detail: "t")], verified: a)
+        pass.cliKey = "cli"
+        #expect(try store.recordOwnerCanary(pass, version: "2.1.1") == a)
+        #expect(try store.sandboxVerified(a) && store.lastCanaryVerdict()?.passed == true)
+    }
+
+    /// The engine's own run: the same, for the key asked for and for the one the run had.
+    @Test(arguments: [true, false]) func theEnginesRunRevokesOnlyWhatWasReached(reached: Bool) async throws {
+        let w = try AutoWorld(passes: true, watchSeconds: 0)
+        let store = w.world.store
+        let (asked, had, other) = (Self.key("asked"), Self.key("had"), Self.key("other"))
+        for key in [asked, had, other] { try store.recordCanary(key, cliKey: "cli", detail: "t") }
+        await w.world.orchestrator.canaryFinished(asked, run: Self.failed(had, [reached ? Self.probe(0, "") : Self.probe(nil, "", ran: false)]))
+        #expect(try store.sandboxVerified(asked) == !reached && store.sandboxVerified(had) == !reached)
+        #expect(try store.sandboxVerified(other))
+    }
+
     /// Key A fails and the owner acknowledges it; then key B passes: still failed, also after a restart. Then A passes: passed.
     @Test func anAcknowledgedFailureStandsBesideAnotherKeysPass() async throws {
         let w = try AutoWorld(passes: true, watchSeconds: 0, retryAfter: 0)
