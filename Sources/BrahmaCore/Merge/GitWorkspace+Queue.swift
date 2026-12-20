@@ -84,10 +84,13 @@ extension GitWorkspace {
         /// The engine's ref holding the other tip (with the root's uncommitted edits committed on top, when there were any).
         public var ref: String
         public var savedCommit: String
-        /// The root checkout was on `main` and was reset to the recorded head; false when it sat elsewhere and was left alone.
+        /// The root checkout was on `main` and was reset to the recorded head; false when it was left alone: it sat elsewhere,
+        /// or holds files that cannot be saved (`refused`).
         public var rootReset: Bool
-        /// The ref the root checkout is on when it is not `main` (nil for a detached `HEAD`, or when `rootReset`).
+        /// The ref the root checkout is on when it was left alone (nil for a detached `HEAD`, or when `rootReset`).
         public var rootRef: String?
+        /// The files in a root on `main` that could not be saved; its files still hold the other tip then.
+        var refused: [UnsafeEngineFile] = []
     }
 
     /// The main guard's restore (Plan 4a Task 3), under main's lock: `main` must still be `foreignTip` and the record must still
@@ -100,8 +103,9 @@ extension GitWorkspace {
     ///    (created, never overwritten);
     /// 3. `main` goes back to `recorded` by compare-and-swap against `foreignTip` (a symbolic `main` is refused: nil, the guard
     ///    leaves it to 3a's alert);
-    /// 4. a root on `main` is reset to `recorded` (`reset --hard`, `clean -fd` keeping `.brahma/`); a root elsewhere is never
-    ///    touched (its files, index and `HEAD` stay).
+    /// 4. a root on `main` is reset to `recorded` (`resetRoot`: the saved files `recorded` does not have go, what was not
+    ///    saved stays); a root elsewhere, or one with a file that cannot be saved, is not touched (its files, index and `HEAD`
+    ///    stay).
     /// Authors and subjects are never read: only the record decides what `main` is.
     func restoreMain(to recorded: String, from foreignTip: String, stamp: String, recordStillStands: () throws -> Bool) throws -> ForeignRestore? {
         try Self.validCommit(recorded); try Self.validCommit(foreignTip)
@@ -115,15 +119,19 @@ extension GitWorkspace {
             // Re-review minor 3: the root is checked before any ref moves, so a refusal leaves `main` and the foreign refs alone.
             if onMain { try requireCompanyRoot(command: "reset the root checkout") }
             var saved = foreignTip
+            var refused: [UnsafeEngineFile] = []
             // Plan S combine (final review, should-fix 4): the root's uncommitted work is saved whatever the helper's status
             // says: the engine snapshots the root itself before the reset and clean below, and keeps it when it differs.
             if onMain {
                 let snapshot = try rootSnapshot(over: foreignTip)
+                refused = snapshot.refused
                 if snapshot.differs {
                     saved = try main.run(["commit-tree", snapshot.tree, "-p", foreignTip, "-m", "Uncommitted changes found in the main checkout when main was restored"]).text
                     try Self.validCommit(saved)
                 }
             }
+            let resets = onMain && refused.isEmpty
+            let leaving = try resets ? savedFiles(in: saved, notIn: recorded) : []
             let zero = String(repeating: "0", count: saved.count)
             var ref: String?
             for n in 1...999 {
@@ -135,19 +143,17 @@ extension GitWorkspace {
             guard moved.status == 0 else {
                 throw GitError.failed(command: "update-ref \(Self.mainRef)", status: moved.status, stderr: String(moved.stderr.prefix(2000)))
             }
-            if onMain {
-                try main.run(["reset", "--hard", "--quiet", "--no-recurse-submodules", recorded])
-                try main.run(["clean", "-fd", "--quiet", "-e", ".brahma/"])
-            }
-            return ForeignRestore(ref: ref, savedCommit: saved, rootReset: onMain, rootRef: onMain ? nil : rootRef)
+            if resets { try resetRoot(to: recorded, leaving: leaving) }
+            return ForeignRestore(ref: ref, savedCommit: saved, rootReset: resets, rootRef: resets ? nil : rootRef, refused: refused)
         }
     }
 
     /// The root checkout as the engine itself sees it (Plan S combine, final review should-fix 4): its files staged over `base`
     /// in a private index (the quarantine's staging: `main`'s index untouched, `.brahma/` left out), the tree written, and
     /// whether that tree differs from `base`'s. Never the helper's word: what a reset or clean of the root would lose shows
-    /// here even when the helper's status says "clean".
-    func rootSnapshot(over base: String) throws -> (tree: String, differs: Bool) {
+    /// here even when the helper's status says "clean". `refused` are the files that could not be staged: they are not in the
+    /// tree, so `differs` says nothing about them, and no caller may reset the root while there are any.
+    func rootSnapshot(over base: String) throws -> (tree: String, differs: Bool, refused: [UnsafeEngineFile]) {
         try Self.validCommit(base)
         ensureExclude()
         try? FileManager.default.createDirectory(at: gitTemp, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -155,16 +161,16 @@ extension GitWorkspace {
         defer { _ = try? EngineFiles.removeNoFollow(index, under: gitTemp) }
         let staged = main.withIndex(index)
         try staged.run(["read-tree", base])
-        try stage(staged, in: root, relative: "")
+        let refused = try stageRoot(staged)
         try staged.run(["rm", "-r", "--cached", "--ignore-unmatch", "--quiet", "--", ".brahma"])
         let tree = try staged.run(["write-tree"]).text
         let baseTree = try main.run(["rev-parse", "--verify", "\(base)^{tree}"]).text
-        return (tree, tree != baseTree)
+        return (tree, tree != baseTree, refused)
     }
 
     /// The owner's `adopt-main <commit>` (Plan 4a Task 3); the caller holds main's lock (`withMainLock`, not re-entrant).
     /// `main` moves from `current` to `commit` by compare-and-swap (false when it is no longer `current`, or is symbolic) and a
-    /// root checkout on `main` follows (`reset --hard`); one with uncommitted edits refuses (`GitError`), since they would be
+    /// root checkout on `main` follows (`resetRoot`); one with uncommitted edits refuses (`GitError`), since they would be
     /// overwritten. A root elsewhere is left alone. `commit` must exist in the repository.
     func swapMainLocked(to commit: String, expecting current: String) throws -> Bool {
         try Self.validCommit(commit); try Self.validCommit(current)
@@ -175,16 +181,19 @@ extension GitWorkspace {
         let onMain = try checkedOutRef() == Self.mainRef
         // Re-review minor 3: checked before `main` moves.
         if onMain { try requireCompanyRoot(command: "reset the root checkout") }
-        // Plan S combine (final review, should-fix 4): the helper's "clean" is not trusted alone before `reset --hard` and
-        // `clean -fd`: the engine's own snapshot of the root must match `current` too.
-        if onMain, try isDirty(in: root) || rootSnapshot(over: current).differs {
-            throw GitError.failed(command: "adopt main", status: -1, stderr: "the main checkout has uncommitted changes; commit or stash them first")
-        }
-        guard try main.run(["update-ref", "--no-deref", Self.mainRef, commit, current], allowFailure: true).status == 0 else { return false }
+        // Plan S combine (final review, should-fix 4): the helper's "clean" is not trusted alone before the reset: the
+        // engine's own snapshot of the root must match `current` too.
         if onMain {
-            try main.run(["reset", "--hard", "--quiet", "--no-recurse-submodules", commit])
-            try main.run(["clean", "-fd", "--quiet", "-e", ".brahma/"])
+            let snapshot = try rootSnapshot(over: current)
+            try requireSavable(snapshot.refused, command: "adopt main")
+            if try isDirty(in: root) || snapshot.differs {
+                throw GitError.failed(command: "adopt main", status: -1, stderr: "the main checkout has uncommitted changes; commit or stash them first")
+            }
         }
+        // The root is `current`, so what `current` has and `commit` does not may go; a file `commit` no longer ignores stays.
+        let leaving = try onMain ? savedFiles(in: current, notIn: commit) : []
+        guard try main.run(["update-ref", "--no-deref", Self.mainRef, commit, current], allowFailure: true).status == 0 else { return false }
+        if onMain { try resetRoot(to: commit, leaving: leaving) }
         return true
     }
 

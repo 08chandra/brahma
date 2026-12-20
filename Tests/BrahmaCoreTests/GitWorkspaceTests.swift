@@ -174,13 +174,16 @@ import Foundation
         #expect(!(try f.git(["ls-tree", "--name-only", commit]).split(separator: "\n").contains("leak.txt")))
         #expect(!(try inRepository()), "the secret's bytes are in the object database")
         #expect(log.all.contains { $0.contains("leak.txt") && $0.contains("hard link") }, "\(log.all)")
-        // The root checkout's quarantine.
+        // The root checkout's quarantine: refused as a whole while the link is there (`RootOwnerFilesTests`).
         let main = try f.git(["rev-parse", "main"])
-        try fm.linkItem(at: secret, to: f.root.appending(path: "root-leak.txt"))
+        let rootLeak = f.root.appending(path: "root-leak.txt")
+        try fm.linkItem(at: secret, to: rootLeak)
         try f.write("stray.txt", "stray")
+        #expect(throws: GitWorkspace.RootFilesRefused.self) { _ = try ws.quarantineRoot(expectedMain: main, stamp: "20261029-120000") }
+        #expect(!(try inRepository()), "the secret's bytes are in the object database")
+        try fm.removeItem(at: rootLeak)
         let q = try #require(try ws.quarantineRoot(expectedMain: main, stamp: "20261029-120000"))
         #expect(try f.git(["show", "\(q.commit):stray.txt"]) == "stray")
-        #expect(!(try f.git(["ls-tree", "--name-only", q.commit]).split(separator: "\n").contains("root-leak.txt")))
         #expect(!(try inRepository()), "the secret's bytes are in the object database")
         #expect(try String(contentsOf: secret, encoding: .utf8) == "SECRET-BYTES\n")
     }

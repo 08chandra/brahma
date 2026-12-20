@@ -1922,6 +1922,9 @@ public struct GitWorkspace: Sendable {
         /// `<status>\t<path>` per changed path, against `main`.
         var nameStatus: [String]
         var stat: String
+        /// What is still in the checkout, saved nowhere, and that `main`'s ignore rules do not name: files only the
+        /// `.gitignore` moved aside had named, or changed while they were being saved.
+        var stayed: [String] = []
     }
 
     static func isQuarantineRef(_ ref: String) -> Bool {
@@ -1929,8 +1932,11 @@ public struct GitWorkspace: Sendable {
     }
 
     /// Moves everything uncommitted in the root checkout onto `refs/brahma/quarantine/<stamp>` (a commit on top of `main`
-    /// built in a private index, so `main` and its checkout's index are untouched), then restores the checkout to exactly
-    /// `expectedMain` (`reset --hard`, `clean -fd`). Nil when nothing differed from `main`. `main` must be `expectedMain`.
+    /// built in a private index, so `main` and its checkout's index are untouched), then restores the checkout to
+    /// `expectedMain` (`resetRoot`): the files that were saved and that `main` does not have go, and what was not saved stays: an
+    /// ignored file, also one that only an uncommitted `.gitignore` named, and a new file changed since. Nil when nothing
+    /// differed from `main`. `main` must be `expectedMain`. With a file in the checkout that cannot be saved nothing is done at
+    /// all (`RootFilesRefused`): the reset would lose it.
     func quarantineRoot(expectedMain: String, stamp: String) throws -> Quarantine? {
         try Self.validCommit(expectedMain)
         return try withMainLock {
@@ -1946,12 +1952,15 @@ public struct GitWorkspace: Sendable {
             let staged = main.withIndex(index)
             try staged.run(["read-tree", expectedMain])
             // The engine's staging never takes `.brahma/` (M2); the `rm --cached` drops anything `main` already tracks there.
-            try stage(staged, in: root, relative: "")
+            let refused = try stageRoot(staged)
+            guard refused.isEmpty else { throw RootFilesRefused(files: refused) }
             try staged.run(["rm", "-r", "--cached", "--ignore-unmatch", "--quiet", "--", ".brahma"])
             let tree = try staged.run(["write-tree"]).text
             let mainTree = try main.run(["rev-parse", "--verify", "\(expectedMain)^{tree}"]).text
             var found: Quarantine?
+            var leaving: [SavedFile] = []
             if tree != mainTree {
+                leaving = try savedFiles(in: tree, notIn: expectedMain)
                 let commit = try main.run(["commit-tree", tree, "-p", expectedMain, "-m", "Uncommitted changes found in the main checkout"]).text
                 try Self.validCommit(commit)
                 let zero = String(repeating: "0", count: commit.count)
@@ -1970,8 +1979,8 @@ public struct GitWorkspace: Sendable {
                 found = Quarantine(ref: ref, commit: commit, nameStatus: lines, stat: stat)
             }
             try requireCompanyRoot(command: "reset the root checkout")
-            try main.run(["reset", "--hard", "--quiet", expectedMain])
-            try main.run(["clean", "-fd", "--quiet", "-e", ".brahma/"])
+            try resetRoot(to: expectedMain, leaving: leaving)
+            found?.stayed = visibleFiles()
             return found
         }
     }
@@ -2012,8 +2021,14 @@ public struct GitWorkspace: Sendable {
                 throw GitError.failed(command: "accept", status: -1, stderr: "the main checkout is on \(checkedOut ?? "a detached HEAD"); switch it back to main")
             }
             // Plan S combine (should-fix 4): the engine's own snapshot too, never the helper's "clean" alone.
-            guard try !isDirty(in: root), try !rootSnapshot(over: mainHead).differs else {
-                throw GitError.failed(command: "accept", status: -1, stderr: "the main checkout has uncommitted changes")
+            let snapshot = try rootSnapshot(over: mainHead)
+            try requireSavable(snapshot.refused, command: "accept")
+            guard try !isDirty(in: root), !snapshot.differs else {
+                let names = visibleFiles()
+                throw GitError.failed(command: "accept", status: -1, stderr: names.isEmpty ? "the main checkout has uncommitted changes"
+                    : "files in the main checkout are not in main: \(names.prefix(3).map { Store.flat($0, max: 60) }.joined(separator: ", "))"
+                        + (names.count > 3 ? " and \(names.count - 3) more" : "")
+                        + "; move them out of it, or name them in .git/info/exclude, then accept again")
             }
             var next = commit
             if try !isAncestor(mainHead, of: commit) {
@@ -2493,7 +2508,10 @@ public struct GitWorkspace: Sendable {
     ///   after the feed), a listing that fails or is cut, or a file that changes size while it is fed, refuses the commit
     ///   (fail closed). A way the engine cannot open (EACCES, EMFILE, EIO, ...) is a refusal; only ENOTDIR / ELOOP delete.
     /// Nothing travels on argv: the listing and the entries both go over stdin / stdout with NUL separators (M3).
-    func stage(_ git: GitCommand, in dir: URL, relative: String) throws {
+    ///
+    /// `refused` (the root checkout, `stageRoot`) gets each path left out instead of `onUnsafeEngineFile`, however many there
+    /// are: the caller decides by them.
+    func stage(_ git: GitCommand, in dir: URL, relative: String, refused: ((UnsafeEngineFile) -> Void)? = nil) throws {
         let listing = try git.run(["ls-files", "-z", "--others", "--modified", "--deleted", "--exclude-standard"], maxOutput: planBarrierOutputLimit)
         if listing.timedOut || listing.cut {
             throw GitError.failed(command: "stage", status: -1, stderr: "cannot list the files to commit (\(listing.timedOut ? "timed out" : "listing too long"))")
@@ -2590,6 +2608,8 @@ public struct GitWorkspace: Sendable {
         final class Staging: @unchecked Sendable {
             var entries: [Entry] = []
             var problems: [UnsafeEngineFile] = []
+            /// Nested repositories whose recorded commit was kept: told, but nothing was left out.
+            var kept: [UnsafeEngineFile] = []
             var marks = 0
             var open = 0
         }
@@ -2597,10 +2617,13 @@ public struct GitWorkspace: Sendable {
         staging.problems = problems
         // Every refusal collected is reported, whether the commit goes ahead or fails later (fast-import, the cap, a file
         // that changes size): `runOnce` waits for the feeder before it returns or throws, so nothing writes `staging` here.
-        defer { for problem in staging.problems { onUnsafeEngineFile?(problem) } }
+        defer {
+            for problem in staging.problems { if let refused { refused(problem) } else { onUnsafeEngineFile?(problem) } }
+            for problem in staging.kept { onUnsafeEngineFile?(problem) }
+        }
         var ids: [Int: String] = [:]
         let candidates = found
-        let cap = stagingDescriptorCap, limit = unsafeAddLimit
+        let cap = stagingDescriptorCap, limit = refused == nil ? unsafeAddLimit : .max
         // The refusal count first, before any blob is written (a commit with too many refusals leaves no objects behind):
         // each candidate is judged as the feeder will judge it, one descriptor at a time, and closed again. The feeder
         // judges each again from a fresh descriptor (what it feeds is what it checked), and the count is taken again after.
@@ -2647,7 +2670,7 @@ public struct GitWorkspace: Sendable {
                         staging.entries.append(Entry(mode: "160000", id: id, path: c.bytes))
                     case .keptGitlink(let id, let problem):
                         staging.entries.append(Entry(mode: "160000", id: id, path: c.bytes))
-                        staging.problems.append(problem)
+                        staging.kept.append(problem)
                     case .file(let fd, let size, let executable):
                         staging.open += 1
                         defer { close(fd); staging.open -= 1 }
@@ -2688,7 +2711,7 @@ public struct GitWorkspace: Sendable {
             }
         }
         // Taken again: the tree can change between the count and the feed.
-        guard staging.problems.count <= limit else {
+        guard staging.problems.count + staging.kept.count <= limit else {
             throw GitError.failed(command: "stage", status: -1, stderr: "more than \(limit) files that cannot be committed safely")
         }
         let entries = staging.entries
@@ -2709,6 +2732,13 @@ public struct GitWorkspace: Sendable {
             info.append(0)
         }
         try git.run(["update-index", "-z", "--index-info"], stdin: .data(info))
+    }
+
+    /// Stages the root checkout into the private index of `staged`; the files that were refused, so are not in it.
+    func stageRoot(_ staged: GitCommand) throws -> [UnsafeEngineFile] {
+        var refused: [UnsafeEngineFile] = []
+        try stage(staged, in: root, relative: "", refused: { refused.append($0) })
+        return refused
     }
 
     /// Why a symbolic link at `from` (the directory parts of its path inside the checkout) with `target` is not stored, or
