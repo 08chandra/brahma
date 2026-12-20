@@ -3,6 +3,27 @@ import Foundation
 @testable import BrahmaCore
 
 @Suite(.scratch) struct GitWorkspaceTests {
+    /// What each lab commit introduced is known for every commit asked for, or not at all: a commit missing from git's answer
+    /// would pass as one that brought nothing in.
+    @Test func introducedObjectsCoverEveryCommit() throws {
+        let repo = try GitFixture(files: ["a.txt": "one\n"])
+        let root = try repo.git(["rev-parse", "HEAD"])
+        try repo.git(["commit", "-q", "--allow-empty", "-m", "nothing"])
+        let side = try repo.plantCommit(parent: root, path: "b.txt", text: "two\n", message: "side")
+        try repo.git(["merge", "-q", "--no-ff", "-s", "ours", "-m", "merge", side])
+        let commits = try repo.git(["rev-list", "HEAD"]).split(separator: "\n").map(String.init)
+        let blob = try repo.git(["rev-parse", "\(side):b.txt"])
+        let introduced = try repo.ws.labIntroducedObjects(commits: commits + [root])
+        #expect(commits.count == 4 && introduced[side]?.contains(blob) == true)
+        #expect(Set(introduced.keys).isSubset(of: commits))
+
+        let listing = commits.map { "commit \($0)\n" }.joined()
+        #expect(try GitWorkspace.introducedObjects(listing: listing, commits: commits) == [:])
+        for bad in [String(listing.dropFirst(48)), "", listing + "commit \(String(repeating: "e", count: 40))\n"] {
+            #expect(throws: GitError.self) { try GitWorkspace.introducedObjects(listing: bad, commits: commits) }
+        }
+    }
+
     @Test func ensureRepoInitializesMainAndExcludesBrahma() throws {
         let f = try GitFixture(ensure: false)
         try f.ws.ensureRepo()

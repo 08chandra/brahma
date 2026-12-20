@@ -20,6 +20,10 @@ import Foundation
             release(free)
         }
 
+        func take() {
+            lock.withLock { if case let fd = open("/dev/null", O_RDWR | O_CLOEXEC), fd >= 0 { fds.append(fd) } }
+        }
+
         func release(_ count: Int = .max) {
             lock.withLock { for _ in 0..<min(count, fds.count) { close(fds.removeLast()) } }
         }
@@ -107,6 +111,37 @@ import Foundation
             let out = try git.run(args, stdin: .data(input))
             #expect(out.status == 0 && out.stdout == expected.stdout, "status \(out.status), \(out.stdout.count) bytes: \(out.stderr)")
             held.release()
+        }
+    }
+
+    /// The two files that take git's output are gone again when the call is refused between making them and opening them. That
+    /// takes another thread: making a file needs two descriptors and opening it one. So one thread takes a descriptor at a
+    /// moment that moves on with every call.
+    @Test func noOutputFileIsLeftBehind() async throws {
+        let root = try GitFixture(files: ["a.txt": "one\n"]).root.path
+        await #expect(processExitsWith: .success) { [root = root as String] in
+            try #require(GitPipeExhaustionTests.prepareChild())
+            var git = GitWorkspace(root: URL(fileURLWithPath: root, isDirectory: true)).main
+            git.tempRoot = URL(fileURLWithPath: root + "/.git/brahma-tmp", isDirectory: true)
+            _ = try git.run(["rev-parse", "HEAD"])
+            for attempt in 0..<600 {
+                let held = Held(), taken = DispatchGroup()
+                git.tempRootObserver = { _ in
+                    held.fill(leaving: 2)
+                    let moment = DispatchTime.now().uptimeNanoseconds + UInt64(attempt % 300) * 2_000
+                    taken.enter()
+                    Thread.detachNewThread {   // scope-escape: takes one descriptor; makes no files
+                        while DispatchTime.now().uptimeNanoseconds < moment {}
+                        held.take()
+                        taken.leave()
+                    }
+                }
+                _ = try? git.run(["rev-parse", "HEAD"])
+                taken.wait()
+                held.release()
+                let left = try FileManager.default.contentsOfDirectory(atPath: git.tempRoot.path)
+                try #require(left.isEmpty, "call \(attempt): git's output files were left: \(left)")
+            }
         }
     }
 }

@@ -190,19 +190,24 @@ extension GitWorkspace {
     }
 
     /// Every commit object in the repository whose id starts with `prefix` (hex, at least 4), through the hardened git with
-    /// output capped. Other object types with the prefix are not commits and are left out.
+    /// output capped. Other object types with the prefix are not commits and are left out. Throws when git fails: a candidate
+    /// whose type could not be read must not leave the other one as the only match.
     func commitsMatching(prefix: String) throws -> [String] {
         guard prefix.range(of: "^[0-9a-f]{4,40}$", options: .regularExpression) != nil else { return [] }
         let out = try main.runBounded(["rev-parse", "--disambiguate=\(prefix)"], maxOutput: 1 << 20, timeout: 30)
-        guard !out.cut, !out.timedOut else { throw GitError.failed(command: "rev-parse --disambiguate", status: out.status, stderr: "bounded") }
+        func check(_ out: BoundedGitOutput, _ command: String) throws {
+            guard out.status == 0, !out.cut, !out.timedOut else {
+                throw GitError.failed(command: command, status: out.status, stderr: out.cut || out.timedOut ? "bounded" : String(out.stderr.prefix(2000)))
+            }
+        }
+        try check(out, "rev-parse --disambiguate")
         var commits: [String] = []
         for line in String(decoding: out.stdout, as: UTF8.self).split(separator: "\n") {
             let sha = String(line)
             guard sha.range(of: "^[0-9a-f]{40}([0-9a-f]{24})?$", options: .regularExpression) != nil else { continue }
             let type = try main.runBounded(["cat-file", "-t", sha], maxOutput: 64, timeout: 10)
-            if type.status == 0, String(decoding: type.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == "commit" {
-                commits.append(sha)
-            }
+            try check(type, "cat-file -t \(sha)")
+            if type.text == "commit" { commits.append(sha) }
         }
         return commits
     }

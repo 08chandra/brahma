@@ -437,13 +437,22 @@ struct GitCommand: Sendable {
                                                  attributes: [.posixPermissions: 0o700])
         let base = tempRoot.appending(path: "brahma-git-\(UUID().uuidString)")
         let outURL = base.appendingPathExtension("out"), errURL = base.appendingPathExtension("err")
-        guard FileManager.default.createFile(atPath: outURL.path, contents: nil, attributes: [.posixPermissions: 0o600]),
-              FileManager.default.createFile(atPath: errURL.path, contents: nil, attributes: [.posixPermissions: 0o600]),
-              let outHandle = FileHandle(forWritingAtPath: outURL.path), let errHandle = FileHandle(forWritingAtPath: errURL.path)
-        else { throw GitError.failed(command: label, status: -1, stderr: "no temporary space for git output") }
+        func removeOutput() {
+            for url in [outURL, errURL] { _ = try? EngineFiles.removeNoFollow(url, under: tempRoot) }
+        }
+        let created = [outURL, errURL].allSatisfy {
+            FileManager.default.createFile(atPath: $0.path, contents: nil, attributes: [.posixPermissions: 0o600])
+        }
+        let first = created ? FileHandle(forWritingAtPath: outURL.path) : nil
+        guard let outHandle = first, let errHandle = FileHandle(forWritingAtPath: errURL.path) else {
+            // Closed before the removal, which needs a descriptor: none may be left, which is why the second was refused.
+            try? first?.close()
+            removeOutput()
+            throw GitError.failed(command: label, status: -1, stderr: "no temporary space for git output")
+        }
         defer {
             try? outHandle.close(); try? errHandle.close()
-            _ = try? EngineFiles.removeNoFollow(outURL, under: tempRoot); _ = try? EngineFiles.removeNoFollow(errURL, under: tempRoot)
+            removeOutput()
         }
         // git's input comes through `Spawn.pipePair`, never Foundation's `Pipe`: with no descriptor left that one hands back 0
         // and 0, so git would read this process's own standard input.
@@ -3589,6 +3598,7 @@ extension GitWorkspace {
     /// the empty tree), recursing into trees (S25). Renames and copies need no detection here: a moved or copied file keeps its
     /// blob id, so it is matched by content wherever it lands. A merge's diffs against every parent are unioned (more, never
     /// less). Commits go on stdin, never argv. A listing that was cut throws. Blocking.
+    /// Throws unless the listing covers exactly `commits` (full ids): one left out would count as having introduced nothing.
     public func labIntroducedObjects(commits: [String], maxOutput: Int = 64 << 20) throws -> [String: Set<String>] {
         guard !commits.isEmpty else { return [:] }
         for c in commits { try Self.validCommit(c) }
@@ -3596,16 +3606,29 @@ extension GitWorkspace {
         let out = try main.run(["log", "--no-walk=unsorted", "--stdin", "--no-color", "--no-show-signature", "--no-renames", "--raw", "-r", "-t",
                                 "--root", "-m", "--no-abbrev", "--format=commit %H"], maxOutput: maxOutput, stdin: .data(input))
         guard !out.cut else { throw GitError.failed(command: "log --raw", status: -1, stderr: "the history listing was cut at \(maxOutput) bytes") }
+        return try Self.introducedObjects(listing: out.text, commits: commits)
+    }
+
+    static func introducedObjects(listing: String, commits: [String]) throws -> [String: Set<String>] {
         var result: [String: Set<String>] = [:]
+        var listed: Set<String> = []
         var current: String?
-        for line in out.text.split(separator: "\n") {
-            if line.hasPrefix("commit ") { current = String(line.dropFirst(7)); continue }
+        for line in listing.split(separator: "\n") {
+            if line.hasPrefix("commit ") {
+                let commit = String(line.dropFirst(7))
+                listed.insert(commit)
+                current = commit
+                continue
+            }
             guard line.hasPrefix(":"), let current else { continue }
             let fields = line.prefix { $0 != "\t" }.split(separator: " ")
             guard fields.count >= 5 else { continue }
             let dst = String(fields[3])
             guard dst.contains(where: { $0 != "0" }), !Self.emptyObjectIds.contains(dst) else { continue }
             result[current, default: []].insert(dst)
+        }
+        guard listed == Set(commits) else {
+            throw GitError.failed(command: "log --raw", status: -1, stderr: "git listed \(listed.count) commits, not the \(Set(commits).count) asked for")
         }
         return result
     }

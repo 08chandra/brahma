@@ -64,4 +64,15 @@ import Foundation
         try LandingAudit.resolveLegacy(&records) { _ in [adopted] }
         #expect(records.legacyResolved == [adopted])
     }
+
+    /// A second object with the same short id that git cannot read: not "only one match", but an audit that fails.
+    @Test func unreadableCandidateIsNotASingleMatch() throws {
+        let repo = try GitFixture(files: ["app.txt": "one\n"])
+        let sha = try repo.git(["rev-parse", "HEAD"]), prefix = String(sha.prefix(7))
+        #expect(try repo.ws.commitsMatching(prefix: prefix) == [sha])
+        #expect(try repo.ws.commitsMatching(prefix: sha.hasPrefix("0000") ? "1111" : "0000") == [], "no object has it: no failure")
+        let other = prefix.dropFirst(2) + String(repeating: sha.hasSuffix("0") ? "1" : "0", count: 33)
+        try Data("not an object".utf8).write(to: repo.root.appending(path: ".git/objects/\(prefix.prefix(2))/\(other)"))
+        #expect(throws: GitError.self) { try repo.ws.commitsMatching(prefix: prefix) }
+    }
 }
