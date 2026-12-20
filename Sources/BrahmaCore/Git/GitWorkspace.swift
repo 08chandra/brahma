@@ -1929,8 +1929,10 @@ public struct GitWorkspace: Sendable {
     }
 
     /// Moves everything uncommitted in the root checkout onto `refs/brahma/quarantine/<stamp>` (a commit on top of `main`
-    /// built in a private index, so `main` and its checkout's index are untouched), then restores the checkout to exactly
-    /// `expectedMain` (`reset --hard`, `clean -fd`). Nil when nothing differed from `main`. `main` must be `expectedMain`.
+    /// built in a private index, so `main` and its checkout's index are untouched), then restores the checkout to
+    /// `expectedMain` (`resetRoot`): the files that were saved and that `main` does not have go, and what was not saved stays: an
+    /// ignored file, also one that only an uncommitted `.gitignore` named, and a new file changed since. Nil when nothing
+    /// differed from `main`. `main` must be `expectedMain`.
     func quarantineRoot(expectedMain: String, stamp: String) throws -> Quarantine? {
         try Self.validCommit(expectedMain)
         return try withMainLock {
@@ -1951,7 +1953,9 @@ public struct GitWorkspace: Sendable {
             let tree = try staged.run(["write-tree"]).text
             let mainTree = try main.run(["rev-parse", "--verify", "\(expectedMain)^{tree}"]).text
             var found: Quarantine?
+            var leaving: [SavedFile] = []
             if tree != mainTree {
+                leaving = try savedFiles(in: tree, notIn: expectedMain)
                 let commit = try main.run(["commit-tree", tree, "-p", expectedMain, "-m", "Uncommitted changes found in the main checkout"]).text
                 try Self.validCommit(commit)
                 let zero = String(repeating: "0", count: commit.count)
@@ -1970,8 +1974,7 @@ public struct GitWorkspace: Sendable {
                 found = Quarantine(ref: ref, commit: commit, nameStatus: lines, stat: stat)
             }
             try requireCompanyRoot(command: "reset the root checkout")
-            try main.run(["reset", "--hard", "--quiet", expectedMain])
-            try main.run(["clean", "-fd", "--quiet", "-e", ".brahma/"])
+            try resetRoot(to: expectedMain, leaving: leaving)
             return found
         }
     }

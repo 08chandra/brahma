@@ -100,8 +100,8 @@ extension GitWorkspace {
     ///    (created, never overwritten);
     /// 3. `main` goes back to `recorded` by compare-and-swap against `foreignTip` (a symbolic `main` is refused: nil, the guard
     ///    leaves it to 3a's alert);
-    /// 4. a root on `main` is reset to `recorded` (`reset --hard`, `clean -fd` keeping `.brahma/`); a root elsewhere is never
-    ///    touched (its files, index and `HEAD` stay).
+    /// 4. a root on `main` is reset to `recorded` (`resetRoot`: the saved files `recorded` does not have go, what was not
+    ///    saved stays); a root elsewhere is never touched (its files, index and `HEAD` stay).
     /// Authors and subjects are never read: only the record decides what `main` is.
     func restoreMain(to recorded: String, from foreignTip: String, stamp: String, recordStillStands: () throws -> Bool) throws -> ForeignRestore? {
         try Self.validCommit(recorded); try Self.validCommit(foreignTip)
@@ -124,6 +124,7 @@ extension GitWorkspace {
                     try Self.validCommit(saved)
                 }
             }
+            let leaving = try onMain ? savedFiles(in: saved, notIn: recorded) : []
             let zero = String(repeating: "0", count: saved.count)
             var ref: String?
             for n in 1...999 {
@@ -135,10 +136,7 @@ extension GitWorkspace {
             guard moved.status == 0 else {
                 throw GitError.failed(command: "update-ref \(Self.mainRef)", status: moved.status, stderr: String(moved.stderr.prefix(2000)))
             }
-            if onMain {
-                try main.run(["reset", "--hard", "--quiet", "--no-recurse-submodules", recorded])
-                try main.run(["clean", "-fd", "--quiet", "-e", ".brahma/"])
-            }
+            if onMain { try resetRoot(to: recorded, leaving: leaving) }
             return ForeignRestore(ref: ref, savedCommit: saved, rootReset: onMain, rootRef: onMain ? nil : rootRef)
         }
     }
