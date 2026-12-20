@@ -620,6 +620,14 @@ enum TemplateRepo {
 /// the test set; Foundation delivers it off the run loop), at most `limit` of awake time (`DispatchTime`), then SIGKILLs the
 /// pid and waits `killGrace` more. A child still there after that is recorded as an issue against the calling test, and the
 /// wait returns. True when the child ended within `limit` on its own.
+///
+/// However it ends, it then turns the calling thread's run loop (`letGo`). A child that ended before any termination handler was
+/// set (one whose output was read to its end first, mostly) is handed by Foundation to the run loop of the thread that started
+/// it, and one that never turns keeps the `Process` and its `Pipe`s for as long as the thread lives; the cooperative pool's
+/// threads live on. `waitUntilExit` turns it, but has no limit and can wait forever after an `await` (`OutsideChild`); this
+/// turns it only once the wait is over, and never waits there. Without it a full run gathered descriptors by the thousand, and
+/// past `OPEN_MAX` (10240) every `Process.run()` fails with EBADF ("Bad file descriptor"). Call it on the thread that started
+/// the child (no `await` between): from another one the child is waited for, but not let go.
 enum TestReap {
     /// A child the test has already told to stop (terminate, interrupt, a signal, its stdin closed).
     static let reapLimit: Duration = .seconds(10)
@@ -630,6 +638,7 @@ enum TestReap {
     @discardableResult
     static func wait(_ process: Process, limit: Duration = reapLimit, fileID: String = #fileID, filePath: String = #filePath,
                      line: Int = #line, column: Int = #column) -> Bool {
+        defer { letGo() }
         let ended = DispatchSemaphore(value: 0)
         let previous = process.terminationHandler
         process.terminationHandler = { p in
@@ -644,6 +653,11 @@ enum TestReap {
         Issue.record("child pid \(pid) (\(process.executableURL?.lastPathComponent ?? "?")) did not exit within \(limit) nor after SIGKILL",
                      sourceLocation: SourceLocation(fileID: fileID, filePath: filePath, line: line, column: column))
         return false
+    }
+
+    /// Runs what is ready on this thread's run loop, without waiting (bounded: a source that is always ready cannot hold it).
+    private static func letGo() {
+        for _ in 0..<100 where CFRunLoopRunInMode(.defaultMode, 0, true) != .handledSource { return }
     }
 
     private static func seconds(_ d: Duration) -> Double {
