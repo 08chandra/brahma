@@ -18,7 +18,7 @@ public enum RestoreError: Error, Equatable, CustomStringConvertible, LocalizedEr
     public var description: String {
         switch self {
         case .engineRunning: "Brahma is running (the app or 'brahma run'); quit it first"
-        case .dbOpenElsewhere(let pids): "another process has the database open (\(DBOpeners.named(pids))); close it first"
+        case .dbOpenElsewhere(let pids): DBOpeners.refusal(pids)
         case .corrupt: "that snapshot failed its integrity check"
         case .newerSchema: "that snapshot was written by a newer Brahma; update Brahma first"
         case .notFound: "no such snapshot"
@@ -47,6 +47,40 @@ public enum DBOpeners {
     /// `pid 412 (sqlite3), pid 977`: each opener with its program's name when the system still says it.
     package static func named(_ pids: [Int32]) -> String {
         pids.map { pid in name(of: pid).map { "pid \(pid) (\($0))" } ?? "pid \(pid)" }.joined(separator: ", ")
+    }
+
+    /// What a restore says when other processes have the database open. The Brahma app is one as soon as it is open, and
+    /// "close it" does not say what to do about it: it is named, with the way (quit it). Only a text: a wrong guess about
+    /// which process is the app changes no decision.
+    package static func refusal(_ pids: [Int32], program: (Int32) -> String? = { DBOpeners.program(of: $0) }) -> String {
+        let apps = pids.filter { isBrahmaApp(program($0)) }
+        if apps.isEmpty { return "another process has the database open (\(named(pids))); close it first" }
+        let app = "the Brahma app (\(apps.map { "pid \($0)" }.joined(separator: ", ")))"
+        let others = pids.filter { !apps.contains($0) }
+        if others.isEmpty { return "\(app) has the database open; quit the Brahma app first" }
+        return "\(app) and another process (\(named(others))) have the database open; quit the Brahma app and close the other first"
+    }
+
+    /// Whether `program` (the executable a process runs, as the system says) is the Brahma app's: `Brahma` in the
+    /// `Contents/MacOS` of an application bundle. By the program's place, never by a name a process gives itself.
+    package static func isBrahmaApp(_ program: String?) -> Bool {
+        guard let program, PathBytes.isAbsolute(program) else { return false }
+        let executable = URL(fileURLWithPath: program)
+        let macOS = executable.deletingLastPathComponent(), contents = macOS.deletingLastPathComponent()
+        return executable.lastPathComponent == "Brahma" && macOS.lastPathComponent == "MacOS"
+            && contents.lastPathComponent == "Contents" && contents.deletingLastPathComponent().pathExtension == "app"
+    }
+
+    /// The executable `pid` runs (`proc_pidpath`), nil when the process is gone or cannot be read.
+    package static func program(of pid: Int32) -> String? {
+        #if canImport(Darwin)
+        var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        let n = proc_pidpath(pid, &buffer, UInt32(buffer.count))
+        guard n > 0 else { return nil }
+        return String(decoding: buffer.prefix(Int(n)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        #else
+        return nil
+        #endif
     }
 
     /// The program's name as the process table has it (`proc_name`): a name the system gives,

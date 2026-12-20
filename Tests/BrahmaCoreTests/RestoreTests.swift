@@ -28,6 +28,27 @@ import BrahmaTestSupport
         withExtendedLifetime(lock) {}
     }
 
+    /// The Brahma app has the database open as soon as it is open: the refusal names it and says what to do. It is told
+    /// by the program the process runs (`Brahma` in an application bundle's `Contents/MacOS`), never by a name.
+    @Test func aRestoreRefusedForTheBrahmaAppSaysToQuitIt() throws {
+        let programs: [Int32: String] = [412: "/Applications/Brahma.app/Contents/MacOS/Brahma",
+                                         977: "/usr/bin/sqlite3",
+                                         978: "/Users/x/bin/Brahma",                              // a name is not enough
+                                         979: "/Applications/Brahma.app/Contents/Helpers/brahma"]   // the engine's program is not the app
+        func text(_ pids: [Int32]) -> String { DBOpeners.refusal(pids, program: { programs[$0] }) }
+        #expect(text([412]) == "the Brahma app (pid 412) has the database open; quit the Brahma app first")
+        let mixed = text([412, 2_000_000_001])
+        #expect(mixed == "the Brahma app (pid 412) and another process (pid 2000000001) have the database open; "
+            + "quit the Brahma app and close the other first")
+        for other in [Int32(977), 978, 979, 2_000_000_002] {
+            #expect(text([other]).hasPrefix("another process has the database open (pid \(other)") && text([other]).hasSuffix("; close it first"))
+        }
+        #expect(RestoreError.dbOpenElsewhere([2_000_000_003]).description == "another process has the database open (pid 2000000003); close it first")
+        #expect(!DBOpeners.isBrahmaApp(nil) && !DBOpeners.isBrahmaApp("Brahma.app/Contents/MacOS/Brahma"))
+        // This test's own process is no app, and the system says what it runs.
+        #expect(DBOpeners.program(of: getpid()) != nil && !DBOpeners.isBrahmaApp(DBOpeners.program(of: getpid())))
+    }
+
     @Test func refusesWhileOtherProcessHasDBOpen() throws {
         let (env, snapshot, service) = try scenario()
         // A real child process holding a connection: sqlite3 reading statements from a pipe keeps the database open.
