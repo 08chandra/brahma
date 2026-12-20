@@ -2538,8 +2538,9 @@ public struct GitWorkspace: Sendable {
             + "out and commit that: git rm -r --cached -- \(shown.joined(separator: " "))"
     }
 
-    func refuseEngineNames(in commit: String) throws {
-        let names = try engineNames(trackedBy: commit)
+    /// `infrastructure`: a tree that cannot be listed is the company's fault (the names themselves never are).
+    func refuseEngineNames(in commit: String, infrastructure: Bool = false) throws {
+        let names = try infrastructure ? MergeInfrastructureError.wrapping { try engineNames(trackedBy: commit) } : engineNames(trackedBy: commit)
         guard names.isEmpty else {
             throw GitError.failed(command: "update-ref \(Self.mainRef)", status: -1, stderr: "\(commit.prefix(7)) \(Self.engineNamesRefusal(names))")
         }
@@ -2548,8 +2549,8 @@ public struct GitWorkspace: Sendable {
     /// The one way `main` goes on to a commit that the root's checkout then follows (a landing, the owner's adopt and accept,
     /// the remote main): the compare-and-swap, its status left to the caller, and never to a tree that holds an engine name.
     /// The caller holds main's lock, and has called `leaveEngineFolders`.
-    func moveMainRef(from current: String, to commit: String) throws -> GitCommand.Output {
-        try refuseEngineNames(in: commit)
+    func moveMainRef(from current: String, to commit: String, infrastructure: Bool = false) throws -> GitCommand.Output {
+        try refuseEngineNames(in: commit, infrastructure: infrastructure)
         return try main.run(["update-ref", "--no-deref", Self.mainRef, commit, current], allowFailure: true)
     }
 

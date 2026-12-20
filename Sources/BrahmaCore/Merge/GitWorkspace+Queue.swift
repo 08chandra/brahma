@@ -215,12 +215,12 @@ extension GitWorkspace {
             // (the company's fault) would leave the root half-advanced and the next batch would commit that as the owner's edits.
             // Here nothing is touched until the two-tree update is known to be possible (`read-tree --dry-run` never overwrites an
             // edit or an untracked file), then `main` moves by compare-and-swap, then the root follows (3a's `moveMainLocked`).
-            try refuseEngineNames(in: commit)
+            try refuseEngineNames(in: commit, infrastructure: true)
             let from = try MergeInfrastructureError.wrapping { try leaveEngineFolders(of: current, for: commit, rootFollows: true) }
             guard try main.run(["read-tree", "-m", "-u", "-n", from, commit], allowFailure: true).status == 0 else {
                 return .blockedByLocalChanges
             }
-            let moved = try moveMainRef(from: current, to: commit)
+            let moved = try moveMainRef(from: current, to: commit, infrastructure: true)
             guard moved.status == 0 else {
                 // The ref could not be written: a lock something else holds is the company's fault; anything else, main moved.
                 if moved.stderr.contains(".lock") {
