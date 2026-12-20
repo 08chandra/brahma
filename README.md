@@ -409,6 +409,9 @@ Hive and Village arrive in Plan 4c on the same `MapModel`.
 - **Full gives agents your whole Mac** (every permission check bypassed). Only use it for companies and prompts you trust
   completely.
 
+On Workspace or Full an agent can change your shell startup files (such as `~/.zprofile`) with a command, and the login
+shell Brahma starts to learn your `PATH` runs them, outside every sandbox.
+
 Switching a company back to Sandboxed does not rule out a process an earlier Workspace or Full turn left running; check
 `ps` for strays. Every turn ignores your personal Claude settings, plugins, MCP servers and `CLAUDE.md` files
 (`--setting-sources ""`), and a `CLAUDE.md` in the workspace is not loaded either.
