@@ -1759,6 +1759,7 @@ enum PacingPresetName
 enum PackError
 enum PasteableRef
 enum PathBytes
+enum PathFold
 enum PathOverlap
 enum PathRules
 enum PendingTaint
@@ -3209,6 +3210,8 @@ func PathBytes.splitAtLastSlash
 func PathBytes.splitScheme
 func PathBytes.trimmingLeadingSlashes
 func PathBytes.trimmingTrailingSlashes
+func PathFold.fold
+func PathFold.same
 func PathOverlap.claimed
 func PathOverlap.firstOverlap
 func PathOverlap.normalized
@@ -3565,6 +3568,7 @@ func SandboxPatch.toolchain
 func SandboxPath.IdentityRoots.overlapping
 func SandboxPath.canonical
 func SandboxPath.checkAllowed
+func SandboxPath.components
 func SandboxPath.entries
 func SandboxPath.expand
 func SandboxPath.identity

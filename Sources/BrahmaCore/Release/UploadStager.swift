@@ -99,8 +99,8 @@ public enum UploadStager {
         return n == ".env" || n.hasPrefix(".env.")
     }
 
-    /// `node_modules` (any case: APFS is case-insensitive).
-    static func isDependencyTree(_ name: String) -> Bool { name.lowercased() == "node_modules" }
+    /// `node_modules`, in any spelling the volume reads as it (`PathFold`).
+    static func isDependencyTree(_ name: String) -> Bool { PathFold.fold(name) == "node_modules" }
 
     static func envRefusal(_ rel: String) -> ReleaseError {
         .stage("output contains \(rel); env files are never deployed")

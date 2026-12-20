@@ -16,9 +16,12 @@ public enum PathOverlap {
     public static func claimed(_ item: WorkItem) -> [String] {
         let all = ((item.checkSpec?.paths ?? []) + item.touchPaths).map(normalized)
         var seen = Set<String>(), out: [String] = []
-        for p in all where seen.insert(p).inserted { out.append(p) }
+        for p in all where seen.insert(isLong(p) ? p : PathFold.fold(p)).inserted { out.append(p) }
         return out.isEmpty ? [wholeRepo] : out
     }
+
+    /// Longer than the volume can hold: not folded (a fold costs more than its length), and it overlaps everything.
+    private static func isLong(_ path: String) -> Bool { path.utf8.count > PathRules.maxPathBytes }
 
     private static func hasGlob(_ path: String) -> Bool { path.contains { "*?[".contains($0) } }
 
@@ -37,9 +40,12 @@ public enum PathOverlap {
     }
 
     /// True when one path contains the other (component-wise), or when either has a glob and the literal parts before
-    /// the first glob component contain one another. Globs are compared conservatively: "maybe overlaps" counts.
+    /// the first glob component contain one another. Globs are compared conservatively: "maybe overlaps" counts. Compared folded
+    /// (`PathFold`): two spellings of one file on the volume overlap.
     public static func overlaps(path a: String, _ b: String) -> Bool {
-        let (x, y) = (normalized(a), normalized(b))
+        let (p, q) = (normalized(a), normalized(b))
+        if isLong(p) || isLong(q) { return true }
+        let (x, y) = (PathFold.fold(p), PathFold.fold(q))
         if x == wholeRepo || y == wholeRepo { return true }
         let px = hasGlob(x) ? literalPrefix(x) : PathBytes.components(x)
         let py = hasGlob(y) ? literalPrefix(y) : PathBytes.components(y)

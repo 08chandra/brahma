@@ -2199,9 +2199,11 @@ public struct GitWorkspace: Sendable {
     /// Two paths of the tree that are different bytes but one name on the exports' volume would be unpacked as one, silently
     /// (`tar -k` keeps the first): such a tree is refused. macOS volumes never tell Unicode normalization forms apart (NFC
     /// and NFD of one name are one file); a case-insensitive volume (the exports' own, asked of its descriptor) also folds
-    /// case. Names are keyed by their case folding (`.caseInsensitive`, close to APFS's) under Swift's canonical
-    /// equivalence, and two names collide when their keys match while their bytes differ (`utf8.elementsEqual`). A listing
-    /// too long to read whole is refused rather than exported unchecked.
+    /// case. Names are keyed as that volume folds them (`PathFold`) under Swift's canonical equivalence, and two names collide
+    /// when their keys match while their bytes differ (`utf8.elementsEqual`). Directories too, unless they differ only in the
+    /// case of ASCII letters: real repositories hold `Docs/` and `docs/`, whose files unpack side by side into one directory
+    /// (two files of one name in them still collide). Any other second spelling of a directory is refused. A listing too
+    /// long to read whole is refused rather than exported unchecked.
     private func refuseCollidingPaths(_ git: GitCommand, commit: String, on exports: EngineFiles.OpenDirectory) throws {
         #if canImport(Darwin)
         let foldsCase = fpathconf(exports.fd, _PC_CASE_SENSITIVE) != 1
@@ -2221,9 +2223,14 @@ public struct GitWorkspace: Sendable {
             let entry = String(decoding: raw, as: UTF8.self)
             guard let tab = entry.firstIndex(of: "\t") else { continue }
             let path = String(entry[entry.index(after: tab)...])
+            // Before it is folded: the cost of a fold grows faster than the name.
+            guard path.utf8.count <= PathRules.maxPathBytes else {
+                throw UnexportableTree(reason: "the tree of \(commit.prefix(7)) holds a path longer than \(PathRules.maxPathBytes) bytes, which no file on this volume can have")
+            }
             let tree = entry[..<tab].split(separator: " ").dropFirst().first == "tree"
-            let folded = foldsCase ? path.folding(options: [.caseInsensitive], locale: nil) : path
-            if let other = seen[folded], !other.path.utf8.elementsEqual(path.utf8), !(other.tree && tree) {
+            let folded = foldsCase ? PathFold.fold(path) : path
+            if let other = seen[folded], !other.path.utf8.elementsEqual(path.utf8),
+               !(other.tree && tree && Self.differOnlyInASCIICase(other.path, path)) {
                 collisions.append("\(Self.flatName(other.path)) and \(Self.flatName(path))")
                 if collisions.count == 3 { break }
             } else if seen[folded] == nil {
@@ -2233,6 +2240,12 @@ public struct GitWorkspace: Sendable {
         guard collisions.isEmpty else {
             throw UnexportableTree(reason: "paths that differ only in case or Unicode form collide on this volume: \(collisions.joined(separator: "; "))")
         }
+    }
+
+    /// Whether the bytes of `a` and `b` are the same but for the case of ASCII letters.
+    private static func differOnlyInASCIICase(_ a: String, _ b: String) -> Bool {
+        func lower(_ byte: UInt8) -> UInt8 { (0x41...0x5A).contains(byte) ? byte | 0x20 : byte }
+        return a.utf8.elementsEqual(b.utf8) { lower($0) == lower($1) }
     }
 
     private static func oneLine(_ error: any Error) -> String { oneLine("\(error)") }
@@ -2418,11 +2431,9 @@ public struct GitWorkspace: Sendable {
     /// `maxUnsafeAdds` for this workspace value. Test seam (fix round 7: the count runs before any blob is written).
     var unsafeAddLimit = GitWorkspace.maxUnsafeAdds
 
-    /// A top-level name as the engine compares it (S11.2): case-folded (`.caseInsensitive`, close to APFS's) and in the
-    /// canonical composed form, so `.BRAHMA` or a decomposed spelling names the same directory as `.brahma`.
-    static func foldedName(_ bytes: [UInt8]) -> String {
-        String(decoding: bytes, as: UTF8.self).folding(options: [.caseInsensitive], locale: nil).precomposedStringWithCanonicalMapping
-    }
+    /// A top-level name as the engine compares it (S11.2): as the volume folds names (`PathFold`), so `.BRAHMA` or a
+    /// decomposed spelling names the same directory as `.brahma`.
+    static func foldedName(_ bytes: [UInt8]) -> String { PathFold.fold(bytes: bytes) }
 
     /// The engine's own top-level directories (`excludedEntries`), folded.
     static let engineNames: Set<String> = Set(excludedEntries.map { foldedName(Array($0.dropLast().utf8)) })
@@ -3824,7 +3835,8 @@ extension GitWorkspace {
             files += 1
             bytes += size
             sizes[path] = size
-            if path == ".gitattributes" || PathBytes.hasSuffix(path, "/.gitattributes") { attributes.append((String(fields[2]), size)) }
+            // Folded: git opens the file by this name in the checkout, where the volume folds it.
+            if let name = PathBytes.components(path).last, name.utf8.count <= 64, PathFold.fold(name) == ".gitattributes" { attributes.append((String(fields[2]), size)) }
         }
         if files > caps.maxFiles { throw RepoImportError(message: RepoImport.filesMessage(caps.maxFiles)) }
         let gitBytes: Int64
@@ -3896,7 +3908,7 @@ extension GitWorkspace {
         }
     }
 
-    /// A tree path with every part folded (`foldedName`: case-folded, composed), as a case-insensitive, normalizing volume
+    /// A tree path with every part folded (`foldedName`), as a case-insensitive, normalizing volume
     /// compares it.
     static func foldedPath(_ path: String) -> String {
         PathBytes.components(path).map { foldedName(Array($0.utf8)) }.joined(separator: "/")

@@ -75,10 +75,8 @@ public enum HomeSnapshot {
     static let excludedSuffixes = [".sqlite-wal", ".sqlite-shm", ".sqlite-journal", ".lock"]
     static let preRestorePrefix = ".pre-restore-"
 
-    /// A name as the file system compares it (APFS is case- and normalization-insensitive by default): NFC, case-folded, NFC.
-    static func fold(_ name: String) -> String {
-        name.precomposedStringWithCanonicalMapping.folding(options: [.caseInsensitive], locale: nil).precomposedStringWithCanonicalMapping
-    }
+    /// A name as the file system compares it (APFS is case- and normalization-insensitive by default): `PathFold`.
+    static func fold(_ name: String) -> String { PathFold.fold(name) }
 
     /// `fold` applied to every part of a relative path.
     static func foldPath(_ relative: String) -> String {

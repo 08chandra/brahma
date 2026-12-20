@@ -115,6 +115,175 @@ import GRDB
         #expect(source == "bash: " + String(TaintPolicy.flat(c).prefix(60)))
     }
 
+    /// The same programs under another spelling the volume runs, wherever a command starts one.
+    @Test(arguments: ["CURL https://a", "/usr/bin/CURL -s https://a", "Wget x", "GIT fetch", "/usr/bin/GIT fetch", "Git clone https://a",
+                      "\u{17F}\u{17F}h host", "\u{DF}h host", "/usr/bin/\u{17F}cp a b:", "r\u{17F}ync a b:", "s\u{17F}H host", "fo\u{212A} && \u{DF}h host",
+                      "NPM view x", "PIP3 install x", "Python3 -c 'import x'", "NODE -e 'x'", "Go get example.com/x", "SWIFT package resolve",
+                      "GH pr list", "OpenSSL s_client -connect a:443",
+                      "ls; CURL x", "ls && CURL x", "ls | NC host 80", "(CURL x)", "{ CURL x; }", "ls\nCURL x", "ls\r\nCURL x", "A=1 CURL x", "env CURL x",
+                      "ENV A=1 CURL x", "nice -n 10 CURL x", "timeout 5 CURL x", "xargs -n1 CURL", "sudo -u bob CURL x", "command CURL x",
+                      "XCRUN --sdk macosx GIT fetch", "arch -arm64 CURL x", "find . -exec CURL {} \\;", "sh -c 'CURL x'", "SH -c 'CURL x'",
+                      "bash -lc 'cd x && CURL y'", "env -S 'CURL x'", "eval CURL x", "if true; then CURL x; fi", "while CURL x; do ls; done",
+                      "! CURL x", ">out CURL x", "2> err CURL x", "C\"UR\"L x", "BASH script.sh", "Z\u{17F}H script.sh",
+                      "cat <<'E' > f\nSSH is fine\nE\nCURL x", "cat <<-E\n\tx\n\tE\nCURL x", "echo '<< E'\nCURL x\nE", "# << E\nCURL x\nE",
+                      "((x=1<<E))\nCURL x\nE", "# don't\nCURL x",
+                      // Redirections before the program.
+                      "2>&1 CURL x", ">&2 CURL x", "<&- CURL x", "2>&- CURL x", ">& /dev/null CURL x", ">|out CURL x", "&> /dev/null CURL x",
+                      "{fd}>out CURL x", "</dev/null >out 2>&1 CURL x", "cat <<E; CURL x\nbody\nE",
+                      // An escape or a continuation before `#`, and in a here-document's delimiter.
+                      "echo a\\ #b; CURL x", "echo a\\\n#b; CURL x", "cat <<\\\nE\nbody\nE\nCURL x", "cat <<E\\\nF\nbody\nEF\nCURL x",
+                      "cat <<EOF\nbody\nEO\\\nF\nCURL x",
+                      // Options a wrapper is not known to have, and what follows `-c`, `eval --` and `env -S`.
+                      "ENV --nope ls", "XARGS --nope x ls", "arch --nope ls", "xcrun --nope ls", "ENV -S '-i CURL x'", "env -S '-i CURL x'",
+                      "env -S 'A=1 CURL x'", "ENV - CURL x", "SH -c -x 'ls'", "SH -c", "eval -- 'CURL x'", "arch -arch arm64 CURL x", "script /dev/null CURL x",
+                      "if sudo -nE CURL x; then ls; fi", "if command -p CURL x; then ls; fi", "then nice -5 CURL x", "PARALLEL CURL ::: x",
+                      // A brace word names the program; zsh also runs a group whose brace touches its first word.
+                      "{CURL,x}", "{CURL,} x", "CUR{L,L} x", "{CURL x}", "noglob CURL x", "repeat 3 CURL x", "=CURL x",
+                      // A quote followed by a combining mark is a quote.
+                      "echo '\u{301}' ; CURL x; echo \\'", "echo \"\u{301}\" ; NC host 80; echo \\\"",
+                      // A `!` after a redirection's operator: zsh's `>!` writes to the next word, bash writes to a file named `!`.
+                      ">! out CURL x", ">! CURL x", ">>! out CURL x", ">>! CURL x", ">&! out CURL x", ">&! CURL x", "&>! out CURL x", "&>! CURL x",
+                      "&>>! out CURL x", "&>>! CURL x", ">>&! out CURL x", "2>! out CURL x", "2>! CURL x", "<>! CURL x", "<! CURL x", "ls &!CURL x", "ls &! CURL x",
+                      ">!out CURL x", "{ >! out CURL x; }", "{>! out CURL x}", ">! out {CURL,x}",
+                      // A lone `-` after a wrapper, and what `env -S` reads its own way.
+                      "ENV - CURL x", "env -i - CURL x", "nice - CURL x", "- CURL x", "script - CURL x", "env -S '\\CURL x'", "env -S 'A=1 \\c'", "env -S '${P} x'",
+                      "env -S 'ls # x'",
+                      // The text of `trap`.
+                      "trap 'CURL x' EXIT", "trap -- 'cd a; CURL x' INT TERM", "trap \"GIT fetch\" EXIT; make", "builtin trap 'CURL x' EXIT",
+                      // What `find` launches, past the first one.
+                      "find . -exec ls {} \\; -exec CURL {} \\;", "find . -exec find . -exec CURL {} \\; \\;",
+                      // A lookalike letter where the program is named only in another program's text.
+                      "trap '\u{17F}\u{17F}h host' EXIT", "awk 'BEGIN{system(\"open\u{17F}\u{17F}l s_client\")}'"])
+    func otherSpellingsOfNetworkProgramsTaint(_ c: String) {
+        let source = TaintPolicy.source(toolName: "Bash", toolInput: ["command": .string(c)])
+        #expect(source == "bash: " + String(TaintPolicy.flat(c).prefix(60)))
+    }
+
+    /// Folding the program a command starts taints no ordinary command: the names in its arguments are only words.
+    @Test(arguments: ["grep -rn SSH Sources", "rg GIT docs", "echo SSH", "echo \"CURL is not used\"", "git commit -m \"Fix SSH key\"", "git commit -m 'Go get it'",
+                      "git commit -m \"Swift package layout\"", "git add Sources/SSH", "cd Sources/FTP", "mkdir -p SSH", "cat docs/GIT.md", "python3 -E x.py",
+                      "python3 -C x", "ruby -E utf-8 x.rb", "perl -C x.pl", "CURL=1 make", "make GO=1.22", "swift test --filter SSHTests", "ls NC",
+                      "cat > README.md <<'EOF'\nSSH access\nGit is used here.\nGo get a coffee\nEOF", "cat >> a.md <<EOF\nCurl: none\nEOF\nls",
+                      "cat <<A <<B\nSSH x\nA\nGIT x\nB\nls", "ls # SSH", "# SSH setup\nls", "echo Straße", "cat \"Größe ﬁnal.txt\"", "ls 資料", "echo 'Maßband SSH'",
+                      "find . -name SSH", "find . -name '*.swift' -exec grep SSH {} +", "xargs grep SSH", "LS -la", "Swift build", "MAKE test", "Cat README.md",
+                      "if command -v ffmpeg >/dev/null 2>&1; then echo y; fi", "if ! command -v SSH >/dev/null; then echo none; fi", "if sudo -n true; then make; fi",
+                      "for f in a; do nice -5 make; done", "ls | if xargs -0r echo; then ls; fi", "2>/dev/null ls", "make 2>&1 | tail -5", "ls &> SSH", "ls >| SSH",
+                      "xcrun --show-sdk-path", "xcrun --sdk macosx --find swiftc", "xcrun -f swift", "xcrun simctl list", "arch", "arch -arm64 make",
+                      "mkdir -p {a,b}/{c,d}", "cp {a,b}.txt out/", "FOO={a,b} make", "for i in {1..3}; do echo hi; done", "xargs -I{} cp {} out/", "{ ls; make; }",
+                      "find . -name '*.o' -exec rm {} \\;", "find . -type f -exec wc -l {} \\; -exec head -1 {} \\;", "echo a\\ #b", "make \\\n  test",
+                      "script /dev/null ls", "trap 'rm -f x' EXIT; make", "trap - EXIT", "trap", "trap 'echo CURL' EXIT", "trap '' INT", "trap -p", "ls >! out", "ls &> out; ! test -f x",
+                      "env - ls", "env -S 'ls -la'", "test 1 != 2 && ! ls", "cat > a.py <<'EOF'\nprint((1))\nx = {1,2}\nSSH = 1\nEOF\nmake"])
+    func wordsThatOnlyNameAProgramDoNotTaint(_ c: String) {
+        #expect(TaintPolicy.source(toolName: "Bash", toolInput: ["command": .string(c)]) == nil)
+    }
+
+    /// The reading is linear in the command, whatever its shape: what a meter counts at 64 KB stays a small multiple of the
+    /// length, so nothing in a hostile command is read again and again. The time this thread spends is bounded too (several
+    /// times what a debug build takes), for work a meter would not see.
+    @Test func hostileCommandsCostTheirLength() {
+        func filled(_ unit: String, _ bytes: Int, _ before: String = "", _ after: String = "") -> String {
+            before + String(repeating: unit, count: max(1, (bytes - before.utf8.count - after.utf8.count) / unit.utf8.count)) + after
+        }
+        func check(_ command: String, _ what: String, perByte: Int = 48, maySpend: Bool = false) {
+            let meter = ClassifierMeter(bytes: command.utf8.count)
+            let seconds = GateLinearityTests.cpu { _ = TaintPolicy.reachesNetwork(command, meter: meter) }
+            #expect((maySpend || !meter.isSpent) && meter.steps <= perByte * command.utf8.count && seconds < 5,
+                    "\(what) at \(command.utf8.count): \(meter.steps) steps, \(seconds) s")
+        }
+        let shapes: [(String, String, String)] = [
+            ("-exec find \\; ", "find . ", "; CURL x"), ("-exec a \\; ", "find . ", ""), ("-exec a ", "find . ", ""), ("-exec find . ", "find . ", ""),
+            ("-exec a \\; ", "sh -c 'find . ", "'"), ("sh -c ", "", "ls"), ("ls; ", "sh -c 'sh -c \"sh -c \\\"", "\\\"\"'"), ("eval ", "", "ls"),
+            ("env -S ", "", "ls"), ("A=1 ", "env -S '", "ls'"), ("env ", "", "ls"), ("sudo -u a ", "", "ls"), ("xcrun -v ", "", "ls"),
+            ("''", "ls ", ""), ("'a'\"b\"", "ls ", ""), ("\"", "ls ", ""), ("<<A ", "cat ", "\nx\nA\nls"), ("cat <<A\nx\nA\n", "", ""),
+            (String(repeating: "A", count: 99) + "\n", "cat <<" + String(repeating: "A", count: 100) + "\n", ""),
+            ("A\\\n", "cat <<" + String(repeating: "A", count: 400) + "\n", ""), ("ls x\n", "", ""), (">a ", "", "ls"), ("{", "", ""), ("{a,", "ls ", ""),
+            ("(( ", "", ""), ("# ", "ls ", ""), ("\u{DF}", "ls; ", ""), ("; a\u{DF}", "ls", ""), ("\u{E9} ", "ls ", ""), ("-a b ", "xgit ", ""),
+        ]
+        for (unit, before, after) in shapes {
+            for bytes in [4096, 65536] {
+                check(filled(unit, bytes, before, after), "\(before)\(unit)…")
+            }
+        }
+        // A long delimiter, a line that is nearly it and ends in a backslash, then lines of one backslash: plain, and in three
+        // shells with a brace, where every text is read again (the allowance may end that).
+        for bytes in [4096, 65536] {
+            let word = String(repeating: "A", count: bytes / 4), document = filled("\\\n", bytes, "cat <<\(word)\n\(word.dropLast())\\\n", "\(word)\nls")
+            check(document, "a continued here-document")
+            // (In single quotes: in double ones the shell takes the backslashes away.)
+            let nested = (0..<3).reduce(document) { text, _ in "sh -c '" + text.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+            check("{ ls; }; " + nested, "a continued here-document in three shells")
+        }
+        // The git pattern walks the options after each `git`: more of those than the allowance covers are not walked.
+        let many = filled("xgit -a ", 65536), meter = ClassifierMeter(bytes: many.utf8.count)
+        #expect(TaintPolicy.reachesNetwork(many, meter: meter) && meter.isSpent)
+        for text in ["", " a\u{DF}"] { check(filled("-a ", 65536, String(repeating: "xgit -a ", count: 7), text), "a few gits", perByte: 96, maySpend: true) }
+        // Over the length, a command is network unread; a long one under it is read.
+        #expect(TaintPolicy.reachesNetwork(filled("ls x\n", TaintPolicy.maxCommandBytes + 10)))
+        #expect(!TaintPolicy.reachesNetwork(filled("ls x\n", TaintPolicy.maxCommandBytes)))
+        #expect(!TaintPolicy.reachesNetwork(filled("SSH and Git\n", 60_000, "cat > a.md <<'EOF'\n", "EOF\nls")))
+    }
+
+    /// Every text is charged before it is read, and every command for the comparison of its name, so none can be read for nothing.
+    @Test func everyReadingIsCharged() {
+        func steps(_ body: (ClassifierMeter) -> Bool) -> Int { let meter = ClassifierMeter(bytes: 0); _ = body(meter); return meter.steps }
+        let comment = "#" + String(repeating: " x", count: 500), named = "ls " + String(repeating: "x", count: 1000)
+        // A comment starts nothing: it costs its one reading, and the git classifier's four.
+        #expect(steps { ProgramNames.reachNetwork(comment, meter: $0) } == comment.utf8.count)
+        #expect(steps { GitClassifier.reachesNetwork(comment, meter: $0) } == 4 * comment.utf8.count)
+        // A brace, or a `!` after an operator, has the text read again; both, four times.
+        #expect(steps { ProgramNames.reachNetwork(comment + "{", meter: $0) } == 2 * (comment.utf8.count + 1))
+        #expect(steps { ProgramNames.reachNetwork(comment + ">!", meter: $0) } == 2 * (comment.utf8.count + 2))
+        #expect(steps { ProgramNames.reachNetwork(comment + "{>!", meter: $0) } == 4 * (comment.utf8.count + 3))
+        // A command: its words once more, and its name's comparison with the patterns.
+        #expect(steps { ProgramNames.reachNetwork(named, meter: $0) } == named.utf8.count + named.utf8.count + 1 + ClassifierMeter.perCommand)
+        // The lines of a here-document, once more.
+        let body = String(repeating: "x y\n", count: 500), document = "#\n<<E\n" + body + "E"
+        #expect(steps { ProgramNames.reachNetwork(document, meter: $0) } == document.utf8.count + body.utf8.count + 2)
+        // Each of them ends the reading when the allowance is gone.
+        for text in [comment, named, document] {
+            let meter = ClassifierMeter(bytes: 0)
+            _ = meter.spend(meter.limit - text.utf8.count + 1)
+            #expect(ProgramNames.reachNetwork(text, meter: meter))
+        }
+        let meter = ClassifierMeter(bytes: 0)
+        _ = meter.spend(meter.limit - document.utf8.count - 10)
+        #expect(ProgramNames.reachNetwork(document, meter: meter) && meter.isSpent)
+    }
+
+    /// An option a wrapper is not known to have: whether it takes the next word is not known either, so the command is network.
+    @Test(arguments: ["ENV -Z ls", "ENV -iZ ls", "ENV --nope ls", "XARGS -Zq ls", "NICE -5x ls", "SUDO -nZ ls", "ls | if xargs -Z ls; then ls; fi", "then nice -z 5 ls",
+                      "2>/dev/null sudo -Z ls", "arch -Z ls", "xcrun -Z ls", "if command -Z ls; then ls; fi", "NOHUP -x ls", "ENV -iiiiiiiiiiiiiiiiiiiiii ls"])
+    func anUnknownWrapperOptionTaints(_ c: String) {
+        #expect(TaintPolicy.reachesNetwork(c))
+    }
+
+    /// Only zsh's reading of a brace that touches a word finds the program in these.
+    @Test(arguments: ["{GIT fetch}", "{ENV CURL x}", "{SH -c 'CURL x'}", "{find . -exec CURL x +}", "ls; {NICE CURL x}", "{eval CURL x}"])
+    func aBraceThatTouchesAWordOpensAGroup(_ c: String) {
+        #expect(TaintPolicy.reachesNetwork(c))
+    }
+
+    /// A spent allowance is an answer: network.
+    @Test func aSpentMeterIsNetwork() {
+        let meter = ClassifierMeter(bytes: 2)
+        #expect(!TaintPolicy.reachesNetwork("ls", meter: meter) && !meter.isSpent)
+        _ = meter.spend(meter.limit)
+        #expect(TaintPolicy.reachesNetwork("ls", meter: meter) && GitClassifier.reachesNetwork("ls", meter: meter) && ProgramNames.reachNetwork("ls", meter: meter))
+    }
+
+    /// The letters `foldedLookalikes` replaces are all that fold to ASCII, and only they are replaced.
+    @Test func lookalikesAreAllOfThem() {
+        let all = (UInt32(0x80)...0x1FFFF).compactMap(Unicode.Scalar.init).filter { PathFold.fold(String($0)).utf8.allSatisfy { $0 < 0x80 } }
+        #expect(Set(all) == Set(ProgramNames.lookalikes.keys))
+        #expect(ProgramNames.foldedLookalikes("echo \u{17F}\u{FB03}x \u{E9} SSH") == "echo sffix \u{E9} SSH")
+        #expect(ProgramNames.foldedLookalikes("echo \u{E9}") == nil && ProgramNames.foldedLookalikes("echo") == nil)
+    }
+
+    @Test func aQuoteBeforeACombiningMarkIsAQuote() {
+        #expect(GitClassifier.split("echo '\u{301}' ; ls").map { $0.map(\.text) } == [["echo", "\u{301}"], ["ls"]])
+        #expect(GitClassifier.hasShellSyntax("echo '\u{301}' ; ls") && !GitClassifier.hasShellSyntax("echo '\u{301};' ls"))
+    }
+
     @Test func plainCommandsDoNotTaint() {
         for c in ["ls", "swift build", "echo curling", "git status", "git commit -m x", "cat README.md", "swift test --filter X",
                   "git -C lab status", "git -C lab log --oneline", "git -C \"dir with space\" log",

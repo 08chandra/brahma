@@ -49,7 +49,8 @@ public enum TaintPolicy {
 
     public static let externalTools: Set<String> = ["WebFetch", "WebSearch"]
 
-    /// Shell commands that reach the network or run code fetched from it (ERE, matched anywhere in the command).
+    /// Shell commands that reach the network or run code fetched from it (ERE, matched anywhere in the command, and at the program
+    /// a command starts under any spelling the volume runs: `ProgramNames`).
     public static let bashPatterns: [String] = [
         "(^|[^A-Za-z0-9_])(curl|wget|nc|ncat|telnet|ssh|scp|sftp|rsync|ftp|nscurl|aria2c|socat)([^A-Za-z0-9_]|$)",
         "openssl[[:space:]]+s_client",
@@ -128,10 +129,41 @@ public enum TaintPolicy {
         }
     }
 
+    /// A command longer than this (a script written inline) is network unread.
+    static let maxCommandBytes = 128 * 1024
+
     public static func reachesNetwork(_ command: String) -> Bool {
+        reachesNetwork(command, meter: ClassifierMeter(bytes: command.utf8.count))
+    }
+
+    /// `meter`: the work it may cost; spent, the command is network.
+    static func reachesNetwork(_ command: String, meter: ClassifierMeter) -> Bool {
+        guard command.utf8.count <= maxCommandBytes else { return true }
+        let texts = [command, ProgramNames.foldedLookalikes(command)].compactMap { $0 }
+        guard meter.spend(texts.reduce(0) { $0 + patternCost($1) }) else { return true }
         // Bash's own sockets (`exec 3<>/dev/tcp/host/80`, `cat </dev/tcp/…`) need no program at all.
-        devSocket(command)
-            || bashPatterns.contains { command.range(of: $0, options: .regularExpression) != nil } || GitClassifier.reachesNetwork(command)
+        return devSocket(command)
+            || texts.contains { text in
+                bashPatterns.contains { text.range(of: $0, options: .regularExpression) != nil }
+            }
+            || GitClassifier.reachesNetwork(command, meter: meter)
+            // The same programs by another spelling the volume runs (`CURL`, `/usr/bin/CURL`, `GIT fetch`).
+            || ProgramNames.reachNetwork(command, meter: meter)
+    }
+
+    /// What matching `bashPatterns` may cost: the text once, and again from every `git -`, where the git pattern walks the
+    /// options that follow.
+    private static func patternCost(_ command: String) -> Int {
+        let bytes = Array(command.utf8)
+        var walks = 0, k = 0
+        while k + 3 < bytes.count {
+            guard bytes[k] == 0x67, bytes[k + 1] == 0x69, bytes[k + 2] == 0x74 else { k += 1; continue }
+            k += 3
+            let after = k
+            while k < bytes.count, bytes[k] <= 0x20 || bytes[k] >= 0x80 { k += 1 }
+            if k > after, k < bytes.count, bytes[k] == UInt8(ascii: "-") { walks += 1 }
+        }
+        return (1 + ClassifierMeter.perGitWalk * walks) * bytes.count
     }
 
     /// A `/dev/tcp/` or `/dev/udp/` path, in the raw text or in a dequoted word (`/dev/t"cp"/host/80`).
@@ -220,8 +252,13 @@ public enum GitClassifier {
     /// or a `-c` whose argument is an option) is network, a literal one is classified again (and is network if it mentions
     /// git); a command word an expansion names is network. Further classifier-only findings are advisory: the sandbox's network
     /// allowlist is the wall.
-    public static func reachesNetwork(_ command: String, depth: Int = 0) -> Bool {
-        guard depth < 4 else { return true }
+    public static func reachesNetwork(_ command: String) -> Bool {
+        reachesNetwork(command, meter: ClassifierMeter(bytes: command.utf8.count))
+    }
+
+    static func reachesNetwork(_ command: String, depth: Int = 0, meter: ClassifierMeter) -> Bool {
+        // (It is read four times: its commands, its syntax, and twice for git.)
+        guard depth < 4, meter.spend(4 * command.utf8.count) else { return true }
         let commands = split(command)
         // Fail closed (regression fix after 305694c): any dynamic word is network, except as an argument of ONE inert literal
         // program (`inert`) with no shell syntax, wrapper, assignment, shell or eval around it. A plain allowlisted git call with a
@@ -233,7 +270,7 @@ public enum GitClassifier {
         // S23: a command that mentions git is one simple command with no shell syntax, at the top level.
         let git = mentionsGit(command)
         if git, depth > 0 || hasShellSyntax(command) || commands.count != 1 { return true }
-        for simple in commands where simpleNetwork(simple, depth: depth, mentionsGit: git) { return true }
+        for simple in commands where simpleNetwork(simple, depth: depth, mentionsGit: git, meter: meter) { return true }
         return false
     }
 
@@ -252,8 +289,8 @@ public enum GitClassifier {
     /// Any shell syntax outside single quotes: separators, pipes, subshells, braces, input redirection, newlines, backticks
     /// and `$(` (also inside double quotes).
     static func hasShellSyntax(_ command: String) -> Bool {
-        var quote: Character? = nil
-        let chars = Array(command)
+        var quote: Unicode.Scalar? = nil
+        let chars = Array(command.unicodeScalars)
         var k = 0
         while k < chars.count {
             let ch = chars[k]
@@ -262,7 +299,7 @@ public enum GitClassifier {
             if ch == "`" || ch == "$" && k + 1 < chars.count && chars[k + 1] == "(" { return true }
             if quote == "\"" { if ch == "\"" { quote = nil }; k += 1; continue }
             if ch == "'" || ch == "\"" { quote = ch; k += 1; continue }
-            if ";|&(){}<\n\r".contains(ch) { return true }
+            if ";|&(){}<\n\r".unicodeScalars.contains(ch) { return true }
             k += 1
         }
         return quote != nil
@@ -290,7 +327,7 @@ public enum GitClassifier {
     /// One simple command: assignments and wrappers (by `wrapperOptions`) are skipped, then the program is classified: a shell by
     /// its literal `-c` text, `find` by what it launches, `eval` by its text, git by the allowlist (only bare or under a
     /// transparent wrapper); a command that mentions git anywhere else is network.
-    static func simpleNetwork(_ words: [Word], depth: Int, mentionsGit git: Bool) -> Bool {
+    static func simpleNetwork(_ words: [Word], depth: Int, mentionsGit git: Bool, meter: ClassifierMeter) -> Bool {
         var i = 0
         while i < words.count, !words[i].dynamic, words[i].text.range(of: "^[A-Za-z_][A-Za-z0-9_]*=", options: .regularExpression) != nil {
             // An assignment before git (`GIT_DIR=x git …`) can redirect it.
@@ -316,7 +353,7 @@ public enum GitClassifier {
                     else { value = String(w.text.dropFirst(2)); i += 1 }
                     guard let value else { return true }
                     let rest = i < words.count ? words[i...].map(\.text).joined(separator: " ") : ""
-                    return reachesNetwork(value + (rest.isEmpty ? "" : " " + rest), depth: depth + 1)
+                    return reachesNetwork(value + (rest.isEmpty ? "" : " " + rest), depth: depth + 1, meter: meter)
                 }
                 if let takesValue = table[w.text] { i += takesValue ? 2 : 1; continue }
                 // An attached value (`-n10`, `-I{}`, `-oL`).
@@ -345,7 +382,7 @@ public enum GitClassifier {
                 if words[j].text.range(of: "^-[A-Za-z]*c[A-Za-z]*$", options: .regularExpression) != nil {
                     // The text must be the very next word, literal, and not an option.
                     guard j + 1 < words.count, !words[j + 1].dynamic, !words[j + 1].text.hasPrefix("-") else { return true }
-                    return reachesNetwork(words[j + 1].text, depth: depth + 1)
+                    return reachesNetwork(words[j + 1].text, depth: depth + 1, meter: meter)
                 }
                 j += 1
             }
@@ -360,7 +397,7 @@ public enum GitClassifier {
                     var end = k + 1
                     while end < words.count, words[end].text != ";", words[end].text != "+" { end += 1 }
                     let launched = words[(k + 1)..<end].map(\.text).joined(separator: " ")
-                    if launched.isEmpty || reachesNetwork(launched, depth: depth + 1) { return true }
+                    if launched.isEmpty || reachesNetwork(launched, depth: depth + 1, meter: meter) { return true }
                     k = end
                 }
                 k += 1
@@ -369,11 +406,11 @@ public enum GitClassifier {
         }
         if cmd.text == "eval" {
             let rest = words[(i + 1)...]
-            return rest.contains { $0.dynamic } || reachesNetwork(rest.map(\.text).joined(separator: " "), depth: depth + 1)
+            return rest.contains { $0.dynamic } || reachesNetwork(rest.map(\.text).joined(separator: " "), depth: depth + 1, meter: meter)
         }
         if name == "git" {
             guard cmd.text == "git", transparent else { return true }
-            return network(Array(words[i...]), depth: depth)
+            return network(Array(words[i...]), depth: depth, meter: meter)
         }
         // Git named anywhere else on the line (`echo git`, `/usr/bin/git`).
         return git
@@ -381,7 +418,7 @@ public enum GitClassifier {
 
     static func mentionsGit(_ words: ArraySlice<Word>) -> Bool { words.contains { $0.text.contains("git") || $0.dynamic } }
 
-    static func network(_ words: [Word], depth: Int) -> Bool {
+    static func network(_ words: [Word], depth: Int, meter: ClassifierMeter) -> Bool {
         var i = 0
         while i < words.count {
             let w = words[i]
@@ -399,9 +436,9 @@ public enum GitClassifier {
            let c = rest.firstIndex(where: { $0.text.range(of: "^-[A-Za-z]*c[A-Za-z]*$", options: .regularExpression) != nil }) {
             guard c + 1 < words.count else { return false }
             let inner = words[c + 1]
-            return inner.dynamic || reachesNetwork(inner.text, depth: depth + 1)
+            return inner.dynamic || reachesNetwork(inner.text, depth: depth + 1, meter: meter)
         }
-        if cmd.text == "eval" { return rest.contains { $0.dynamic } || reachesNetwork(rest.map(\.text).joined(separator: " "), depth: depth + 1) }
+        if cmd.text == "eval" { return rest.contains { $0.dynamic } || reachesNetwork(rest.map(\.text).joined(separator: " "), depth: depth + 1, meter: meter) }
         // A command word an expansion names (`$G fetch`, `"$GIT" fetch`) could be git: network.
         if cmd.dynamic { return true }
         guard base(cmd.text) == "git" else { return false }
@@ -444,16 +481,17 @@ public enum GitClassifier {
     /// The basename of a command word (`/usr/bin/git` → `git`).
     static func base(_ word: String) -> String { PathBytes.components(word).last ?? word }
 
-    /// Simple commands as words, with shell-like quoting.
+    /// Simple commands as words, with shell-like quoting. By Unicode scalar, as a shell reads: a quote followed by a combining
+    /// mark is one Character, and is a quote.
     static func split(_ command: String) -> [[Word]] {
         var commands: [[Word]] = [], words: [Word] = []
-        var cur = "", dynamic = false, splits = false, inWord = false
-        var quote: Character? = nil
-        var chars = Array(command)
+        var cur = "".unicodeScalars, dynamic = false, splits = false, inWord = false
+        var quote: Unicode.Scalar? = nil
+        var chars = Array(command.unicodeScalars)
         var k = 0
         func endWord() {
-            if inWord { words.append(Word(text: cur, dynamic: dynamic, splits: splits)) }
-            cur = ""; dynamic = false; splits = false; inWord = false
+            if inWord { words.append(Word(text: String(cur), dynamic: dynamic, splits: splits)) }
+            cur = "".unicodeScalars; dynamic = false; splits = false; inWord = false
         }
         func endCommand() { endWord(); if !words.isEmpty { commands.append(words) }; words = [] }
         while k < chars.count {

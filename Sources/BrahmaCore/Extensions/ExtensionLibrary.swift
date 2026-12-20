@@ -217,7 +217,8 @@ public enum ExtensionLibrary {
         return ExtensionLock.treeHash(entries: entries)
     }
 
-    /// The owner's review page: the facts, the notices, the lint flags, and every skill, command and agent verbatim (quoted).
+    /// The owner's review page: the facts, the notices, the lint flags, every skill, command and agent verbatim (quoted), and
+    /// every other file of the package by name and size, so nothing is approved that the page does not name.
     static func reviewPage(staged: StagedExtension, manifest: ExtensionManifest, result: ValidationResult, payload: ExtensionAskPayload) throws -> String {
         var out = "# Extension install: \(manifest.name) \(manifest.version)\n\n"
         out += "- publisher: \(staged.source.publisher) (set by Brahma from the source, never by the package)\n"
@@ -254,8 +255,11 @@ public enum ExtensionLibrary {
         if !payload.lintSummary.isEmpty {
             out += "\n## Lint flags\n\n" + payload.lintSummary.map { "- \(Store.flat($0, max: 400))" }.joined(separator: "\n") + "\n"
         }
+        // The validator's own rule for such a file, whatever the case of its `.md`.
+        let all = try PackageWalk.files(root: staged.dir).filter { $0.kind == .regular }
+        let shown = all.filter { ExtensionValidator.isPluginPartMarkdown($0.relative) }
         for part in ["skills", "commands", "agents"] {
-            let files = try PackageWalk.files(root: staged.dir).filter { PathBytes.hasPrefix($0.relative, dir: part) && $0.relative.hasSuffix(".md") && $0.kind == .regular }
+            let files = shown.filter { PathBytes.hasPrefix($0.relative, dir: part) }
             guard !files.isEmpty else { continue }
             out += "\n## \(part)\n"
             for f in files {
@@ -263,6 +267,11 @@ public enum ExtensionLibrary {
                 out += "\n### \(f.relative)\n\n"
                 out += text.split(separator: "\n", omittingEmptySubsequences: false).map { "    | " + Store.stripControls(String($0)) }.joined(separator: "\n") + "\n"
             }
+        }
+        let named = all.filter { !ExtensionValidator.isPluginPartMarkdown($0.relative) }
+        if !named.isEmpty {
+            out += "\n## Other files (names only, contents not shown)\n\n"
+                + named.map { "- \(Store.flat($0.relative, max: 400)) (\($0.size) bytes)" }.joined(separator: "\n") + "\n"
         }
         return out
     }

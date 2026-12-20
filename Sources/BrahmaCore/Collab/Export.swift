@@ -343,13 +343,13 @@ extension Store {
         for (parts, data) in gated {
             var parts = parts
             // Names that only sanitizing made equal get a number, so no file overwrites another.
-            var key = parts.joined(separator: "/").lowercased()
+            var key = PathFold.fold(parts.joined(separator: "/"))
             var n = 2
             while taken.contains(key), let last = parts.last {
                 let ext = ArtifactKind.ext(of: last)
                 let stem = ext.isEmpty ? last : PathBytes.around(last, ".", last: true)?.before ?? last
                 parts[parts.count - 1] = "\(stem)-\(n)" + (ext.isEmpty ? "" : ".\(ext)")
-                key = parts.joined(separator: "/").lowercased()
+                key = PathFold.fold(parts.joined(separator: "/"))
                 n += 1
             }
             taken.insert(key)

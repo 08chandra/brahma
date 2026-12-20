@@ -29,12 +29,12 @@ struct GitFixture {
 
     /// Plain git, with the owner's normal discovery. Returns trimmed stdout; throws on a non-zero exit.
     @discardableResult
-    func git(_ args: [String], in dir: URL? = nil, env: [String: String] = [:], allowFailure: Bool = false) throws -> String {
-        try GitFixture.plainGit(args, in: dir ?? root, env: env, allowFailure: allowFailure)
+    func git(_ args: [String], in dir: URL? = nil, env: [String: String] = [:], input: URL? = nil, allowFailure: Bool = false) throws -> String {
+        try GitFixture.plainGit(args, in: dir ?? root, env: env, input: input, allowFailure: allowFailure)
     }
 
     @discardableResult
-    static func plainGit(_ args: [String], in dir: URL, env: [String: String] = [:], allowFailure: Bool = false) throws -> String {
+    static func plainGit(_ args: [String], in dir: URL, env: [String: String] = [:], input: URL? = nil, allowFailure: Bool = false) throws -> String {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         p.arguments = ["git", "-C", dir.path, "-c", "user.name=Test", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"] + args
@@ -47,7 +47,8 @@ struct GitFixture {
         for (k, v) in env { e[k] = v }
         p.environment = e
         let out = Pipe(), err = Pipe()
-        p.standardOutput = out; p.standardError = err; p.standardInput = FileHandle.nullDevice
+        p.standardOutput = out; p.standardError = err
+        p.standardInput = try input.map { try FileHandle(forReadingFrom: $0) } ?? FileHandle.nullDevice
         try p.run()
         let o = out.fileHandleForReading.readDataToEndOfFile()
         let r = err.fileHandleForReading.readDataToEndOfFile()

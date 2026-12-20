@@ -109,13 +109,13 @@ public enum ClaudeGatewayCompile {
     }
 
     /// Refuses `path` when it is, lies in, or holds one of `reachable` (either form), as the config dir is (X1-40). Compared
-    /// case-insensitively on case-folded canonical paths (X1-42; Unicode case folding, not `lowercased()`, so a spelling that
+    /// on folded canonical paths (X1-42; `PathFold`, not `lowercased()`, so a spelling that
     /// folds to the same name on a case-insensitive volume counts): the volume may be case-insensitive while a sandbox path
     /// rule is not, so a different spelling of a reachable place counts as that place.
     static func checkOutsideReachable(_ path: String, what: String, reachable: [String]) throws(RuntimeCompileError) {
         func canonical(_ p: String) -> String {
             let trimmed = p.utf8.count > 1 ? PathBytes.dropping(p, suffix: "/") ?? p : p
-            return trimmed.folding(options: .caseInsensitive, locale: nil)
+            return PathFold.fold(trimmed)
         }
         let forms = Set([path, SandboxPath.resolve(path)].map(canonical))
         for place in reachable where !place.isEmpty {

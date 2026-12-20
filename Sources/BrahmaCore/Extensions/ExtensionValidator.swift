@@ -172,7 +172,7 @@ public enum ExtensionValidator {
     static let agentKeys: Set<String> = ["name", "description", "tools", "disallowedTools", "color", "skills"]
     static let strippedKeys: Set<String> = ["allowed-tools", "model"]
     static let agentRefusedKeys: Set<String> = ["permissionMode", "isolation", "background"]
-    /// Names refused anywhere below the top level (compared lowercased).
+    /// Names refused anywhere below the top level (compared folded, `PathFold`).
     static let refusedNested: Set<String> = ["hooks", "hooks.json", ".mcp.json", ".lsp.json", "node_modules"]
 
     // MARK: Structure
@@ -226,9 +226,10 @@ public enum ExtensionValidator {
         return String(decoding: data, as: UTF8.self)
     }
 
-    /// Whether a relative path is a plugin-part Markdown file (skills, commands, agents; `.md` matched case-insensitively).
+    /// Whether a relative path is a plugin-part Markdown file (skills, commands, agents; compared folded, so `.MD` counts). The
+    /// one rule for what the validator reads as such a file and what the owner's review page shows.
     static func isPluginPartMarkdown(_ relative: String) -> Bool {
-        let lower = relative.lowercased()
+        let lower = PathFold.fold(relative)
         return lower.hasSuffix(".md") && (PathBytes.hasPrefix(lower, "skills/") || PathBytes.hasPrefix(lower, "commands/") || PathBytes.hasPrefix(lower, "agents/"))
     }
 
@@ -325,7 +326,7 @@ public enum ExtensionValidator {
             // Refused names anywhere below the top level, whatever their case (a refused top-level entry was already reported once).
             if case .refused = classify(topLevel: top) { continue }
             for (i, component) in parts.enumerated() where i > 0 {
-                switch component.lowercased() {
+                switch PathFold.fold(component) {
                 case "hooks", "hooks.json": issue(.hookRefused, f.relative, "hooks never run in Brahma")
                 case ".mcp.json": issue(.mcpRefused, f.relative, "an MCP server never runs from a package")
                 case ".lsp.json": issue(.lspRefused, f.relative, "an LSP server never runs from a package")
@@ -342,7 +343,7 @@ public enum ExtensionValidator {
                     // S15-R2 round 4: the skill directory's names from the walk (the root descriptor), never a listing by path.
                     let names = files.compactMap { PathBytes.directChild($0.relative, of: f.relative) }
                     if !names.contains("SKILL.md") { issue(.entryRefused, f.relative, "a skill directory needs a SKILL.md (named exactly so)") }
-                    for n in names where n.lowercased() == "skill.md" && n != "SKILL.md" {
+                    for n in names where PathFold.fold(n) == "skill.md" && n != "SKILL.md" {
                         issue(.entryRefused, "\(f.relative)/\(n)", "the skill file is named exactly SKILL.md; '\(n)' is refused")
                     }
                 } else if parts.count == 2 {
@@ -350,12 +351,12 @@ public enum ExtensionValidator {
                 }
             case "commands":
                 if f.kind == .regular {
-                    if f.relative.lowercased().hasSuffix(".md") { commands.append(String(parts.last!.dropLast(3))) }
+                    if isPluginPartMarkdown(f.relative) { commands.append(String(parts.last!.dropLast(3))) }
                     else { issue(.entryRefused, f.relative, "commands/ holds only .md files") }
                 }
             case "agents":
                 if f.kind == .regular {
-                    if f.relative.lowercased().hasSuffix(".md") { agents.append(String(parts.last!.dropLast(3))) }
+                    if isPluginPartMarkdown(f.relative) { agents.append(String(parts.last!.dropLast(3))) }
                     else { issue(.entryRefused, f.relative, "agents/ holds only .md files") }
                 }
             case "bin":
@@ -367,7 +368,7 @@ public enum ExtensionValidator {
 
         // 4. Install scripts, binaries outside assets/, modes (setuid/setgid/sticky included), bin names.
         for f in regular {
-            let name = f.url.lastPathComponent, lower = name.lowercased()
+            let name = f.url.lastPathComponent, lower = PathFold.fold(name)
             let inBin = PathBytes.hasPrefix(f.relative, "bin/"), inAssets = PathBytes.hasPrefix(f.relative, "assets/")
             if lower == "package.json", let text = text(of: f, in: package), let scripts = installScripts(in: text) {
                 issue(.installScript, f.relative, "package.json runs \(scripts.joined(separator: ", ")) on install; nothing is installed at runtime")
@@ -400,7 +401,7 @@ public enum ExtensionValidator {
                     issue(.binPrefix, f.relative, "bin/ names are prefixed with the extension id", fix: "rename to bin/\(id)-\(name)")
                     r.fixes.append(.renameBin(from: f.relative, to: "bin/\(id)-\(name)"))
                 }
-                if let owner = options.installedBins[name], owner != id {
+                if let owner = options.installedBins.first(where: { PathFold.same($0.key, name) && $0.value != id })?.value {
                     issue(.binCollision, f.relative, "bin/\(name) collides with the installed extension '\(owner)'")
                 }
             }
@@ -776,7 +777,7 @@ public enum ExtensionValidator {
         let package = try PackageRoot(root)
         for f in try package.files() where f.kind == .regular {
             guard let top = PathBytes.components(f.relative).first, parts(top) else { continue }
-            if PathBytes.components(f.relative).dropFirst().contains(where: { refusedNested.contains(String($0).lowercased()) }) { continue }
+            if PathBytes.components(f.relative).dropFirst().map(PathFold.fold).contains(where: refusedNested.contains) { continue }
             let target = dest.appending(path: f.relative)
             try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
             guard let data = try package.read(f.relative) else { throw ExtensionError.message("cannot read \(f.relative)") }

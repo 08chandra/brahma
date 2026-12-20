@@ -11,13 +11,13 @@ public enum ClientConfigWatch {
     public static let holdCategory = "prompt-change"
     static let subjectPrefix = "config-hold:"
 
-    /// The path as compared: hidden and format characters dropped (bidi, zero-width), NFKC, lowercased (macOS volumes are
-    /// case-insensitive by default, so `.Claude/x` is `.claude/x`).
+    /// The path as compared: hidden and format characters dropped (bidi, zero-width), NFKC, then folded as a macOS volume folds
+    /// names (`PathFold`), so `.Claude/x` is `.claude/x`.
     static func normalized(_ path: String) -> String {
         let kept = path.precomposedStringWithCompatibilityMapping.unicodeScalars.filter {
             !RefText.isHidden($0.value) && $0.properties.generalCategory != .format && $0.value != 0x00AD && $0.value != 0x180E
         }
-        return String(String.UnicodeScalarView(kept)).lowercased()
+        return PathFold.fold(String(String.UnicodeScalarView(kept)))
     }
 
     /// Names a client loads, compared per path component (normalized).
@@ -29,13 +29,14 @@ public enum ClientConfigWatch {
     }
 
     /// The paths whose landing is held: any component (the last one too) is `.claude` or `.mcp.json`, at any depth.
+    /// So is a path longer than the volume can hold (`PathRules.maxPathBytes`), without folding it.
     public static func heldPaths(_ paths: [String]) -> [String] {
-        paths.filter { !heldNames.isDisjoint(with: components($0)) }
+        paths.filter { $0.utf8.count > PathRules.maxPathBytes || !heldNames.isDisjoint(with: components($0)) }
     }
 
-    /// The paths that land with an alert: `CLAUDE.md`, `CLAUDE.local.md` and `AGENTS.md` at any depth.
+    /// The paths that land with an alert: `CLAUDE.md`, `CLAUDE.local.md` and `AGENTS.md` at any depth. (A path too long to fold is held.)
     public static func alertPaths(_ paths: [String]) -> [String] {
-        paths.filter { components($0).last.map(alertNames.contains) ?? false }
+        paths.filter { $0.utf8.count <= PathRules.maxPathBytes && components($0).last.map(alertNames.contains) ?? false }
     }
 
     /// The client-named links a landing from `base` to `head` adds, changes or removes. A listing cut short can miss a link
@@ -64,7 +65,7 @@ public enum ClientConfigWatch {
     /// lands, approval or not: what it points at could change later without another hold. The request is sent back and the
     /// owner is told.
     public static func refusedLinks(_ stats: ChangeStats) -> [String] {
-        stats.linkPaths.filter { !heldNames.union(alertNames).isDisjoint(with: components($0)) }
+        stats.linkPaths.filter { $0.utf8.count > PathRules.maxPathBytes || !heldNames.union(alertNames).isDisjoint(with: components($0)) }
     }
 
     public static func subject(itemId: String, head: String) -> String { subjectPrefix + itemId + "@" + head }

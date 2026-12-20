@@ -15,7 +15,7 @@ public enum Handbook {
     public static let autoPagePaths: [String] = AutoPageKind.allCases.map(\.rawValue)
 
     static func isAutoPath(_ path: String) -> Bool {
-        autoPagePaths.contains { $0.lowercased() == path.lowercased() }
+        autoPagePaths.contains { HandbookPath.foldKey($0) == HandbookPath.foldKey(path) }
     }
 }
 

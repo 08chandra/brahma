@@ -326,11 +326,10 @@ public enum ArchiveRatio {
         return Array(parts.map(Array.init).joined(separator: [UInt8(ascii: "/")]))
     }
 
-    /// The file an entry name lands on: `normalized`, then NFC and case-folded (a case-insensitive file system, or NFD
+    /// The file an entry name lands on: `normalized`, then folded (`PathFold`: a case-insensitive file system, or NFD
     /// against NFC, would put two such names on one file).
     static func nameKey(_ name: [UInt8]) -> String {
-        String(decoding: normalized(name), as: UTF8.self).precomposedStringWithCanonicalMapping
-            .folding(options: [.caseInsensitive], locale: nil).precomposedStringWithCanonicalMapping
+        PathFold.fold(bytes: normalized(name))
     }
 
     /// The first `count` 64-bit values of the ZIP64 extended-information field (0x0001): the uncompressed size, compressed

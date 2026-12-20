@@ -124,12 +124,12 @@ public enum WorkPolicy {
     public static func riskTags(_ item: WorkItem) -> Set<String> {
         var tags = Set<String>()
         let paths = item.checkSpec?.paths ?? []
-        if paths.contains(where: { p in let l = p.lowercased(); return sensitiveFragments.contains { l.contains($0) } }) {
+        if paths.contains(where: { p in let l = PathFold.fold(p); return sensitiveFragments.contains { l.contains($0) } }) {
             tags.insert("sensitivePath")
         }
         if paths.contains(where: { p in defaultHotPaths.contains { globMatches($0, p) } }) { tags.insert("hotPath") }
         let text = [item.title, item.description, item.acceptanceCriteria].joined(separator: " ").lowercased()
-        if paths.contains(where: { $0.lowercased().contains("migration") }) || text.contains("migration") || text.contains("migrate") {
+        if paths.contains(where: { PathFold.fold($0).contains("migration") }) || text.contains("migration") || text.contains("migrate") {
             tags.insert("migration")
         }
         if !item.reviewFlags.isEmpty { tags.insert("flagged") }
@@ -140,8 +140,11 @@ public enum WorkPolicy {
     }
 
     /// Minimal glob: `*` within a segment, `**` across segments, `?` one character. A pattern with no `/` also matches the
-    /// last path component, and a path may name a directory that contains the match.
+    /// last path component, and a path may name a directory that contains the match. Both are compared folded (`PathFold`; composed
+    /// for the regular expression, so `?` is one letter).
     static func globMatches(_ pattern: String, _ path: String) -> Bool {
+        let pattern = PathFold.fold(pattern).precomposedStringWithCanonicalMapping
+        let path = PathFold.fold(path).precomposedStringWithCanonicalMapping
         var re = "^"
         var i = pattern.startIndex
         while i < pattern.endIndex {
