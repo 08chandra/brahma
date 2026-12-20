@@ -91,7 +91,11 @@ import Glibc
         let h = try Home()
         let hanging = try Hook(h, h.eng), stopped = try Hook(h, h.other)
         #expect(await eventually { h.files.count == 2 })
+        // At once: its own alarm may end it while the other one is waited for.
         kill(stopped.process.processIdentifier, SIGSTOP)
+        #expect(!h.left(h.other), "stopped, and still locked")
+        stopped.end(SIGKILL)
+        #expect(h.left(h.other))
         let began = DispatchTime.now()
         hanging.process.waitUntilExit()
         let took = Double(DispatchTime.now().uptimeNanoseconds - began.uptimeNanoseconds) / 1e9
@@ -99,8 +103,6 @@ import Glibc
         #expect(hanging.process.terminationReason == .exit); #expect(hanging.process.terminationStatus == 0)
         #expect(String(decoding: hanging.errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).contains("could not be checked"))
         #expect(TaintFlag.source(try #require(TaintFlag.url(home: h.dir, agentId: h.eng.id))) == TaintPolicy.hookErrorSource)
-        #expect(!h.left(h.eng), "the flag took its place"); #expect(!h.left(h.other))
-        stopped.end(SIGKILL)
-        #expect(h.left(h.other))
+        #expect(!h.left(h.eng), "the flag took its place")
     }
 }
