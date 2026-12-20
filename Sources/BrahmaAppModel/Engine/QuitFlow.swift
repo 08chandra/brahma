@@ -31,7 +31,8 @@ public enum QuitRequest: Equatable, Sendable {
 
 /// One quit of the app (SVC-9 fix-check N1, N3): whether the engine stops with it, the question before that, and what ends the
 /// question without an answer. A logout, another program's quit and a signal are never asked about and never called off: they
-/// leave the engine running (launchd ends it with the session), and end a question that is already open the same way.
+/// leave the engine running (launchd ends it with the session), and end a question that is already open the same way. A stop the
+/// owner already confirmed still goes out, but none of them waits for it.
 @MainActor public final class QuitFlow {
     public enum Phase: Equatable, Sendable {
         case idle
@@ -56,10 +57,18 @@ public enum QuitRequest: Equatable, Sendable {
     public private(set) var phase: Phase = .idle
     private var ended = false
     private var reading: CheckedContinuation<String?, Never>?
+    private var stopping: CheckedContinuation<Void, Never>?
     /// Takes the open question off the screen; its answer no longer counts.
     private let dismiss: @MainActor () -> Void
+    /// How long a quit that may not be held up still gives the stop the owner confirmed, so that the request goes out before the
+    /// app is gone (the engine answers before it stops, within milliseconds).
+    private let sending: @MainActor () async -> Void
 
-    public init(dismiss: @escaping @MainActor () -> Void) { self.dismiss = dismiss }
+    public init(dismiss: @escaping @MainActor () -> Void,
+                sending: @escaping @MainActor () async -> Void = { do { try await Task.sleep(for: .seconds(1)) } catch {} }) {
+        self.dismiss = dismiss
+        self.sending = sending
+    }
 
     public var isQuitting: Bool { phase != .idle }
 
@@ -77,24 +86,43 @@ public enum QuitRequest: Equatable, Sendable {
     }
 
     /// Asks when `plan` says so (`question`: nil when nothing runs; `ask`: true to stop the engine) and stops the engine.
-    /// False when the owner called the quit off.
+    /// The owner's yes counts even when something that cannot wait ended the question in the same moment; the engine's answer is
+    /// then not waited for. False when the owner called the quit off.
     public func finish(_ plan: Plan, question: @escaping @MainActor () async -> String?, ask: @MainActor (String) async -> Bool,
-                       stop: @MainActor () async -> Void) async -> Bool {
+                       stop: @escaping @MainActor () async -> Void) async -> Bool {
         guard plan != .leaveEngine else { return true }
         if plan == .askThenStop {
-            if let text = await read(question), !ended {
-                let yes = await ask(text)
-                if !ended, !yes {
+            let text = await read(question)
+            // Nothing runs: not asked. Ended before the question was up: nobody said yes.
+            var yes = !ended
+            if yes, let text {
+                yes = await ask(text)
+                if !yes, !ended {
                     phase = .idle
                     return false
                 }
             }
             phase = .leaving
-            // Ended without the owner's yes: the engine goes on.
-            if ended { return true }
+            guard yes else { return true }
         }
-        await stop()
+        await run(stop)
         return true
+    }
+
+    /// `stop`, waited for until it is done or, once the quit may not be held up, for `sending` at most.
+    private func run(_ stop: @escaping @MainActor () async -> Void) async {
+        await withCheckedContinuation { continuation in
+            stopping = continuation
+            Task { await stop(); stopWaiting() }
+            if ended { hurry() }
+        }
+    }
+
+    private func hurry() { Task { await sending(); stopWaiting() } }
+
+    private func stopWaiting() {
+        stopping?.resume()
+        stopping = nil
     }
 
     /// A second quit while one runs. The reply it waits for is the first one's; one that may not be held up ends the question.
@@ -115,8 +143,10 @@ public enum QuitRequest: Equatable, Sendable {
     }
 
     private func endQuestion() {
-        guard phase == .asking, !ended else { return }
+        guard phase != .idle, !ended else { return }
         ended = true
+        if stopping != nil { hurry() }
+        guard phase == .asking else { return }
         answerRead(nil)
         dismiss()
     }

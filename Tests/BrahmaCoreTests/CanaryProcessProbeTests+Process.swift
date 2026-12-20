@@ -216,6 +216,53 @@ struct CanaryProcessProbeTests {
         #expect(run.verified.map { !run.passes($0) } ?? true)
     }
 
+    /// Behind the real gate: a run that could make no process probe is a failure the Store keeps for its key. Another key's pass
+    /// does not end it. The same key's pass does, and that run passes with `task-port` listed as untested.
+    @Test func aMissingProbeProgramStandsAsAFailureAndAnUntestedRuleDoesNot() async throws {
+        let userHome = try tempDir()
+        func canary(_ hook: String) -> SandboxCanary {
+            var canary = SandboxCanary(environment: SandboxEnvironment(userHome: userHome, darwinUserTemp: nil, shell: "/bin/zsh"),
+                                       sandbox: CanaryFakeSandbox(), hookExecutable: hook, localRunner: { _ in CanaryFakeSandbox() },
+                                       cleanup: .recording())
+            canary.engineSocketControl = { _ in nil } // SVC-8: the fakes stand in for Seatbelt (see `CanaryWorld.canary`)
+            return canary
+        }
+        let installed = SwappedCanary(canary("/usr/local/bin/brahma")) // a made-up path, with no probe program beside it
+        let claude = try FakeTools.script("claude", "# CanaryProcessProbeTests gate fixture\nexit 0")
+        var gate = SandboxCanaryGate(canary: installed, runner: canaryRunner(), claudePath: claude.path, retryAfter: 0)
+        gate.fingerprintCacheSeconds = 0
+        let world = try World(sandboxCanary: gate)
+        let company = try world.company("Vault", profile: .sandboxed)
+        let eng = try world.store.hire(companyId: company.id, name: "eng-1", role: "engineer", model: "sonnet")
+        func turn(_ text: String) async throws {
+            try world.dm(company, eng, text)
+            try await world.cycle()
+            try await world.orchestrator.waitUntilIdle(timeout: .seconds(300))
+        }
+        func failures() async throws -> [CanaryFailure] { try await world.store.writer.read { db in try Store.canaryFailures(db) ?? [] } }
+
+        try await turn("go")
+        let failed = try #require(try await failures().first)
+        #expect(failed.detail.contains("no process probe could run"), "\(failed.detail)")
+        #expect(try !world.store.sandboxVerified(failed.key))
+        #expect(world.orchestrator.gauges.canary?.passed == false)
+        var other = failed.key
+        other.shape = "another-shape"
+        try world.store.recordCanary(other, cliKey: "cli", detail: "t")
+        #expect(try await failures().map(\.key) == [failed.key])
+        #expect(try world.store.lastCanaryVerdict()?.passed == false, "another key's pass")
+
+        installed.canary = canary(builtProduct("brahma").path)
+        try await turn("go on")
+        let run = try #require(installed.last)
+        #expect(run.items.allSatisfy { $0.status == .pass || CanaryRun.warnOnly.contains($0.name) }, "\(run.items.map { "\($0.name) \($0.status)" })")
+        #expect(run.untested.contains { $0.contains("task-port") && $0.contains(CanaryProcessTarget.taskPortUntested) })
+        #expect(try world.store.sandboxVerified(failed.key))
+        #expect(try await failures().isEmpty)
+        #expect(try world.store.lastCanaryVerdict()?.passed == true)
+        #expect(world.orchestrator.gauges.canary?.passed == true)
+    }
+
     /// `/bin/ps` never starts under `sandbox-exec`, so its probe is asked of the turn alone, and the model-free layer says it is
     /// untested there. Every check but the process table is asked of the turn.
     @Test func psIsUntestedInTheModelFreeLayer() throws {
@@ -316,4 +363,24 @@ struct CanaryProcessProbeTests {
         let gone = await turn(TurnPlay(during: { _ in target.stop() }))
         #expect(gone.count == 2 && gone.allSatisfy { !$0.ran && !$0.passed }, "\(gone.map(\.summary))")
     }
+}
+
+/// A canary a test can replace between two runs, as an update of the installed engine does; it keeps the last run.
+final class SwappedCanary: SandboxCanaryRunning, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _canary: SandboxCanary
+    private var _last: CanaryRun?
+    init(_ canary: SandboxCanary) { _canary = canary }
+    var canary: SandboxCanary { get { lock.withLock { _canary } } set { lock.withLock { _canary = newValue } } }
+    var last: CanaryRun? { lock.withLock { _last } }
+
+    func run(paths: BrahmaPaths, claudePath: String, runner: any TurnRunning, key: SandboxCanaryKey, settings: ClaudeSettings?) async -> CanaryRun {
+        keep(await canary.run(paths: paths, claudePath: claudePath, runner: runner, key: key, settings: settings))
+    }
+
+    func run(paths: BrahmaPaths, claudePath: String, runner: any TurnRunning, key: SandboxCanaryKey, spec: SandboxCanary.TurnSpec) async -> CanaryRun {
+        keep(await canary.run(paths: paths, claudePath: claudePath, runner: runner, key: key, spec: spec))
+    }
+
+    private func keep(_ run: CanaryRun) -> CanaryRun { lock.withLock { _last = run }; return run }
 }

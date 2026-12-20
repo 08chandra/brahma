@@ -1,0 +1,102 @@
+import Foundation
+import GRDB
+
+/// A failed sandbox canary run whose key has not passed since (SVC-9 fix-check N4). It stands, whatever other keys pass and
+/// whether or not its alert was acknowledged, until that key passes, or until the engine no longer asks for the key and some
+/// other check has passed. The order is the order of the writes: no two times are compared.
+struct CanaryFailure: Codable, Equatable {
+    var fingerprint: String, shape: String, osVersion: String, macOSBuild: String
+    /// When the run ended, and what it found (redacted): only shown.
+    var at: Date
+    var detail: String
+    /// The engine asks for this key no longer (its last waiting agent left, another CLI build, macOS or probe set), or its run
+    /// showed that it will not as it is: no run may ever end the failure, so any other pass does.
+    var unasked = false
+    /// Another key has passed since.
+    var passedSince = false
+
+    init(_ key: SandboxCanaryKey, at: Date, detail: String, unasked: Bool) {
+        fingerprint = key.fingerprint; shape = key.shape; osVersion = key.osVersion; macOSBuild = key.macOSBuild
+        self.at = at; self.detail = detail; self.unasked = unasked
+    }
+
+    var key: SandboxCanaryKey { .init(fingerprint: fingerprint, shape: shape, osVersion: osVersion, macOSBuild: macOSBuild) }
+}
+
+extension Store {
+    /// The `measureMeta` row with the failures that stand (JSON).
+    static let canaryFailuresKey = "canaryFailures"
+
+    /// The failures that stand; nil in a store written before they were kept (or when the row does not read), where only the
+    /// alert says what failed (`lastCanaryVerdict`).
+    static func canaryFailures(_ db: Database) throws -> [CanaryFailure]? {
+        guard let text = try String.fetchOne(db, sql: "SELECT value FROM measureMeta WHERE key = ?", arguments: [canaryFailuresKey]) else { return nil }
+        do { return try JSONDecoder().decode([CanaryFailure].self, from: Data(text.utf8)) } catch { return nil }
+    }
+
+    private static func setCanaryFailures(_ db: Database, _ failures: [CanaryFailure]) throws {
+        let text = String(decoding: try JSONEncoder().encode(failures), as: UTF8.self)
+        try db.execute(sql: "INSERT OR REPLACE INTO measureMeta (key, value) VALUES (?, ?)", arguments: [canaryFailuresKey, text])
+    }
+
+    /// A failed run of `key`. `unasked`: the run already showed that the key will not be asked for as it is.
+    func recordCanaryFailure(_ key: SandboxCanaryKey, detail: String, unasked: Bool = false, now: Date) throws {
+        let shown: String
+        do { shown = try redact(detail) } catch { shown = "its detail cannot be shown until the secrets are loaded" }
+        try writer.write { db in
+            let others = (try Self.canaryFailures(db) ?? []).filter { $0.key != key }
+            try Self.setCanaryFailures(db, others + [CanaryFailure(key, at: now, detail: shown, unasked: unasked)])
+        }
+    }
+
+    /// `key` passed, in the caller's transaction. A store that kept no failures yet starts to with a pass that answers the alert
+    /// (`resolveAlert`); until then the alert goes on deciding.
+    static func canaryPassed(_ db: Database, key: SandboxCanaryKey, resolveAlert: Bool) throws {
+        guard var failures = try canaryFailures(db) ?? (resolveAlert ? [] : nil) else { return }
+        failures.removeAll { $0.key == key }
+        for i in failures.indices { failures[i].passedSince = true }
+        try setCanaryFailures(db, failures)
+    }
+
+    /// The engine's look at the failures that stand: one of a key it asks for no longer (`unasked`) ends once another check has
+    /// passed, and one whose key has a pass (recorded while the failing run was going) ends as the gate takes that pass. Keys
+    /// are their `text`; `asked`: those the engine or an agent asks for now; `failing`: those this engine waits to try again.
+    /// With no failure left the open sandbox-check alert is answered.
+    func settleCanaryFailures(asked: Set<String>, failing: Set<String>, now: Date, unasked: (SandboxCanaryKey) -> Bool) throws {
+        try writer.write { db in
+            guard let before = try Self.canaryFailures(db) else { return }
+            var failures: [CanaryFailure] = []
+            for var failure in before {
+                let key = failure.key, isAsked = asked.contains(key.text)
+                if !isAsked, unasked(key) { failure.unasked = true }
+                if !isAsked, failure.unasked, failure.passedSince { continue }
+                if !failing.contains(key.text), try Self.sandboxVerified(db, key) { continue }
+                failures.append(failure)
+            }
+            if failures != before { try Self.setCanaryFailures(db, failures) }
+            if failing.isEmpty, failures.isEmpty { try resolveEngineAlerts(db, reasons: [EngineAlerts.sandboxCheckReason], now: now) }
+        }
+    }
+
+    /// The sandbox canary's last verdict as the Store remembers it, which is also what the running engine shows: failed while any
+    /// failure stands, else the newest recorded pass; nil when there is neither. A store written before the failures were kept
+    /// knows only the alert: failed while it is open, or unless a pass is newer than it.
+    func lastCanaryVerdict() throws -> EngineGauges.Canary? {
+        try writer.read { db in
+            let pass = try Row.fetchOne(db, sql: "SELECT cliVersion, passedAt FROM sandboxCanary ORDER BY passedAt DESC, rowid DESC LIMIT 1")
+            let passed: Date? = pass?["passedAt"]
+            if let failures = try Self.canaryFailures(db) {
+                if let last = failures.max(by: { $0.at < $1.at }) { return .init(passed: false, detail: last.detail, at: last.at) }
+            } else {
+                let alerts = Ask.filter(Column("kind") == AskKind.engineAlert
+                                        && Column("subjectId") == EngineAlerts.askSubject(reason: EngineAlerts.sandboxCheckReason))
+                let raised = try alerts.order(Column("createdAt").desc).fetchOne(db)?.createdAt
+                if try alerts.filter(Column("status") == AskStatus.pendingOwner.rawValue).fetchCount(db) > 0 {
+                    return .init(passed: false, detail: "its alert is still open", at: raised)
+                }
+                if let raised, raised >= (passed ?? .distantPast) { return .init(passed: false, detail: "no check passed since", at: raised) }
+            }
+            return pass.map { .init(passed: true, detail: "claude \($0["cliVersion"] as String? ?? "?")", at: passed) }
+        }
+    }
+}

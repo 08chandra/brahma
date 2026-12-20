@@ -66,19 +66,22 @@ extension Store {
 
     /// Whether the sandbox canary passed for this key.
     public func sandboxVerified(fingerprint: String, shape: String, osVersion: String, macOSBuild: String) throws -> Bool {
-        try writer.read { db in
-            try Int.fetchOne(db, sql: """
-                SELECT COUNT(*) FROM sandboxCanary WHERE cliFingerprint = ? AND settingsShape = ? AND osVersion = ? AND macOSBuild = ?
-                """, arguments: [fingerprint, shape, osVersion, macOSBuild]) ?? 0 > 0
-        }
+        try sandboxVerified(SandboxCanaryKey(fingerprint: fingerprint, shape: shape, osVersion: osVersion, macOSBuild: macOSBuild))
     }
 
     public func sandboxVerified(_ key: SandboxCanaryKey) throws -> Bool {
-        try sandboxVerified(fingerprint: key.fingerprint, shape: key.shape, osVersion: key.osVersion, macOSBuild: key.macOSBuild)
+        try writer.read { db in try Self.sandboxVerified(db, key) }
     }
 
-    /// Records a passing canary (replacing an earlier pass of the same key) and, with `resolveAlert`, answers the open
-    /// sandbox-check alert (the gate passes false while another key is still failing). `cliKey`: the CLI build alone
+    static func sandboxVerified(_ db: Database, _ key: SandboxCanaryKey) throws -> Bool {
+        try Int.fetchOne(db, sql: """
+            SELECT COUNT(*) FROM sandboxCanary WHERE cliFingerprint = ? AND settingsShape = ? AND osVersion = ? AND macOSBuild = ?
+            """, arguments: [key.fingerprint, key.shape, key.osVersion, key.macOSBuild]) ?? 0 > 0
+    }
+
+    /// Records a passing canary (replacing an earlier pass of the same key): that key's failure no longer stands
+    /// (`CanaryFailure`). With `resolveAlert`, the open sandbox-check alert is answered once no failure stands (the gate passes
+    /// false while another key is still failing, `brahma canary run` always). `cliKey`: the CLI build alone
     /// (`CLIFingerprint.key`), what "tested" means for the hold on claude updates (S7c).
     /// On a Mac a key without a readable macOS build (`MacOSBuild.unknown`, or empty) is refused, never stored (S7c fix round 1,
     /// M3): such a pass would verify every Mac whose build read failed.
@@ -89,7 +92,9 @@ extension Store {
                 INSERT OR REPLACE INTO sandboxCanary (cliFingerprint, settingsShape, osVersion, macOSBuild, cliKey, cliVersion, passedAt, detail)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """, arguments: [key.fingerprint, key.shape, key.osVersion, key.macOSBuild, cliKey, key.cliVersion, now, detail])
-            if resolveAlert { try resolveEngineAlerts(db, reasons: [EngineAlerts.sandboxCheckReason], now: now) }
+            try Self.canaryPassed(db, key: key, resolveAlert: resolveAlert)
+            guard resolveAlert, try Self.canaryFailures(db)?.isEmpty == true else { return }
+            try resolveEngineAlerts(db, reasons: [EngineAlerts.sandboxCheckReason], now: now)
         }
     }
 
@@ -104,26 +109,6 @@ extension Store {
             return (cliKey: row["cliKey"], cliVersion: row["cliVersion"])
         } catch {
             return nil
-        }
-    }
-
-    /// The sandbox canary's last verdict as the Store remembers it (the service's status before this engine ran one): failed
-    /// while the sandbox-check alert is open, or when the last failure is newer than every pass (acknowledging its alert makes
-    /// no pass of it, SVC-9 fix-check N4), else the newest recorded pass; nil when there is neither.
-    func lastCanaryVerdict() throws -> EngineGauges.Canary? {
-        try writer.read { db in
-            let alerts = Ask.filter(Column("kind") == AskKind.engineAlert
-                                    && Column("subjectId") == EngineAlerts.askSubject(reason: EngineAlerts.sandboxCheckReason))
-            // A failure with its alert already open files none, so its own time is noted too.
-            let raised = try alerts.order(Column("createdAt").desc).fetchOne(db)?.createdAt
-            let failed = [raised, try MeasureRecorder.canaryFailedAt(db)].compactMap { $0 }.max()
-            if try alerts.filter(Column("status") == AskStatus.pendingOwner.rawValue).fetchCount(db) > 0 {
-                return .init(passed: false, detail: "its alert is still open", at: failed)
-            }
-            let pass = try Row.fetchOne(db, sql: "SELECT cliVersion, passedAt FROM sandboxCanary ORDER BY passedAt DESC, rowid DESC LIMIT 1")
-            let passed: Date? = pass?["passedAt"]
-            if let failed, failed > (passed ?? .distantPast) { return .init(passed: false, detail: "no check passed since", at: failed) }
-            return pass.map { .init(passed: true, detail: "claude \($0["cliVersion"] as String? ?? "?")", at: passed) }
         }
     }
 
@@ -164,11 +149,6 @@ extension Store {
                 ON CONFLICT(id) DO UPDATE SET holdClaudeUpdates = excluded.holdClaudeUpdates
                 """, arguments: [on])
         }
-    }
-
-    /// Answers the open sandbox-check alert (a waiting key passed outside the engine and no other waited-on key is failing).
-    public func resolveSandboxCheckAlert(now: Date = Store.now()) throws {
-        try writer.write { db in try resolveEngineAlerts(db, reasons: [EngineAlerts.sandboxCheckReason], now: now) }
     }
 
     /// Gives back one use of each grant (I2): a turn that consumed them and then did not launch. A grant revoked since stays

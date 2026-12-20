@@ -1074,8 +1074,9 @@ one provider's model.
 Prices are USD per million tokens. Pinned prices cover the Anthropic models
 Brahma runs; the gateway refuses any other model until it is priced here. A
 price you set replaces a pinned one; a cache rate you leave unset keeps the
-pinned rate, or is the input rate for a model with no pinned price. Every price
-must be above zero.
+pinned rate, or for a model with no pinned price is the input price (cache
+read) or 2.5x the input price (cache write, an upper bound). Every price must
+be above zero, and a cache-write price is never below the input price.
 
 EXAMPLES:
   brahma settings model-price
@@ -1093,8 +1094,9 @@ ARGUMENTS:
 OPTIONS:
   --cache-read <usd>      USD per million cache-read tokens (default: the
                           pinned rate, else the input price).
-  --cache-write <usd>     USD per million cache-write tokens (default: the
-                          pinned rate, else the input price).
+  --cache-write <usd>     USD per million cache-write tokens, at least the
+                          input price (default: the pinned rate, else 2.5x the
+                          input price).
   -h, --help              Show help information.
 
 [stderr]
