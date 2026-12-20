@@ -114,12 +114,11 @@ extension Store {
 
     /// Files in Brahma's own folders that `main` at `commit` tracked, and that `main` goes on (or back) without. Those removed are
     /// an event in the activity; for those that stay, one alert per such `main` and set of paths while it is open. Hooks come
-    /// first, twenty paths at most. Never throws.
+    /// first (`GitWorkspace.whatRunsFirst`), twenty paths at most. Never throws.
     func tellOfEngineFolderFiles(_ what: GitWorkspace.EngineFolderFiles, paths: [String], commit: String, companyId: String, now: Date = Store.now()) {
         bestEffort("telling what became of files in the engine's folder") {
             let name = Store.flat(try company(id: companyId)?.name ?? companyId, max: 100), at = commit.prefix(7)
-            let sorted = paths.filter { PathBytes.contains($0, "/hooks/") } + paths.filter { !PathBytes.contains($0, "/hooks/") }
-            let shown = sorted.prefix(20).map { Store.quoted($0, max: 200) }.joined(separator: ", ") + (sorted.count > 20 ? " and \(sorted.count - 20) more" : "")
+            let shown = paths.prefix(20).map { Store.quoted($0, max: 200) }.joined(separator: ", ") + (paths.count > 20 ? " and \(paths.count - 20) more" : "")
             let text: String
             switch what {
             case .removed:

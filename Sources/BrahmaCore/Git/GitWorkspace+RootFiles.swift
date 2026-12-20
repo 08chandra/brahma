@@ -150,8 +150,8 @@ extension GitWorkspace {
         try requireCompanyRoot(command: "take files out of Brahma's folder")
         let removed = removeSaved(leaving, anyMode: true)
         let left = leftInEngineFolders(leaving)
-        if !removed.isEmpty { onEngineFolderFiles?(.removed, removed.map { root.appending(path: $0).path }, old) }
-        if !left.isEmpty { onEngineFolderFiles?(.changed, left, old) }
+        tell(.removed, removed, old)
+        tell(.changed, left, old)
         // A planted pre-commit stood where the engine's own belongs; the next install would write it only when the engine starts.
         if removed.contains(where: { Self.foldedOnAnyVolume(Array($0.utf8)) == Self.ownHook }) {
             bestEffort("writing the engine's own hook back") {
@@ -167,10 +167,37 @@ extension GitWorkspace {
     func leaveForeignEngineFiles(of tip: String, for new: String, rootOnMain: Bool, _ what: EngineFolderFiles) throws {
         let names = try engineNames(trackedBy: tip)
         guard !names.isEmpty else { return }
-        let left = leftInEngineFolders(try engineFiles(of: tip, notIn: new))
-        if !left.isEmpty { onEngineFolderFiles?(what, left, tip) }
+        tell(what, leftInEngineFolders(try engineFiles(of: tip, notIn: new)), tip)
         if rootOnMain { try dropFromRootIndex(names) }
     }
+
+    /// `paths` are relative to the root.
+    private func tell(_ what: EngineFolderFiles, _ paths: [String], _ commit: String) {
+        guard !paths.isEmpty else { return }
+        onEngineFolderFiles?(what, Self.whatRunsFirst(paths).map { root.appending(path: $0).path }, commit)
+    }
+
+    /// `paths` with what git can run before everything else, since a long list is cut: `.brahma` or `.brahma/hooks` itself (a file
+    /// or a link in the folder's place), the hooks git knows, what else is in the hooks folder, the rest. By folded names.
+    static func whatRunsFirst(_ paths: [String]) -> [String] {
+        func rank(_ path: String) -> Int {
+            let parts = path.utf8.split(separator: UInt8(ascii: "/")).map { foldedOnAnyVolume(Array($0)) }
+            guard parts.first == ".brahma" else { return 3 }
+            guard parts.count > 1 else { return 0 }
+            guard parts[1] == "hooks" else { return 3 }
+            return parts.count == 2 ? 0 : parts.count == 3 && gitHooks.contains(parts[2]) ? 1 : 2
+        }
+        let ranked = paths.map { (rank($0), $0) }
+        return (0...3).flatMap { n in ranked.filter { $0.0 == n }.map(\.1) }
+    }
+
+    /// The names git runs from the hooks folder (githooks(5)).
+    private static let gitHooks: Set<String> = [
+        "applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit", "prepare-commit-msg", "commit-msg", "post-commit",
+        "pre-rebase", "post-checkout", "post-merge", "pre-push", "pre-receive", "update", "proc-receive", "post-receive", "post-update",
+        "reference-transaction", "push-to-checkout", "pre-auto-gc", "post-rewrite", "sendemail-validate", "fsmonitor-watchman", "p4-changelist",
+        "p4-prepare-changelist", "p4-post-changelist", "p4-pre-submit", "post-index-change",
+    ]
 
     private func dropFromRootIndex(_ names: [String]) throws {
         try main.run(["rm", "-r", "-f", "--cached", "--ignore-unmatch", "--quiet", "--"] + names)
@@ -192,7 +219,7 @@ extension GitWorkspace {
     /// The one file of the engine's that git itself runs (`CompanyHooks.install`), as `foldedOnAnyVolume` gives it.
     private static let ownHook = foldedOnAnyVolume(Array(".brahma/hooks/pre-commit".utf8))
 
-    /// The paths of `files` at which something still stands that is neither a folder nor the engine's own hook.
+    /// The paths (relative to the root) of `files` at which something still stands that is neither a folder nor the engine's own hook.
     private func leftInEngineFolders(_ files: [SavedFile]) -> [String] {
         let hook = Data(CompanyHooks.preCommit.utf8)
         var left: [String] = []
@@ -211,7 +238,7 @@ extension GitWorkspace {
                 case .link, .unreachable, .refused: break
                 }
             }
-            if stands && !own { left.append(shown) }
+            if stands && !own { left.append(name) }
         }
         return left
     }

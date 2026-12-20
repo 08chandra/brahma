@@ -477,6 +477,42 @@ import GRDB
         #expect(FileManager.default.fileExists(atPath: m.root.appending(path: ".brahma/notes/n10.md").path))
     }
 
+    enum Hidden: CaseIterable, Sendable { case amongHooks, otherCase, link }
+
+    /// What git can run is in the list however many files are beside it, and whatever sorts before it.
+    @Test(arguments: Hidden.allCases) func whatRunsIsNamedFirst(_ way: Hidden) throws {
+        let m = try MergeFixture(), f = GitFixture(existing: m.root), hooks = m.root.appending(path: ".brahma/hooks")
+        for n in 10..<35 { try f.write(way == .amongHooks ? ".brahma/hooks/!a\(n)" : ".brahma/!a/n\(n)", "x") }
+        var name = ".brahma/hooks/post-checkout"
+        switch way {
+        case .amongHooks: try f.write(name, "planted")
+        case .otherCase:
+            try f.write(name, "planted")
+            name = ".brahma/HOOKS/post-checkout"
+            try f.git(["update-index", "--add", "--cacheinfo", "100755,\(f.git(["hash-object", "-w", ".brahma/hooks/post-checkout"])),\(name)"])
+        case .link:
+            name = ".brahma/hooks"
+            if FileManager.default.fileExists(atPath: hooks.path) { try FileManager.default.removeItem(at: hooks) }
+            try FileManager.default.createSymbolicLink(atPath: hooks.path, withDestinationPath: "../tools")
+        }
+        if way != .otherCase { try f.git(["add", "-f", "--", name]) }
+        try f.git(["add", "-f", "--", way == .amongHooks ? ".brahma/hooks" : ".brahma/!a"])
+        try f.git(["commit", "--quiet", "--no-verify", "-m", "foreign"])
+        guard case .restored = try MainGuardTests().check(m) else { Issue.record("not restored"); return }
+        let all = try alerts(m)
+        #expect(all.filter { $0.contains("may be its own: \"\(m.root.path)/\(name)\", ") && $0.contains(" and 6 more. ") }.count == 1, "\(all)")
+    }
+
+    @Test func theOrderOfTheListIsByWhatGitRuns() {
+        #expect(GitWorkspace.whatRunsFirst([
+            ".brahma-tmp/hooks/post-merge", ".brahma/a/hooks/post-merge", ".brahma/hooks/zz", ".brahma/hooks/sub/post-merge", ".brahma/hooks/POST-Merge",
+            ".bra\u{200C}hma/hooks/update", ".BRAHMA/Hooks", ".brahma",
+        ]) == [
+            ".BRAHMA/Hooks", ".brahma", ".brahma/hooks/POST-Merge", ".bra\u{200C}hma/hooks/update", ".brahma/hooks/zz", ".brahma/hooks/sub/post-merge",
+            ".brahma-tmp/hooks/post-merge", ".brahma/a/hooks/post-merge",
+        ])
+    }
+
     /// A top level too long to read is the request's own doing: that request goes back, with the reason.
     @Test func aTopLevelTooLongToListIsSentBack() async throws {
         let m = try MergeFixture()
