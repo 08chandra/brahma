@@ -107,6 +107,29 @@ final class Upstream {
 
     // MARK: Brahma's own folders
 
+    /// `main` tracks the folder here and there (an older engine landed it), and the remote takes it out: the local `main`
+    /// follows at the next fetch, the planted file goes, and nobody is told of a rewritten `main`.
+    @Test func theRemotesMendReachesTheLocalMain() async throws {
+        let env = try Env()
+        defer { env.server.stop() }
+        try env.store.addTrustedLogin("alice", companyId: env.company.id, owner: OwnerPrincipal.test)
+        let hook = env.fx.root.appending(path: ".brahma/hooks/post-checkout")
+        let old = try env.upstream.commit([".brahma/hooks/post-checkout": "#!/bin/sh\necho planted\n"])
+        try env.upstream.push()
+        try env.fx.git(["pull", "-q", "--ff-only", env.upstream.bare.path, "main"])
+        try env.store.recordMainCommit(companyId: env.company.id, commit: old)
+        try env.store.setLanding(.pr, engineMerge: false, companyId: env.company.id, owner: OwnerPrincipal.test)
+        #expect(FileManager.default.fileExists(atPath: hook.path), "the fixture holds")
+        try env.upstream.git(["rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", ".brahma"])
+        try FileManager.default.removeItem(at: env.upstream.work.appending(path: ".brahma"))
+        let mended = try env.upstream.commit([:])
+        env.says(mended, author: "alice", verified: true)
+        try env.upstream.push()
+        let fetched = try await env.remoteMain().fetch(companyId: env.company.id)
+        #expect(try !fetched.rewound && env.main == mended && env.mark == nil && env.alerts().isEmpty)
+        #expect(try env.store.company(id: env.company.id)?.mainCommit == mended && !FileManager.default.fileExists(atPath: hook.path))
+    }
+
     /// A remote `main` that tracks `.brahma` is not followed, trusted author or not: the owner reads once what to take out
     /// there, the local `main`, the judged remote ref and the mark stay, and the fetch after the removal goes on.
     @Test(.tags(.process), .enabled(if: LoopbackGitServer.available))
@@ -200,6 +223,9 @@ final class Upstream {
         let source = try RepoImport.trust(store: env.store, paths: env.paths, companyId: env.company.id, owner: .test)
         #expect(source == "import: github (main rewritten at \(other) from \(good))")
         #expect(try env.main == other && env.mark == nil)
+        // What the rewritten main does not contain is kept, and the owner reads where.
+        let kept = try env.fx.git(["for-each-ref", "--format=%(refname)", "--points-at", good, "refs/brahma/foreign/"])
+        #expect(try !kept.isEmpty && env.alerts().contains { $0.summary.contains("left main") && $0.summary.contains(kept) }, "\(kept)")
         let after = try await rm.fetch(companyId: env.company.id)
         #expect(!after.rewound && after.commits.isEmpty)
     }

@@ -158,7 +158,8 @@ struct RestoreCommand: ParsableCommand {
         abstract: "Restore the database from a snapshot (owner only). Quit the app and 'brahma run' first.",
         discussion: "The current database is kept next to it as brahma.sqlite.pre-restore-<time>. Git repositories are never touched; "
             + "when Brahma starts it re-adopts each main the snapshot recorded. Commits made after the snapshot are kept, but Brahma "
-            + "alerts you and holds that company until you review main and accept it (brahma main accept).")
+            + "alerts you, puts main back to the snapshot's commit and saves the newer one; its notice has the command that takes it "
+            + "(brahma merge adopt-main <company> <ref>). brahma main accept takes main only as it stands.")
 
     @Flag(help: "List the snapshots instead.") var list = false
     @Flag(help: "Restore the newest snapshot that passes its integrity check.") var latest = false

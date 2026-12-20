@@ -89,23 +89,35 @@ extension Store {
     /// names the commit it speaks of. Never throws.
     ///
     /// The owner's lines are written out whole. The branch starts at `main`, not where the checkout stands: an adopt moves `main`
-    /// to whatever it is given, and from another branch it would take the landed work out. After a restore the index may have
+    /// to whatever it is given, and from another branch it would take the landed work out. For the same reason a branch that an
+    /// earlier paste left is set to `main` again (`-C`, under a name nobody else uses), and the lines up to the adopt are one
+    /// command: after one that fails the adopt would take what an earlier paste left. After a restore the index may have
     /// lost the names already (`--ignore-unmatch`). Each git runs without hooks, since what `main` brought may be one. The adopt comes
     /// before the switch back: until then `main` still tracks the files, and git would write them over what stands there now, the
-    /// planted pre-commit over the engine's own.
+    /// planted pre-commit over the engine's own. The switch back stands alone, so that the checkout does not stay on the branch.
+    ///
+    /// With landing by pull requests the local `main` only follows the remote's: it is mended there, or the next fetch would find a
+    /// rewritten `main`.
     func alertMainTracksEngineNames(_ names: [String], commit: String, company: Company, now: Date) {
         bestEffort("telling the owner that main tracks an engine folder") {
             let name = Store.flat(company.name, max: 100), shown = names.prefix(3).map { Store.flat($0, max: 40) }.joined(separator: " ")
-            let git = "git -c core.hooksPath=/dev/null", branch = "take-out"
+            let git = "git -c core.hooksPath=/dev/null", branch = "brahma-take-out"
+            let remove = "rm -r --cached --ignore-unmatch -- \(names.map(SecretGate.shellQuoted).joined(separator: " "))"
+            let fault = """
+                \(name): main at \(commit.prefix(7)) has \(shown) among its files, which is Brahma's own folder and never part of main. \
+                Until it is taken out, every other change is sent back. Give an agent a work item for it, or do it yourself
+                """
             try alertOwnerWhilePending(
                 companyId: company.id, reason: "main-engine-names:\(company.id)@\(commit)",
-                text: """
-                    \(name): main at \(commit.prefix(7)) has \(shown) among its files, which is Brahma's own folder and never part of main. \
-                    Until it is taken out, every other change is sent back. Give an agent a work item for it, or do it yourself with these \
-                    lines, in this order, in the main checkout (\(Store.quoted(company.workspacePath, max: 200))):
-                    \(git) switch -c \(branch) main
-                    \(git) rm -r --cached --ignore-unmatch -- \(names.map(SecretGate.shellQuoted).joined(separator: " "))
-                    \(git) commit -m "Take \(shown) out"
+                text: company.landing == .pr ? """
+                    \(fault) on the remote: on a branch from the remote's main run git \(remove), commit that, and bring it into the remote's \
+                    main by a pull request or a push. Leave the local main as it is: it follows by itself at the next fetch.
+                    """ : """
+                    \(fault): paste these lines, all together, in the main checkout (\(Store.quoted(company.workspacePath, max: 200))). \
+                    When one of the first three fails, main stays as it is, and they can be pasted again:
+                    \(git) switch -C \(branch) main &&
+                    \(git) \(remove) &&
+                    \(git) commit -m "Take \(shown) out" &&
                     brahma merge adopt-main \(SecretGate.shellQuoted(company.slug)) \(branch)
                     \(git) switch main
                     """, now: now)

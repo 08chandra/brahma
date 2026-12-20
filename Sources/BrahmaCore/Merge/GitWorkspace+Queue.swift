@@ -76,8 +76,50 @@ extension GitWorkspace {
     // (`quarantineRoot`) and it reaches `main` only through the owner's accept (Plan 4a Task 1b fix round, ruling S1).
     // `restoreMain` below commits such edits only onto the *foreign* tip it saves, never onto `main`.
 
-    /// Where the main guard keeps a tip of `main` that was not the engine's (`refs/brahma/foreign/<yyyyMMdd-HHmmss>-<n>`).
+    /// Where the main guard keeps a tip of `main` that was not the engine's (`refs/brahma/foreign/<yyyyMMdd-HHmmss>-<n>`), and an
+    /// adopt a head that it takes out of `main` (`keepLeaving`). The engine never deletes one.
     static let foreignPrefix = "refs/brahma/foreign/"
+
+    /// Keeps `commit` under `refs/brahma/foreign/<stamp>-<n>`, `n` the smallest free suffix (created, never overwritten).
+    func saveForeign(_ commit: String, stamp: String) throws -> String {
+        let zero = String(repeating: "0", count: commit.count)
+        for n in 1...999 {
+            let name = Self.foreignPrefix + "\(stamp)-\(n)"
+            let out = try main.run(["update-ref", "--no-deref", name, commit, zero], allowFailure: true)
+            if out.status == 0 { return name }
+            if out.timedOut { throw GitTimedOut(command: "update-ref") }
+            // The next name only when this one is taken; any other failure would meet the next one too.
+            guard try main.run(["rev-parse", "--verify", "--quiet", name], allowFailure: true).status == 0 else {
+                throw GitError.failed(command: "update-ref \(name)", status: out.status, stderr: String(out.stderr.prefix(2000)))
+            }
+        }
+        throw GitError.failed(command: "update-ref foreign", status: -1, stderr: "no free foreign ref name")
+    }
+
+    /// A head that an adopt takes out of `main`, the ref that keeps it, and how many of its commits the new `main` has not.
+    struct LeftMain: Equatable, Sendable {
+        var head: String
+        var ref: String
+        var commits: Int
+        /// The engine's own folders that head tracks: with one it cannot be adopted as it is.
+        var engineNames: [String]
+    }
+
+    /// Before the owner's adopt makes `new` the record of `main`: of `heads` (the recorded one, and `main` as it stands) each that `new`
+    /// does not contain is kept (`saveForeign`). In no ref any more its commits would be lost, and the guard would call that right.
+    /// One that another kept head contains needs no ref of its own. A commit that is no longer in the repository is passed
+    /// over: there is nothing to keep. Everything else that cannot be said or saved throws, and nothing may then be adopted (a ref that was
+    /// made by then stays).
+    func keepLeaving(_ heads: [String], for new: String, stamp: String) throws -> [LeftMain] {
+        var leaving: [String] = []
+        for head in heads where !leaving.contains(head) {
+            if try head == new || !hasCommit(head) || strictlyIsAncestor(head, of: new) { continue }
+            if try leaving.contains(where: { try strictlyIsAncestor(head, of: $0) }) { continue }
+            leaving = try leaving.filter { try !strictlyIsAncestor($0, of: head) } + [head]
+        }
+        let counted = try leaving.map { (head: $0, commits: try revListCount("\(new)..\($0)"), names: try engineNames(trackedBy: $0)) }
+        return try counted.map { LeftMain(head: $0.head, ref: try saveForeign($0.head, stamp: stamp), commits: $0.commits, engineNames: $0.names) }
+    }
 
     /// What the main guard saved and put back (`restoreMain`).
     public struct ForeignRestore: Equatable, Sendable {
@@ -133,13 +175,7 @@ extension GitWorkspace {
             let resets = onMain && refused.isEmpty
             let leaving = try resets ? savedFiles(in: saved, notIn: recorded) : []
             try leaveForeignEngineFiles(of: foreignTip, for: recorded, rootOnMain: onMain, .restored)
-            let zero = String(repeating: "0", count: saved.count)
-            var ref: String?
-            for n in 1...999 {
-                let name = Self.foreignPrefix + "\(stamp)-\(n)"
-                if try main.run(["update-ref", "--no-deref", name, saved, zero], allowFailure: true).status == 0 { ref = name; break }
-            }
-            guard let ref else { throw GitError.failed(command: "update-ref foreign", status: -1, stderr: "no free foreign ref name") }
+            let ref = try saveForeign(saved, stamp: stamp)
             let moved = try main.run(["update-ref", "--no-deref", Self.mainRef, recorded, foreignTip], allowFailure: true)
             guard moved.status == 0 else {
                 throw GitError.failed(command: "update-ref \(Self.mainRef)", status: moved.status, stderr: String(moved.stderr.prefix(2000)))
@@ -174,8 +210,9 @@ extension GitWorkspace {
     /// root checkout on `main` follows (`resetRoot`); one with uncommitted edits refuses (`GitError`), since they would be
     /// overwritten. A root elsewhere is left alone, but for the engine's own folders. `commit` must exist in the
     /// repository. `recorded`: the company's record of `main`. When `current` is another commit, its files in those folders may be
-    /// the engine's own and stay; those of `recorded` go. All that can refuse comes before the first file goes.
-    func swapMainLocked(to commit: String, expecting current: String, recorded: String?) throws -> Bool {
+    /// the engine's own and stay; those of `recorded` go. All that can refuse comes before the first file goes, `beforeMove` as the
+    /// last of it.
+    func swapMainLocked(to commit: String, expecting current: String, recorded: String?, beforeMove: () throws -> Void = {}) throws -> Bool {
         try Self.validCommit(commit); try Self.validCommit(current)
         guard try head(of: Self.mainRef) == current, try !mainIsSymbolic() else { return false }
         guard try main.run(["cat-file", "-e", "\(commit)^{commit}"], allowFailure: true).status == 0 else {
@@ -196,6 +233,7 @@ extension GitWorkspace {
         // The root is `current`, so what `current` has and `commit` does not may go; a file `commit` no longer ignores stays.
         let leaving = try onMain ? savedFiles(in: current, notIn: commit) : []
         try refuseEngineNames(in: commit)
+        try beforeMove()
         if recorded == current {
             _ = try leaveEngineFolders(of: current, for: commit, rootFollows: onMain)
         } else {

@@ -229,6 +229,18 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         #expect(try f.git(["rev-parse", "refs/heads/main"]) == head)
         #expect(try rig.store.company(id: rig.company.id)?.mainCommit == head)
         #expect(FileManager.default.fileExists(atPath: root.appending(path: "owner.txt").path))
+        // An older commit: the output names the ref that keeps what left main, and the way back.
+        let older = try brahma(["merge", "adopt-main", "Acme", before], home: rig.home)
+        let kept = try f.git(["for-each-ref", "--format=%(refname)", "--points-at", head, "refs/brahma/foreign/"]).split(separator: "\n").map(String.init)
+        let ref = try #require(kept.first { $0 != saved })
+        #expect(older.status == 0 && older.stdout.contains("1 commit left main") && older.stdout.contains("brahma merge adopt-main \(rig.company.slug) \(ref)"), "\(older)")
+        let back = try brahma(["merge", "adopt-main", "Acme", ref], home: rig.home)
+        #expect(try back.status == 0 && !back.stdout.contains("left main") && rig.store.company(id: rig.company.id)?.mainCommit == head, "\(back)")
+        // Main as it stands, after a reset by hand: the same.
+        try f.git(["reset", "--hard", "--quiet", before])
+        let accepted = try brahma(["main", "accept", "Acme"], home: rig.home)
+        #expect(accepted.status == 0 && accepted.stdout.contains("1 commit left main") && accepted.stdout.contains("refs/brahma/foreign/"), "\(accepted)")
+        #expect(try brahma(["merge", "adopt-main", "Acme", head], home: rig.home).status == 0)
         // Something that names no commit is refused; nothing changes.
         let bad = try brahma(["merge", "adopt-main", "Acme", "refs/brahma/foreign/none"], home: rig.home)
         #expect(bad.status == 1 && bad.stderr.contains("names no commit"), "\(bad.stderr)")

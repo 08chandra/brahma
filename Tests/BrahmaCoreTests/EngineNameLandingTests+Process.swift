@@ -6,30 +6,80 @@ import Foundation
 
 /// `EngineNameLandingTests`, with a git that fails or hangs (`CheckPinTests.standIn`; process tier).
 @Suite(.scratch, .processTier) struct EngineNameLandingProcessTests {
-    /// The alert about `main` at `old`, its lines run one after the other as a shell runs them when pasted in the main checkout;
-    /// the adopt is the store's, with the arguments the line has. No line may fail, and no hook may run. Returns the lines.
+    enum Shell: String, CaseIterable, Sendable { case zsh, bash }
+
+    /// `text` as a paste gives it to `shell`: on its input, in the main checkout, with nothing of the user's own set-up. `brahma` there is a
+    /// stand-in that asks this test, and the test makes the adopt in the store while the shell waits. Returns the exit status, the
+    /// arguments of each adopt that was asked for, and all output.
+    func paste(_ text: String, into shell: Shell = .zsh, _ m: MergeFixture, env: [String: String] = [:]) throws -> (status: Int32, adopts: [[String]], output: String) {
+        let dir = try tempDir(), fm = FileManager.default
+        func at(_ name: String) -> URL { dir.appending(path: name) }
+        let bin = try FakeTools.bin(["brahma": """
+            for word in "$@"; do printf '%s\\n' "$word"; done > "$PASTE_DIR/asking"
+            mv "$PASTE_DIR/asking" "$PASTE_DIR/ask"
+            while [ ! -e "$PASTE_DIR/answer" ]; do sleep 0.05; done
+            read status < "$PASTE_DIR/answer"; rm "$PASTE_DIR/answer"
+            exit "$status"
+            """])
+        try Data((text + "\n").utf8).write(to: at("text"))
+        fm.createFile(atPath: at("output").path, contents: nil)
+        let p = Process(), output = try FileHandle(forWritingTo: at("output"))
+        p.executableURL = URL(fileURLWithPath: "/bin/\(shell.rawValue)")
+        p.arguments = shell == .zsh ? ["-f", "-s"] : ["--noprofile", "--norc", "-s"]
+        p.currentDirectoryURL = m.root
+        var e = ProcessInfo.processInfo.environment
+        for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"] { e[name] = nil }
+        e.merge(["HOME": dir.path, "ZDOTDIR": dir.path, "PASTE_DIR": dir.path, "PATH": "\(bin.path):\(CheckPinTests.path)",
+                 "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CEILING_DIRECTORIES": Scratch.gitCeilings, "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "t@example.com",
+                 "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "t@example.com"]) { $1 }
+        p.environment = e.merging(env) { $1 }
+        p.standardInput = try FileHandle(forReadingFrom: at("text"))
+        p.standardOutput = output; p.standardError = output
+        try p.run()
+        var adopts: [[String]] = []
+        let end = Date().addingTimeInterval(120)
+        while p.isRunning {
+            if let asked = fm.contents(atPath: at("ask").path) {
+                try fm.removeItem(at: at("ask"))
+                let words = String(decoding: asked, as: UTF8.self).split(separator: "\n").map(String.init)
+                adopts.append(words)
+                var status = "1"
+                do {
+                    try #require(words.count == 4 && Array(words.prefix(3)) == ["merge", "adopt-main", m.company.slug], "\(words)")
+                    try m.store.adoptMain(companyId: m.company.id, commit: words[3], now: m.now, owner: .test)
+                    status = "0"
+                } catch { output.write(Data("adopt: \(error)\n".utf8)) }
+                try Data("\(status)\n".utf8).write(to: at("answer"), options: .atomic)
+            }
+            if Date() > end { p.terminate(); Issue.record("the shell did not end") }
+            usleep(10_000)
+        }
+        TestReap.wait(p, limit: TestReap.runLimit)
+        return (p.terminationStatus, adopts, String(decoding: fm.contents(atPath: at("output").path) ?? Data(), as: UTF8.self))
+    }
+
+    /// The lines an alert ends with, as they would be marked and pasted.
+    func lines(_ alert: String) -> [String] {
+        alert.split(separator: "\n").map(String.init).filter { $0.hasPrefix("git ") || $0.hasPrefix("brahma ") || $0.hasPrefix("GIT_INDEX_FILE=") }
+    }
+
+    /// The alert about `main` at `old`.
+    func alert(_ m: MergeFixture, _ old: String) throws -> String {
+        m.store.alertMainTracksEngineNames(try m.ws.engineNames(trackedBy: old), commit: old, company: m.company, now: m.now)
+        return try #require(try EngineNameLandingTests().alerts(m).first { $0.contains("main at \(old.prefix(7)) has ") })
+    }
+
+    /// Its lines pasted. None may fail, and no hook may run. Returns them.
     @discardableResult
     func paste(_ m: MergeFixture, _ old: String) throws -> [String] {
-        let t = EngineNameLandingTests(), f = GitFixture(existing: m.root)
-        m.store.alertMainTracksEngineNames(try m.ws.engineNames(trackedBy: old), commit: old, company: m.company, now: m.now)
-        let alert = try #require(try t.alerts(m).first { $0.contains("main at \(old.prefix(7)) has ") })
-        let lines = alert.split(separator: "\n").map(String.init).filter { $0.hasPrefix("git ") || $0.hasPrefix("brahma ") }
-        // Hooks that would run as the owner, where the repository's config says; the engine itself is only run without them.
+        let lines = try lines(alert(m, old))
+        // Hooks that would run as the owner in any git of the shell's that does not switch them off. Not in the repository's config: with
+        // that one the engine runs no git there.
         let ran = try tempDir().appending(path: "ran")
         let hooks = try FakeTools.bin(Dictionary(uniqueKeysWithValues: ["post-checkout", "pre-commit", "prepare-commit-msg", "commit-msg", "post-commit",
                                                                         "post-index-change", "reference-transaction"].map { ($0, "echo \($0) >> '\(ran.path)'") }))
-        for line in lines {
-            if line.hasPrefix("brahma ") {
-                let words = line.split(separator: " ").map(String.init)
-                try #require(words.count == 5 && Array(words.prefix(4)) == ["brahma", "merge", "adopt-main", m.company.slug], "\(line)")
-                try m.store.adoptMain(companyId: m.company.id, commit: words[4], now: m.now, owner: .test)
-                continue
-            }
-            // Through an alias: a real shell reads the line, in the checkout, with the fixture's identity and nothing of the user's.
-            try f.git(["config", "core.hooksPath", hooks.path])
-            try GitFixture.plainGit(["-c", "alias.line=!\(line)", "line"], in: m.root)
-            try f.git(["config", "--unset", "core.hooksPath"])
-        }
+        let done = try paste(lines.joined(separator: "\n"), m, env: ["GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.hooksPath", "GIT_CONFIG_VALUE_0": hooks.path])
+        #expect(done.status == 0 && done.adopts.count == 1, "\(done)")
         #expect(!FileManager.default.fileExists(atPath: ran.path), "a hook ran")
         return lines
     }
@@ -41,8 +91,9 @@ import Foundation
         let old = try t.landedByAnOlderEngine(m, path: path), name = try #require(path.split(separator: "/").first.map(String.init))
         let file = m.root.appending(path: path), word = name == ".brahma" || name == ".BRAHMA" ? name : "'\(name)'"
         let git = "git -c core.hooksPath=/dev/null", lines = try paste(m, old)
-        #expect(lines == ["\(git) switch -c take-out main", "\(git) rm -r --cached --ignore-unmatch -- \(word)", "\(git) commit -m \"Take \(word == name ? name : Store.flat(name)) out\"",
-                          "brahma merge adopt-main \(m.company.slug) take-out", "\(git) switch main"])
+        #expect(lines == ["\(git) switch -C brahma-take-out main &&", "\(git) rm -r --cached --ignore-unmatch -- \(word) &&",
+                          "\(git) commit -m \"Take \(word == name ? name : Store.flat(name)) out\" &&",
+                          "brahma merge adopt-main \(m.company.slug) brahma-take-out", "\(git) switch main"])
         #expect(try t.main(m) != old && f.git(["rev-parse", "main"]) == f.git(["rev-parse", "HEAD"]))
         if path.hasSuffix("pre-commit") {
             #expect(try String(contentsOf: file, encoding: .utf8) == CompanyHooks.preCommit)
@@ -91,6 +142,55 @@ import Foundation
         try paste(m, old)
         let left = try m.ws.engineNames(trackedBy: t.main(m))
         #expect(try left.isEmpty && !t.isPlanted(.forced, m))
+    }
+
+    enum Again: CaseIterable, Sendable { case workLanded, anEditInTheWay, theCommitFailed }
+
+    /// The lines pasted a second time: after work landed in between, also where an edit of the owner's keeps git from switching,
+    /// and after a first time that did not get through. The branch of the first paste never takes `main` back.
+    @Test(arguments: Again.allCases, Shell.allCases) func theAlertsLinesPastedAgain(_ again: Again, _ shell: Shell) async throws {
+        let m = try MergeFixture(), t = EngineNameLandingTests(), f = GitFixture(existing: m.root)
+        let base = try t.main(m)
+        try t.landedByAnOlderEngine(m)
+        try f.write("landed.txt", "landed\n")
+        try f.git(["add", "landed.txt"]); try f.git(["commit", "--quiet", "-m", "landed"])
+        let old = try t.main(m)
+        try m.store.recordMainCommit(companyId: m.company.id, commit: old)
+        let text = try lines(alert(m, old)).joined(separator: "\n")
+        let first = try paste(text, into: shell, m, env: again == .theCommitFailed ? ["GIT_AUTHOR_DATE": "no date"] : [:])
+        if again == .theCommitFailed {
+            #expect(try first.adopts.isEmpty && t.main(m) == old && f.git(["symbolic-ref", "--short", "HEAD"]) == "main", "\(first)")
+            let second = try paste(text, into: shell, m), now = try t.main(m)
+            #expect(try second.status == 0 && second.adopts.count == 1 && m.ws.isAncestor(old, of: now) && m.ws.engineNames(trackedBy: now).isEmpty, "\(second)")
+            return
+        }
+        #expect(first.status == 0 && first.adopts.count == 1, "\(first)")
+        _ = try await m.approved()
+        try await m.cycle()
+        let before = try t.main(m)
+        #expect(try !f.git(["ls-tree", "--name-only", before, "src/work.txt"]).isEmpty, "the fixture holds: work landed in between")
+        if again == .anEditInTheWay {
+            try f.git(["switch", "--quiet", "-c", "feature", base])
+            try f.write("landed.txt", "own\n")
+            try f.git(["add", "landed.txt"]); try f.git(["commit", "--quiet", "-m", "own"])
+            try f.write("landed.txt", "edited by the owner\n")
+        }
+        let second = try paste(text, into: shell, m)
+        #expect(second.adopts.isEmpty, "\(second)")
+        #expect(try t.main(m) == before && t.company(m).mainCommit == before)
+        #expect(try f.git(["symbolic-ref", "--short", "HEAD"]) == (again == .anEditInTheWay ? "feature" : "main"))
+        if again == .anEditInTheWay { #expect(try String(contentsOf: m.root.appending(path: "landed.txt"), encoding: .utf8) == "edited by the owner\n") }
+    }
+
+    /// With landing by pull requests the local lines would make the next fetch find a rewritten `main`: the owner is sent to the remote.
+    @Test func inPRModeTheAlertNamesTheRemote() throws {
+        let m = try MergeFixture(), t = EngineNameLandingTests(), old = try t.landedByAnOlderEngine(m)
+        var company = m.company
+        company.landing = .pr
+        m.store.alertMainTracksEngineNames([".brahma"], commit: old, company: company, now: m.now)
+        let alert = try #require(try t.alerts(m).first)
+        #expect(lines(alert).isEmpty && !alert.contains("adopt-main"), "\(alert)")
+        #expect(alert.contains("on a branch from the remote's main run git rm -r --cached --ignore-unmatch -- .brahma, commit that") && alert.contains("follows by itself"))
     }
 
     /// git that fails or hangs over the recorded head says nothing about it: nothing is adopted, and the next adopt finds the file.

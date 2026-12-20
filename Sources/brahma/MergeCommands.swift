@@ -147,7 +147,7 @@ struct MergeGroup: ParsableCommand {
     struct AdoptMain: ParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "adopt-main",
-            abstract: "Make main as it stands the engine's record (owner only), or move main to a tip the main guard saved (refs/brahma/foreign/...) and record that.")
+            abstract: "Make main as it stands the engine's record (owner only), or move main to a commit or a tip Brahma saved (refs/brahma/foreign/...) and record that. Commits that this takes out of main are saved there too.")
         @Argument(help: "Company name or slug.") var company: String
         @Argument(help: "A commit, or a ref the main guard saved (refs/brahma/foreign/<yyyyMMdd-HHmmss>-<n>). Without it, main's current head.") var commit: String?
 
@@ -156,8 +156,10 @@ struct MergeGroup: ParsableCommand {
             let (store, _) = try openStore()
             let c = try resolveCompany(store, company)
             let adopted: String
-            do { adopted = try store.adoptMain(companyId: c.id, commit: commit, owner: owner) } catch let e as WorkError { throw fail(text: e.message) }
+            var left: [String] = []
+            do { adopted = try store.adoptMain(companyId: c.id, commit: commit, owner: owner, told: { left.append($0) }) } catch let e as WorkError { throw fail(text: e.message) }
             print(shownLine("\(c.name): main adopted at \(adopted.prefix(7)) (\(adopted))"))
+            for line in left.flatMap({ $0.split(separator: "\n") }) { print(shownLine("\(line)")) }
         }
     }
 
