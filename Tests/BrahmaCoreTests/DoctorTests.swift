@@ -648,6 +648,12 @@ private enum RawDatabase {
         #expect(runner.requests.allSatisfy { $0.holdClaudeUpdates == true }, "a database that could not be asked: nothing is updated")
     }
 
+    /// The one order of two reports: by `checkedAt`; equal is not older.
+    @Test func aReportIsOlderByWhenItsCheckBegan() {
+        let early = DoctorReport(cliVersion: "1", items: [], checkedAt: t0), late = DoctorReport(cliVersion: "1", items: [], checkedAt: t0.addingTimeInterval(1))
+        #expect(early.isOlder(than: late) && !late.isOlder(than: early) && !early.isOlder(than: early))
+    }
+
     /// Review L4 (a mutation that survived): the start's doctor never migrates. With a migration pending (the last row of
     /// `grdb_migrations` removed) the database is left exactly so, and the report is not saved here.
     @Test func theStartDoctorNeverMigrates() async throws {

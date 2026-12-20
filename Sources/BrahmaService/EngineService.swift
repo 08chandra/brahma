@@ -586,7 +586,9 @@ actor ServiceCore: ServiceRequestHandling {
             // Written only when the database holds none, or an older one (review M5: a reused report after a restore;
             // review P2: never over a newer one that `brahma doctor` or a run saved while this start waited for its lock).
             let stored = try store.latestProbe()
-            if stored.map({ report.checkedAt > $0.checkedAt }) ?? true { try store.saveProbe(report) }
+            var write = true
+            if let stored, !stored.isOlder(than: report) { write = false }
+            if write { try store.saveProbe(report) }
             unsavedStartReport = nil
         } catch {
             log.write("doctor report not saved", ["error": .error(error)])
