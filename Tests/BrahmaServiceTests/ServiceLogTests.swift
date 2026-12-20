@@ -68,7 +68,7 @@ struct ServiceLogTests {
     /// once it is over `rotateBytes`, never renamed.
     @Test func captureFileTrimmedDuringTheRun() throws {
         let paths = try Self.paths()
-        let log = try ServiceLog(paths: paths, captureCheckEvery: 2)
+        let log = try ServiceLog(paths: paths, captureCheckEvery: 2, captureCheckInterval: nil)
         let capture = paths.logsDir.appending(path: ServiceLog.captureFileName)
         try Self.write("output", bytes: Int(ServiceLog.rotateBytes) + 1, to: capture)
         let inode = try #require(try FileManager.default.attributesOfItem(atPath: capture.path)[.systemFileNumber] as? NSNumber)

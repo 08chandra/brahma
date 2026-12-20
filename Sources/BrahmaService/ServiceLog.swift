@@ -67,12 +67,15 @@ public final class ServiceLog: @unchecked Sendable {
     /// unmanaged run's output). Kept apart from `fileName` (SVC-7 review fix 4): launchd holds its own descriptor on it, so it
     /// is never renamed; past `rotateBytes` it is emptied in place (writers append, so they go on at its new end): at a start,
     /// and during a run every `captureCheckEvery` log lines (SVC-7 review m4: launchd keeps appending to it while the log
-    /// rotates and caps).
+    /// rotates and caps) and every `captureCheckInterval` (final review F7: the engine writes its own lines there at every
+    /// tick, while a quiet service writes few log lines for weeks).
     /// Its lines are the process's raw output: `brahma engine logs --stderr` shows them through the secret gate.
     public static let captureFileName = "engine.stderr.log"
     public static let rotateBytes: Int64 = 20 * 1024 * 1024
     public static let keep = 3
     public static let capBytes: Int64 = 100 * 1024 * 1024
+    /// How often a run looks at the process-output file on its own clock (`captureFileName`).
+    public static let captureCheckInterval: Duration = .seconds(600)
     static let withheld = "[withheld]"
 
     private let lock = NSLock()
@@ -86,11 +89,29 @@ public final class ServiceLog: @unchecked Sendable {
     private let paths: BrahmaPaths?
     private let captureCheckEvery: Int
     private var writesSinceCaptureCheck = 0
+    /// The timed look at the process-output file (final review F7); cancelled with the log.
+    private var captureTimer: (any DispatchSourceTimer)?
 
-    /// The log at `paths`, opened (and rotated) for this run.
-    public convenience init(paths: BrahmaPaths, clock: @escaping @Sendable () -> Date = { .now }, captureCheckEvery: Int = 256) throws {
+    /// The log at `paths`, opened (and rotated) for this run. `captureCheckInterval`: nil for no timed look at the
+    /// process-output file (a test that counts the looks).
+    public convenience init(paths: BrahmaPaths, clock: @escaping @Sendable () -> Date = { .now }, captureCheckEvery: Int = 256,
+                            captureCheckInterval: Duration? = ServiceLog.captureCheckInterval) throws {
         let opened = try Self.openRotated(paths: paths)
         self.init(handle: opened.handle, budget: opened.budget, clock: clock, paths: paths, captureCheckEvery: captureCheckEvery)
+        if let captureCheckInterval { startCaptureTimer(every: captureCheckInterval, paths: paths) }
+    }
+
+    deinit { captureTimer?.cancel() }
+
+    /// The timer holds the log weakly: it ends with the log.
+    private func startCaptureTimer(every interval: Duration, paths: BrahmaPaths) {
+        let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+        let parts = interval.components
+        let nanoseconds = max(1_000_000, Int(parts.seconds) * 1_000_000_000 + Int(parts.attoseconds / 1_000_000_000))
+        timer.schedule(deadline: .now() + .nanoseconds(nanoseconds), repeating: .nanoseconds(nanoseconds), leeway: .nanoseconds(nanoseconds / 10))
+        timer.setEventHandler { [weak self] in self?.trimCaptureNow(paths) }
+        lock.withLock { captureTimer = timer }
+        timer.resume()
     }
 
     /// A log with no file (the service could not open one): lines still reach the `log` stream's subscribers.
