@@ -97,10 +97,12 @@ public enum LoginPath {
 
     /// The shell to ask: the passwd entry's; `SHELL` only when that names none; `/bin/zsh` last. One that is not an absolute
     /// path to an executable outside the data home and the workspaces (`ToolPaths`' rules) is passed over.
-    /// `BRAHMA_LOGIN_SHELL`, in the environment the engine is installed or started from (it is carried into the LaunchAgent
-    /// and to an unmanaged run, `LaunchAgentPlist.environment`): `none`, and no shell is asked (the engine keeps the `PATH`
-    /// it has; every test's environment sets this, so no test runs the owner's own startup files); an absolute path, and
-    /// that shell is asked in place of the account's (an account whose login shell cannot answer).
+    /// `BRAHMA_LOGIN_SHELL`, a switch for tests and scripts: `none`, and no shell is asked (the engine keeps the `PATH` it
+    /// has; every test's environment sets this, so no test runs the owner's own startup files); an absolute path, and that
+    /// shell is asked in place of the account's. It counts only with a data home that is not the default one (as
+    /// `--skip-doctor` does, `UnmanagedLauncher.skipDoctorRefusal`): the owner's own engine always asks the account's shell,
+    /// and no variable makes it run another program at its start. `LaunchAgentPlist.environment` never carries it for the
+    /// default home either.
     public static let environmentKey = "BRAHMA_LOGIN_SHELL"
 
     /// Whom the environment says to ask.
@@ -110,9 +112,16 @@ public enum LoginPath {
         case shell(String)
     }
 
-    public static func asked(environment: [String: String]) -> Asked {
-        guard let value = carried(environment[environmentKey]) else { return .account }
+    public static func asked(environment: [String: String], paths: BrahmaPaths, defaultHome: URL = LaunchAgentPlist.defaultHome) -> Asked {
+        guard let value = carried(environment[environmentKey], paths: paths, defaultHome: defaultHome) else { return .account }
         return value == "none" ? .nobody : .shell(value)
+    }
+
+    /// The value as it counts and is carried over: `none` or an absolute path, and only for a data home that is not the
+    /// default one; anything else is as if not set.
+    static func carried(_ value: String?, paths: BrahmaPaths, defaultHome: URL = LaunchAgentPlist.defaultHome) -> String? {
+        guard !LaunchAgentPlist.isDefault(home: LaunchAgentPlist.canonicalHome(paths.home), defaultHome: defaultHome) else { return nil }
+        return carried(value)
     }
 
     /// The value as it is carried over: `none` or an absolute path; anything else is not set.

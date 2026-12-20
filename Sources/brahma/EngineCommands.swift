@@ -174,9 +174,9 @@ struct EngineServe: AsyncParsableCommand {
             Darwin.exit(0)
         }
         let executable = EngineCLI.program.path
-        // Final review F1: `BRAHMA_LOGIN_SHELL` (`LoginPath.environmentKey`) says whom to ask; under `--skip-doctor` (tests)
-        // nobody is asked unless it names a shell.
-        let askedShell = LoginPath.asked(environment: EngineCLI.environment), quiet = skipDoctor
+        // Final review F1: `BRAHMA_LOGIN_SHELL` (`LoginPath.environmentKey`) says whom a test's service asks, never the
+        // owner's own (the default data home); under `--skip-doctor` (tests) nobody is asked unless it names a shell.
+        let askedShell = LoginPath.asked(environment: EngineCLI.environment, paths: paths), quiet = skipDoctor
         let doctor: @Sendable (String) async -> DoctorReport
         var startDoctor: (@Sendable (String, BrahmaPaths) async -> StartDoctor)?
         var freshDoctor: (@Sendable (String, Store) async -> DoctorReport)?
