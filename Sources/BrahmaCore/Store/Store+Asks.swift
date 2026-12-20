@@ -270,8 +270,11 @@ extension Store {
         return String(m.text[r].prefix { $0 != " " })
     }
 
+    /// It goes to `handle` alone (`parseMentions: false`): the title and the reason are an agent's words, and a handle in them
+    /// would put the engine's line into that agent's inbox and wake it.
     func tellOfAsk(_ db: Database, _ ask: Ask, to handle: String, text: String, now: Date) throws {
-        let message = try MessageRouter(store: self).sendDM(db: db, companyId: ask.companyId, from: .system, to: handle, text: text, now: now)
+        let message = try MessageRouter(store: self).sendDM(db: db, companyId: ask.companyId, from: .system, to: handle, text: text, now: now,
+                                                            parseMentions: false)
         guard ask.carriesTaint else { return }
         try db.execute(sql: "UPDATE message SET taintedOrigin = 1, taintSource = ? WHERE id = ? AND companyId = ?",
                        arguments: [ask.taintSource, message.id, ask.companyId])
