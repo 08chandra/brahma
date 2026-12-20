@@ -76,29 +76,70 @@ import Glibc
         #expect(apart.isEmpty, "folded together but two files on this volume: \(apart.prefix(20))")
     }
 
-    /// The other side of the pin: a scalar's other cases and canonical forms are one file exactly when they fold alike.
+    /// What Unicode 17 says of every letter beyond ASCII with a canonical decomposition or a case folding
+    /// (`Fixtures/unicode-17-name-folding.txt`, from the Unicode Character Database): the candidates of the next tests, so none is
+    /// left out because Foundation or the standard library does not know it.
+    static let unicode: [(scalar: Unicode.Scalar, decomposed: String?, folded: String?)] = {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(path: "Fixtures/unicode-17-name-folding.txt")
+        func text(_ field: Substring) -> String? {
+            field.isEmpty ? nil : field.split(separator: " ").reduce(into: "") { $0.unicodeScalars.append(Unicode.Scalar(UInt32($1, radix: 16)!)!) }
+        }
+        return ((try? String(contentsOf: file, encoding: .utf8)) ?? "").split(separator: "\n").filter { !$0.hasPrefix("#") }.map {
+            let f = $0.split(separator: ";", omittingEmptySubsequences: false)
+            return (Unicode.Scalar(UInt32(f[0], radix: 16)!)!, text(f[1]), text(f[2]))
+        }
+    }()
+
+    static func hex(_ s: String) -> String { s.unicodeScalars.map { String($0.value, radix: 16) }.joined(separator: " ") }
+
+    /// The other side of the pin: two names are one file exactly when they fold alike, for every letter's decomposition and case
+    /// folding of the Unicode table, its cases, and its marks in another order.
     @Test(.enabled(if: volumeFolds, "the test volume is not a case-insensitive APFS volume, so names do not fold on it"))
     func otherFormsAgreeWithTheDisk() throws {
         let dir = try tempDir()
-        var wrong: [String] = []
-        func compare(_ a: String, _ b: String) {
-            guard !PathBytes.equal(a, b), let disk = Self.opens(dir, "n" + a, as: "n" + b) else { return }
-            if disk != PathFold.same("n" + a, "n" + b) {
-                wrong.append("\(a.unicodeScalars.map { String($0.value, radix: 16) }) \(b.unicodeScalars.map { String($0.value, radix: 16) }) disk \(disk)")
+        var wrong: [String] = [], compared = 0, seen = Set<Unicode.Scalar>()
+        @discardableResult func compare(_ a: String, _ b: String) -> Bool? {
+            guard !PathBytes.equal(a, b), let disk = Self.opens(dir, "n" + a, as: "n" + b) else { return nil }
+            compared += 1
+            if disk != PathFold.same("n" + a, "n" + b) { wrong.append("\(Self.hex(a)) | \(Self.hex(b)) disk \(disk)") }
+            return disk
+        }
+        #expect(Self.unicode.count == 3199)
+        for (u, decomposed, folded) in Self.unicode {
+            let s = String(u)
+            for other in Set([decomposed, folded, s.lowercased(), s.uppercased(), s.precomposedStringWithCompatibilityMapping].compactMap { $0 })
+                where !other.utf8.contains(PathBytes.slash) {
+                if compare(s, other) != nil { seen.insert(u) }
             }
         }
-        for v in UInt32(0x80)...0x1FFFF {
-            guard let u = Unicode.Scalar(v), u.properties.generalCategory != .unassigned, u.properties.generalCategory != .privateUse else { continue }
-            let s = String(u)
-            for other in Set([s.lowercased(), s.uppercased(), s.decomposedStringWithCanonicalMapping, s.precomposedStringWithCompatibilityMapping])
-                where !other.utf8.contains(PathBytes.slash) { compare(s, other) }
+        #expect(seen.count > 3100, "\(seen.count) of the table's letters were compared on disk")
+        // The two the volume takes apart and Foundation does not know.
+        #expect(compare("\u{105C9}", "\u{105D2}\u{307}") == true && compare("\u{105E4}", "\u{105DA}\u{307}") == true)
+        compare("\u{105C9}\u{323}", "\u{105D2}\u{323}\u{307}"); compare("\u{11A8}\u{105C9}", "\u{11A8}\u{105D2}\u{307}")
+        // Marks in either order around every mark of the table, the ones that come apart into two marks among them.
+        let marks = Self.unicode.map(\.scalar).filter { $0.properties.generalCategory == .nonspacingMark || $0.properties.generalCategory == .spacingMark }
+        #expect(Set(marks).isSuperset(of: ["\u{345}", "\u{F73}", "\u{F75}", "\u{F81}", "\u{344}"]))
+        for mark in marks {
+            for other in ["\u{345}", "\u{301}", "\u{323}", "\u{F71}", "\u{F72}", "\u{F74}", "\u{F80}", "\u{5B0}", "\u{94D}"] {
+                compare("a\(other)\(mark)", "a\(mark)\(other)")
+            }
         }
-        // Marks in another order, a mark that folds to a letter, and a letter outside the basic plane that Foundation composes
-        // wrongly.
+        for mark in ["\u{F73}", "\u{F75}", "\u{F81}"] { #expect(compare("a\u{345}\(mark)", "a\(mark)\u{345}") == true, "\(Self.hex(mark))") }
+        // A mark that folds to a letter, and a letter outside the basic plane that Foundation composes wrongly.
         compare("\u{3B1}\u{345}\u{301}", "\u{1FB4}"); compare("\u{3B1}\u{345}\u{301}", "\u{3AC}\u{3B9}")
         compare("\u{10410}\u{308}", "\u{4E5}"); compare("\u{10410}\u{308}", "\u{10438}\u{308}")
         compare("s\u{301}", "\u{17F}\u{301}"); compare("\u{15B}", "\u{17F}\u{301}")
-        #expect(wrong.isEmpty, "\(wrong.prefix(20))")
+        #expect(wrong.isEmpty, "\(wrong.count) of \(compared): \(wrong.prefix(20))")
+    }
+
+    /// The same comparisons that need no volume: the fold joins what the table says is one letter in another form.
+    @Test func foldJoinsCanonicalForms() {
+        var apart: [String] = []
+        for (u, decomposed, _) in Self.unicode {
+            if let decomposed, !PathFold.same("n\(u)", "n" + decomposed) { apart.append(Self.hex(String(u))) }
+        }
+        #expect(apart.isEmpty, "\(apart.prefix(20))")
+        for mark in ["\u{F73}", "\u{F75}", "\u{F81}"] { #expect(PathFold.same("a\u{345}\(mark)", "a\(mark)\u{345}"), "\(Self.hex(mark))") }
     }
 
     /// Names people use: each stays itself, and names the volume keeps apart stay apart.
