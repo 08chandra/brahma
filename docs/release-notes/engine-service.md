@@ -36,6 +36,9 @@
   `resume`. The restore also sets the machine-wide lab mark, so no new lab commit counts as clean until you have checked the
   labs and run the same with `lab clear-taint --machine-wide`. What was done since the update is not in it. Nothing is
   deleted: the newer data is kept beside it as `brahma.sqlite.pre-restore-<time>`.
+- **Two copies of Brahma.** When the login service names another copy of Brahma, is turned off, and no engine is running,
+  opening this app starts this app's engine before you have answered which one to use. The copy of your data made before the
+  update is the way back (see above).
 - **After each update** macOS asks about your secrets again, until Brahma is signed with an Apple Developer ID.
 - **A locked or sleeping Mac:** agents stop while it sleeps. On your own Claude subscription they also wait after 30 minutes
   without you, unless you allowed it for the company.
