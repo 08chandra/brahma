@@ -1756,6 +1756,7 @@ public actor Orchestrator {
                 fanOut.insert("Workflow")
                 let preTainted = TaintPolicy.preTaint(tools: fanOut, network: sandboxed?.scope.network, hookVerified: await postToolGateVerified())
                 let flagged = TaintFlag.url(home: paths.home, agentId: agent.id).map(TaintFlag.exists) ?? true
+                    || HookCalls.left(home: paths.home, agentId: agent.id)
                 let stored = ((try? store.agent(id: agent.id)) ?? nil)?.sessionTainted ?? true
                 if ctx?.relayedTaint != nil || preTainted || flagged || stored {
                     await endUltraRun(plan, turnId: turn.id, companyId: company.id, launched: false)
@@ -1909,6 +1910,13 @@ public actor Orchestrator {
                 try markTaintedOrFlag(agent: agent, source: TaintPolicy.auditRelaySource)
                 taintMarked = true
             }
+            // What the post-tool hook falls back on when the disk is full. No room for it now: nothing the turn reads could be
+            // recorded, so it starts tainted.
+            let home = paths.home
+            if !(await blocking.run { HookCalls.prepare(home: home, agentId: agent.id) }) {
+                try markTaintedOrFlag(agent: agent, source: TaintPolicy.uncheckedSource)
+                taintMarked = true
+            }
             // Ruling 45: a tainted turn's grant loses every provider-side tool for good.
             if let g = gatewayTurn, taintMarked || agent.sessionTainted { engineGateway?.registry.markTainted(g.token) }
             let settingsText = try TurnProfileCompiler.settingsJSON(compiled)
@@ -1938,7 +1946,8 @@ public actor Orchestrator {
                     // Ruling 45 (fix round 1): the sync PostToolUse hook's taint flag (the real taint event) takes every provider-side
                     // tool from the turn's grant for good, as soon as the stream moves after it.
                     if let g = gatewayTurn, !gatewayTaintSeen,
-                       TaintFlag.url(home: paths.home, agentId: agent.id).map(TaintFlag.exists) ?? true {
+                       TaintFlag.url(home: paths.home, agentId: agent.id).map(TaintFlag.exists) ?? true
+                        || HookCalls.left(home: paths.home, agentId: agent.id) {
                         engineGateway?.registry.markTainted(g.token)
                         gatewayTaintSeen = true
                     }

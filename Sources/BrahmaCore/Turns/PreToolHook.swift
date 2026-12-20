@@ -33,11 +33,12 @@ public enum PreToolHook {
             return TaintFlag.exists(URL(fileURLWithPath: flagFile))
         }
 
-        /// Task 10: the flag file, or the agent's `sessionTainted` in the database. A database or agent that cannot be read
-        /// counts as tainted (fail closed).
+        /// Task 10: the flag file, a call a hook left unchecked (`HookCalls`), or the agent's `sessionTainted` in the database. A
+        /// database or agent that cannot be read counts as tainted (fail closed).
         public static func tainted(flagFile: String?, database: String?, agentId: String?) -> Bool {
             if tainted(flagFile: flagFile) { return true }
             guard let database, !database.isEmpty, let agentId, !agentId.isEmpty else { return false }
+            if HookCalls.left(home: URL(fileURLWithPath: database).deletingLastPathComponent(), agentId: agentId) { return true }
             guard let store = try? Store(path: database, migrations: .refuseIfPending), let agent = try? store.agent(id: agentId) else { return true }
             return agent.sessionTainted
         }

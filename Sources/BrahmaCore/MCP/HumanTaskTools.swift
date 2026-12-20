@@ -126,7 +126,7 @@ extension CompanyTools {
     /// The agent's session is tainted: its row, or the fail-closed flag file. An unreadable row counts as tainted.
     private func sessionIsTainted() throws -> Bool {
         guard let me = try store.agent(id: agentId) else { return true }
-        return me.sessionTainted || (taintFlag.map(TaintFlag.exists) ?? false)
+        return me.sessionTainted || (taintFlag.map(TaintFlag.exists) ?? false) || uncheckedCall
     }
 
     /// An optional object of string values.

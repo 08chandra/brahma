@@ -209,6 +209,7 @@ extension Orchestrator {
                 for url in [settingsFile, mcpConfig] { _ = try? EngineFiles.removeNoFollow(url, under: paths.runDir) }
                 if let tmp { _ = try? EngineFiles.removeNoFollow(tmp, under: tmp.deletingLastPathComponent()) }
                 TaintFlag.remove(home: paths.home, agentId: agent.id)
+                HookCalls.removeAll(home: paths.home, agentId: agent.id)
             }
         }
         // R4-6 (ruling 35): the trial writes no turn row, so a purge's running-turn check can't see it; it holds the company's

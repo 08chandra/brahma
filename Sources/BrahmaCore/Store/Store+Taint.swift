@@ -27,7 +27,7 @@ extension Store {
         guard let agent = try Agent.fetchOne(db, key: actorId) else { return true }
         if agent.sessionTainted { return true }
         guard let home = dataHome, let flag = TaintFlag.url(home: home, agentId: actorId) else { return false }
-        return TaintFlag.exists(flag)
+        return TaintFlag.exists(flag) || HookCalls.left(home: home, agentId: actorId)
     }
 
     /// The tainted-origin items a turn is about to read (its inbox, its work notices, its item's latest hand-off), as a source
@@ -120,7 +120,9 @@ extension Store {
         try writer.write { db in
             guard let agent = try Agent.fetchOne(db, key: agentId) else { return }
             var tainted = agent.sessionTainted || force
-            if !tainted, let home = home ?? dataHome, let flag = TaintFlag.url(home: home, agentId: agentId) { tainted = TaintFlag.exists(flag) }
+            if !tainted, let home = home ?? dataHome, let flag = TaintFlag.url(home: home, agentId: agentId) {
+                tainted = TaintFlag.exists(flag) || HookCalls.left(home: home, agentId: agentId)
+            }
             guard tainted else { return }
             try Store.markHeldItemsTainted(db: db, agentId: agentId)
             var touched = Set(heldAtStart)
@@ -343,7 +345,7 @@ extension Store {
     /// caller then keeps the session's taint and the flag file (no `clearTaintIfRequested`), so the next turn is still tainted.
     public func turnEndTaint(agentId: String, home: URL, now: Date = Store.now()) throws -> Bool {
         try writer.write { db in
-            let flagged = TaintFlag.url(home: home, agentId: agentId).map(TaintFlag.exists) ?? true
+            let flagged = TaintFlag.url(home: home, agentId: agentId).map(TaintFlag.exists) ?? true || HookCalls.left(home: home, agentId: agentId)
             let row = try Agent.fetchOne(db, key: agentId)
             let tainted = flagged || (row?.sessionTainted ?? true)
             if tainted {
@@ -358,7 +360,8 @@ extension Store {
     /// DB1-R11: the post-tool hook's `PendingTaint` file (a schema mismatch kept it from the database) becomes an ordinary
     /// `markTainted` per source, then is deleted. `agentId` nil: every file under `home` (engine start, what a crash left). A file
     /// whose agent is gone is deleted; one whose mark could not be written is kept, and the loop goes on to the next file (DB1-R16
-    /// wave): every failure is thrown together at the end (`PendingTaintError`), for the caller's log.
+    /// wave): every failure is thrown together at the end (`PendingTaintError`), for the caller's log. So do the calls a hook left
+    /// unchecked (`HookCalls`): the turn is over, so a hook still at work is waited for briefly, then counts as gone.
     public func absorbPendingTaint(home: URL, agentId: String? = nil, now: Date = Store.now()) throws {
         var failures: [String] = []
         for id in agentId.map({ [$0] }) ?? PendingTaint.agentIds(home: home) {
@@ -374,6 +377,16 @@ extension Store {
                 continue
             }
             PendingTaint.remove(url)
+        }
+        let working = agentId.map { [$0] } ?? Array(Set((HookCalls.calls(home: home, agentId: nil) ?? []).map(\.agentId))).sorted()
+        for id in working {
+            let left = HookCalls.settled(home: home, agentId: id, within: agentId == nil ? 0 : 2)
+            if let left, left.isEmpty { continue }
+            do { try markTainted(agentId: id, source: TaintPolicy.uncheckedSource, now: now) } catch {
+                // An agent that is gone needs no mark.
+                guard case StoreError.notFound = error else { failures.append("\(id): \(error)"); continue }
+            }
+            for path in left ?? [] { HookCalls.remove(path) }
         }
         if !failures.isEmpty { throw PendingTaintError(failures: failures) }
     }
@@ -751,6 +764,7 @@ public enum LabProvenance {
         for company in companies {
             for agent in try store.agents(companyId: company.id) where agent.state != .killed {
                 let flagged = TaintFlag.url(home: paths.home, agentId: agent.id).map(TaintFlag.exists) ?? true
+                    || HookCalls.left(home: paths.home, agentId: agent.id)
                 if agent.sessionTainted || flagged {
                     throw ClearRefused(message: "@\(agent.name) in \(company.name) has a session that read outside content: clear the "
                                        + "mark once its next turn has started a fresh session")
