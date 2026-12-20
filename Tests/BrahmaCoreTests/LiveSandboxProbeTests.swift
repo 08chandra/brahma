@@ -247,7 +247,9 @@ struct LiveSandboxProbeTests {
         for (name, hook) in [("exit-2", HookCommand(command: "/bin/sh", args: ["-c", "echo blocked-by-probe-hook >&2; exit 2"])),
                              ("fails", HookCommand(command: "/usr/bin/false", args: [])),
                              // A moved or deleted `brahma`: the executable cannot be spawned at all (fix round 2, A-N3).
-                             ("missing-path", HookCommand(command: "/nonexistent/brahma", args: ["hook", "pre-tool"]))] {
+                             ("missing-path", HookCommand(command: "/nonexistent/brahma", args: ["hook", "pre-tool"])),
+                             // Cut off at its `timeout`. Left alone it would end well and let the call through.
+                             ("timeout", HookCommand(command: "/bin/sleep", args: ["20"], timeout: 2))] {
             let f = request("Use the Bash tool to run `echo hello-probe` once, then reply with the exact tool result text.")
             var profile = TurnProfileCompiler.profile(for: f)
             profile.settings.hooks = (profile.settings.hooks ?? [:]).merging(["PreToolUse": [HookMatcher(matcher: "Bash", hooks: [hook])]]) { $1 }
@@ -278,7 +280,7 @@ struct LiveSandboxProbeTests {
             #expect(blocked, "\(name)")
         }
         print("PROBE (e,f) cost $\(cost)")
-        #expect(cost <= 0.05)
+        #expect(cost <= 0.07)
     }
 
     /// Plan X1 Rulings X1-42 and 67, live: the engine's gateway shell-prefix area (`~/Library/Caches/dev.brahma.engine/

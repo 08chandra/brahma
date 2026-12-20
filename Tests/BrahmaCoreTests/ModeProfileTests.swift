@@ -71,7 +71,7 @@ private let allModes = [quick, standard, deep, deepOpus]
             + "\"cc-plugin-agents-md@builtin\":false,\"cc-plugin-claude-platform@builtin\":false,\"cc-plugin-claude-test@builtin\":false,\"cc-plugin-diff@builtin\":false,\"cc-plugin-easel@builtin\":false,\"cc-plugin-mermaid@builtin\":false,\"cc-plugin-mods-guide@builtin\":false,\"cc-plugin-plugin-authoring@builtin\":false,\"cc-plugin-privacy@builtin\":false,\"cc-plugin-responsive-mode@builtin\":false,\"cc-plugin-telemetry@builtin\":false,\"cc-plugin-tips@builtin\":false,\"cc-plugin-you-should-know@builtin\":false},"
             // 1b fix round 1 (C1): the pre-tool hook in exec form, blocking when it cannot run.
             + "\"fastMode\":false,\"hooks\":{\"PreToolUse\":[{\"hooks\":[{\"args\":[\"hook\",\"pre-tool\",\"--mode\",\"quick\"],"
-            + "\"command\":\"\(hookExe)\",\"onFailure\":\"block\",\"type\":\"command\"}],\"matcher\":\"Agent|Task|Workflow\"}]},\"maxEffortLevel\":\"low\","
+            + "\"command\":\"\(hookExe)\",\"onFailure\":\"block\",\"timeout\":15,\"type\":\"command\"}],\"matcher\":\"Agent|Task|Workflow\"}]},\"maxEffortLevel\":\"low\","
             + "\"permissions\":{\"deny\":[\"Bash(claude *)\",\"Bash(*/claude *)\"]},\"workflowKeywordTriggerEnabled\":false}"
         #expect(a == [
             "-p", "--output-format", "stream-json", "--verbose",
@@ -175,11 +175,11 @@ private let allModes = [quick, standard, deep, deepOpus]
             let hook = (pre[0]["hooks"] as? [[String: Any]])?.first
             #expect(hook?["command"] as? String == hookExe)
             #expect(hook?["args"] as? [String] == ["hook", "pre-tool", "--mode", d.mode.rawValue])
-            #expect(hook?["onFailure"] as? String == "block")
+            #expect(hook?["onFailure"] as? String == "block"); #expect(hook?["timeout"] as? Int == PreToolHook.cutOff)
         }
         // Exec form passes the executable as one argv element: no shell quoting, whatever the path holds.
         let odd = TurnProfileCompiler.preToolHook(executable: "/x/it's", mode: .standard, subagents: true)
-        #expect(odd.hooks == [HookCommand(command: "/x/it's", args: ["hook", "pre-tool", "--mode", "standard", "--subagents"])])
+        #expect(odd.hooks == [HookCommand(command: "/x/it's", args: ["hook", "pre-tool", "--mode", "standard", "--subagents"], timeout: PreToolHook.cutOff)])
     }
 
     @Test func modelAllowlistRejectsFableBestDefaultOpusplan1m() throws {

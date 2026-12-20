@@ -682,6 +682,7 @@ import GRDB
         let hook = TaintPolicy.postToolHook(executable: "/usr/local/bin/brahma", database: h.db, agentId: h.eng.id)
         #expect(hook.command == "/usr/local/bin/brahma")
         #expect(hook.args == ["hook", "post-tool", "--db", h.db, "--agent", h.eng.id]); #expect(hook.onFailure == "block")
+        #expect(hook.timeout == PostToolHook.cutOff); #expect(Double(PostToolHook.cutOff) > PostToolHook.deadline + 5, "the hook ends itself first")
         var r = TurnRequest(agent: h.eng, company: h.company, prompt: "p", appendSystemPrompt: nil, mcpConfigPath: "/m.json",
                             workingDirectory: h.company.workspacePath, profile: .workspace)
         r.postToolHook = hook

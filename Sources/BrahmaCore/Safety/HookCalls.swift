@@ -124,6 +124,8 @@ extension PostToolHook {
     /// How long the hook may take, in awake seconds. Classifying a command takes about a second at worst; the rest is for a busy
     /// database and a loaded machine. Past it the call counts as one that could not be checked.
     public static let deadline: Double = 10
+    /// When Claude Code cuts the hook off, in seconds: later than the hook's own deadline and its `alarm`, so that it ends itself.
+    public static let cutOff = 30
 
     /// `brahma hook post-tool`: `handle` under a deadline, with the call's file standing from before its input is read until its
     /// result is recorded. The deadline is the process's: a thread of its own writes the hook-error flag and ends the process,

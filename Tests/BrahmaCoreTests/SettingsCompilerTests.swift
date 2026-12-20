@@ -426,14 +426,14 @@ private func pretty(_ settings: ClaudeSettings) throws -> String {
         let w = try CompileWorld()
         for profile in PermissionProfile.allCases {
             var r = w.request(profile == .sandboxed ? try w.scope(.work) : nil, profile: profile)
-            r.postToolHook = HookCommand(command: hookExe, args: ["hook", "post-tool"])
+            r.postToolHook = TaintPolicy.postToolHook(executable: hookExe, database: "/x/brahma.db", agentId: r.agent.id)
             let s = settings(r)
             let pre = try #require(s.hooks?["PreToolUse"])
             #expect(pre == [HookMatcher(matcher: "Agent|Task|Workflow",
-                                        hooks: [HookCommand(command: hookExe, args: ["hook", "pre-tool", "--mode", "standard"])])])
+                                        hooks: [HookCommand(command: hookExe, args: ["hook", "pre-tool", "--mode", "standard"], timeout: PreToolHook.cutOff)])])
             for (_, matchers) in s.hooks ?? [:] {
                 for hook in matchers.flatMap(\.hooks) {
-                    #expect(hook.onFailure == "block"); #expect(!hook.command.contains(" "), "exec form: one executable")
+                    #expect(hook.onFailure == "block"); #expect(hook.timeout != nil, "never Claude Code's ten minutes"); #expect(!hook.command.contains(" "), "exec form: one executable")
                 }
             }
             let json = try s.json()

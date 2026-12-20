@@ -35,6 +35,7 @@
             ],
             "command" : "/usr/local/bin/brahma",
             "onFailure" : "block",
+            "timeout" : 15,
             "type" : "command"
           }
         ],

@@ -9,6 +9,10 @@ import Foundation
 /// - `Workflow` on any non-Ultra turn;
 /// - any of them while the session is tainted.
 public enum PreToolHook {
+    /// When Claude Code cuts the hook off, in seconds; the call is then blocked. The hook reads one flag and one database row
+    /// (milliseconds), so the time is for a loaded Mac to start it.
+    public static let cutOff = 15
+
     public enum Decision: Equatable, Sendable {
         case allow
         case deny(String)

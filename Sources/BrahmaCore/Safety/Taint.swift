@@ -203,7 +203,8 @@ public enum TaintPolicy {
 
     /// `<executable> hook post-tool --db <db> --agent <id>`: the PostToolUse hook every turn carries (exec form).
     public static func postToolHook(executable: String, database: String, agentId: String) -> HookCommand {
-        HookCommand(command: executable, args: ["hook", "post-tool", "--db", database, "--agent", agentId])
+        HookCommand(command: executable, args: ["hook", "post-tool", "--db", database, "--agent", agentId],
+                    timeout: PostToolHook.cutOff)
     }
 
     static func flat(_ text: String) -> String { UntrustedBlock.flat(text) }
