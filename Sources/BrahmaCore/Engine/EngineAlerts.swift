@@ -90,13 +90,15 @@ extension Store {
     /// a submission's check checkout). That is the engine's fault, never the work's: the caller defers or retries the work
     /// (a check is recorded inconclusive), and here it is made loud: a log line and one owner alert per company while that alert
     /// stays open. Failures that file their own alert add none: git refused to run in the repository (its config), or `main`
-    /// changed outside Brahma. Returns whether an alert was raised; never throws.
+    /// changed outside Brahma. Nor does a git that was stopped at its bound (`GitTimedOut`): the log line alone, and the work is
+    /// tried again. Returns whether an alert was raised; never throws.
     @discardableResult
     func noteWorktreeSetupFailure(companyId: String, what: String, error: any Error, now: Date = Store.now()) -> Bool {
         FileHandle.standardError.write(Data("brahma: could not set up \(what): \(error)\n".utf8))
         if let git = error as? GitError, git.isRepositoryRefusal { return false }
         if GitError.isRepositoryRefusal(text: "\(error)") { return false }
         if let work = error as? WorkError, work.message == Store.mainChangedMessage { return false }
+        if error is GitTimedOut { return false }
         let reason = Store.worktreeSetupAlertReason(companyId)
         let raised = try? writer.write { db -> Bool in
             guard let company = try Company.fetchOne(db, key: companyId) else { return false }

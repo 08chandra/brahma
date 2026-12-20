@@ -441,7 +441,8 @@ public actor MergeQueue: EmergencyStopObserver {
 
             // 2. The snapshot of each item's saved check scripts is verified (3a's guard) and held in memory here, once: what is
             //    overlaid later is these bytes, never the agent-writable directory read again. The main check's scripts are
-            //    pinned from `base` (git objects), so a candidate cannot edit what gates its own landing.
+            //    pinned from `base` (git objects), so a candidate cannot edit what gates its own landing. A git that cannot say
+            //    what they are is the engine's own fault: the batch goes back, never on without the pins.
             var pinnedItem: [String: [String: Data]] = [:]
             var active: [MergeRequest] = []
             for r in requests {
@@ -455,7 +456,9 @@ public actor MergeQueue: EmergencyStopObserver {
             }
             let pinnedMain: [String: Data] = try await blocking.tryRun {
                 guard let spec = company.mainCheck else { return [:] }
-                return try git.blobs(at: base, paths: CheckScripts.candidatePaths(command: spec.command), limit: CheckScripts.maxFiles)
+                return try MergeInfrastructureError.wrapping {
+                    try git.blobs(at: base, paths: CheckScripts.candidatePaths(command: spec.command), limit: CheckScripts.maxFiles)
+                }
             }
 
             // 3. The candidates: each request's verified commit rebased onto the tip of the chain so far (and merged `--no-ff` for
