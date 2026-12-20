@@ -174,27 +174,37 @@ enum RequestCodec {
     }
 }
 
-/// One socket to the engine: framed writes (whole frames, serialized) and blocking framed reads. Reads come from one
-/// thread at a time (the async client's reader thread, or the synchronous client's caller).
+/// One socket to the engine: framed writes (whole frames, one at a time, each within `writeLimit`) and blocking framed reads.
+/// Reads come from one thread at a time (the async client's reader thread, or the synchronous client's caller).
 package final class WireConnection: @unchecked Sendable {
     package let fd: Int32
-    private let lock = NSLock()
+    /// Held for as long as a frame goes out; `shutDown` never waits for it.
+    private let writing = NSLock()
+    /// The two flags, and whatever uses the descriptor's number beside the reader and the writer. Held only for a moment.
+    private let state = NSLock()
     private var isShutDown = false
     private var isClosed = false
     private var buffer = Data()
+    private let writeLimit: Duration
     private let writes = DispatchQueue(label: "brahma-engine-client-writes")
 
-    private init(fd: Int32) { self.fd = fd }
-
-    /// The service's side of a connection `LocalSocket.accept` returned (Task 15): the same framing, the same send timeout.
-    package static func accepted(_ fd: Int32) -> WireConnection {
-        var limit = timeval(tv_sec: Int(sendTimeout.components.seconds), tv_usec: 0)
-        _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
-        return WireConnection(fd: fd)
+    /// The socket never blocks a call on it: a write that found no room waits in `poll`, against its frame's limit (a
+    /// blocking `write` starts its own timeout again with every byte the other side takes).
+    private init(fd: Int32, writeLimit: Duration) {
+        self.fd = fd
+        self.writeLimit = writeLimit
+        let flags = fcntl(fd, F_GETFL)
+        if flags >= 0 { _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK) }
     }
 
-    /// A write that cannot go out in this long means the engine stopped reading: the connection is given up.
-    static let sendTimeout: Duration = .seconds(5)
+    /// The service's side of a connection `LocalSocket.accept` returned (Task 15): the same framing, the same write limit.
+    package static func accepted(_ fd: Int32, writeLimit: Duration = sendTimeout) -> WireConnection {
+        WireConnection(fd: fd, writeLimit: writeLimit)
+    }
+
+    /// A frame that did not go out whole in this long (awake time) means the other side stopped reading, or reads too slowly:
+    /// the connection is given up.
+    package static let sendTimeout: Duration = .seconds(5)
 
     /// Connects (`LocalSocket.connect`: the run directory and the entry checked, the answering process this user's and the
     /// one `service.lock` records, checked at connect and never re-read). A proof is only ever sent on such a connection.
@@ -208,19 +218,19 @@ package final class WireConnection: @unchecked Sendable {
         } catch {
             throw EngineClientError(error)
         }
-        var limit = timeval(tv_sec: Int(sendTimeout.components.seconds), tv_usec: 0)
-        _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
-        return WireConnection(fd: fd)
+        return WireConnection(fd: fd, writeLimit: sendTimeout)
     }
 
-    /// Writes one whole frame. Any failure (a timeout, a reset, a short write) shuts the connection down: a frame is never
-    /// continued after part of it went out (SVC-4 security review).
+    /// Writes one whole frame. Any failure (the limit, a reset, `shutDown` meanwhile) shuts the connection down: a frame is
+    /// never continued after part of it went out (SVC-4 security review).
     package func write(_ envelope: Envelope) throws {
         let frame = try Framing.encode(envelope)
-        try lock.withLock {
-            guard !isShutDown else { throw EngineClientError.closed }
+        try writing.withLock {
+            let deadline = AwakeTime.deadline(after: writeLimit)
             var sent = 0
             while sent < frame.count {
+                // `close` waits for this write, so the number is still this connection's.
+                guard !state.withLock({ isShutDown }) else { throw EngineClientError.closed }
                 let n = frame.withUnsafeBytes { raw in
                     #if canImport(Darwin)
                     Darwin.write(fd, raw.baseAddress! + sent, frame.count - sent)   // the socket has SO_NOSIGPIPE
@@ -230,11 +240,27 @@ package final class WireConnection: @unchecked Sendable {
                 }
                 if n > 0 { sent += n; continue }
                 if n < 0, errno == EINTR { continue }
-                isShutDown = true
-                _ = shutdownSocket(fd)
+                if n < 0, errno == EAGAIN || errno == EWOULDBLOCK, waitForRoom(until: deadline) { continue }
+                shutDown()
                 throw EngineClientError.closed
             }
         }
+    }
+
+    /// Waits until the socket may take more, or is shut down (the next write then fails); false once `deadline` passed.
+    private func waitForRoom(until deadline: SuspendingClock.Instant) -> Bool {
+        while true {
+            let left = AwakeTime.now.duration(to: deadline)
+            guard left > .zero else { return false }
+            var poller = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+            let ready = poll(&poller, 1, Self.milliseconds(left))
+            if ready > 0 { return true }
+            if ready < 0, errno != EINTR { return false }
+        }
+    }
+
+    private static func milliseconds(_ d: Duration) -> Int32 {
+        Int32(clamping: max(d.components.seconds * 1000 + d.components.attoseconds / 1_000_000_000_000_000, 1))
     }
 
     /// `write` on this connection's own serial queue (never on the caller's thread: an actor never blocks on a socket), then
@@ -259,8 +285,7 @@ package final class WireConnection: @unchecked Sendable {
             if let deadline {
                 let left = AwakeTime.now.duration(to: deadline)
                 guard left > .zero else { throw EngineClientError.timedOut }
-                let ms = left.components.seconds * 1000 + left.components.attoseconds / 1_000_000_000_000_000
-                timeout = Int32(clamping: max(ms, 1))
+                timeout = Self.milliseconds(left)
             }
             var poller = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
             let ready = poll(&poller, 1, timeout)
@@ -276,34 +301,39 @@ package final class WireConnection: @unchecked Sendable {
             #endif
             if n == 0 { return nil }
             if n < 0 {
-                if errno == EINTR { continue }
+                if errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK { continue }
                 throw EngineClientError.closed
             }
             buffer.append(contentsOf: chunk[0..<n])
         }
     }
 
-    /// Wakes a blocked reader and stops further writes; the descriptor stays open until `close`.
+    /// Wakes a blocked reader and a write in progress (which then fails) and stops further writes; the descriptor stays open
+    /// until `close`. Never waits: the service calls it on its actor and under its server's lock.
     package func shutDown() {
-        lock.withLock {
+        state.withLock {
             guard !isShutDown else { return }
             isShutDown = true
             _ = shutdownSocket(fd)
         }
     }
 
-    /// Closes the descriptor once (call it from the thread that reads, or when nothing reads).
+    /// Closes the descriptor once (call it from the thread that reads, or when nothing reads). It ends a write in progress
+    /// and waits for that one to leave, so none goes on with a number the system has handed out again.
     package func close() {
         shutDown()
-        lock.withLock {
-            guard !isClosed else { return }
-            isClosed = true
-            #if canImport(Darwin)
-            _ = Darwin.close(fd)
-            #else
-            _ = Glibc.close(fd)
-            #endif
+        writing.withLock {
+            state.withLock {
+                guard !isClosed else { return }
+                isClosed = true
+                _ = closeDescriptor(fd)
+            }
         }
+    }
+
+    /// `body` with the descriptor, which stays this connection's meanwhile; nil once it is closed. `body` must not block.
+    package func withOpenDescriptor<T>(_ body: (Int32) -> T?) -> T? {
+        state.withLock { isClosed ? nil : body(fd) }
     }
 }
 

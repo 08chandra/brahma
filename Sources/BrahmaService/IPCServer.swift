@@ -48,7 +48,6 @@ final class ServiceConnection: @unchecked Sendable {
 
     init(wire: WireConnection) { self.wire = wire }
 
-    var fd: Int32 { wire.fd }
     var greeted: Greeted? { lock.withLock { _greeted } }
     func greet(_ greeted: Greeted) { lock.withLock { _greeted = greeted } }
 
@@ -145,6 +144,9 @@ final class ServiceConnection: @unchecked Sendable {
 
     /// Waits until every write queued so far went out or failed (a later one finds the connection shut down).
     func drain() { outbound.sync {} }
+
+    /// Has `group` wait for the same.
+    func afterWrites(in group: DispatchGroup) { outbound.async(group: group) {} }
 }
 
 /// The service's socket server: an accept loop on a thread of its own (`LocalSocket.accept`, retried on `EINTR` and
@@ -175,15 +177,18 @@ final class IPCServer: @unchecked Sendable {
     /// SVC-5 fix-check: a greeted connection idle this long is closed (`EngineServiceConfig.connectionIdleTimeout`), so idle
     /// connections cannot fill `maxConnections` and lock the owner out.
     private let idleTimeout: Duration
+    /// How long one frame to a client may take (tests: longer than the stop's limit).
+    private let writeLimit: Duration
     /// The accept loop's pause after a failure that may last (tests count it).
     private let pause: @Sendable () -> Void
 
     init(listener: Int32, handler: any ServiceRequestHandling, idleTimeout: Duration = .seconds(60), grace: Duration = IPCServer.helloTimeout,
-         pause: @escaping @Sendable () -> Void = { usleepOnThread(milliseconds: 50) }) {
+         writeLimit: Duration = WireConnection.sendTimeout, pause: @escaping @Sendable () -> Void = { usleepOnThread(milliseconds: 50) }) {
         self.listener = listener
         self.handler = handler
         self.idleTimeout = idleTimeout
         self.grace = grace
+        self.writeLimit = writeLimit
         self.pause = pause
     }
 
@@ -210,19 +215,25 @@ final class IPCServer: @unchecked Sendable {
         thread.start()
     }
 
-    /// Stops accepting, ends every connection and closes the listener (the caller removes the socket's name).
-    func stop() {
+    /// Stops accepting, ends every connection and closes the listener (the caller removes the socket's name). What was
+    /// answered goes out first (a `Shutdown`'s `Ack`): on every connection at once, and within `limit` in all, so clients that
+    /// do not read hold up neither the others' answers nor the stop. What is left then is dropped.
+    func stop(limit: Duration = IPCServer.stopLimit) {
+        let deadline = DispatchTime.now() + .nanoseconds(Int(limit.uptimeNanoseconds))
         let open: [ServiceConnection] = lock.withLock {
             stopping = true
             return Array(connections.values)
         }
-        acceptDone.wait()
-        open.forEach { connection in
-            connection.drain()   // what was answered goes out first (a `Shutdown`'s `Ack`)
-            connection.shutDown()
-        }
-        close(listener)
+        let accepting = acceptDone.wait(timeout: deadline) == .timedOut
+        let writes = DispatchGroup()
+        open.forEach { $0.afterWrites(in: writes) }
+        _ = writes.wait(timeout: deadline)
+        open.forEach { $0.shutDown() }
+        if !accepting { close(listener) }   // never under the accept loop: the number could be handed out again
     }
+
+    /// The longest `stop` waits, for everything (launchd's own limit is `LaunchAgentPlist.exitTimeOut`).
+    static let stopLimit: Duration = .seconds(5)
 
     /// Whether a failed accept says nothing about the next one: EINTR, EAGAIN, and a client that left before it was taken
     /// (ECONNABORTED, or EINVAL from the accepted socket's `SO_NOSIGPIPE`, SVC-9 fix-check N2: a pause for each client of a
@@ -247,8 +258,8 @@ final class IPCServer: @unchecked Sendable {
                 if !Self.retriesAtOnce(error) { pause() }
                 continue
             }
-            // The listener is blocking, so the accepted socket is too; reads go through `poll`.
-            let connection = ServiceConnection(wire: WireConnection.accepted(fd))
+            // The listener is blocking; the accepted socket is not (`WireConnection`): reads and writes wait in `poll`.
+            let connection = ServiceConnection(wire: WireConnection.accepted(fd, writeLimit: writeLimit))
             enum Admission { case added, full, stopping }
             let admission: Admission = lock.withLock {
                 guard !stopping else { return .stopping }

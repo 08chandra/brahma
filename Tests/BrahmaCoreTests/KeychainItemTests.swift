@@ -553,6 +553,37 @@ final class FakeKeychain: @unchecked Sendable {
         #expect(w.keychain.questions.isEmpty)
     }
 
+    enum Undoing: CaseIterable { case lostRequest, newSecret, replacedSecret }
+
+    /// `brahma secret set` of the same name while the helper removes or puts back what the app stored: its value is gone and
+    /// its row stays, so the owner is told to set the secret again, never that all is as it was.
+    @Test(arguments: Undoing.allCases) func aSecretStoredDuringTheUndoIsSaid(_ undoing: Undoing) throws {
+        let w = try World(), app = try w.process(), other = try w.process(), vault = w.appVault()
+        let ceo = try other.hire(companyId: w.company.id, name: "ceo", role: "ceo", model: "haiku")
+        let ask = try w.engine().requestSecret(companyId: w.company.id, agentId: ceo.id, name: "A_KEY", reason: "r", test: false).ask
+        if undoing == .replacedSecret { try app.setSecret(companyId: w.company.id, name: "A_KEY", value: "a-first-value-12", isTest: false, vault: vault) }
+        if undoing != .lostRequest {
+            try other.writer.write { db in try db.execute(sql: "CREATE TRIGGER noAnswer BEFORE UPDATE ON ask BEGIN SELECT RAISE(ABORT, 'no answer today'); END") }
+        }
+        let started = w.launches.count
+        w.before = { [w] in
+            do {
+                switch w.launches.count - started {
+                case 1 where undoing == .lostRequest: _ = try other.ownerDecide(askId: ask.id, approve: false, owner: .test)
+                case 2: try other.setSecret(companyId: w.company.id, name: "A_KEY", value: "a-second-value-1", isTest: false, vault: w.vault("brahma 1"))
+                default: break
+                }
+            } catch { Issue.record("\(error)") }
+        }
+        let failed = #expect(throws: WorkError.self) { try app.provideSecret(askId: ask.id, value: Self.value, isTest: false, vault: vault, owner: .test) }
+        #expect(w.launches.count == started + 2)
+        let said = failed?.message ?? ""
+        #expect(said.contains(undoing == .lostRequest ? "is already rejected" : "no answer today"), "\(said)")
+        #expect(said.hasSuffix("The secret A_KEY was also stored by someone else meanwhile: set it again to be sure of its value"), "\(said)")
+        #expect(!said.contains("removed again"), "\(said)")
+        #expect(try app.secrets(companyId: w.company.id).count == 1); #expect(app.redactor.cachedValues().isEmpty)
+    }
+
     /// A load that began before the save, and installs what it started from, does not lose the saved value.
     @Test func aLoadUnderWayKeepsTheSavedValue() throws {
         let w = try World(), app = try w.process()

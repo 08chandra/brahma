@@ -246,37 +246,26 @@ final class DialogLock: @unchecked Sendable {
     private let condition = NSCondition()
     private var held = false
     private var waiting = 0
-    private var waiterArrived: [CheckedContinuation<Void, Never>] = []
+    private let arrived = Signal()
 
     func hold() { condition.withLock { held = true } }
     func letGo() { condition.withLock { held = false; condition.broadcast() } }
 
     /// Blocks (a plain thread: the service reads the key off its actor) while the dialog is up.
     func pass() {
-        let arrived: [CheckedContinuation<Void, Never>] = condition.withLock {
-            guard held else { return [] }
-            waiting += 1
-            defer { waiterArrived = [] }
-            return waiterArrived
+        let waits: Bool = condition.withLock {
+            if held { waiting += 1 }
+            return held
         }
-        arrived.forEach { $0.resume() }
+        if waits { arrived.fire() }
         condition.withLock {
             while held { condition.wait() }
             if waiting > 0 { waiting -= 1 }
         }
     }
 
-    /// Returns once some read waits behind the dialog.
-    func waitForWaiter() async {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            let now: Bool = condition.withLock {
-                if waiting > 0 { return true }
-                waiterArrived.append(continuation)
-                return false
-            }
-            if now { continuation.resume() }
-        }
-    }
+    /// Returns once some read has waited behind the dialog, or when its task is cancelled.
+    func waitForWaiter() async { await arrived.wait() }
 }
 
 /// An owner key store that waits behind `DialogLock` on every read.

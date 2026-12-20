@@ -989,7 +989,7 @@ actor ServiceCore: ServiceRequestHandling {
         }
         // The peer, read once, now (D-R11 item 3; the SVC-4 security review): this user, and the process that says it sent
         // the Hello. Every check later on this connection uses this reading.
-        guard let peer = deps.peer.identity(fd: connection.fd) else {
+        guard let peer = connection.wire.withOpenDescriptor({ deps.peer.identity(fd: $0) }) else {
             return (IPCServer.refusal(to: envelope, .refused("the engine can't tell who is connecting")), false)
         }
         guard peer.uid == getuid() else {
