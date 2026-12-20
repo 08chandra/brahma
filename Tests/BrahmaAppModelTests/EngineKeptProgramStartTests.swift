@@ -15,16 +15,145 @@ extension EngineConnectionTests {
 
     /// An older engine of the LaunchAgent's other program, kept by the owner, with the monitor running.
     func keptEngine(_ paths: BrahmaPaths, client: FakeEngineClient, installer: FakeInstaller, refusal: Text = Text(),
-                    isExecutable: @escaping @Sendable (URL) -> Bool = { _ in true }) async -> EngineConnection {
+                    isExecutable: @escaping @Sendable (URL) -> Bool = { _ in true }, keep: Bool = true) async -> EngineConnection {
         client.build = BuildStamp(version: "1.2.0", build: "499.older")
         installer.ensure = .needsOwner(recorded: Self.keptOther)
         let c = quiet(paths, client: client, installer: installer, refusal: refusal, build: BuildStamp(version: "1.2.0", build: "500.app"),
                       isExecutable: isExecutable)
         c.start()
         #expect(await until { c.status == .olderElsewhere(kept: false) })
-        c.keepRecordedProgram()
-        #expect(c.status == .olderElsewhere(kept: true))
+        if keep {
+            c.keepRecordedProgram()
+            #expect(c.status == .olderElsewhere(kept: true))
+        }
         return c
+    }
+
+    static let backText = "The login service's engine (/Users/x/old/Brahma.app/Contents/Helpers/brahma) can be run again. Nothing was "
+        + "started: choose in Settings › Engine whether to keep it or to use this app's engine."
+
+    /// R2: while the question is open, every automatic start runs the program of the engine that last answered. With the
+    /// login service turned off, the second start used to run this app's engine (the first had changed the status), which
+    /// may migrate the database so that the other can no longer open it.
+    @Test func whileTheQuestionIsOpenEveryAutomaticStartRunsTheSameProgram() async throws {
+        let (_, paths) = try makeHome()
+        let client = FakeEngineClient(), installer = FakeInstaller(.disabledByUser)
+        let c = await keptEngine(paths, client: client, installer: installer, keep: false)
+        client.reachable = false
+        #expect(await until { self.failure(c) != nil })
+        #expect(installer.launched == Array(repeating: Self.keptOther, count: EngineConnection.quietLaunchLimit), "\(installer.launched)")
+        #expect(c.repointCandidate == Self.keptOther && !c.keptRecordedProgram, "the question stands")
+        // Retry too.
+        #expect(await c.recheck() == .requested)
+        #expect(installer.launched.allSatisfy { $0 == Self.keptOther } && installer.launched.count == EngineConnection.quietLaunchLimit + 1)
+        await c.close()
+    }
+
+    /// R2: the same with the other program gone after the first start: nothing more starts, this app's engine least of
+    /// all, and the question stands.
+    @Test func whileTheQuestionIsOpenAProgramGoneBetweenStartsEndsTheStarts() async throws {
+        let (_, paths) = try makeHome()
+        let client = FakeEngineClient(), installer = FakeInstaller(.disabledByUser), gone = StopFlag()
+        let c = await keptEngine(paths, client: client, installer: installer, isExecutable: { _ in !gone.value }, keep: false)
+        client.reachable = false
+        #expect(await until { installer.launched.count == 1 })
+        gone.value = true
+        #expect(await until { self.failure(c) == Self.goneText })
+        let mark = time.waits.count
+        #expect(await until { self.time.waits.count > mark + 30 })
+        #expect(installer.launched == [Self.keptOther], "\(installer.launched)")
+        #expect(failure(c) == Self.goneText && c.repointCandidate == Self.keptOther && c.repointCandidateGone)
+        await c.close()
+    }
+
+    /// R1: "gone" is looked at again when the owner acts. The program came back: Retry and Start say so and start nothing
+    /// (not this app's engine either); the normal question is open again, and Keep then starts the program kept.
+    @Test func aProgramThatCameBackIsAskedAboutAgainAndNothingStartsUntilTheOwnerChooses() async throws {
+        let (_, paths) = try makeHome()
+        let client = FakeEngineClient(), installer = FakeInstaller(.disabledByUser), gone = StopFlag()
+        let c = await keptEngine(paths, client: client, installer: installer, isExecutable: { _ in !gone.value })
+        gone.value = true
+        client.reachable = false
+        #expect(await until { self.failure(c) == Self.goneText })
+        gone.value = false
+        // The monitor alone does not look again, and starts nothing.
+        let mark = time.waits.count
+        #expect(await until { self.time.waits.count > mark + 10 })
+        #expect(failure(c) == Self.goneText && installer.launched.isEmpty)
+        #expect(await c.recheck() == .requested)
+        #expect(failure(c) == Self.backText, "\(failure(c) ?? "")")
+        #expect(!c.repointCandidateGone && !c.keptRecordedProgram && c.repointCandidate == Self.keptOther)
+        await c.startService()
+        #expect(failure(c) == Self.backText && installer.launched.isEmpty, "\(installer.launched)")
+        let later = time.waits.count
+        #expect(await until { self.time.waits.count > later + 10 })
+        #expect(installer.launched.isEmpty, "no automatic start before the owner chose: \(installer.launched)")
+        c.keepRecordedProgram()
+        #expect(c.keptRecordedProgram)
+        await c.startService()
+        #expect(!installer.launched.isEmpty && installer.launched.allSatisfy { $0 == Self.keptOther }, "\(installer.launched)")
+        await c.close()
+    }
+
+    /// R1: Keep itself looks again (a program that is back can be kept; one still gone cannot), and before "gone" is said
+    /// the LaunchAgent is read again: `brahma engine install` may have made it this app's since, and then there is no
+    /// question left.
+    @Test func keepLooksAgainAndTheLaunchAgentIsReadAgainBeforeGoneIsSaid() async throws {
+        let (_, paths) = try makeHome()
+        let client = FakeEngineClient(), installer = FakeInstaller(.disabledByUser), gone = StopFlag()
+        let c = await keptEngine(paths, client: client, installer: installer, isExecutable: { _ in !gone.value })
+        gone.value = true
+        client.reachable = false
+        #expect(await until { self.failure(c) == Self.goneText })
+        c.keepRecordedProgram()
+        #expect(!c.keptRecordedProgram && c.repointCandidateGone, "still gone")
+        gone.value = false
+        c.keepRecordedProgram()
+        #expect(c.keptRecordedProgram && !c.repointCandidateGone)
+        // Gone again; meanwhile the LaunchAgent was installed for this app's program from Terminal.
+        gone.value = true
+        installer.recorded = Self.program
+        await c.startService()
+        #expect(c.repointCandidate == nil && !c.keptRecordedProgram && !c.repointCandidateGone)
+        #expect(installer.launched == [Self.program], "the LaunchAgent names this app's engine now: \(installer.launched)")
+        await c.close()
+    }
+
+    /// R1: a Restart looks again as well, before anything is stopped.
+    @Test func restartLooksAgainBeforeItStopsAnything() async throws {
+        let (_, paths) = try makeHome()
+        let client = FakeEngineClient(), installer = FakeInstaller(.disabledByUser), gone = StopFlag()
+        let c = await keptEngine(paths, client: client, installer: installer, isExecutable: { _ in !gone.value })
+        gone.value = true
+        await c.restartService()
+        #expect(c.repointCandidateGone && !client.requests.contains("Shutdown(now)"))
+        gone.value = false
+        await c.restartService()
+        #expect(!c.repointCandidateGone && !client.requests.contains("Shutdown(now)") && installer.launched.isEmpty)
+        #expect(c.problem == Self.backText, "\(c.problem ?? "")")
+        c.keepRecordedProgram()
+        await c.restartService()
+        #expect(client.requests.contains("Shutdown(now)") && installer.launched == [Self.keptOther], "\(installer.launched)")
+        await c.close()
+    }
+
+    /// R3: a Remove that worked ends the choice, as an install does: nothing of the removed LaunchAgent is offered, and the
+    /// app runs its own engine. A Remove that failed clears nothing.
+    @Test func removeClearsTheChoiceOnlyWhenItWorked() async throws {
+        let (_, paths) = try makeHome()
+        let client = FakeEngineClient(), installer = FakeInstaller(.disabledByUser)
+        let c = await keptEngine(paths, client: client, installer: installer)
+        client.reachable = false
+        installer.uninstallError = .invalid("the plist could not be removed")
+        await c.uninstall()
+        #expect(c.repointCandidate == Self.keptOther && c.keptRecordedProgram, "a failed Remove clears nothing")
+        #expect(installer.launched.allSatisfy { $0 == Self.keptOther }, "\(installer.launched)")
+        installer.uninstallError = nil
+        let before = installer.launched.count
+        await c.uninstall()
+        #expect(c.repointCandidate == nil && !c.keptRecordedProgram && !c.repointCandidateGone)
+        #expect(Array(installer.launched.dropFirst(before)) == [Self.program], "\(installer.launched)")
+        await c.close()
     }
 
     /// The kept engine goes away: it is the kept program that is started, each time. One that starts and refuses says its
