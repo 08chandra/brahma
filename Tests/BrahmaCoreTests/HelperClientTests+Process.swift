@@ -32,19 +32,27 @@ import Glibc
         let call = Task { () -> HelperError? in
             do throws(HelperError) { _ = try await HelperClientTests.selftest(client); return nil } catch { return error }
         }
-        // Measured from the run's call dir (made just before the transport starts its thread, no suspension between):
-        // a loaded suite may schedule the call late, which is the pool's delay, not the transport's.
-        var waited = 0
-        while try HelperClientTests.callDirs(home).isEmpty, waited < 60_000 { usleep(10_000); waited += 10 }
-        let start = AwakeTime.uptime()
-        // ~300 ms into the run, block every pool thread (and two more) for ~6 s, past the whole bound.
-        usleep(300_000)
-        for _ in 0..<(ProcessInfo.processInfo.activeProcessorCount + 2) {
-            Task.detached { usleep(6_000_000) } // scope-escape: only sleeps; makes no scratch dir
+        // Measured from the run's call dir (made just before the transport starts, no suspension between), by a thread of its
+        // own: the call is a task, and in a whole run it can wait minutes behind thousands of tests before it begins. That is
+        // the pool's delay, not the transport's, so the clock starts with the call, however late that is.
+        let began = HelperClientTests.Lines()
+        Thread.detachNewThread {
+            let giveUp = AwakeTime.uptime() + HelperClientTests.deliveryHangGuard
+            while (try? HelperClientTests.callDirs(home).isEmpty) ?? true {
+                guard AwakeTime.uptime() < giveUp else { return }
+                usleep(10_000)
+            }
+            began.add("\(AwakeTime.uptime())")
+            // ~300 ms into the run, block every pool thread (and two more) for ~6 s, past the whole bound.
+            usleep(300_000)
+            for _ in 0..<(ProcessInfo.processInfo.activeProcessorCount + 2) {
+                Task.detached { usleep(6_000_000) } // scope-escape: only sleeps; makes no scratch dir
+            }
         }
         let error = await call.value
         #expect(error == .timedOut, "\(String(describing: error))")
         let bound = 1 + Double(HelperLimits.killGrace.components.seconds) + 2
+        let start = try #require(began.all.first.flatMap(Double.init), "the call never made its folder")
         let returnedAfter = try #require(returned.all.first.flatMap(Double.init), "the transport never returned") - start
         #expect(returnedAfter < bound + HelperClientTests.returnSlack, "the transport returned only after \(returnedAfter) s (bound \(bound) s); from \(start): \(steps.all)")
         #expect(try HelperClientTests.callDirs(home).isEmpty)
