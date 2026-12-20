@@ -9,7 +9,7 @@ extension SettingsGroup {
             commandName: "model-price",
             abstract: "List the model prices the gateway meters with, or set the price of one provider's model.",
             discussion: """
-                Prices are USD per million tokens. Pinned prices cover the Anthropic models Brahma runs; the gateway refuses \
+                Prices are USD per million tokens. Pinned prices cover the Claude models Brahma runs; the gateway refuses \
                 any other model until it is priced here. A price you set replaces a pinned one; a cache rate you leave \
                 unset keeps the pinned rate, or for a model with no pinned price is the input price (cache read) or \
                 2.5x the input price (cache write, an upper bound). Every price must be above zero, and a cache-write \
