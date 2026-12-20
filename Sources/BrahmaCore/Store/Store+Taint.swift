@@ -400,7 +400,7 @@ extension Store {
     }
 
     /// Engine start: the spare files (`HookCalls`) of agents that are gone or killed are removed, but none that stands for a call.
-    public func removeStaleSpares(home: URL) {
+    package func removeStaleSpares(home: URL) {
         for id in HookCalls.readySpares(home: home) {
             let agent: Agent?
             // One that cannot be read may still be there.

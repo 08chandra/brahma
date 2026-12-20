@@ -73,7 +73,7 @@ public enum TaintPolicy {
     /// What the post-tool hook records when it could not read its input or reach the database.
     public static let hookErrorSource = "hook-error"
     /// The source of a call whose hook ended before it was classified (`HookCalls`).
-    public static let uncheckedSource = "a tool call Brahma could not check: its hook was stopped"
+    package static let uncheckedSource = "a tool call Brahma could not check: its hook was stopped"
 
     /// The pre-tool hook's reason for `Agent`, `Task` and `Workflow` on a tainted session.
     public static let fanOutDenied = "This session read outside content; sub-agents and workflows are off until a fresh session."

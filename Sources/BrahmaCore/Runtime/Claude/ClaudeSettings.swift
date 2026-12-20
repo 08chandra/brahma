@@ -19,7 +19,7 @@ public struct HookCommand: Codable, Equatable, Sendable {
     public var command: String
     public var args: [String]
     public var onFailure: String?
-    public var timeout: Int?
+    package var timeout: Int?
 
     public init(command: String, args: [String], onFailure: String? = "block", timeout: Int? = nil) {
         type = "command"; self.command = command; self.args = args; self.onFailure = onFailure; self.timeout = timeout

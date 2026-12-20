@@ -11,7 +11,7 @@ import Foundation
 public enum PreToolHook {
     /// How long the hook may take, in awake seconds; past it the answer is a denial. It reads one flag, one folder and one database
     /// row (milliseconds), so the time is for a loaded Mac.
-    public static let deadline: Double = 10
+    package static let deadline: Double = 10
 
     public enum Decision: Equatable, Sendable {
         case allow
@@ -91,7 +91,7 @@ public enum PreToolHook {
 
     /// `brahma hook pre-tool`: `run` under a deadline (`HookDeadline`), at which the hook denies the call and ends. So what Claude
     /// Code does with a hook it cuts off itself is never what decides. A denial that cannot be written exits 2, which blocks too.
-    public static func answer(deadline: Double = PreToolHook.deadline, input: () -> Data, context: () -> Context) -> String? {
+    package static func answer(deadline: Double = PreToolHook.deadline, input: () -> Data, context: () -> Context) -> String? {
         HookDeadline.run(deadline, expired: {
             guard let denial = output(.deny("Brahma: this call could not be checked in \(Int(deadline)) s; try again")) else { return 2 }
             let bytes = Array((denial + "\n").utf8)

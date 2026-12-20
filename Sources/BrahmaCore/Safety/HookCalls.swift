@@ -13,8 +13,8 @@ import BrahmaSafety
 /// Not covered: a hook that never starts, is killed before it has made its file (in about its first 25 to 45 ms), or refuses
 /// because `--agent` is not this turn's agent leaves nothing. The engine classifies the calls its stream shows with their input,
 /// so this is open only for those it does not (a sub-agent's or workflow agent's).
-public enum HookCalls {
-    public static func directory(home: URL) -> URL { home.appending(path: "run/taint-calls", directoryHint: .isDirectory) }
+package enum HookCalls {
+    package static func directory(home: URL) -> URL { home.appending(path: "run/taint-calls", directoryHint: .isDirectory) }
 
     /// The file made ready as a turn starts. A full APFS volume refuses to make a file and to rename one, but still changes a
     /// mode: when a call's own file cannot be made, this one stands for it with mode 000 (any but 0600 counts).
@@ -25,13 +25,13 @@ public enum HookCalls {
     }
 
     /// A call being worked on. `fd` holds the lock.
-    public struct Call: Sendable {
+    package struct Call: Sendable {
         let path: String
         let fd: Int32
     }
 
     /// Makes a file, locked, where nothing stands: the descriptor, or -1 with `errno`.
-    public static func create(_ path: String) -> Int32 { open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_EXLOCK | O_CLOEXEC, 0o600) }
+    package static func create(_ path: String) -> Int32 { open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_EXLOCK | O_CLOEXEC, 0o600) }
 
     private static func makeDirectory(_ home: URL) {
         // A failure shows when the file is made.
@@ -40,7 +40,7 @@ public enum HookCalls {
 
     /// Before a turn starts: the directory and the spare file. False when they could not be made (a full disk), or the spare
     /// still stands for a call.
-    public static func prepare(home: URL, agentId: String) -> Bool {
+    package static func prepare(home: URL, agentId: String) -> Bool {
         guard TaintFlag.isSafeId(agentId) else { return false }
         makeDirectory(home)
         let fd = open(spare(home: home, agentId: agentId).path, O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
@@ -50,7 +50,7 @@ public enum HookCalls {
     }
 
     /// The file of one call, or nil when it could not be made (`create` is the test's seam).
-    public static func begin(home: URL, agentId: String, create: (String) -> Int32 = HookCalls.create) -> Call? {
+    package static func begin(home: URL, agentId: String, create: (String) -> Int32 = HookCalls.create) -> Call? {
         guard TaintFlag.isSafeId(agentId) else { return nil }
         let path = newCall(home: home, agentId: agentId).path
         var fd = create(path)
@@ -59,7 +59,7 @@ public enum HookCalls {
     }
 
     /// The call's result is recorded (or it read nothing): its file goes, then the lock.
-    public static func end(_ call: Call) {
+    package static func end(_ call: Call) {
         remove(call.path)
         close(call.fd)
     }
@@ -136,7 +136,7 @@ public enum HookCalls {
     }
 
     /// Whether a call of the agent was left behind by a hook that is gone. A directory that cannot be read counts as one.
-    public static func left(home: URL, agentId: String) -> Bool {
+    package static func left(home: URL, agentId: String) -> Bool {
         guard TaintFlag.isSafeId(agentId) else { return false }
         guard let found = look(home: home, agentId: agentId) else { return true }
         return !found.gone.isEmpty
@@ -166,7 +166,7 @@ public enum HookCalls {
     static func remove(_ path: String) { unlink(path) }
 
     /// Removes the agent's files, the spare too: its session is over for good (an extension's trial).
-    public static func removeAll(home: URL, agentId: String) {
+    package static func removeAll(home: URL, agentId: String) {
         guard TaintFlag.isSafeId(agentId) else { return }
         for call in calls(home: home, agentId: agentId) ?? [] { remove(call.path) }
         remove(spare(home: home, agentId: agentId).path)
@@ -176,13 +176,13 @@ public enum HookCalls {
 extension PostToolHook {
     /// How long the hook may take, in awake seconds. Classifying a command takes about a second at worst; the rest is for a busy
     /// database and a loaded machine. Past it the call counts as one that could not be checked.
-    public static let deadline: Double = 10
+    package static let deadline: Double = 10
     /// When Claude Code cuts the hook off, in seconds: later than the hook's own deadline and its backstop, so that it ends itself.
-    public static let cutOff = 30
+    package static let cutOff = 30
 
     /// `brahma hook post-tool`: `handle` under a deadline, with the call's file standing from before its input is read until its
     /// result is recorded. At the deadline (`HookDeadline`) the hook-error flag takes its place; a hook the kernel ends leaves it.
-    public static func run(database: String, agentId: String, environment: [String: String], deadline: Double = PostToolHook.deadline,
+    package static func run(database: String, agentId: String, environment: [String: String], deadline: Double = PostToolHook.deadline,
                            input: () -> Data) -> Outcome {
         guard TaintFlag.isSafeId(agentId) else { return .refused("--agent is not an agent id") }
         if let turnAgent = environment["BRAHMA_AGENT_ID"], turnAgent != agentId { return .refused("--agent does not match this turn's agent") }
