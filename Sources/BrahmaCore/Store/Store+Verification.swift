@@ -103,7 +103,8 @@ extension Store {
     /// command names, once per check revision, into `<workspace>/.brahma/checks/<KEY>/rev<n>/`. The baseline comes from the
     /// engine-recorded base commit in the object database, never from the agent's worktree, so scripts an agent already
     /// weakened on its branch cannot become the baseline (submit then flags them as modified). Without a base (no common
-    /// history with `main`) the head of `main` is used. A later claim of the same revision keeps the first baseline.
+    /// history with `main`) the head of `main` is used; without either git has failed (every claim makes `main` first) and
+    /// this throws, or an empty baseline would be kept. A later claim of the same revision keeps the first baseline.
     func ensureCheckSnapshot(item: WorkItem, workspace: URL) throws {
         let git = gitWorkspace(root: workspace, companyId: item.companyId)
         // The branch head at claim is the recorded head (scan (a), Task 4-wire): a submit accepts only fast-forwards of it. A
@@ -116,9 +117,11 @@ extension Store {
         }
         guard let spec = item.checkSpec else { return }
         if try checkSnapshot(itemId: item.id, revision: item.checkRevision) != nil { return }
-        let source = try base ?? git.head(of: GitWorkspace.mainRef)
+        guard let source = try base ?? git.head(of: GitWorkspace.mainRef) else {
+            throw GitError.failed(command: "rev-parse main", status: -1, stderr: "git named no commit to take the check's scripts from")
+        }
         let candidates = CheckScripts.candidatePaths(command: spec.command).filter { $0 != "manifest.json" }
-        let contents = try source.map { try git.blobs(at: $0, paths: Array(candidates.prefix(200)), limit: CheckScripts.maxFiles) } ?? [:]
+        let contents = try git.blobs(at: source, paths: Array(candidates.prefix(200)), limit: CheckScripts.maxFiles)
         let paths = CheckPaths(workspace: workspace)
         let dir = paths.snapshotDir(key: item.key, revision: item.checkRevision)
         let relative = CheckPaths.snapshotRelative(key: item.key, revision: item.checkRevision)
