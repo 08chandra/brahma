@@ -27,8 +27,20 @@ public enum ServiceRefusal {
         }
     }
 
+    /// A recorded reason and when it was written (the file's own time).
+    public struct Record: Equatable, Sendable {
+        public var text: String
+        public var at: Date
+        public init(text: String, at: Date) {
+            self.text = text
+            self.at = at
+        }
+    }
+
+    public static func read(_ paths: BrahmaPaths) -> String? { latest(paths)?.text }
+
     /// The recorded reason: honoured only from a plain file of this user, mode 0600, with one name, at most `maxBytes`.
-    public static func read(_ paths: BrahmaPaths) -> String? {
+    public static func latest(_ paths: BrahmaPaths) -> Record? {
         let opened: (fd: Int32, st: stat)
         do { opened = try EngineFiles.openAnchored(paths.runDir).openEntry(name) } catch { return nil }
         defer { close(opened.fd) }
@@ -44,7 +56,8 @@ public enum ServiceRefusal {
             got += n
         }
         let text = clean(String(decoding: bytes[0..<got], as: UTF8.self))
-        return text.isEmpty ? nil : text
+        let at = Date(timeIntervalSince1970: Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1e9)
+        return text.isEmpty ? nil : Record(text: text, at: at)
     }
 
     /// Removes the record (none there: nothing to do).

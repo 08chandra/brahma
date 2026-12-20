@@ -162,6 +162,10 @@ public final class EngineConnection {
     @ObservationIgnored private var quietLaunches = 0
     /// This connection stopped starting the service: it never came up (`notComingUp`).
     @ObservationIgnored private var gaveUp = false
+    /// When the first of those starts was made (the time of day): an older `ServiceRefusal` is not about them.
+    @ObservationIgnored private var quietSince: Date?
+    /// Why the last start could not be made at all (`installer.launch` threw).
+    @ObservationIgnored private var lastLaunchError: String?
     /// The owner kept the LaunchAgent's other `brahma` (`keepRecordedProgram`): an older service of it is not asked to restart.
     @ObservationIgnored private var keptRecordedProgram = false
     /// An installer or service action is running (Settings › Engine's buttons wait).
@@ -209,7 +213,9 @@ public final class EngineConnection {
     /// Whether the owner stopped the service (`OwnerStopMarker`); tests pass their own.
     @ObservationIgnored let stoppedByOwner: @Sendable (BrahmaPaths) -> Bool
     /// Why the service refused to start, as it recorded it (`ServiceRefusal`).
-    @ObservationIgnored let refusal: @Sendable (BrahmaPaths) -> String?
+    @ObservationIgnored let refusal: @Sendable (BrahmaPaths) -> ServiceRefusal.Record?
+    /// The time of day (a refusal record's time is the file's).
+    @ObservationIgnored let wallClock: @Sendable () -> Date
     /// The pid of a live service (it holds `service.lock`), whether or not it answers.
     @ObservationIgnored let livePid: @Sendable (BrahmaPaths) -> Int32?
     /// Why no service can serve this data home at all (`EngineConnection.socketPathProblem`; tests' homes have long paths and
@@ -230,7 +236,8 @@ public final class EngineConnection {
                 build: BuildStamp, ownerKeyStore: (any OwnerKeyStore)?, ownerKey: @escaping @Sendable () -> Data?,
                 pollInterval: Duration = .seconds(1), upgradeAsks: UpgradeAsks = .shared,
                 stoppedByOwner: @escaping @Sendable (BrahmaPaths) -> Bool = OwnerStopMarker.exists,
-                refusal: @escaping @Sendable (BrahmaPaths) -> String? = ServiceRefusal.read,
+                refusal: @escaping @Sendable (BrahmaPaths) -> ServiceRefusal.Record? = ServiceRefusal.latest,
+                wallClock: @escaping @Sendable () -> Date = { Date() },
                 livePid: (@Sendable (BrahmaPaths) -> Int32?)? = nil,
                 socketProblem: @escaping @Sendable (BrahmaPaths) -> String? = EngineConnection.socketPathProblem,
                 sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
@@ -246,6 +253,7 @@ public final class EngineConnection {
         self.upgradeAsks = upgradeAsks
         self.stoppedByOwner = stoppedByOwner
         self.refusal = refusal
+        self.wallClock = wallClock
         self.livePid = livePid ?? { ServiceLockRecord.live($0)?.pid }
         self.socketProblem = socketProblem
         self.sleep = sleep
@@ -270,8 +278,14 @@ public final class EngineConnection {
         if let pid = livePid(paths) {
             return "The engine service is running (pid \(pid)) but does not answer. In Terminal, run brahma engine kill to end it, then press Retry."
         }
-        if let why = refusal(paths) {
-            return "The engine service does not start: \(why). Fix that, then press Retry."
+        // Review L5: only a refusal of one of these starts. A record from before the first of them is another day's, and
+        // maybe another cause's (a second of slack for the file's time).
+        if let record = refusal(paths), let since = quietSince, record.at >= since.addingTimeInterval(-1) {
+            return "The engine service does not start: \(record.text). Fix that, then press Retry."
+        }
+        // Review L6: a start that could not even be made says why itself.
+        if let lastLaunchError {
+            return "The engine service could not be started: \(lastLaunchError). Fix that, then press Retry."
         }
         return "The engine service was started \(quietLaunches) times and did not come up. In Terminal, run brahma engine logs --stderr "
             + "to see why (or brahma engine serve to watch it start), then press Retry."
@@ -337,6 +351,8 @@ public final class EngineConnection {
         goneSince = nil
         quietLaunches = 0
         gaveUp = false
+        quietSince = nil
+        lastLaunchError = nil
         let engine = welcome.build
         if !engine.mismatches(build) {
             status = EngineStatus(read.state)
@@ -435,11 +451,14 @@ public final class EngineConnection {
         }
         lastLaunch = now()
         lastState = nil
+        if quietLaunches == 0 { quietSince = wallClock() }
         quietLaunches += 1
         status = .starting
         do {
             _ = try await Self.offMain { try installer.launch(program: program) }
+            lastLaunchError = nil
         } catch {
+            lastLaunchError = "\(error)"
             status = .failed("the engine service could not be started: \(error)")
         }
         await readInstaller()

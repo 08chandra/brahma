@@ -149,8 +149,12 @@ final class FakeInstaller: ServiceInstalling, @unchecked Sendable {
         record("uninstall")
         lock.withLock { _status = .notInstalled }
     }
+    /// The next launches throw this.
+    var launchError: ServiceInstallerError? { get { lock.withLock { _launchError } } set { lock.withLock { _launchError = newValue } } }
+    private var _launchError: ServiceInstallerError?
     func launch(program: URL) throws -> StartOutcome {
         record("launch")
+        if let launchError { throw launchError }
         onLaunch()
         return status() == .notInstalled ? .unmanaged(pid: 4242) : .launchd
     }
