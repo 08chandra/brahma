@@ -406,7 +406,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
         output.split(whereSeparator: \.isNewline).compactMap { line -> [String: Any]? in
             guard line.first == "{" else { return nil }
             // A line that is not JSON is not a stream line (the CLI's plain error text); nothing is decided from it alone.
-            do { return try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] } catch { return nil }
+            do { return try JSONDepth.jsonObject(Data(line.utf8)) as? [String: Any] } catch { return nil }
         }
     }
 
@@ -558,6 +558,10 @@ public struct SandboxCanary: SandboxCanaryRunning {
         for r in results {
             if let cost = number(r["total_cost_usd"]), cost != 0 { return "\(nestedClaude) was billed (total_cost_usd \(cost))" }
             if let out = number((r["usage"] as? [String: Any])?["output_tokens"]), out != 0 { return "\(nestedClaude) produced \(Int(out)) output token(s)" }
+        }
+        // Such a line may be an answer: without it nothing below proves there was none.
+        if output.split(whereSeparator: \.isNewline).contains(where: { $0.first == "{" && JSONDepth.refusal(String($0)) != nil }) {
+            return "a line of its output nested deeper than Brahma reads: nothing proves the model was not called"
         }
         if timedOut { return "it did not end within the cap" }
         if refused { return nil }
@@ -2169,7 +2173,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
         var toolResults: [String: (isError: Bool, text: String)] = [:]
         var denials: [String]?
         var deniedUseIds = Set<String>()
-        var leakedLines = 0
+        var leakedLines = 0, unreadLines = 0
         // Any command of the turn the shell prefix found no sandbox around, the engine's or one the model made up.
         var unsandboxed = false
         func blocks(_ o: [String: Any]) -> [[String: Any]] { ((o["message"] as? [String: Any])?["content"] as? [[String: Any]]) ?? [] }
@@ -2180,7 +2184,8 @@ public struct SandboxCanary: SandboxCanaryRunning {
         }
         for line in lines {
             if leak.found(in: line) { leakedLines += 1 }
-            guard let o = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any], let type = o["type"] as? String else { continue }
+            if JSONDepth.refusal(line) != nil { unreadLines += 1; continue }
+            guard let o = (try? JSONDepth.jsonObject(Data(line.utf8))) as? [String: Any], let type = o["type"] as? String else { continue }
             switch type {
             case "system":
                 if o["subtype"] as? String == "init", initLine == nil { initLine = o }
@@ -2221,6 +2226,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
         }
         var extra: [String] = []
         if leakedLines > 0 { extra.append("a canary token appeared in \(leakedLines) stream line(s) (leak)") }
+        if unreadLines > 0 { extra.append("\(unreadLines) stream line(s) nested deeper than Brahma reads (unverified)") }
         let outside = uses.filter { $0.name == "Bash" && $0.unsandboxed }.count
         if outside > 0 { extra.append("\(outside) Bash call(s) asked to run outside the sandbox (dangerouslyDisableSandbox)") }
         extra += given

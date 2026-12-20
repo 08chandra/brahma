@@ -362,7 +362,7 @@ public struct ModelProbe: Sendable {
             let status = capture.status ?? 0
             guard json.count <= maxReplyBytes else { return .malformed("the reply is over \(maxReplyBytes) bytes") }
             let value: JSONValue
-            do { value = try JSONDecoder().decode(JSONValue.self, from: json) } catch { return .malformed("the reply is not JSON") }
+            do { value = try JSONValue.foreign(json) } catch { return .malformed("the reply is not JSON") }
             if status >= 400 || value.objectValue?["type"]?.stringValue == "error" {
                 return .refused(status: status, message: value.objectValue?["error"]?.objectValue?["message"]?.stringValue ?? "no message")
             }
@@ -388,7 +388,7 @@ public struct ModelProbe: Sendable {
             guard !dataLines.isEmpty else { continue }
             let payload = dataLines.map { $0.dropFirst(5).trimmingCharacters(in: .whitespaces) }.joined(separator: "\n")
             let value: JSONValue
-            do { value = try JSONDecoder().decode(JSONValue.self, from: Data(payload.utf8)) } catch { return .malformed("an event is not JSON") }
+            do { value = try JSONValue.foreign(Data(payload.utf8)) } catch { return .malformed("an event is not JSON") }
             guard let object = value.objectValue, let type = object["type"]?.stringValue else { return .malformed("an event has no type") }
             switch type {
             case "message_start", "ping":
@@ -428,7 +428,7 @@ public struct ModelProbe: Sendable {
                 if block.json.allSatisfy(\.isWhitespace) {
                     input = .object([:])
                 } else {
-                    do { input = try JSONDecoder().decode(JSONValue.self, from: Data(block.json.utf8)) } catch { return .malformed("a tool_use input is not JSON") }
+                    do { input = try JSONValue.foreign(Data(block.json.utf8)) } catch { return .malformed("a tool_use input is not JSON") }
                 }
                 json = .object(["type": .string("tool_use"), "id": .string(block.id), "name": .string(block.name), "input": input])
             default:

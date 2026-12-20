@@ -50,7 +50,7 @@ public struct GLTFMesh: Equatable, Sendable {
     public static func load(_ url: URL) throws -> GLTFMesh {
         let data = try read(url, maxBytes: RendererCaps.maxInProcessModelBytes, what: url.lastPathComponent)
         let (json, bin) = try unwrap(data)
-        guard let root = (try? JSONSerialization.jsonObject(with: json)) as? [String: Any] else {
+        guard let root = (try? JSONDepth.jsonObject(json)) as? [String: Any] else {
             throw GLTFError.invalid("not a glTF document")
         }
         guard let asset = root["asset"] as? [String: Any], let version = asset["version"] as? String else {

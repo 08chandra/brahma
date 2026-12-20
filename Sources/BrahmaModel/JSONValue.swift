@@ -41,6 +41,12 @@ public enum JSONValue: Codable, Equatable, Sendable {
 }
 
 extension JSONValue {
+    /// JSON from outside the engine (`JSONDepth`): throws the refusal before anything is decoded.
+    package static func foreign(_ data: Data) throws -> JSONValue {
+        if let refusal = JSONDepth.refusal(data) { throw refusal }
+        return try JSONDecoder().decode(JSONValue.self, from: data)
+    }
+
     /// A `JSONSerialization` value as a `JSONValue` (anything else is `.null`).
     package static func from(_ value: Any?) -> JSONValue {
         switch value {

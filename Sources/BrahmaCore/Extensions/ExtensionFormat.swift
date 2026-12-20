@@ -130,7 +130,7 @@ public struct ExtensionManifest: Equatable, Sendable {
     }
 
     public static func parse(_ data: Data) -> Parsed {
-        guard let value = try? JSONDecoder().decode(JSONValue.self, from: data), let object = value.objectValue else {
+        guard let value = try? JSONValue.foreign(data), let object = value.objectValue else {
             return Parsed(manifest: nil, extraKeys: [], problems: ["plugin.json is not a JSON object"], object: [:])
         }
         let extra = object.keys.filter { !keys.contains($0) }.sorted()
@@ -199,7 +199,7 @@ public struct BrahmaSidecar: Codable, Equatable, Sendable {
 
     /// The sidecar and what is wrong with it (every problem refuses the package).
     public static func parse(_ data: Data) -> (sidecar: BrahmaSidecar?, problems: [String]) {
-        guard let value = try? JSONDecoder().decode(JSONValue.self, from: data), let object = value.objectValue else {
+        guard let value = try? JSONValue.foreign(data), let object = value.objectValue else {
             return (nil, ["brahma.json is not a JSON object"])
         }
         var problems: [String] = []
@@ -373,7 +373,7 @@ public struct ExtensionLock: Codable, Equatable, Sendable {
     static let executesKeys: Set<String> = ["bin", "scripts", "bangInjection"]
 
     static func decode(_ data: Data) -> ExtensionLock? {
-        guard let tree = try? JSONDecoder().decode(JSONValue.self, from: data), let top = tree.objectValue,
+        guard let tree = try? JSONValue.foreign(data), let top = tree.objectValue,
               Set(top.keys).isSubset(of: knownKeys),
               let files = top["files"]?.arrayValue, files.allSatisfy({ Set($0.objectValue?.keys.map { $0 } ?? []).isSubset(of: fileKeys) }),
               let lint = top["lint"]?.objectValue, Set(lint.keys).isSubset(of: lintKeys),

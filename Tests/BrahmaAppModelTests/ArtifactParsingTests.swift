@@ -326,6 +326,22 @@ import Testing
         do { _ = try GLTFMesh.load(url); return nil } catch let e as GLTFError { return e } catch { Issue.record("not a GLTFError: \(error)"); return nil }
     }
 
+    /// A document nested deeper than `JSONDepth` reads is not shown; nothing decodes it.
+    @Test func deepDocumentsAreNotDecoded() throws {
+        let deep = String(repeating: #"{"a":"#, count: 400) + "1" + String(repeating: "}", count: 400)
+        let file = try tempDir().appending(path: "deep.gltf")
+        try Data(#"{"asset":{"version":"2.0"},"extras":\#(deep)}"#.utf8).write(to: file)
+        #expect(Self.gltfError(file) == .invalid("not a glTF document"))
+        #expect(OpenAPISummary.parse(Data(#"{"paths":{"/a":{"get":{}}},"x":\#(deep)}"#.utf8)) == nil)
+        // The replay's pane: a captured line like that is a line that says so, between its neighbours.
+        func said(_ text: String, _ input: String = "{}") -> String {
+            #"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"\#(text)"},{"type":"tool_use","id":"t","name":"Bash","input":\#(input)}]}}"#
+        }
+        let (pane, cut) = ReplayModel.pane([said("before"), said("hidden", deep), said("after")].joined(separator: "\n"))
+        #expect(pane.contains("before") && pane.contains("after") && !pane.contains("hidden") && !cut)
+        #expect(pane.contains("[a line nested deeper than Brahma reads was left out]"), "\(pane)")
+    }
+
     @Test func gltfTriangle() throws {
         let dir = try tempDir()
         let asset = Asset()

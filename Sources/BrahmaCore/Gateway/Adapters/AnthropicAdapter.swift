@@ -226,6 +226,8 @@ struct AnthropicUsageTap {
     /// The terminal usage report (`message_delta` with usage) arrived, and then `message_stop`.
     private var finalReport = false
     private var stopped = false
+    /// An event was not decoded (`JSONDepth`): what it reported is not known.
+    private var unread = false
 
     static let fields = ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"]
 
@@ -244,6 +246,11 @@ struct AnthropicUsageTap {
             .map { $0.dropFirst(5).drop { $0 == " " } }
             .joined(separator: "\n")
         guard !data.isEmpty else { return event }
+        // Not decoded, so neither its type nor its usage is known, and it would end the turn that reads it: it is not relayed.
+        if JSONDepth.refusal(data) != nil {
+            unread = true
+            return CanonicalStreamEvent.error(type: "api_error", message: GatewayReply.withheldMessage("it nested deeper than Brahma reads")).sse()
+        }
         if read(event: data) == "error" {
             let redacted = redact(text)
             // Ruling 90: text that held the key in a form `redact` cannot cut out is withheld whole, as a well-formed event.
@@ -272,7 +279,7 @@ struct AnthropicUsageTap {
 
     /// What the stream's usage came to: complete only when it `endedNormally` after the terminal report and `message_stop`.
     func outcome(endedNormally: Bool) -> UsageOutcome {
-        UsageOutcome(usage: usage, complete: endedNormally && finalReport && stopped)
+        UsageOutcome(usage: usage, complete: endedNormally && finalReport && stopped && !unread)
     }
 
     /// The usage of a whole (non-streamed) message, or nil when it reports none.
@@ -307,7 +314,7 @@ struct AnthropicUsageTap {
 
     static func object(_ data: Data) -> [String: Any]? {
         do {
-            return try JSONSerialization.jsonObject(with: data) as? [String: Any]
+            return try JSONDepth.jsonObject(data) as? [String: Any]
         } catch {
             return nil
         }

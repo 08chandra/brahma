@@ -107,7 +107,7 @@ public enum ModeCanary {
     static func parse(_ lines: [String]) -> [String: [String: JSONValue]] {
         var out: [String: [String: JSONValue]] = [:]
         for line in lines {
-            guard let value = try? JSONDecoder().decode(JSONValue.self, from: Data(line.utf8)), let obj = value.objectValue,
+            guard let value = try? JSONValue.foreign(Data(line.utf8)), let obj = value.objectValue,
                   obj["type"]?.stringValue == "control_response", let response = obj["response"]?.objectValue,
                   let id = response["request_id"]?.stringValue else { continue }
             out[id] = response["response"]?.objectValue ?? [:]

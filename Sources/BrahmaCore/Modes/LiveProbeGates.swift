@@ -208,7 +208,7 @@ public struct LiveProbeGates: ProbeGateRunning {
     // MARK: Raw-line readers
 
     static func objects(_ raw: [String]) -> [[String: JSONValue]] {
-        raw.compactMap { (try? JSONDecoder().decode(JSONValue.self, from: Data($0.utf8)))?.objectValue }
+        raw.compactMap { (try? JSONValue.foreign(Data($0.utf8)))?.objectValue }
     }
 
     /// The id of the first `tool_use` block (main loop or sub-agent) matching `match`.

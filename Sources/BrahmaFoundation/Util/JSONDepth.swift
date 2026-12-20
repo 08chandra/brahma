@@ -7,7 +7,7 @@ package enum JSONDepth {
     /// Deeper than any honest tool call, message or manifest; `JSONDepthTests` shows that the decoders have room for it.
     package static let limit = 64
 
-    package enum Refusal: Equatable, Sendable { case tooDeep, zeroByte }
+    package enum Refusal: Error, Equatable, Sendable { case tooDeep, zeroByte }
 
     /// Nil: no deeper than `limit` levels. Counts the brackets outside strings, in one pass; whether the rest is JSON is the decoder's
     /// to say. A zero byte is refused: no JSON in UTF-8 holds one, the decoders also read UTF-16 and UTF-32, and there the bytes of
@@ -17,6 +17,12 @@ package enum JSONDepth {
     package static func refusal(_ text: String) -> Refusal? {
         var text = text
         return text.withUTF8 { scan(UnsafeRawBufferPointer($0)) }
+    }
+
+    /// `JSONSerialization.jsonObject` for such JSON: throws the refusal before anything is decoded.
+    package static func jsonObject(_ data: Data) throws -> Any {
+        if let refusal = refusal(data) { throw refusal }
+        return try JSONSerialization.jsonObject(with: data)
     }
 
     private static func scan(_ bytes: UnsafeRawBufferPointer) -> Refusal? {
