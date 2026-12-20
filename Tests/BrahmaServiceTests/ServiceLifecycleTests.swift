@@ -408,3 +408,38 @@ func eventuallyAsync(_ timeout: Duration = .seconds(30), _ condition: () async t
     struct Timeout: Error {}
     if try await !condition() { throw Timeout() }
 }
+
+/// Final review F3: the start's doctor report reaches the database, as the app's in-process engine saved it.
+extension ServiceLifecycleTests {
+    /// A report the start made and nothing saved yet (no database it could read before the lock) is saved once the Store is
+    /// open; one the start's doctor already saved is not written again; Recheck's fresh report replaces it.
+    @Test func startReportIsSavedOnce() async throws {
+        let h = try ServiceHarness()
+        #expect(try h.store.latestProbe() == nil)
+        let rechecked = DoctorReport(cliVersion: "2.1.307", items: [DoctorItem(name: "probe", status: .pass, detail: "again")],
+                                     checkedAt: Date(timeIntervalSince1970: 2_000_000))
+        var deps = h.deps()
+        deps.freshDoctor = { _, _ in rechecked }
+        h.start(deps)
+        try await h.waitFor { $0 == .running }
+        #expect(try h.store.latestProbe() == passingReport, "the engine reads its agents, plan and claude version from it")
+        #expect(await h.service.core.unsavedStartReport == nil)
+        let client = h.client()
+        _ = try await client.send(Recheck(), ownerKey: h.ownerKey)
+        try await eventually { try h.store.latestProbe() == rechecked }
+        await client.close()
+        #expect(try await h.stop() == 0)
+
+        // Already saved by the start's doctor: left as the database has it.
+        let second = try ServiceHarness()
+        let stored = DoctorReport(cliVersion: "2.1.306", items: [DoctorItem(name: "probe", status: .pass, detail: "stored")],
+                                  checkedAt: Date(timeIntervalSince1970: 1_000_000))
+        try second.store.saveProbe(stored)
+        var reuse = second.deps()
+        reuse.startDoctor = { _, _ in StartDoctor(report: passingReport, saved: true) }
+        second.start(reuse)
+        try await second.waitFor { $0 == .running }
+        #expect(try second.store.latestProbe() == stored)
+        #expect(try await second.stop() == 0)
+    }
+}

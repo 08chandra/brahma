@@ -44,6 +44,16 @@ public struct EngineServiceConfig: Sendable {
 
 /// What the service is built from (Plan R Task 15). Tests inject a stub runner, a passing doctor and fixed tools; `engine
 /// serve` (Task 17) passes the real ones.
+/// A start's doctor report, and whether the database already holds it.
+public struct StartDoctor: Sendable {
+    public var report: DoctorReport
+    public var saved: Bool
+    public init(report: DoctorReport, saved: Bool) {
+        self.report = report
+        self.saved = saved
+    }
+}
+
 public struct EngineServiceDeps: Sendable {
     /// The engine, built once the lock is held and the Store is open, with the service's hold as it stands then
     /// (`Orchestrator(initialServiceHold:)`, Task 16: a Resume while an update hold stands builds a held engine).
@@ -51,8 +61,15 @@ public struct EngineServiceDeps: Sendable {
     /// Opens the Store (`migrations: .apply`, the verified pre-migration snapshot first in `<home>/backups`), only ever with
     /// `EngineLock` held (ruling 8).
     public var openStore: @Sendable (BrahmaPaths) throws -> Store
-    /// The doctor, for a `claude` path, before the lock is taken.
+    /// The doctor, for a `claude` path: a full live run.
     public var doctor: @Sendable (String) async -> DoctorReport
+    /// The start's doctor, before the lock is taken (final review F3): as the app's engine did (`Doctor.ensure`), the stored
+    /// report when it passed, is recent and of the same `claude`, else a full run with the owner's hold on claude updates;
+    /// `saved` says the report is already in the database. Unset: `doctor`, not saved (the service saves it once its Store
+    /// is open).
+    public var startDoctor: @Sendable (_ claudePath: String, BrahmaPaths) async -> StartDoctor
+    /// `Recheck`'s doctor while the engine runs: a full run with the open Store's hold on claude updates. Unset: `doctor`.
+    public var freshDoctor: @Sendable (_ claudePath: String, Store) async -> DoctorReport
     /// The tools, resolved at each start (`ToolEnvironment.serviceTools`).
     public var tools: @Sendable () -> Result<EngineTools, EngineSetupError>
     /// The engine's own tools (git, curl …; B9), installed process-wide once the Store is open, with the data home and
@@ -80,6 +97,8 @@ public struct EngineServiceDeps: Sendable {
                     try Store(path: $0.database.path, backupsDir: $0.backupsDir, migrations: .apply)
                 },
                 doctor: @escaping @Sendable (String) async -> DoctorReport,
+                startDoctor: (@Sendable (String, BrahmaPaths) async -> StartDoctor)? = nil,
+                freshDoctor: (@Sendable (String, Store) async -> DoctorReport)? = nil,
                 tools: @escaping @Sendable () -> Result<EngineTools, EngineSetupError>,
                 installEngineTools: @escaping @Sendable (BrahmaPaths, [String]) -> Result<ToolPaths, ToolPathsError>
                     = { ToolPaths.installForEngine(paths: $0, workspacePaths: $1) },
@@ -94,6 +113,8 @@ public struct EngineServiceDeps: Sendable {
         self.makeOrchestrator = makeOrchestrator
         self.openStore = openStore
         self.doctor = doctor
+        self.startDoctor = startDoctor ?? { claude, _ in StartDoctor(report: await doctor(claude), saved: false) }
+        self.freshDoctor = freshDoctor ?? { claude, _ in await doctor(claude) }
         self.tools = tools
         self.installEngineTools = installEngineTools
         self.loadSecrets = loadSecrets ?? { store, _ in _ = try store.ownerLoadSecrets(vault: vault) }
@@ -229,6 +250,8 @@ actor ServiceCore: ServiceRequestHandling {
     /// A start that shutdown stopped waiting for (its bound passed) still holds `EngineLock` until its Store open returns;
     /// it then closes that Store and drops the lock itself (SVC-5 fix-check).
     var startAbandoned = false
+    /// The start's doctor report while no open Store has taken it yet (`saveStartReport`).
+    var unsavedStartReport: DoctorReport?
     /// The subscribed connections whose subscription carried no owner proof (`maxUnprovedSubscribers`).
     var unprovedSubscribers: Set<ObjectIdentifier> = []
     /// "request refused" log lines, rate-limited (SVC-5 review fix 4).
@@ -385,9 +408,13 @@ actor ServiceCore: ServiceRequestHandling {
             tools = resolved
         }
         self.tools = tools
-        let report = await deps.doctor(tools.claudePath)
+        let checked = await deps.startDoctor(tools.claudePath, paths)
         guard !stopping else { return }
+        let report = checked.report
         lastDoctor = report
+        // Final review F3: the report belongs in the database (the engine reads its last probe for the agents a turn may
+        // list, the plan it runs on and the `claude` it was made with); kept until a Store is open to take it.
+        unsavedStartReport = checked.saved ? nil : report
         if let bad = report.items.first(where: { $0.status == .fail }) {
             enterFailed("Claude Code check failed: \(bad.detail). Run brahma doctor in Terminal for details.")
             return
@@ -425,6 +452,7 @@ actor ServiceCore: ServiceRequestHandling {
         }
         self.store = store
         log.setGate(ServiceLog.storeGate(store))
+        saveStartReport(to: store)
         // The data home outside every workspace, and the engine's tools installed with every workspace forbidden (B9), as
         // `brahma run` does once its Store is open; the claude resolved at the doctor step must lie outside them too.
         let workspaces: [String]
@@ -480,6 +508,18 @@ actor ServiceCore: ServiceRequestHandling {
         if restartDeferred {
             restartDeferred = false
             beginDrain()
+        }
+    }
+
+    /// The start's doctor report, saved once (final review F3). One that cannot be saved is logged and tried again at the
+    /// next open (a Resume, a Recheck's start).
+    func saveStartReport(to store: Store) {
+        guard let report = unsavedStartReport else { return }
+        do {
+            try store.saveProbe(report)
+            unsavedStartReport = nil
+        } catch {
+            log.write("doctor report not saved", ["error": .error(error)])
         }
     }
 
@@ -1011,9 +1051,9 @@ actor ServiceCore: ServiceRequestHandling {
             lockRetry?.cancel()
         case .running:
             guard let tools else { return }
-            let doctor = deps.doctor, store = self.store
+            let doctor = deps.doctor, fresh = deps.freshDoctor, store = self.store
             Task.detached {
-                let report = await doctor(tools.claudePath)
+                let report = if let store { await fresh(tools.claudePath, store) } else { await doctor(tools.claudePath) }
                 // Plan R Task 19: the app's Retry reads this report's counts; it is saved as the engine's last probe too, as
                 // the app's own Retry saved it before (the hold it clears is the app's owner write).
                 var unsaved: (any Error)?
@@ -1029,6 +1069,8 @@ actor ServiceCore: ServiceRequestHandling {
 
     func setDoctor(_ report: DoctorReport, unsaved: (any Error)? = nil) {
         lastDoctor = report
+        // A newer report stands: the start's is not written over it later.
+        unsavedStartReport = nil
         if let unsaved { log.write("doctor report not saved", ["error": .error(unsaved)]) }
     }
 

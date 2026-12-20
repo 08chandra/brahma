@@ -4,6 +4,7 @@ import Testing
 @testable import BrahmaModel
 @testable import BrahmaFoundation
 import BrahmaSafety
+import BrahmaService
 
 /// Scripted runner: one event list per call, in order.
 private final class ProbeRunner: TurnRunning, @unchecked Sendable {
@@ -506,4 +507,73 @@ private final class StarvationWatch: @unchecked Sendable {
     var isProbeDone: Bool { lock.withLock { done } }
     func gateOpening(hung count: Int) { lock.withLock { doneBeforeGate = done; hung = count } }
     var verdict: (Bool, Int) { lock.withLock { (doneBeforeGate, hung) } }
+}
+
+/// Final review F3: the engine service's doctor runs, as the app's in-process engine made them (`Doctor.ensure`).
+@Suite(.scratch) struct ServiceDoctorTests {
+    static func home() throws -> BrahmaPaths {
+        let home = try tempDir()
+        return BrahmaPaths(home: home, workspaces: try tempDir().appending(path: "workspaces", directoryHint: .isDirectory))
+    }
+
+    /// With a database a client may open: the first start runs the full probe and saves it; the next start, of the same
+    /// `claude` and within the report's age, asks only for the version and reuses it; a changed `claude` is probed again.
+    @Test func startReusesARecentReportAndSavesAFreshOne() async throws {
+        let paths = try Self.home()
+        try Store(path: paths.database.path, migrations: .apply).close()
+        let first = ProbeRunner(good())
+        let a = await ServiceDoctor.atStart(claudePath: "claude", paths: paths, runner: first, exec: exec(), now: t0)
+        #expect(a.report.ok && a.saved)
+        #expect(first.requests.count == 2)
+        let reader = try Store(path: paths.database.path, migrations: .refuseIfPending)
+        #expect(try reader.latestProbe() == a.report)
+
+        let second = ProbeRunner(good())
+        let b = await ServiceDoctor.atStart(claudePath: "claude", paths: paths, runner: second, exec: exec(), now: t0.addingTimeInterval(60))
+        #expect(b.report == a.report && b.saved)
+        #expect(second.requests.isEmpty, "no live probe while a recent one is valid")
+
+        let third = ProbeRunner(good())
+        let c = await ServiceDoctor.atStart(claudePath: "claude", paths: paths, runner: third,
+                                            exec: exec(version: "2.1.314 (Claude Code)"), now: t0.addingTimeInterval(120))
+        #expect(third.requests.count == 2 && c.saved)
+        #expect(try reader.latestProbe()?.cliVersion == "2.1.314")
+        try reader.close()
+    }
+
+    /// With no database yet, or one this process may not migrate, nothing is opened or made: a full run, not saved (the
+    /// service saves it once its own Store is open).
+    @Test func startWithoutAReadableDatabaseRunsInFullAndMakesNothing() async throws {
+        let paths = try Self.home()
+        let runner = ProbeRunner(good())
+        let fresh = await ServiceDoctor.atStart(claudePath: "claude", paths: paths, runner: runner, exec: exec(), now: t0)
+        #expect(fresh.report.ok && !fresh.saved)
+        #expect(runner.requests.count == 2)
+        #expect(!FileManager.default.fileExists(atPath: paths.database.path), "no database is made before the engine lock is held")
+    }
+
+    /// The owner's hold on claude updates reaches the doctor's own `claude` runs: at a start that probes, and at Recheck.
+    @Test func theHoldOnClaudeUpdatesReachesTheProbe() async throws {
+        let paths = try Self.home()
+        let store = try Store(path: paths.database.path, migrations: .apply)
+        try store.setHoldClaudeUpdates(true)
+        let runner = ProbeRunner(good())
+        let report = await ServiceDoctor.fresh(claudePath: "claude", store: store, runner: runner, exec: exec(), now: t0)
+        #expect(report.ok)
+        #expect(runner.requests.count == 2, "Recheck is always a full run")
+        #expect(runner.requests.allSatisfy { $0.holdClaudeUpdates == true })
+        // A start that probes carries it too (the database is read before the probe runs).
+        try store.close()
+        let atStart = ProbeRunner(good())
+        let started = await ServiceDoctor.atStart(claudePath: "claude", paths: paths, runner: atStart, exec: exec(), now: t0)
+        #expect(started.saved && atStart.requests.count == 2)
+        #expect(atStart.requests.allSatisfy { $0.holdClaudeUpdates == true })
+        // Released: the next full run is without it.
+        let again = try Store(path: paths.database.path, migrations: .apply)
+        try again.setHoldClaudeUpdates(false)
+        let free = ProbeRunner(good())
+        _ = await ServiceDoctor.fresh(claudePath: "claude", store: again, runner: free, exec: exec(), now: t0)
+        #expect(free.requests.allSatisfy { $0.holdClaudeUpdates != true })
+        try again.close()
+    }
 }

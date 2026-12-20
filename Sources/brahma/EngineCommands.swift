@@ -175,10 +175,14 @@ struct EngineServe: AsyncParsableCommand {
         }
         let executable = EngineCLI.program.path
         let doctor: @Sendable (String) async -> DoctorReport
+        var startDoctor: (@Sendable (String, BrahmaPaths) async -> StartDoctor)?
+        var freshDoctor: (@Sendable (String, Store) async -> DoctorReport)?
         if skipDoctor {
             doctor = { @Sendable _ in DoctorReport(cliVersion: nil, items: [], checkedAt: Date()) }
         } else {
             doctor = { @Sendable claude in await BrahmaCore.Doctor.run(claudePath: claude, runner: ClaudeProcessRunner(claudePath: claude)) }
+            startDoctor = { @Sendable claude, paths in await ServiceDoctor.atStart(claudePath: claude, paths: paths) }
+            freshDoctor = { @Sendable claude, store in await ServiceDoctor.fresh(claudePath: claude, store: store) }
         }
         let deps = EngineServiceDeps(
             makeOrchestrator: { store, tools, hold in
@@ -188,7 +192,7 @@ struct EngineServe: AsyncParsableCommand {
                 let catalog = PackCatalog.loadOrBuiltin(directory: paths.packsDir) { FileHandle.standardError.write(Data(($0 + "\n").utf8)) }
                 return try Store(path: paths.database.path, catalog: catalog, backupsDir: paths.backupsDir, migrations: .apply)
             },
-            doctor: doctor,
+            doctor: doctor, startDoctor: startDoctor, freshDoctor: freshDoctor,
             tools: {
                 ToolEnvironment.serviceTools(environment: environment, selfExecutable: executable,
                                              forbiddenRoots: [paths.home, paths.workspaces])
