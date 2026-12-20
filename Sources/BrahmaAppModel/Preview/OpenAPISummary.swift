@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaCore
 
 /// One operation of an OpenAPI document: `GET /pets`, with its one-line summary when it has one. Plan G3: internal; a view
 /// draws `ShownOpenAPIOperation`.
@@ -25,7 +26,7 @@ public enum OpenAPISummary {
 
     static func parse(_ data: Data) -> [OpenAPIOperation]? {
         guard data.count <= maxBytes,
-              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let root = (try? JSONDepth.jsonObject(data)) as? [String: Any],
               let paths = root["paths"] as? [String: Any] else { return nil }
         var operations: [OpenAPIOperation] = []
         for path in paths.keys.sorted() {

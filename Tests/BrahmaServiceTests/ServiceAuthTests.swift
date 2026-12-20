@@ -303,6 +303,26 @@ struct ServiceAuthTests {
         }
     }
 
+    /// A first frame that nests deeper than the engine reads ends its connection, not the engine.
+    @Test func deepFrameClosesOnlyItsConnection() async throws {
+        let h = try ServiceHarness()
+        h.start()
+        try await h.waitFor { $0 == .running }
+        for (open, close) in [(#"{"a":"#, "}"), ("[", "]")] {
+            let socket = h.paths.serviceSocket
+            let fd = try LocalSocket.connect(runDir: socket.deletingLastPathComponent().path, name: socket.lastPathComponent, expectedServerPid: getpid())
+            let wire = WireConnection.accepted(fd)
+            defer { wire.close() }
+            try FileHandle(fileDescriptor: fd, closeOnDealloc: false).write(contentsOf: WireTests.frame(nested: 500, open, close))
+            let answer: Envelope? = try await onOwnThread { do { return try wire.read(until: AwakeTime.deadline(after: .seconds(20))) } catch EngineClientError.closed { return nil } }
+            #expect(answer == nil, "closed without an answer")
+        }
+        let client = h.client()
+        #expect(try await client.status().state == .running)
+        await client.close()
+        #expect(try await h.stop() == 0)
+    }
+
     /// SVC-5 review fix 4: a connection that says no `Hello` is closed after `IPCServer.helloTimeout`.
     @Test func silentConnectionClosedAfterHelloTimeout() async throws {
         let h = try ServiceHarness()

@@ -21,6 +21,9 @@ struct TurnTelemetry: Sendable, Equatable {
     var stopReason: String? = nil
     var chargeAtLeastLE: Double? = nil
     var releasesUltra = false
+    /// Stopped at a line of output that is not decoded (`TurnError.unreadableOutput`): after `Orchestrator.maxUnreadableTurns`
+    /// failures in a row the agent waits for the owner instead of the next retry.
+    var unreadableOutput = false
     /// Plan X1 Task 14: how the turn was authorized (nil: it never launched), and on a gateway turn the provider and model that
     /// served its decision class (`turn.authRoute`, `provider`, `routedModel`).
     var auth: AuthRoute? = nil

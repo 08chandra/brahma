@@ -370,8 +370,12 @@ public enum ExtensionValidator {
         for f in regular {
             let name = f.url.lastPathComponent, lower = PathFold.fold(name)
             let inBin = PathBytes.hasPrefix(f.relative, "bin/"), inAssets = PathBytes.hasPrefix(f.relative, "assets/")
-            if lower == "package.json", let text = text(of: f, in: package), let scripts = installScripts(in: text) {
-                issue(.installScript, f.relative, "package.json runs \(scripts.joined(separator: ", ")) on install; nothing is installed at runtime")
+            if lower == "package.json", let text = text(of: f, in: package) {
+                if JSONDepth.refusal(text) != nil {
+                    issue(.installScript, f.relative, "package.json nests deeper than \(JSONDepth.limit) levels, so its install scripts can't be checked")
+                } else if let scripts = installScripts(in: text) {
+                    issue(.installScript, f.relative, "package.json runs \(scripts.joined(separator: ", ")) on install; nothing is installed at runtime")
+                }
             }
             if ["setup.py", "install.sh", "makefile", "gnumakefile", "binding.gyp"].contains(lower) || lower.hasSuffix(".pkg") || lower.hasSuffix(".dmg") {
                 issue(.installScript, f.relative, "\(name) is an install script; nothing is installed at runtime")
@@ -513,7 +517,7 @@ public enum ExtensionValidator {
             let s = BrahmaSidecar.parse(data)
             for problem in s.problems { issue(.sidecar, BrahmaSidecar.path, problem) }
             r.sidecar = s.sidecar
-            if let tree = try? JSONDecoder().decode(JSONValue.self, from: data), ExtensionLimits.hasHidden(tree) {
+            if let tree = try? JSONValue.foreign(data), ExtensionLimits.hasHidden(tree) {
                 issue(.unicode, BrahmaSidecar.path, "brahma.json holds a hidden, zero-width or bidi character")
             } else if ExtensionLimits.hiddenLine(in: String(decoding: data, as: UTF8.self)) != nil {
                 issue(.unicode, BrahmaSidecar.path, "brahma.json holds a hidden, zero-width or bidi character")
@@ -831,7 +835,7 @@ public enum ExtensionValidator {
     }
 
     static func installScripts(in packageJSON: String) -> [String]? {
-        guard let v = try? JSONDecoder().decode(JSONValue.self, from: Data(packageJSON.utf8)),
+        guard let v = try? JSONValue.foreign(Data(packageJSON.utf8)),
               let scripts = v.objectValue?["scripts"]?.objectValue else { return nil }
         let found = ["preinstall", "install", "postinstall", "prepare"].filter { scripts[$0] != nil }
         return found.isEmpty ? nil : found

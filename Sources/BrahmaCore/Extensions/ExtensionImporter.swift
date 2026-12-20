@@ -436,7 +436,7 @@ public enum ExtensionImporter {
         guard let data = fm.contents(atPath: dir.appending(path: ExtensionManifest.path).path) else {
             throw ExtensionError.message("not a plugin: no \(ExtensionManifest.path) and no SKILL.md")
         }
-        guard let value = try? JSONDecoder().decode(JSONValue.self, from: data), var object = value.objectValue else {
+        guard let value = try? JSONValue.foreign(data), var object = value.objectValue else {
             throw ExtensionError.message("plugin.json is not a JSON object")
         }
         guard let id = object["name"]?.stringValue else { throw ExtensionError.message("plugin.json has no name") }
@@ -483,11 +483,11 @@ public enum ExtensionImporter {
             switch PathFold.fold(name) {
             case "hooks", "hooks.json":
                 let json = SandboxPath.kind(url.path) == .directory ? url.appending(path: "hooks.json") : url
-                if let d = fm.contents(atPath: json.path), let v = try? JSONDecoder().decode(JSONValue.self, from: d) { notices += hookNotices(v, root: dir) }
+                if let d = fm.contents(atPath: json.path), let v = try? JSONValue.foreign(d) { notices += hookNotices(v, root: dir) }
                 else { notices.append(hookNotice("every")) }
                 try fm.removeItem(at: url)
             case ".mcp.json":
-                if let d = fm.contents(atPath: url.path), let v = try? JSONDecoder().decode(JSONValue.self, from: d),
+                if let d = fm.contents(atPath: url.path), let v = try? JSONValue.foreign(d),
                    let servers = v.objectValue?["mcpServers"]?.objectValue ?? v.objectValue {
                     for s in servers.keys.sorted() { notices.append(mcpNotice(Store.flat(s, max: 60))) }
                 } else { notices.append(mcpNotice("(unnamed)")) }
@@ -521,7 +521,7 @@ public enum ExtensionImporter {
             let map = o["hooks"]?.objectValue ?? o
             events = map.keys.sorted()
         } else if let path = value.stringValue, let file = insidePackage(path, root: root),
-                  let d = FileManager.default.contents(atPath: file.path), let v = try? JSONDecoder().decode(JSONValue.self, from: d) {
+                  let d = FileManager.default.contents(atPath: file.path), let v = try? JSONValue.foreign(d) {
             events = (v.objectValue?["hooks"]?.objectValue ?? v.objectValue ?? [:]).keys.sorted()
             try? FileManager.default.removeItem(at: file)
         }
@@ -539,7 +539,7 @@ public enum ExtensionImporter {
         var out: [String] = []
         for path in paths {
             if let file = insidePackage(path, root: root), let d = FileManager.default.contents(atPath: file.path),
-               let v = try? JSONDecoder().decode(JSONValue.self, from: d), let servers = v.objectValue?["mcpServers"]?.objectValue ?? v.objectValue, !servers.isEmpty {
+               let v = try? JSONValue.foreign(d), let servers = v.objectValue?["mcpServers"]?.objectValue ?? v.objectValue, !servers.isEmpty {
                 out += servers.keys.sorted().map { mcpNotice(Store.flat($0, max: 60)) }
                 try? FileManager.default.removeItem(at: file)
                 let parent = file.deletingLastPathComponent()

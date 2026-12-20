@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaFoundation
 
 /// Frames on the engine socket (Plan R Task 14): a 4-byte big-endian length, then that many bytes of UTF-8 JSON
 /// (`Envelope`). A frame over `maxFrame` is refused before anything of it is read into a message.
@@ -27,6 +28,8 @@ public enum Framing {
         guard buffer.count >= headerBytes + n else { return nil }
         let json = buffer.subdata(in: (start + headerBytes)..<(start + headerBytes + n))
         buffer.removeSubrange(start..<(start + headerBytes + n))
+        // Before the `Hello` and any proof: a body nested deep enough would overflow the reader's stack, and end the engine.
+        if let refusal = JSONDepth.refusal(json) { throw Failure.malformed("\(refusal)") }
         do {
             return try JSONDecoder().decode(Envelope.self, from: json)
         } catch {

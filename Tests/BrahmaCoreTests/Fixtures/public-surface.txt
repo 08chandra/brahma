@@ -1194,6 +1194,7 @@ case TurnError.leaderNotRecorded
 case TurnError.runtimeUnavailable
 case TurnError.startNotRecorded
 case TurnError.timedOut
+case TurnError.unreadableOutput
 case TurnKind.audit
 case TurnKind.notice
 case TurnKind.plan

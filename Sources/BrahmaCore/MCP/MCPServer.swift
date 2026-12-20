@@ -31,7 +31,11 @@ public final class MCPServer {
     public func handleAll(line: String) -> [String] {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
-        guard let message = try? JSONDecoder().decode(JSONValue.self, from: Data(trimmed.utf8)),
+        // Not decoded, so its id is not known either.
+        if JSONDepth.refusal(trimmed) != nil {
+            return [respond(id: .null, error: (-32600, "Invalid Request: it nests deeper than \(JSONDepth.limit) levels or holds a zero byte"))]
+        }
+        guard let message = try? JSONValue.foreign(Data(trimmed.utf8)),
               let request = message.objectValue else {
             return [respond(id: .null, error: (-32700, "Parse error"))]
         }

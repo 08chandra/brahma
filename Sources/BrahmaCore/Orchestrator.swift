@@ -182,6 +182,11 @@ public actor Orchestrator {
     static let maxUnrecordedTurns = 3
     /// The reason that keys the engine alert raised after `maxUnrecordedTurns` such turns in a row.
     static let unrecordedTurnReason = "turn-record"
+    /// Failed turns in a row, the last of them stopped at a line of output that is not decoded (`TurnError.unreadableOutput`), after
+    /// which the agent is not retried on its own any more: the same message would most likely end the same way. It waits for
+    /// the owner, who is told.
+    static let maxUnreadableTurns = 3
+    static func unreadableOutputReason(_ agentId: String) -> String { "unreadable-output:\(agentId)" }
     var lastSweep: [String: Date] = [:]
     /// Company-active time of each company's last deadlock/aging scan.
     var lastLiveness: [String: Double] = [:]
@@ -2106,7 +2111,16 @@ public actor Orchestrator {
                         break
                     }
                 }
-            } catch { runnerError = error; throw error }
+            } catch {
+                runnerError = error
+                // The line may have held any call: the session counts as one that read outside content, and its transcript, which
+                // holds the line too, is not resumed (a review's session never is).
+                if case .unreadableOutput? = error as? TurnError {
+                    attempt { try markTaintedOrFlag(agent: agent, source: TaintPolicy.unreadableOutputSource) }
+                    if !isReview { attempt { try store.requestFreshSession(agentId: agent.id) } }
+                }
+                throw error
+            }
         } catch let e as WorktreeUnavailable {
             worktreeUnavailable = e
         } catch let e as ModeNotLaunched {
@@ -2253,6 +2267,9 @@ public actor Orchestrator {
             } else {
                 end = .failed(failure ?? "timed out", nil, partial: result)
             }
+        } else if case .unreadableOutput(let reason)? = runnerError as? TurnError {
+            // Killed at a line that is not decoded: never a success, even after an early good result.
+            end = .failed(reason, nil, partial: result)
         } else if let r = result, !r.isError {
             // A completed turn always counts, even if it also hit the limit: re-running it would repeat its posts.
             end = .succeeded(r, usageHold: limited ? Self.usageUntil(lastInfo?.resetsAt, now: now) : nil)
@@ -2368,6 +2385,7 @@ public actor Orchestrator {
             chargeAtLeastLE: ultraReserved && ran
                 ? Self.ultraChargeFloor(ultraPlan, end: end, runnerError: runnerError, agentCapped: agentCapped) : nil,
             releasesUltra: ultraReserved && ran)
+        if case .unreadableOutput? = runnerError as? TurnError { telemetry.unreadableOutput = true }
         // Plan X1 Task 14: the turn's auth route, and on a gateway turn the provider and model that served its decision class.
         if let sentRequest {
             telemetry.auth = sentRequest.gateway == nil ? .subscription : .gateway
@@ -2485,6 +2503,16 @@ public actor Orchestrator {
                         + "record their process (its start time could not be read, or the record could not be written). It keeps "
                         + "retrying every \(Int(EngineHealth.infraCooldown)) s. If this goes on, relaunch Brahma.",
                     now: now, reason: Self.unrecordedTurnReason, scope: .company(agent.companyId))
+            }
+        }
+        if telemetry.unreadableOutput {
+            attempt {
+                guard case .owner? = try store.agent(id: agent.id)?.blocker else { return }
+                try EngineAlerts.raise(
+                    store: store,
+                    text: "@\(agent.name) is not retried any more: \(Self.maxUnreadableTurns) or more of its turns in a row failed, the last one "
+                        + "because \(failure ?? "its output could not be read"). It waits for you: a message from you gives it one more try.",
+                    now: now, reason: Self.unreadableOutputReason(agent.id), scope: .company(agent.companyId))
             }
         }
         let outcome = end.outcome
@@ -2939,6 +2967,11 @@ extension Store {
                 try Store.transition(db: db, agentId: agentId, to: .ready, now: now)
             case .failed:
                 let n = agent.consecutiveFailures
+                if telemetry.unreadableOutput, n >= Orchestrator.maxUnreadableTurns {
+                    try Store.transition(db: db, agentId: agentId, to: .blocked,
+                                         blocker: .owner(reason: "\(n) turns in a row failed; the last one's output could not be read"), now: now)
+                    return infraClass
+                }
                 try Store.transition(db: db, agentId: agentId, to: .blocked,
                                      blocker: .retry(until: now.addingTimeInterval(retryBackoff(failures: n)), failures: n), now: now)
             case .succeeded where watchdogBlock != nil, .capped where watchdogBlock != nil:

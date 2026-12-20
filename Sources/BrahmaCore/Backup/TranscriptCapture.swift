@@ -172,6 +172,8 @@ public struct TranscriptCapture: Sendable {
     /// A readable form of one transcript record: who said what, tool calls by name and their input, tool results cut to 300
     /// characters. Records that carry no conversation are nil. The text is agent-controlled: callers sanitize it for display.
     public static func renderRecord(_ line: String) -> String? {
+        // The capture leaves such a line out; one captured before it did is not decoded either.
+        if JSONDepth.refusal(line) != nil || Data(line.utf8) == leftOut { return "[\(leftOutNote)]" }
         guard let data = line.data(using: .utf8), let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let type = object["type"] as? String, type == "user" || type == "assistant",
               let message = object["message"] as? [String: Any] else { return nil }
@@ -200,6 +202,11 @@ public struct TranscriptCapture: Sendable {
 
     // MARK: Redaction
 
+    /// What stands in the capture for a line that is not decoded (`JSONDepth`). Redacting it as raw text could miss a secret that is
+    /// JSON-escaped in it.
+    static let leftOut = Data(#"{"type":"brahma","note":"\#(leftOutNote)"}"#.utf8)
+    static let leftOutNote = "a line nested deeper than Brahma reads was left out"
+
     /// Every line is parsed, its string leaves redacted (`applyJSON`: a secret that is JSON-escaped on disk or inside a
     /// `tool_result` string is found after decoding) and re-encoded. A line that changes nothing is kept byte for byte; one that
     /// does not parse is redacted as raw text.
@@ -215,6 +222,8 @@ public struct TranscriptCapture: Sendable {
             let line = slice[lineStart..<lineEnd]
             if line.isEmpty || line.allSatisfy({ $0 == 0x20 || $0 == 0x0D }) {
                 out.append(line)
+            } else if JSONDepth.refusal(line) != nil {
+                out.append(Self.leftOut)
             } else if let value = try? decoder.decode(JSONValue.self, from: line) {
                 let cleaned = redactor.applyJSON(value)
                 if cleaned == value { out.append(line) } else if let encoded = try? encoder.encode(cleaned) { out.append(encoded) }
