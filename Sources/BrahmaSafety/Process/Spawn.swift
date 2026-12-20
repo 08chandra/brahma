@@ -103,10 +103,16 @@ public enum Spawn {
         case null, inherit, fd(Int32)
     }
 
+    /// The status of one setup call of `launch`: a setup that failed is a child that must not start without it.
+    static func setup(_ status: Int32, _ what: String) throws {
+        guard status == 0 else { throw Failure(message: "cannot \(what) (\(String(cString: strerror(status))))") }
+    }
+
     /// The one `posix_spawn` of the engine. `arguments` is the whole argv (argv[0] included). `cwdDescriptor`: an open
     /// directory the child `fchdir`s into instead of `cwd`'s path (an agent-retargetable path is never resolved for it).
     /// Every descriptor but the three streams is closed in the child (Darwin), signals are default and unmasked. Throws
-    /// `Failure` when the executable is not absolute or the child cannot be started. `inherited`: child descriptor (3 or
+    /// `Failure` when the executable is not absolute, any part of the setup fails (nothing is started then; the caller's
+    /// descriptors stay the caller's) or the child cannot be started. `inherited`: child descriptor (3 or
     /// above) → this process's descriptor, handed to the child at that number and to nothing else (Plan X8's push: the
     /// credential pipe's read end at 3); every other descriptor is still closed.
     static func launch(executable: String, arguments: [String], environment: [String: String], cwd: URL, cwdDescriptor: Int32?,
@@ -121,16 +127,23 @@ public enum Spawn {
         var actions = posix_spawn_file_actions_t()
         var attr = posix_spawnattr_t()
         #endif
-        posix_spawn_file_actions_init(&actions); posix_spawnattr_init(&attr)
-        defer { posix_spawn_file_actions_destroy(&actions); posix_spawnattr_destroy(&attr) }
+        try setup(posix_spawn_file_actions_init(&actions), "prepare the child")
+        defer { posix_spawn_file_actions_destroy(&actions) }
+        try setup(posix_spawnattr_init(&attr), "prepare the child")
+        defer { posix_spawnattr_destroy(&attr) }
         for (fd, stream, mode) in [(Int32(0), stdin, O_RDONLY), (1, stdout, O_WRONLY), (2, stderr, O_WRONLY)] {
+            // A stream that cannot be queued (EBADF: negative, or at or above `OPEN_MAX`) would start the child with it closed:
+            // the next file the child opens takes the number, and its output goes into that file.
+            let what = "set up the child's descriptor \(fd)"
             switch stream {
-            case .null: posix_spawn_file_actions_addopen(&actions, fd, "/dev/null", mode, 0)
-            case .fd(let source): posix_spawn_file_actions_adddup2(&actions, source, fd)
+            case .null: try setup(posix_spawn_file_actions_addopen(&actions, fd, "/dev/null", mode, 0), what)
+            case .fd(let source): try setup(posix_spawn_file_actions_adddup2(&actions, source, fd), what)
             case .inherit:
                 #if canImport(Darwin)
                 // Every descriptor not named here is closed (`POSIX_SPAWN_CLOEXEC_DEFAULT`): this one is kept.
-                posix_spawn_file_actions_addinherit_np(&actions, fd)
+                try setup(posix_spawn_file_actions_addinherit_np(&actions, fd), what)
+                #else
+                break
                 #endif
             }
         }
@@ -171,8 +184,8 @@ public enum Spawn {
         #endif
         var defaults = sigset_t(), mask = sigset_t()
         sigfillset(&defaults); sigemptyset(&mask)
-        posix_spawnattr_setsigdefault(&attr, &defaults)
-        posix_spawnattr_setsigmask(&attr, &mask)
+        try setup(posix_spawnattr_setsigdefault(&attr, &defaults), "reset the child's signals")
+        try setup(posix_spawnattr_setsigmask(&attr, &mask), "unmask the child's signals")
         // A new session makes the child its own group's leader too (setpgid would fail on a session leader).
         var flags = Int32(POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK)
         switch leadership {
@@ -183,8 +196,9 @@ public enum Spawn {
         #if canImport(Darwin)
         flags |= Int32(POSIX_SPAWN_CLOEXEC_DEFAULT)
         #endif
-        posix_spawnattr_setflags(&attr, Int16(flags))
-        if leadership == .group { posix_spawnattr_setpgroup(&attr, 0) }
+        // Without its flags the child would start in the engine's group and session, holding every descriptor of the engine.
+        try setup(posix_spawnattr_setflags(&attr, Int16(flags)), "set the child's group, session and closed descriptors")
+        if leadership == .group { try setup(posix_spawnattr_setpgroup(&attr, 0), "give the child its own group") }
 
         var argv: [UnsafeMutablePointer<CChar>?] = arguments.map { strdup($0) } + [nil]
         var envp: [UnsafeMutablePointer<CChar>?] = sanitized(environment).map { strdup("\($0.key)=\($0.value)") } + [nil]

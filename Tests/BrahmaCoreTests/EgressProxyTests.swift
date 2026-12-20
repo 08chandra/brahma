@@ -457,8 +457,8 @@ import Glibc
         #expect(try Self.ask(proxy.port, "CONNECT slow.example.com:443 HTTP/1.1\r\n\r\n").hasPrefix("HTTP/1.1 403"))
         #expect(AwakeTime.now - started < .seconds(2), "the resolver should not have run")
         #expect(calls.lock.withLock { calls.n } == 0)
-        // The engine raises its descriptor limit at start; the pool's budget is sized from it.
-        #expect(FileLimit.raise() != nil)
+        // The engine sets its descriptor limit at start; the pool's budget is sized from it (`FileLimit.raise` changes the whole
+        // process, so it is tested in a child of its own: `SpawnRefusalTests`).
         #expect(FileLimit.current >= 256)
     }
 

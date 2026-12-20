@@ -11,20 +11,25 @@ import Glibc
 /// Raises the process's open-file soft limit toward its hard limit at engine start, so the egress proxies' pooled sockets
 /// (two descriptors per connection) cannot leave the engine without descriptors for its database, git and logs (A-I2).
 public enum FileLimit {
-    /// The target soft limit: the hard limit, capped at 10240.
+    /// The target soft limit: the hard limit, capped at 10240 (`OPEN_MAX`: `posix_spawn` refuses any descriptor from there on).
     public static let target: UInt64 = 10240
 
-    /// Raises `RLIMIT_NOFILE`'s soft limit to `min(hard, target)`; returns a one-line result for the log, or nil off Darwin.
+    /// Sets `RLIMIT_NOFILE`'s soft limit to `min(hard, target)`, also down from a higher one a shell handed on: a process short
+    /// of descriptors then gets a plain EMFILE, never a descriptor its children cannot be given. Returns a one-line result for
+    /// the log, or nil off Darwin. Only the engine calls it (`Orchestrator.start`), and that is enough: it is the process that
+    /// holds many descriptors. The helper, the command line and the engine's children hold a handful, and a child of the engine
+    /// starts with the engine's limit.
     @discardableResult
     public static func raise() -> String? {
         #if canImport(Darwin)
         var limit = rlimit()
         guard getrlimit(RLIMIT_NOFILE, &limit) == 0 else { return "could not read RLIMIT_NOFILE (\(errno))" }
         let want = min(limit.rlim_max, rlim_t(target))
-        if limit.rlim_cur >= want { return "soft \(limit.rlim_cur), hard \(limit.rlim_max) (unchanged)" }
+        if limit.rlim_cur == want { return "soft \(limit.rlim_cur), hard \(limit.rlim_max) (unchanged)" }
+        let before = limit.rlim_cur
         limit.rlim_cur = want
-        guard setrlimit(RLIMIT_NOFILE, &limit) == 0 else { return "could not raise RLIMIT_NOFILE to \(want) (\(errno))" }
-        return "raised soft limit to \(want) (hard \(limit.rlim_max))"
+        guard setrlimit(RLIMIT_NOFILE, &limit) == 0 else { return "could not set RLIMIT_NOFILE to \(want) (\(errno))" }
+        return "soft limit set from \(before) to \(want) (hard \(limit.rlim_max))"
         #else
         return nil
         #endif
