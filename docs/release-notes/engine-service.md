@@ -31,9 +31,11 @@
 - **Going back to an older version.** An older Brahma does not open data that a newer one has updated. Before it updates your data, the newer Brahma saves a copy in
   `<data home>/backups/db`, with `pre-migration` in its name. To go back to it: remove the login service (**Settings › Engine ›
   Remove**, or `brahma engine uninstall`), quit Brahma and stop its engine, put the older app back in Applications, and run
-  `/Applications/Brahma.app/Contents/Helpers/brahma restore --latest`, then the same with `resume`. `--latest` takes the newest
-  copy that the older Brahma can open. What was done since the update is not in it. Nothing is deleted: the newer data is kept
-  beside it as `brahma.sqlite.pre-restore-<time>`.
+  `/Applications/Brahma.app/Contents/Helpers/brahma restore --latest`, then the same with `resume`.
+  `--latest` takes the newest copy that the older Brahma can open. Restored data comes back stopped: no agent runs until that
+  `resume`. The restore also sets the machine-wide lab mark, so no new lab commit counts as clean until you have checked the
+  labs and run the same with `lab clear-taint --machine-wide`. What was done since the update is not in it. Nothing is
+  deleted: the newer data is kept beside it as `brahma.sqlite.pre-restore-<time>`.
 - **After each update** macOS asks about your secrets again, until Brahma is signed with an Apple Developer ID.
 - **A locked or sleeping Mac:** agents stop while it sleeps. On your own Claude subscription they also wait after 30 minutes
   without you, unless you allowed it for the company.
