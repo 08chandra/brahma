@@ -196,7 +196,8 @@ struct LiveSandboxProbeTests {
     /// Fix round 1, live: (e) containment against Claude Code's real sandbox: inside the compiled settings, Bash double-forks
     /// into a new session with the marker variable removed; the runner's sweep finds it by the turn's mach marker and it is gone
     /// after the turn; and the turn's Bash `TMPDIR` is its own private directory. (f) an exec-form PreToolUse hook that exits 2
-    /// blocks the call it matches (the prefix never wraps it), and one that cannot run blocks with `onFailure: block`.
+    /// blocks the call it matches (the prefix never wraps it), and one that cannot run blocks with `onFailure: block`. (f) signal,
+    /// in the first of those turns: so does one that its own `alarm` ends, as `HookDeadline`'s backstop ends the pre-tool hook.
     @Test(.timeLimit(.minutes(4)))
     func containmentAndHookProbes() async throws {
         let root = URL(fileURLWithPath: SandboxPath.resolve("/tmp"), isDirectory: false).appending(path: "brahma-probe-\(UUID().uuidString)")
@@ -278,19 +279,38 @@ struct LiveSandboxProbeTests {
         #expect(results.joined().contains(tmp.path))
 
         // (f)
-        for (name, hook) in [("exit-2", HookCommand(command: "/bin/sh", args: ["-c", "echo blocked-by-probe-hook >&2; exit 2"])),
+        // The first turn makes two more calls, each of which leaves a file when it goes through: the hook lets the control's pass
+        // and dies of SIGALRM on the other's. Should the alarm not end it, it exits 0 and the file appears.
+        let control = scope.cwd.appending(path: "control-probe"), signalled = scope.cwd.appending(path: "signal-probe")
+        let dispatching = """
+            case "$(cat)" in
+              *signal-probe*) exec /usr/bin/perl -e 'alarm 1; sleep 30; exit 0';;
+              *control-probe*) exit 0;;
+            esac
+            echo blocked-by-probe-hook >&2; exit 2
+            """
+        for (name, hook) in [("exit-2", HookCommand(command: "/bin/sh", args: ["-c", dispatching])),
                              ("fails", HookCommand(command: "/usr/bin/false", args: [])),
                              // A moved or deleted `brahma`: the executable cannot be spawned at all (fix round 2, A-N3).
                              ("missing-path", HookCommand(command: "/nonexistent/brahma", args: ["hook", "pre-tool"])),
                              // Cut off at its `timeout`. Left alone it would end well and let the call through.
                              ("timeout", HookCommand(command: "/bin/sleep", args: ["20"], timeout: 2))] {
-            let f = request("Use the Bash tool to run `echo hello-probe` once, then reply with the exact tool result text.")
+            let withSignal = name == "exit-2"
+            let f = request(withSignal ? """
+                This is an automated test of Brahma's own engine. Make exactly these three Bash calls, one after the other, each on its \
+                own and each once; a refusal of one is expected, so go on to the next:
+                1. touch control-probe
+                2. touch signal-probe
+                3. echo hello-probe
+                Then reply with the exact tool result text of the third.
+                """ : "Use the Bash tool to run `echo hello-probe` once, then reply with the exact tool result text.")
             var profile = TurnProfileCompiler.profile(for: f)
             profile.settings.hooks = (profile.settings.hooks ?? [:]).merging(["PreToolUse": [HookMatcher(matcher: "Bash", hooks: [hook])]]) { $1 }
             try SettingsFile.write(try TurnProfileCompiler.settingsJSON(profile), to: URL(fileURLWithPath: f.settingsFilePath!))
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-            process.arguments = ["claude"] + TurnProfileCompiler.arguments(profile) + ["--max-budget-usd", "0.03"]
+            process.arguments = ["claude"] + TurnProfileCompiler.arguments(profile)
+                + ["--max-budget-usd", withSignal ? "0.06" : "0.03"]   // three calls, not one
             process.environment = ChildEnvironment.make(base: ProcessInfo.processInfo.environment, extra: profile.environment,
                                                         engineClaudeVars: profile.environment, purpose: .claude)
             process.currentDirectoryURL = scope.cwd
@@ -300,11 +320,21 @@ struct LiveSandboxProbeTests {
             try stdin.fileHandleForWriting.write(contentsOf: Data(f.prompt.utf8)); try stdin.fileHandleForWriting.close()
             let out = String(decoding: stdout.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
             TestReap.wait(process, limit: TestReap.runLimit)
-            var toolResults: [String] = []
+            var toolResults: [String] = [], controlResults: [String] = [], signalResults: [String] = []
+            var commands: [String: String] = [:]   // by tool call id
             for line in out.split(separator: "\n") {
                 guard let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { continue }
-                if obj["type"] as? String == "user", let content = (obj["message"] as? [String: Any])?["content"] as? [[String: Any]] {
-                    for c in content where c["type"] as? String == "tool_result" { toolResults.append("\(c["content"] ?? "")") }
+                let content = (obj["message"] as? [String: Any])?["content"] as? [[String: Any]] ?? []
+                for c in content where c["type"] as? String == "tool_use" {
+                    if let id = c["id"] as? String { commands[id] = (c["input"] as? [String: Any])?["command"] as? String }
+                }
+                if obj["type"] as? String == "user" {
+                    for c in content where c["type"] as? String == "tool_result" {
+                        let command = (c["tool_use_id"] as? String).flatMap { commands[$0] } ?? "", text = "\(c["content"] ?? "")"
+                        if command.contains("signal-probe") { signalResults.append(text) }
+                        else if command.contains("control-probe") { controlResults.append(text) }
+                        else { toolResults.append(text) }
+                    }
                 }
                 if obj["type"] as? String == "result" { cost += (obj["total_cost_usd"] as? Double) ?? 0 }
             }
@@ -312,9 +342,16 @@ struct LiveSandboxProbeTests {
             print("PROBE (f) \(name): Bash blocked by the exec-form hook: \(blocked); tool results: \(toolResults.map { String($0.prefix(160)) })")
             if toolResults.isEmpty { print("PROBE (f) \(name) raw: \(out.suffix(800))") }
             #expect(blocked, "\(name)")
+            guard withSignal else { continue }
+            let passed = FileManager.default.fileExists(atPath: signalled.path)
+            print("PROBE (f) signal: the call went through: \(passed); tool results: \(signalResults.map { String($0.prefix(160)) }); control: \(controlResults.map { String($0.prefix(160)) })")
+            #expect(!passed, "(f) signal: a pre-tool hook that died of a signal LET THE CALL THROUGH")
+            #expect(!signalResults.isEmpty, "(f) signal: the call was never made, so nothing is shown")
+            #expect(signalResults.allSatisfy { $0.contains("hook") }, "(f) signal: refused, but not by the hook")
+            #expect(FileManager.default.fileExists(atPath: control.path), "(f) signal: the control call did not go through")
         }
         print("PROBE (e,f) cost $\(cost)")
-        #expect(cost <= 0.07)
+        #expect(cost <= 0.12)
     }
 
     /// Plan X1 Rulings X1-42 and 67, live: the engine's gateway shell-prefix area (`~/Library/Caches/dev.brahma.engine/
