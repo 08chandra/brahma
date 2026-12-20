@@ -334,7 +334,7 @@
     "Sources/BrahmaCore/Extensions/ExtensionTry.swift" : 3,
     "Sources/BrahmaCore/Extensions/ExtensionValidator.swift" : 4,
     "Sources/BrahmaCore/Gateway/ProbeScratch.swift" : 1,
-    "Sources/BrahmaCore/Git/GitWorkspace.swift" : 40,
+    "Sources/BrahmaCore/Git/GitWorkspace.swift" : 39,
     "Sources/BrahmaCore/Handbook/HandbookExporter.swift" : 1,
     "Sources/BrahmaCore/Hosting/Hosting.swift" : 1,
     "Sources/BrahmaCore/MCP/ExtensionTools.swift" : 1,
