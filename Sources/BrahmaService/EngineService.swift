@@ -44,7 +44,9 @@ public struct EngineServiceConfig: Sendable {
 
 /// What the service is built from (Plan R Task 15). Tests inject a stub runner, a passing doctor and fixed tools; `engine
 /// serve` (Task 17) passes the real ones.
-/// A start's doctor report, and whether the database already holds it.
+/// A start's doctor report, and whether it is the one the database held when the start read it (`saved`). The database
+/// may be another by the time the service opens it (a restore meanwhile; review M5), so the report is compared with
+/// the open Store's either way (`saveStartReport`).
 public struct StartDoctor: Sendable {
     public var report: DoctorReport
     public var saved: Bool
@@ -475,7 +477,8 @@ actor ServiceCore: ServiceRequestHandling {
         lastDoctor = report
         // Final review F3: the report belongs in the database (the engine reads its last probe for the agents a turn may
         // list, the plan it runs on and the `claude` it was made with); kept until a Store is open to take it.
-        unsavedStartReport = checked.saved ? nil : report
+        // Review M5: also one read from the database before the lock was held; a restore may have replaced it since.
+        unsavedStartReport = report
         if let bad = report.items.first(where: { $0.status == .fail }) {
             enterFailed("Claude Code check failed: \(bad.detail). Run brahma doctor in Terminal for details.")
             return
@@ -577,7 +580,8 @@ actor ServiceCore: ServiceRequestHandling {
     func saveStartReport(to store: Store) {
         guard let report = unsavedStartReport else { return }
         do {
-            try store.saveProbe(report)
+            // Written only when the database does not hold it already (review M5: a reused report after a restore).
+            if try store.latestProbe() != report { try store.saveProbe(report) }
             unsavedStartReport = nil
         } catch {
             log.write("doctor report not saved", ["error": .error(error)])
