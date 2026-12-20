@@ -17,7 +17,7 @@ Requires macOS 14+, Swift 6 and the `claude` CLI on your `PATH`, logged in.
 swift build
 scripts/deadline.sh 2700 -- swift test       # every tier but live (unit + process: real processes, Seatbelt, ports), no network
 scripts/deadline.sh 900 -- swift test --filter X   # one suite
-scripts/test.sh unit                         # the fast, opt-in unit-only run (BRAHMA_TEST_TIER=unit); `process`, `all`, --changed, --report, --deadline
+scripts/test.sh unit                         # the fast, opt-in unit-only run (BRAHMA_TEST_TIER=unit); `process`, `all`, --changed, --report, --deadline, --width (tests at once, 12)
 BRAHMA_LIVE=1 scripts/deadline.sh 900 -- swift test --filter LiveSmokeTests   # real claude turns (haiku), uses subscription quota
 BRAHMA_TASKPORT_TESTS=1 scripts/deadline.sh 900 -- swift test --filter 'ProcessReach|CanaryProcessProbe'   # task ports; macOS may ask for your password
 ```

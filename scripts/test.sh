@@ -1,6 +1,6 @@
 #!/bin/bash
 # Plan P Task 1: runs a test tier.
-#   scripts/test.sh [all|unit|process] [--changed] [--report] [-- extra swift test args]
+#   scripts/test.sh [all|unit|process] [--changed] [--report] [--width N] [-- extra swift test args]
 #   all      (default; what a plain `swift test` runs too) unit + process. The live tier stays owner-run: BRAHMA_LIVE=1.
 #   unit     the fast, opt-in run: every test without .processTier/.liveTier (BRAHMA_TEST_TIER=unit)
 #   process  only the .processTier suites (real processes, ports, Seatbelt, timing)
@@ -10,6 +10,10 @@
 #   --report   the 15 slowest suites, and the test count per tier
 #   --dry-run  prints the swift test command it would run (and checks the sleep detector), runs nothing
 #   --deadline S  ends the run after S seconds (default: unit 900, process 1800, all 2700; or BRAHMA_TEST_DEADLINE)
+#   --width N  (or BRAHMA_TEST_WIDTH; default 12, 0 for no limit) in the unit and all tiers at most N tests run at once. Without
+#              it swift test starts every test of a target together (3,600 of BrahmaCoreTests before the 60th ended), each
+#              then waits minutes for its turn, and time limits meant for a hang are met by waiting. The option of swift test
+#              behind it is experimental: a toolchain that does not know it runs without a limit, and the script says so.
 #   --timeout SECONDS  (or BRAHMA_TEST_TIMEOUT) past it, the run is stopped (exit 124), as it is on a TERM or INT to this
 #              script. With BRAHMA_TASKPORT_TESTS=1 the test process is first sampled into the log (`sample <pid> 3`): a hung
 #              run then leaves its stacks behind (looking into another process can open a macOS password dialog, hence the
@@ -23,7 +27,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 
-tier=all changed=0 report=0 dry=0 extra=() deadline="${BRAHMA_TEST_DEADLINE:-}" timeout_s="${BRAHMA_TEST_TIMEOUT:-}"
+tier=all changed=0 report=0 dry=0 extra=() deadline="${BRAHMA_TEST_DEADLINE:-}" timeout_s="${BRAHMA_TEST_TIMEOUT:-}" width="${BRAHMA_TEST_WIDTH:-12}"
 while [ $# -gt 0 ]; do
   case "$1" in
     unit|process|all) tier="$1" ;;
@@ -32,8 +36,9 @@ while [ $# -gt 0 ]; do
     --dry-run) dry=1 ;;
     --deadline) deadline="${2:-none}"; shift ;;
     --timeout) timeout_s="${2:-none}"; shift ;;
+    --width) width="${2:-none}"; shift ;;
     --) shift; extra=("$@"); break ;;
-    *) echo "scripts/test.sh: unknown argument '$1'. Use: scripts/test.sh [unit|process|all] [--changed] [--report] [--deadline S] [--timeout S] [-- args]" >&2; exit 64 ;;
+    *) echo "scripts/test.sh: unknown argument '$1'. Use: scripts/test.sh [unit|process|all] [--changed] [--report] [--deadline S] [--timeout S] [--width N] [-- args]" >&2; exit 64 ;;
   esac
   shift
 done
@@ -45,6 +50,19 @@ elif [ -z "$deadline" ]; then
   case "$tier" in unit) deadline=900 ;; process) deadline=1800 ;; *) deadline=2700 ;; esac
 fi
 if ! [[ "$deadline" =~ ^[1-9][0-9]*$ ]]; then echo "scripts/test.sh: --deadline needs a number of seconds" >&2; exit 64; fi
+
+if ! [[ "$width" =~ ^[0-9]+$ ]]; then echo "scripts/test.sh: --width takes a whole number (0: no limit), not '$width'" >&2; exit 64; fi
+
+# At most `width` tests at once (see --width). Asked of the toolchain's own help, so an option it dropped or renamed costs the
+# limit and not the run.
+widthopt=()
+if [ "$tier" != process ] && [ "$((10#$width))" -gt 0 ]; then
+  if scripts/deadline.sh 60 -- swift test --help-hidden 2>/dev/null | grep -- '--experimental-maximum-parallelization-width' >/dev/null; then
+    widthopt=(--experimental-maximum-parallelization-width "$((10#$width))")
+  else
+    echo "scripts/test.sh: this toolchain has no limit on the tests run at once; running without one" >&2
+  fi
+fi
 
 filters=()
 if [ "$tier" = process ]; then
@@ -136,7 +154,7 @@ mkdir -p .build/test-logs
 log=".build/test-logs/$tier-$(date +%Y%m%d-%H%M%S).log"
 echo "scripts/test.sh: tier $tier, log $log"
 if [ "$dry" = 1 ]; then
-  echo "BRAHMA_TEST_TIER=$tier scripts/deadline.sh --log $log $deadline -- caffeinate -i swift test ${filters[*]+"${filters[*]}"} ${extra[*]+"${extra[*]}"}"
+  echo "BRAHMA_TEST_TIER=$tier scripts/deadline.sh --log $log $deadline -- caffeinate -i swift test ${widthopt[*]+"${widthopt[*]}"} ${filters[*]+"${filters[*]}"} ${extra[*]+"${extra[*]}"}"
   echo "sleep detector: awake ${awake0:-?}s, wall ${wall0}s, last wake ${woke0:-?}"
   rm -f "$prefs0"
   exit 0
@@ -175,7 +193,7 @@ trap 'stop_run "timed out after ${timeout_s} s"' USR1
 trap 'stop_run "stopped by a signal"' TERM INT
 # tee appends (-a) so the samples and the deadline's own lines, appended to the same log, are not overwritten.
 : > "$log"
-scripts/deadline.sh --log "$log" "$deadline" -- caffeinate -i swift test ${filters[@]+"${filters[@]}"} ${extra[@]+"${extra[@]}"} > >(tee -a "$log") 2>&1 &
+scripts/deadline.sh --log "$log" "$deadline" -- caffeinate -i swift test ${widthopt[@]+"${widthopt[@]}"} ${filters[@]+"${filters[@]}"} ${extra[@]+"${extra[@]}"} > >(tee -a "$log") 2>&1 &
 runpid=$!
 watchdog=""
 if [ -n "$timeout_s" ]; then
