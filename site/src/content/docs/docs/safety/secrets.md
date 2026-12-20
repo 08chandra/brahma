@@ -25,7 +25,7 @@ If macOS does not let `brahma` store a secret again, Brahma tries several times,
 
 **The app may ask once for itself.** After `brahma`, **Load secrets** can also ask for Brahma, the app. Choose "Allow" there too. The answer holds until you quit the app and only affects what the app can hide in its own display. If you refuse, the app withholds the text it cannot check, and agents work on.
 
-**What a stored secret is exposed to.** The build of `brahma` that stored a secret reads it without asking, whoever starts it. Builds from `scripts/make-app.sh` are not signed with the hardened runtime, which is what stops another program running as you from loading its own code into them. So treat the secret as readable by programs that run as you, including an agent's shell on Workspace or Full. Sandboxed agents cannot reach the Keychain.
+**What a stored secret is exposed to.** The build of `brahma` that stored a secret reads it without asking, whoever starts it. Brahma's programs are signed with the hardened runtime, so another program cannot load its own code into them. A program that runs as you can still start `brahma` itself, so treat the secret as readable by such programs, including an agent's shell on Workspace or Full. Sandboxed agents cannot reach the Keychain.
 
 **Builds signed with an Apple Developer ID.** macOS knows such a build by its developer and not by each build, which should end these repeated questions. It is not yet tried.
 

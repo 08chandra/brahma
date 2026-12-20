@@ -67,9 +67,15 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-codesign --force --sign - "$APP/Contents/Helpers/brahma"
-codesign --force --sign - "$APP/Contents/Helpers/brahma-pdf"
-codesign --force --sign - "$APP/Contents/Helpers/brahma-helper"
-codesign --force --sign - --identifier dev.brahma.app "$APP"
+# Ad hoc, with the hardened runtime and no entitlement: another program running as the owner cannot load its code into these
+# (they hold the owner key and read the secrets). Each loads system libraries only.
+for h in brahma brahma-pdf brahma-helper; do
+  codesign --force --options runtime --sign - "$APP/Contents/Helpers/$h"
+done
+codesign --force --options runtime --sign - --identifier dev.brahma.app "$APP"
 codesign --verify --strict "$APP"
+for f in "$APP"/Contents/Helpers/* "$APP/Contents/MacOS/Brahma"; do
+  signature="$(codesign --display --verbose=2 "$f" 2>&1)"
+  case "$signature" in *flags=*runtime*) ;; *) echo "make-app.sh: $f is not signed with the hardened runtime" >&2; exit 1 ;; esac
+done
 echo "built $APP ($STAMP)"

@@ -17,7 +17,7 @@ harness_app_prepare() {
   rm -rf "$HARNESS_BUNDLE"
   cp -R .build/Brahma.app "$HARNESS_BUNDLE"
   /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $HARNESS_BUNDLE_ID" "$HARNESS_BUNDLE/Contents/Info.plist"
-  codesign --force --sign - --identifier "$HARNESS_BUNDLE_ID" "$HARNESS_BUNDLE" >/dev/null 2>&1
+  codesign --force --options runtime --sign - --identifier "$HARNESS_BUNDLE_ID" "$HARNESS_BUNDLE" >/dev/null 2>&1
   codesign --verify --strict "$HARNESS_BUNDLE"
   HARNESS_APP="$HARNESS_BUNDLE/Contents/MacOS/Brahma"
   # Fix-check after the SVC-9 review, behind a flag (BRAHMA_HARNESS_SCRATCH_HOME=1): the copy runs with a scratch user home
