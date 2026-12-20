@@ -146,8 +146,9 @@ what the process printed. Settings › Engine shows the log too.
 **Keychain.** To macOS a rebuilt or updated `brahma` (the helper inside the app, which is also the engine) is a new program. It
 may not read secrets that an earlier build stored, so agents are held and the app shows Load secrets. Press it, or run `brahma
 secret load`, and choose **Allow** for `brahma`, once per secret. `brahma` then stores the secret again as its own, and the
-engine and every turn read it without asking until Brahma is rebuilt or updated. Always Allow is never needed for that. The
-same goes for a secret you save in the app: to macOS it is the app's, so `brahma` asks for it once.
+engine and every turn read it without asking until Brahma is rebuilt or updated. Always Allow is never needed for that. A
+secret or a phone-alert credential you save in the app needs no question: the app hands it to the bundled `brahma`, which
+stores it as its own. Load secrets covers the phone-alert credentials too.
 
 Load secrets may then ask once more, for Brahma, the app. Choose Allow there too. It holds until you quit the app and only
 affects what the app can hide in its own display: without it the app withholds the text it can't check, and agents work on.

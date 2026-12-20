@@ -1,5 +1,7 @@
 import Foundation
 import BrahmaCore
+import BrahmaKeychain
+import BrahmaService
 
 extension AppModel {
     /// The banner when the app has no secret store (an engine sentence: `EngineLabels.noSecretStoreBanner`).
@@ -53,5 +55,13 @@ extension AppModel {
         if let result, !result.failed.isEmpty {
             secretsBanner = "Brahma still can't read: " + result.failed.map(\.name).joined(separator: ", ") + ". Agents stay paused."
         }
+    }
+}
+
+extension PlatformSecretVault.Selection {
+    /// The vault the app saves through: for the Keychain, `brahma` stores and removes (`HelperSecretVault`); a file store (a demo
+    /// home) belongs to no program, so the app writes it itself.
+    package func saving(through helper: OwnerHelper) -> any SecretVault {
+        kind == .keychain ? HelperSecretVault(reading: vault, helper: helper) : vault
     }
 }

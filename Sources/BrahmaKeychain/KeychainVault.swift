@@ -163,8 +163,8 @@ public enum KeychainTrust {
 ///
 /// Replacing a value deletes the old item and adds a new one with the current trusted list, never an in-place update: that
 /// also replaces an item written by older code whose access list trusted any application, and changing an existing
-/// item's access list in place needs its change-ACL right, which prompts. A failed add after the delete leaves no value
-/// (the redactor then fails closed until it is set again) and says so.
+/// item's access list in place needs its change-ACL right, which prompts. The add is tried several times; one that fails for
+/// good after the delete leaves no value (the redactor then fails closed until it is set again) and says so.
 public struct KeychainVault: OwnedSecretVault {
     public static let service = "dev.brahma.secrets"
 
@@ -228,9 +228,9 @@ public struct KeychainVault: OwnedSecretVault {
         // The access list first: if it cannot be built, the old item is left alone.
         try items.validate(access(name))
         let hadOld = try removeItems(companyId: companyId, name: name)
-        let status = try items.add(service: Self.service, account: account(companyId, name), data: Data(value.utf8), generic: nil, access: access(name))
-        guard status == errSecSuccess else {
-            throw SecretError.vaultFailed("add failed (OSStatus \(status))" + (hadOld ? "; the previous value was removed, set it again" : ""))
+        if let why = items.addFirmly(service: Self.service, account: account(companyId, name), data: Data(value.utf8), generic: nil,
+                                     access: access(name)) {
+            throw SecretError.vaultFailed("add failed (\(why))" + (hadOld ? "; the previous value was removed, set it again" : ""))
         }
     }
 

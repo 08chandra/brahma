@@ -160,7 +160,7 @@ extension Store {
             do { try validateSecret(companyId: companyId, name: f.name, value: values[f.name]!, isTest: f.kind == .secretTest) }
             catch let e as SecretError { throw WorkError.invalid(e.message) }
             // Read once outside the write: a vault that prompts does so here, not while the database write is held.
-            _ = try vault.value(companyId: companyId, name: f.name)
+            _ = try priorSecret(companyId: companyId, name: f.name, vault: vault)
         }
         var answer: [String: String] = [:]
         // Each value as a reader will see it; the document is then redacted as text only, so it stays JSON.
@@ -169,15 +169,17 @@ extension Store {
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let answerJSON = try redactForEngine(String(decoding: try encoder.encode(answer), as: UTF8.self))
 
-        var priors: [(name: String, value: String?)] = []
+        var priors: [(name: String, value: PriorSecret)] = []
         do {
             return try writer.write { db in
                 guard var ask = try Ask.fetchOne(db, key: askId), ask.status.isPending else {
                     throw WorkError.conflict("\(seen.ref) is already \((try Ask.fetchOne(db, key: askId))?.status.rawValue ?? "gone")")
                 }
                 // Fix round 1, I-1: no protectShort choice, so an owner-protected row keeps its flag.
+                var saved: [String: SecretMeta] = [:]
                 for f in secrets {
                     let meta = try upsertSecretMeta(db, companyId: companyId, name: f.name, isTest: f.kind == .secretTest, now: now)
+                    saved[f.name] = meta
                     if meta.protectShort, let v = values[f.name], v.count < Redactor.minLength { Redactor.protectShortValues([v]) }
                 }
                 try applyTemplateEffects(db, task: task, values: values, companyId: companyId, now: now)
@@ -190,16 +192,14 @@ extension Store {
                 try tellRequester(db, ask, text: Self.humanTaskDoneDM(ask, itemKey: key), now: now)
                 // The vault last: only the completion that won the pending -> answered transition writes it.
                 for f in secrets {
-                    priors.append((f.name, try vault.value(companyId: companyId, name: f.name)))
+                    priors.append((f.name, try priorSecret(companyId: companyId, name: f.name, vault: vault)))
                     try vault.set(companyId: companyId, name: f.name, value: values[f.name]!)
+                    if let meta = saved[f.name] { try learnSaved(db, meta, value: values[f.name]!, vault: vault) }
                 }
                 return ask
             }
         } catch {
-            for p in priors.reversed() {
-                if let v = p.value { try? vault.set(companyId: companyId, name: p.name, value: v) }
-                else { try? vault.delete(companyId: companyId, name: p.name) }
-            }
+            for p in priors.reversed() { putBack(p.value, companyId: companyId, name: p.name, vault: vault) }
             throw error
         }
     }

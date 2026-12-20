@@ -112,6 +112,14 @@ package protocol OwnedSecretVault: SecretVault {
     func takeOver(companyId: String, name: String) throws -> OwnerSecretRead?
 }
 
+/// The app's vault: `brahma` stores and removes its items (`HelperSecretVault`), so they are the engine's from the start and
+/// this process can't read them without asking the owner. The store therefore keeps the value of each secret it saves through
+/// one (`Redactor.learn`), and reads a value it holds already from there.
+package protocol DelegatedSecretVault: SecretVault {
+    /// One test phone alert, sent by `brahma`, which is the program that can read the credentials. Throws `WorkError` with why not.
+    func sendTestAlert() throws
+}
+
 /// What `SecretVault.valueAsOwner` read.
 package struct OwnerSecretRead: Sendable {
     package var value: String
@@ -565,6 +573,10 @@ public final class Redactor: @unchecked Sendable {
     public static let firstRetry: TimeInterval = 5
     public static let maxRetry: TimeInterval = 300
 
+    /// Values this process saved itself (`learn`) that no load has picked up yet. Apart from `cache`, so that a load already
+    /// under way, which installs the set it started from, does not lose them.
+    private var learned: [String: Loaded] = [:]
+
     /// One loaded value: the secret's name and the `updatedAt` it was loaded for (a retry reads only what failed or changed).
     public struct Loaded: Equatable, Sendable {
         public var name: String
@@ -655,6 +667,10 @@ public final class Redactor: @unchecked Sendable {
             guard ticket >= installedTicket else { return false }
             installedTicket = ticket
         }
+        learned = learned.filter { key, own in
+            guard let load = loaded[key] else { return true }
+            return load.updatedAt < own.updatedAt
+        }
         failures = details
         entries = built
         markers = Self.ownMarkers(loaded.values.map(\.name), matched: built)
@@ -730,7 +746,28 @@ public final class Redactor: @unchecked Sendable {
 
     func cachedValues() -> [String: Loaded] {
         lock.lock(); defer { lock.unlock() }
-        return cache
+        return cache.merging(learned) { $1 }
+    }
+
+    /// Takes in a value this process has just saved (`key` is `<companyId>:<name>`): redacted from now on, and held for the next
+    /// load, which then reads no vault for it. It completes no load and changes no version. A value whose forms cannot be
+    /// built is refused by that load, as any other.
+    func learn(_ key: String, _ value: Loaded) {
+        if value.protectShort { Self.protectShortValues([value.value]) }
+        let built: [(needle: String, replacement: String, whole: Bool)]
+        do { built = try Self.build([(value.name, value.value)], forms: Self.forms(of:)) } catch { built = [] }
+        lock.lock(); defer { lock.unlock() }
+        learned[key] = value
+        entries = (entries + built).sorted { $0.needle.utf8.count > $1.needle.utf8.count }
+        gateValues.append((value.name, value.value))
+        markers = Self.ownMarkers(gateValues.map(\.name), matched: entries)
+        gate = nil
+    }
+
+    /// Drops what `learn` held for `key`: the save was undone, or the secret removed. What is redacted stays until the next load.
+    func unlearn(_ key: String) {
+        lock.lock(); defer { lock.unlock() }
+        learned[key] = nil
     }
 
     /// Which of `failures` (keys) have not been logged yet; remembers them, and forgets keys that are no longer failing.

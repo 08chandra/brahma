@@ -19,7 +19,9 @@ The **owner key** is different. It is a file only you hold, and every owner-writ
 
 **Background reads never prompt.** The engine, `brahma mcp`, other CLI commands and app launch read secrets non-interactively. A read that needs your permission fails, is retried with backoff (`5` s doubling to `5` min) and pauses agents, and Brahma posts one notice: "Secrets need your permission". Run `brahma secret load` (or press **Load secrets** in the app) to allow access.
 
-**Choose "Allow".** To macOS, every rebuilt or updated `brahma` is a new program that may not read what an earlier one stored. When you press **Load secrets**, or run `brahma secret load`, macOS asks once per secret. Choose **Allow**: `brahma` reads the secret once and stores it again as its own. The engine and every turn then read it without asking until Brahma is rebuilt or updated. "Always Allow" is never needed for that. A secret you save in the app is the app's to macOS, so `brahma` asks for it once too.
+**Choose "Allow".** To macOS, every rebuilt or updated `brahma` is a new program that may not read what an earlier one stored. When you press **Load secrets**, or run `brahma secret load`, macOS asks once per secret. Choose **Allow**: `brahma` reads the secret once and stores it again as its own. The engine and every turn then read it without asking until Brahma is rebuilt or updated. "Always Allow" is never needed for that. It covers the credentials of your phone alerts too.
+
+**Saving in the app asks nothing.** The app hands a secret or a phone-alert credential to the `brahma` inside it, over a pipe, and `brahma` stores it as its own. The value is never in a command line, an environment or a file. If `brahma` cannot store it, the app says why and keeps what you typed.
 
 If macOS does not let `brahma` store a secret again, Brahma tries several times, then says so and names the secret. It may then be gone from the Keychain: set it again with `brahma secret set`.
 

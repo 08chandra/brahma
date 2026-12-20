@@ -61,6 +61,43 @@ import GRDB
         func charges() throws -> [ModelGatewayRig.ChargeRow] { try ModelGatewayRig.charges(store) }
     }
 
+    /// A charge that settles after its turn has closed corrects the closed row, which held the estimate; an open turn is summed
+    /// at its own end, and another turn's row is left alone.
+    @Test func aChargeSettledAfterItsTurnCorrectsTheTurn() throws {
+        let rig = try Rig(), g = rig.grant()
+        let agent = try rig.store.hire(companyId: rig.companyId, name: "eng", role: "engineer", model: "haiku")
+        func turn(_ id: String, metered: Double?) throws {
+            try rig.store.writer.write { db in
+                try Turn(id: id, agentId: agent.id, companyId: rig.companyId, startedAt: Rig.noon, endedAt: Rig.noon, outcome: .succeeded,
+                         meteredUSD: metered).insert(db)
+            }
+        }
+        func metered(_ id: String) throws -> Double? { try rig.store.writer.read { db in try Turn.fetchOne(db, key: id)?.meteredUSD } }
+        func reserve() throws -> GatewayMeter.Reservation {
+            try rig.meter.reserve(g, model: "claude-opus-5-5", maxTokens: Self.small.maxTokens, body: Self.ascii(Self.small.bytes))
+        }
+        let first = try reserve(), second = try reserve(), third = try reserve()
+        try turn("turn-1", metered: 3 * Self.small.usd)
+        try turn("turn-2", metered: 7)
+        rig.meter.settle(first, usage: GatewayUsage(inputTokens: 0, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0))
+        var now = try #require(try metered("turn-1"))
+        #expect(abs(now - (0.002 + 2 * Self.small.usd)) < 1e-9, "\(now)")
+        rig.meter.release(second)
+        rig.meter.settle(third, usage: nil)
+        now = try #require(try metered("turn-1"))
+        #expect(abs(now - (0.002 + Self.small.usd)) < 1e-9, "\(now)")
+        #expect(try metered("turn-2") == 7)
+
+        let open = try Rig()
+        let charge = try open.meter.reserve(open.grant(), model: "claude-opus-5-5", maxTokens: 10, body: Self.ascii(30))
+        let other = try open.store.hire(companyId: open.companyId, name: "eng", role: "engineer", model: "haiku")
+        try open.store.writer.write { db in
+            try Turn(id: "turn-1", agentId: other.id, companyId: open.companyId, startedAt: Rig.noon, outcome: .inProgress).insert(db)
+        }
+        open.meter.settle(charge, usage: nil)
+        #expect(try open.store.writer.read { db in try Turn.fetchOne(db, key: "turn-1")?.meteredUSD } == nil)
+    }
+
     static let opus = PriceBook.pinned["anthropic/claude-opus-5-5"]!
 
     /// Opus, 1000 output tokens, 3000 body bytes: 1000 input tokens at the cache-write rate ($8) + 1000 at $20 = $0.028.

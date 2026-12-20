@@ -1,4 +1,5 @@
 import ArgumentParser
+import BrahmaCore
 
 @main
 struct Brahma: AsyncParsableCommand {
@@ -25,6 +26,10 @@ struct Brahma: AsyncParsableCommand {
 
     /// ArgumentParser's own `main`, with an error no command caught printed as `fail` prints one (`CLITextGate.uncaught`).
     static func main() async {
+        if Array(CommandLine.arguments.dropFirst()) == SecretHandoff.arguments {
+            do { try runSecretHandoff() } catch { exit(withError: CLITextGate.uncaught(error)) }
+            return
+        }
         let command: any ParsableCommand
         do { command = try await asyncParseAsRoot() } catch { exit(withError: error) }
         do {

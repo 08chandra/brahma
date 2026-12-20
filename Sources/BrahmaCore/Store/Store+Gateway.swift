@@ -341,12 +341,15 @@ extension Store {
     func settleCharge(id: Int64, usage: GatewayUsage, usd: Double) throws -> Bool {
         guard usd.isFinite, usd >= 0 else { throw WorkError.invalid("a charge is zero or more dollars") }
         return try writer.write { db in
+            let turnId = try Self.turn(ofCharge: id, db)
             try db.execute(sql: """
                 UPDATE gatewayCharge SET state = 'settled', estimated = 0, usd = ?, inputTokens = ?, outputTokens = ?,
                   cacheReadTokens = ?, cacheWriteTokens = ?
                 WHERE id = ? AND state = 'reserved'
                 """, arguments: [usd, usage.inputTokens, usage.outputTokens, usage.cacheReadTokens, usage.cacheWriteTokens, id])
-            return db.changesCount > 0
+            guard db.changesCount > 0 else { return false }
+            try Self.correctClosedTurn(db, turnId)
+            return true
         }
     }
 
@@ -357,6 +360,7 @@ extension Store {
     func estimateCharge(id: Int64, seen: (usage: GatewayUsage, usd: Double)? = nil) throws -> Bool {
         if let seen { guard seen.usd.isFinite, seen.usd >= 0 else { throw WorkError.invalid("a charge is zero or more dollars") } }
         return try writer.write { db in
+            let turnId = try Self.turn(ofCharge: id, db)
             if let seen {
                 try db.execute(sql: """
                     UPDATE gatewayCharge SET state = 'estimated', estimated = 1, usd = ?, inputTokens = ?, outputTokens = ?,
@@ -368,7 +372,9 @@ extension Store {
                 try db.execute(sql: "UPDATE gatewayCharge SET state = 'estimated', estimated = 1 WHERE id = ? AND state = 'reserved'",
                                arguments: [id])
             }
-            return db.changesCount > 0
+            guard db.changesCount > 0 else { return false }
+            try Self.correctClosedTurn(db, turnId)
+            return true
         }
     }
 
@@ -376,9 +382,27 @@ extension Store {
     @discardableResult
     func releaseReservation(id: Int64) throws -> Bool {
         try writer.write { db in
+            let turnId = try Self.turn(ofCharge: id, db)
             try db.execute(sql: "DELETE FROM gatewayCharge WHERE id = ? AND state = 'reserved'", arguments: [id])
-            return db.changesCount > 0
+            guard db.changesCount > 0 else { return false }
+            try Self.correctClosedTurn(db, turnId)
+            return true
         }
+    }
+
+    private static func turn(ofCharge id: Int64, _ db: Database) throws -> String? {
+        try String.fetchOne(db, sql: "SELECT turnId FROM gatewayCharge WHERE id = ?", arguments: [id])
+    }
+
+    /// A request can settle after its turn has closed (its answer reaches the turn before its charge does, and a turn can be
+    /// stopped in the middle of one). The closed row then holds the reservation's estimate, so it is summed again. An open turn
+    /// has no `meteredUSD` yet: its own end sums it.
+    private static func correctClosedTurn(_ db: Database, _ turnId: String?) throws {
+        guard let turnId else { return }
+        try db.execute(sql: """
+            UPDATE turn SET meteredUSD = (SELECT COALESCE(SUM(usd), 0) FROM gatewayCharge WHERE turnId = turn.id)
+            WHERE id = ? AND meteredUSD IS NOT NULL
+            """, arguments: [turnId])
     }
 
     /// Every reservation still open (left by a gateway that stopped or died before settling) becomes `estimated` at its

@@ -419,6 +419,8 @@ public struct ServiceInstaller: Sendable {
     public func setAutostart(_ on: Bool) throws {
         try requireManaged()
         let recorded = recordedProgram()
+        // Before anything is saved: a program `write` would refuse must not leave the choice and the plist apart.
+        if let recorded { try check(program: recorded) }
         let home = try EngineFiles.openAnchored(paths.home)
         try EngineFiles.replaceFile(in: home, relative: Self.autostartName, data: Data((on ? "on\n" : "off\n").utf8), mode: 0o600)
         if let recorded { try write(program: recorded) }

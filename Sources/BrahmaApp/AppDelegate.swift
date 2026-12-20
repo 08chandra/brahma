@@ -209,8 +209,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // or block on a dialog); the engine retries in the background, and the banner's Load secrets asks the owner.
         // `logFailures: false`: the engine logs failures and writes the hold notice; the banner reflects the store's state.
         if store.secretsHeld { _ = try? store.reloadRedactorIfNeeded(vault: prep.secrets.vault, logFailures: false) }
-        let model = AppModel(store: store, paths: paths, secretVault: prep.secrets.vault)
-        model.ownerSecretVault = prep.ownerSecrets.vault
+        // What the owner saves in the app is stored by the bundled `brahma`, so it is the engine's item from the start.
+        let helper = OwnerHelper(program: EngineSetup.serviceProgram(), paths: paths)
+        let vault = prep.secrets.saving(through: helper)
+        let model = AppModel(store: store, paths: paths, secretVault: vault)
+        model.ownerSecretVault = prep.ownerSecrets.saving(through: helper)
         let warnings = [prep.selection.warning, prep.secrets.warning].compactMap { $0 }
         for warning in warnings {
             // stderr is invisible to a Finder launch: also the unified log and the window's banner.
@@ -218,7 +221,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             log.warning("\(warning, privacy: .public)")
         }
         if !warnings.isEmpty { model.setStartupNotice(warnings.joined(separator: "; ")) }
-        return Booted(model: model, ownerKeyStore: prep.selection.store, secretVault: prep.secrets.vault)
+        return Booted(model: model, ownerKeyStore: prep.selection.store, secretVault: vault)
     }
 
     /// Runs the store open and hands the model over (or the error), then what a launch does with it.

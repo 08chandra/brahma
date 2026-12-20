@@ -108,14 +108,14 @@ extension Store {
         }
         guard ask.status.isPending else { throw WorkError.conflict("\(ask.ref) is already \(ask.status.rawValue)") }
         // Read once outside the write: a vault that prompts does so here, not while the database write is held.
-        _ = try vault.value(companyId: ask.companyId, name: request.name)
+        _ = try priorSecret(companyId: ask.companyId, name: request.name, vault: vault)
         try validateSecret(companyId: ask.companyId, name: request.name, value: value, isTest: isTest)
         // One unit with respect to the pending -> approved transition (4-wire fix round 2, M5): inside ONE write, the ask must
         // still be pending, then the metadata row and the decision, and the vault value is written LAST, only by the provide
         // that won the transition (a second, concurrent provide fails the pending check and never touches the vault). If the
         // vault write fails, the transaction rolls back (row and flag as before, ask still pending). If the commit itself
         // fails after the vault write, the value that was there before is put back (or the new one removed).
-        var prior: String?
+        var prior = PriorSecret.none
         var wroteVault = false
         do {
             return try writer.write { db in
@@ -128,18 +128,57 @@ extension Store {
                 if meta.protectShort, value.count < Redactor.minLength { Redactor.protectShortValues([value]) }
                 let decided = try ownerDecide(db: db, askId: askId, approve: true, note: "provided", acknowledgeChange: false, currentHash: nil,
                                               grant: nil, by: .owner(owner), providingSecret: true, now: now)
-                prior = try vault.value(companyId: ask.companyId, name: request.name)
+                prior = try priorSecret(companyId: ask.companyId, name: request.name, vault: vault)
                 try vault.set(companyId: ask.companyId, name: request.name, value: value)
                 wroteVault = true
+                try learnSaved(db, meta, value: value, vault: vault)
                 return decided
             }
         } catch {
-            if wroteVault {
-                if let prior { try? vault.set(companyId: ask.companyId, name: request.name, value: prior) }
-                else { try? vault.delete(companyId: ask.companyId, name: request.name) }
-            }
+            if wroteVault { putBack(prior, companyId: ask.companyId, name: request.name, vault: vault) }
             throw error
         }
+    }
+
+    // MARK: Saving through another program (`DelegatedSecretVault`)
+
+    /// What the vault held before a save that may have to be undone.
+    enum PriorSecret: Equatable {
+        case none
+        case value(String)
+        /// Something this process may not read without asking the owner, who was asked to save a secret and not to show one.
+        case unreadable
+    }
+
+    /// The vault's value for the secret now. Through a `DelegatedSecretVault` nothing asks: the value this store holds for the
+    /// row, else a quiet read.
+    func priorSecret(companyId: String, name: String, vault: any SecretVault) throws -> PriorSecret {
+        guard vault is any DelegatedSecretVault else {
+            return try vault.value(companyId: companyId, name: name).map(PriorSecret.value) ?? .none
+        }
+        if let held = redactor.cachedValues()["\(companyId):\(name)"] { return .value(held.value) }
+        do {
+            return try vault.nonInteractive().value(companyId: companyId, name: name).map(PriorSecret.value) ?? .none
+        } catch SecretError.needsPermission { return .unreadable }
+    }
+
+    /// Undoes a save. One over an unreadable value is left as it is: the new value is in the vault, and the old one is gone.
+    func putBack(_ prior: PriorSecret, companyId: String, name: String, vault: any SecretVault) {
+        redactor.unlearn("\(companyId):\(name)")
+        switch prior {
+        case .value(let value): try? vault.set(companyId: companyId, name: name, value: value)
+        case .none: try? vault.delete(companyId: companyId, name: name)
+        case .unreadable: break
+        }
+    }
+
+    /// Called in the write that stores `meta`, so before anyone can see the new row: a value saved through a
+    /// `DelegatedSecretVault` goes into this store's redactor now, because it could not read it back without a question.
+    func learnSaved(_ db: Database, _ meta: SecretMeta, value: String, vault: any SecretVault) throws {
+        // The row as the database gives it back: a load compares its `updatedAt`.
+        guard vault is any DelegatedSecretVault, let row = try SecretMeta.fetchOne(db, key: meta.id) else { return }
+        redactor.learn("\(row.companyId):\(row.name)",
+                       Redactor.Loaded(name: row.name, updatedAt: row.updatedAt, value: value, protectShort: row.protectShort))
     }
 
     /// A check's log file is agent output: scrubbed in place before anything reads it. A scrub that cannot be done (the
@@ -739,6 +778,8 @@ extension Store {
     /// stores an item the owner had to allow again as `brahma`'s own (`SecretVault.valueAsOwner`). It first touches those
     /// secrets' `updatedAt`, so other processes (the engine, `brahma mcp`) see a new secrets version and retry their background
     /// reads at once; one this store already holds is left alone, so a load never puts anything on hold that was not.
+    /// The credentials of the phone alerts the owner has on are read the same way: they have no row, so nothing is stamped for
+    /// them, and nothing is ever held for them.
     /// Returns how many loaded and which failed, with the reason (never a value).
     public func ownerLoadSecrets(vault: any SecretVault, now: Date = Store.now()) throws -> (loaded: Int, failed: [(name: String, reason: String)]) {
         let held = redactor.cachedValues()
@@ -750,7 +791,15 @@ extension Store {
             }
         }
         _ = try reloadRedactor(logFailures: false, force: true) { try vault.valueAsOwner(companyId: $0.companyId, name: $0.name) }
-        return try loadReport()
+        var report = try loadReport()
+        for name in OwnerCredential.names(for: try ownerPrefs().pushProvider) {
+            do {
+                if let problem = try vault.valueAsOwner(companyId: OwnerCredential.scope, name: name)?.problem {
+                    report.failed.append((name, "phone alerts: \(problem)"))
+                }
+            } catch { report.failed.append((name, "phone alerts: \(error)")) }
+        }
+        return report
     }
 
     /// The app's own part of Load secrets, for what it shows: reads the secrets this store has not loaded with `vault` (macOS
@@ -842,7 +891,17 @@ extension Store {
         // Vault first: a vault that cannot store leaves no metadata row for a value that is not there.
         try vault.set(companyId: companyId, name: name, value: value)
         let choice = protectShort.map { $0 && value.count < Redactor.minLength }
-        let meta = try writer.write { db in try upsertSecretMeta(db, companyId: companyId, name: name, isTest: isTest, protectShort: choice, now: now) }
+        let meta: SecretMeta
+        do {
+            meta = try writer.write { db in
+                let meta = try upsertSecretMeta(db, companyId: companyId, name: name, isTest: isTest, protectShort: choice, now: now)
+                try learnSaved(db, meta, value: value, vault: vault)
+                return meta
+            }
+        } catch {
+            redactor.unlearn("\(companyId):\(name)")
+            throw error
+        }
         if meta.protectShort, value.count < Redactor.minLength { Redactor.protectShortValues([value]) }
     }
 
@@ -895,6 +954,7 @@ extension Store {
             try forgetGitHubLogins(db, companyId: companyId, ifCredential: name)
             try SecretMeta.filter(Column("companyId") == companyId && Column("name") == name).deleteAll(db)
         }
+        redactor.unlearn("\(companyId):\(name)")
     }
 
     /// Task 9 follow-up (Ruling X8-46, review minor 2): the engine's GitHub login (`githubLogin`) is learned for the token it

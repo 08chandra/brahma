@@ -5,7 +5,9 @@ out.
 
 **Before you start**
 
-1. Open Brahma and look at Settings › Engine. It should say that the engine is running. If it offers **Install**, press
+0. Copy `Brahma.app` to `/Applications` and open that copy. Brahma refuses to run its engine from inside its data folder or the
+   workspaces folder (`~/Brahma`, which on a Mac is also `~/brahma`, so a build in `~/brahma/.build` is refused too).
+1. Look at Settings › Engine. It should say that the engine is running. If it offers **Install**, press
    it, so that the engine also starts when you log in.
 2. Give an agent something that takes a few minutes, and wait until it works.
 3. Keep a Terminal window open. After each step, run these two:
@@ -51,7 +53,8 @@ answers come from Apple's published source, not from a real run, so a difference
 
 1. Have a version of Brahma from before this change installed, with at least one secret stored, and quit it with **Stop
    Engine and Quit**.
-2. Install the new one over it in `/Applications`.
+2. Copy the new `Brahma.app` over it in `/Applications`, and open only that copy.
+3. If you use phone alerts, have them set up with a token or with Pushover.
 
 Always choose **Allow**, never Always Allow: that is what this checks. macOS may want your login password with it. Note the
 name in each question: `brahma` is the engine, `Brahma` is the app.
@@ -60,11 +63,11 @@ name in each question: `brahma` is the engine, `Brahma` is the app.
 | --- | --- | --- |
 | 1 | Open Brahma | One question about `dev.brahma.owner` (the owner key), for Brahma. Until you answer, Settings › Engine says "the engine can't check the owner key". |
 | 2 | Choose **Allow** and wait up to half a minute | The engine starts by itself. Because of your secrets the app shows **Load secrets**. |
-| 3 | Press **Load secrets** and choose **Allow** each time | One question per secret for `brahma`. Then perhaps one per secret for `Brahma`. The message goes away and agents work. |
+| 3 | Press **Load secrets** and choose **Allow** each time | One question per secret for `brahma`, and one for each phone-alert credential. Then one per secret for `Brahma`. The message goes away and agents work. |
 | 4 | Let an agent take a turn that uses Brahma's tools | No question, and `brahma why <company>` names no secret. |
 | 5 | Run `brahma engine restart`, then give an agent something | No question. The secrets are there at once. |
 | 6 | Quit the app and open it again | No question by itself. The app may withhold some text and show **Load secrets**; pressing it asks for `Brahma` only, and agents work on meanwhile. Choose **Deny** once: the text stays withheld, and no secret is shown. |
-| 7 | Save a new secret in the app, then press **Load secrets** | One question for `brahma`, for that secret only. |
+| 7 | In the app, save a new secret, replace an old one, and save your phone-alert credentials again. Give an agent something, and press **Send test** beside the alerts | No question at all, and nothing held. The test alert arrives. |
 | 8 | **The rebuild.** Build and install the app again (`scripts/make-app.sh`), and open it | No question about the owner key, and the engine starts. Agents are held and **Load secrets** is there. |
 | 9 | Press **Load secrets** and choose **Allow** each time | As in step 3, once. |
 | 10 | Run `brahma engine restart` | No question, nothing held. |
