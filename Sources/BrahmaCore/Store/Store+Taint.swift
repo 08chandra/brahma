@@ -27,6 +27,8 @@ extension Store {
         guard let agent = try Agent.fetchOne(db, key: actorId) else { return true }
         if agent.sessionTainted { return true }
         guard let home = dataHome, let flag = TaintFlag.url(home: home, agentId: actorId) else { return false }
+        // (Inside the caller's write: a hook that died since an earlier look has had its call's result read. A look waits, 20 ms, only
+        // for a file made in the last second; so does `currentTaint`.)
         return TaintFlag.exists(flag) || HookCalls.left(home: home, agentId: actorId)
     }
 
@@ -117,11 +119,14 @@ extension Store {
     public func markHeldItemsIfTainted(agentId: String, turnId: String? = nil, heldAtStart: [String] = [], home: URL? = nil,
                                        force: Bool = false) throws {
         if refHooks.failTaintRecords { throw WorkError.conflict("injected: the held items could not be marked") }
+        // The turn is over, so no hook of it can still leave a call behind: read before the write.
+        var unchecked = false
+        if let home = home ?? dataHome { unchecked = HookCalls.left(home: home, agentId: agentId) }
         try writer.write { db in
             guard let agent = try Agent.fetchOne(db, key: agentId) else { return }
             var tainted = agent.sessionTainted || force
             if !tainted, let home = home ?? dataHome, let flag = TaintFlag.url(home: home, agentId: agentId) {
-                tainted = TaintFlag.exists(flag) || HookCalls.left(home: home, agentId: agentId)
+                tainted = TaintFlag.exists(flag) || unchecked
             }
             guard tainted else { return }
             try Store.markHeldItemsTainted(db: db, agentId: agentId)
@@ -344,8 +349,10 @@ extension Store {
     /// that read the row and the flag. Returns it. Throws when the row or the mark could not be read or written (S30): the
     /// caller then keeps the session's taint and the flag file (no `clearTaintIfRequested`), so the next turn is still tainted.
     public func turnEndTaint(agentId: String, home: URL, now: Date = Store.now()) throws -> Bool {
-        try writer.write { db in
-            let flagged = TaintFlag.url(home: home, agentId: agentId).map(TaintFlag.exists) ?? true || HookCalls.left(home: home, agentId: agentId)
+        // The turn is over, so no hook of it can still leave a call behind: read before the write.
+        let unchecked = HookCalls.left(home: home, agentId: agentId)
+        return try writer.write { db in
+            let flagged = TaintFlag.url(home: home, agentId: agentId).map(TaintFlag.exists) ?? true || unchecked
             let row = try Agent.fetchOne(db, key: agentId)
             let tainted = flagged || (row?.sessionTainted ?? true)
             if tainted {
@@ -386,9 +393,19 @@ extension Store {
                 // An agent that is gone needs no mark.
                 guard case StoreError.notFound = error else { failures.append("\(id): \(error)"); continue }
             }
-            for path in left ?? [] { HookCalls.remove(path) }
+            for path in left ?? [] { HookCalls.recorded(path) }
         }
         if !failures.isEmpty { throw PendingTaintError(failures: failures) }
+    }
+
+    /// Engine start: the spare files (`HookCalls`) of agents that are gone or killed are removed, but none that stands for a call.
+    public func removeStaleSpares(home: URL) {
+        for id in HookCalls.readySpares(home: home) {
+            let agent: Agent?
+            // One that cannot be read may still be there.
+            do { agent = try self.agent(id: id) } catch { continue }
+            if agent == nil || agent?.state == .killed { HookCalls.remove(HookCalls.spare(home: home, agentId: id).path) }
+        }
     }
 
     /// Engine start (10b, I2): a flag file a crash left marks its agent's lab.

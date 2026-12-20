@@ -45,6 +45,11 @@ public final class TurnTokenRegistry: EmergencyStopObserver, @unchecked Sendable
         lock.withLock { live[token.value]?.serverTools = [] }
     }
 
+    /// Grants a live token provider-side tools. (X1 grants none: the test of what `markTainted` takes away needs some.)
+    func allowServerTools(_ tools: Set<String>, token: GatewayToken) {
+        lock.withLock { live[token.value]?.serverTools = tools }
+    }
+
     /// Ends a turn's token: new requests are refused at once; in-flight ones get `inFlightGrace`, then are cut.
     public func endTurn(_ token: GatewayToken) {
         let key = token.value

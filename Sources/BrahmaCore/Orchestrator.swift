@@ -500,6 +500,7 @@ public actor Orchestrator {
             // The temporary files a killed hook left are swept first (DB1-R16 wave).
             if let failure = await blocking.run({ () -> String? in
                 PendingTaint.sweepTemporaries(home: paths.home)
+                defer { store.removeStaleSpares(home: paths.home) }
                 do { try store.absorbPendingTaint(home: paths.home, now: now); return nil } catch { return "\(error)" }
             }) { log("could not record a leftover pending taint: \(failure)") }
             // A taint flag file a crash left marks its agent's lab (Task 10b, I2).

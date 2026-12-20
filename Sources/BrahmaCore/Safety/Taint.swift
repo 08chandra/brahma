@@ -63,7 +63,9 @@ public enum TaintPolicy {
         "(^|[^A-Za-z0-9_])gh[[:space:]]",
     ]
 
-    /// The gate a CLI build must pass before a fan-out turn is trusted to report its sub-agents' calls (`hookGate`).
+    /// The gate a CLI build must pass before a fan-out turn is trusted to report its sub-agents' calls (`hookGate`). It shows that
+    /// the hook fires for them, not that every one ran: a hook that never starts, dies before it has made its file or refuses its
+    /// agent leaves no mark for such a call (`HookCalls`).
     public static let postToolGate = "V-1"
 
     /// Pre-taint's source, recorded on the turn.

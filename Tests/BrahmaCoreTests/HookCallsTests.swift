@@ -28,6 +28,8 @@ import Glibc
         }
 
         func fresh(_ a: Agent) throws -> Agent { try #require(try store.agent(id: a.id)) }
+        var paths: BrahmaPaths { BrahmaPaths(home: dir, workspaces: dir.deletingLastPathComponent().appending(path: "ws")) }
+        func tools(_ a: Agent) -> CompanyTools { CompanyTools(store: store, companyId: company.id, agentId: a.id) }
         var files: [String] { (HookCalls.calls(home: dir, agentId: nil) ?? []).map(\.path) }
         func left(_ a: Agent) -> Bool { HookCalls.left(home: dir, agentId: a.id) }
         func decide(_ a: Agent) -> String? {
@@ -117,8 +119,8 @@ import Glibc
         #expect(h.left(h.eng))
     }
 
-    /// No room for the call's file: the spare one becomes it, whatever the call was; without a spare, the flag and the mark; with
-    /// nothing at all the hook fails.
+    /// No room for the call's file: the spare one stands for it with its mode gone (nothing is made and nothing renamed, which a
+    /// full volume refuses both), whatever the call was; without a spare, the flag and the mark; with nothing at all the hook fails.
     @Test func aFullDiskNeverReadsAsClean() throws {
         let h = try Home()
         let noDatabase: (String) throws -> Store = { _ in throw StoreError.newerSchema(unknown: ["vZZ"]) }
@@ -129,14 +131,122 @@ import Glibc
         try FileManager.default.createDirectory(at: flags, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o500])   // exec-bit fixture: a folder that takes nothing new
         defer { chmod(flags.path, 0o700) }   // exec-bit fixture: the same folder, removable again
         guard case .failedClosed = h.hook(Self.bash("ls"), create: Self.full, open: noDatabase) else { Issue.record("read as clean"); return }
-        #expect(h.left(h.eng))
-        // A second call finds no spare, but the first's file stands.
+        #expect(h.left(h.eng)); #expect(!h.left(h.other))
+        let spare = HookCalls.spare(home: h.dir, agentId: h.eng.id).path
+        #expect(h.files == [spare], "nothing was made or renamed")
+        #expect(!HookCalls.prepare(home: h.dir, agentId: h.eng.id), "a turn that starts now starts tainted")
+        // A second call: it stands for both.
         guard case .failedClosed = h.hook(Self.bash("ls"), create: Self.full, open: noDatabase) else { Issue.record("read as clean"); return }
         HookCalls.removeAll(home: h.dir, agentId: h.eng.id)
         #expect(!h.left(h.eng))
         guard case .unrecorded = h.hook(Self.bash("ls"), create: Self.full, open: noDatabase) else { Issue.record("read as recorded"); return }
         guard case .failedClosed = h.hook(Self.bash("ls"), create: Self.full) else { Issue.record("read as clean"); return }
         #expect(try h.fresh(h.eng).sessionTainted, "the database mark")
+    }
+
+    /// The spare is ready again once the mark has landed, at turn end and at engine start, and not before.
+    @Test func theSpareIsReadyAgainOnlyOnceTheMarkLanded() throws {
+        for agentId in [true, false] {
+            let h = try Home()
+            let id = h.eng.id
+            #expect(HookCalls.prepare(home: h.dir, agentId: id)); #expect(HookCalls.leaveSpare(home: h.dir, agentId: id))
+            try h.store.writer.write { try $0.execute(sql: "CREATE TRIGGER no_taint BEFORE UPDATE ON agent BEGIN SELECT RAISE(ABORT, 'no'); END") }
+            #expect(throws: (any Error).self) { try h.store.absorbPendingTaint(home: h.dir, agentId: agentId ? id : nil) }
+            h.store.removeStaleSpares(home: h.dir)
+            #expect(h.left(h.eng))
+            try h.store.writer.write { try $0.execute(sql: "DROP TRIGGER no_taint") }
+            try h.store.absorbPendingTaint(home: h.dir, agentId: agentId ? id : nil)
+            #expect(try h.fresh(h.eng).taintSources.contains(TaintPolicy.uncheckedSource))
+            #expect(!h.left(h.eng)); #expect(HookCalls.readySpares(home: h.dir) == [id]); #expect(HookCalls.prepare(home: h.dir, agentId: id))
+        }
+    }
+
+    /// Engine start removes the spares of agents that are gone or killed, and none that stands for a call.
+    @Test func sparesOfAgentsThatAreGoneAreRemoved() throws {
+        let h = try Home()
+        for id in [h.eng.id, h.other.id, "gone", "gone-full"] { #expect(HookCalls.prepare(home: h.dir, agentId: id)) }
+        #expect(HookCalls.leaveSpare(home: h.dir, agentId: "gone-full"))
+        try h.store.writer.write { try $0.execute(sql: "UPDATE agent SET state = 'killed' WHERE id = ?", arguments: [h.other.id]) }
+        h.store.removeStaleSpares(home: h.dir)
+        #expect(HookCalls.readySpares(home: h.dir) == [h.eng.id]); #expect(HookCalls.left(home: h.dir, agentId: "gone-full"))
+    }
+
+    /// Each place that decides on taint, with a call left behind and no flag: what it says with the file and without it.
+    struct Reader: Sendable, CustomTestStringConvertible {
+        let testDescription: String
+        let says: @Sendable (Home) throws -> Bool
+        init(_ name: String, _ says: @escaping @Sendable (Home) throws -> Bool) { testDescription = name; self.says = says }
+    }
+    static let readers: [Reader] = [
+        Reader("writesTainted") { h in try h.store.writer.read { try h.store.writesTainted(db: $0, actorId: h.eng.id) } },
+        Reader("markHeldItemsIfTainted") { h in
+            let item = try h.store.createWorkItem(companyId: h.company.id, by: .owner, draft: WorkItemDraft(type: .task, title: "held"))
+            try h.store.markHeldItemsIfTainted(agentId: h.eng.id, heldAtStart: [item.id])
+            return try #require(try h.store.workItem(id: item.id)).taintedOrigin
+        },
+        Reader("turnEndTaint") { h in try h.store.turnEndTaint(agentId: h.eng.id, home: h.dir) },
+        Reader("refuseActiveSessions") { h in
+            do { try LabProvenance.refuseActiveSessions(store: h.store, paths: h.paths, companies: [h.company]); return false } catch is LabProvenance.ClearRefused { return true }
+        },
+        Reader("currentTaint") { h in try h.store.currentTaint(agentId: h.eng.id, paths: h.paths) == TaintPolicy.uncheckedSource },
+        Reader("request_human_task") { h in
+            do {
+                _ = try h.tools(h.eng).call(name: "request_human_task", arguments: ["title": .string("x"), "reason": .string("r"),
+                                                                                    "steps": .array([.string("do it")])]).text
+                return false
+            } catch let e as ToolError { return e.message == HumanTaskPolicy.taintedRefusal }
+        },
+        Reader("callerTaint") { h in if case .tainted(let why) = h.tools(h.eng).callerTaint { return why == TaintPolicy.uncheckedSource }; return false },
+        Reader("refuseUnderTaint") { h in h.decide(h.eng) == TaintPolicy.refusal(tool: "decide", source: TaintPolicy.uncheckedSource) },
+        Reader("PreToolHook") { h in PreToolHook.Context.tainted(flagFile: nil, database: h.db, agentId: h.eng.id) },
+    ]
+
+    @Test(arguments: readers) func everyReaderCountsACallLeftBehind(_ reader: Reader) throws {
+        let clean = try Home()
+        #expect(try !reader.says(clean), "clean")
+        let h = try Home()
+        close(try #require(HookCalls.begin(home: h.dir, agentId: h.eng.id)).fd)
+        #expect(try reader.says(h), "a call left behind")
+        let others = try Home()
+        close(try #require(HookCalls.begin(home: others.dir, agentId: others.other.id)).fd)
+        #expect(try !reader.says(others) || reader.testDescription == "refuseActiveSessions", "another agent's (the owner's clear asks for the whole company)")
+    }
+
+    /// The reader in the engine's event loop: a gateway turn's grant loses the provider's own tools as soon as the stream moves.
+    @Test func aGatewayTurnLosesTheProvidersTools() async throws {
+        let rig = try await GatewayTurnTests.Rig()
+        defer { Task { await rig.stop() } }
+        let (c, eng) = try rig.company(.apiKey)
+        let start = Gate(), end = Gate()
+        rig.world.fake.script("eng", FakeTurnRunner.Script(gate: start, pauseAfter: 1, pauseGate: end))
+        try rig.world.dm(c, eng)
+        let token = try #require(try await rig.launch(eng, count: 1).gateway).token
+        let registry = rig.gateway.registry
+        registry.allowServerTools(["web_search_20250305"], token: token)
+        #expect(registry.admit(token.value)?.serverTools.isEmpty == false)
+        close(try #require(HookCalls.begin(home: rig.world.paths.home, agentId: eng.id)).fd)
+        start.open()
+        #expect(await eventually(within: 60) { registry.admit(token.value)?.serverTools.isEmpty == true }, "still granted while the turn runs")
+        end.open()
+        try await rig.settle()
+    }
+
+    /// The reader before an Ultra launch: a call left behind since admission refuses the run, uncharged.
+    @Test func anUltraRunIsRefused() async throws {
+        let u = try UltraWorld(tag: "anUltraRunIsRefused")
+        try u.approveRun()
+        let (home, id) = (u.world.paths.home, u.eng.id)
+        let usage = try #require(u.world.fake.controlResponder)
+        // (The usage is asked for at admission, whose own check reads the agent's row.)
+        u.world.fake.controlResponder = { a, b in
+            if let call = HookCalls.begin(home: home, agentId: id) { close(call.fd) }
+            return usage(a, b)
+        }
+        u.world.fake.script(u.eng.name, FakeTurnRunner.Script())
+        try await u.runToUltraTurn()
+        let t = try u.lastTurn()
+        #expect(t.mode != "ultra"); #expect(t.modeReason?.contains("Ultra not admitted: the session read outside content") == true)
+        #expect(try u.store.ultraReservations(companyId: u.company.id).isEmpty, "released uncharged")
     }
 
     /// Neither the flag nor the mark could be written for a call that read something: its own file is the record.

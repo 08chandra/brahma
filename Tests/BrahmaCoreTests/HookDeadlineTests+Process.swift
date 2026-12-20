@@ -7,20 +7,21 @@ import Glibc
 #endif
 @testable import BrahmaCore
 
-/// The built `brahma hook post-tool` killed, crashed and hanging (process tier). What the files mean: `HookCallsTests`.
+/// The built `brahma hook post-tool` killed, crashed and hanging, and `pre-tool` hanging (process tier). What the files mean:
+/// `HookCallsTests`.
 @Suite(.scratch, .serialized, .processTier) struct HookDeadlineProcessTests {
     typealias Home = HookCallsTests.Home
 
     /// A hook whose input is still open: it has made its call's file and waits.
     private struct Hook {
         let process = Process()
-        let input = Pipe(), errors = Pipe()
+        let input = Pipe(), errors = Pipe(), output = Pipe()
 
-        init(_ h: Home, _ agent: Agent) throws {
+        init(_ h: Home, _ agent: Agent, pre: Bool = false) throws {
             process.executableURL = brahmaExecutableURL()
-            process.arguments = ["hook", "post-tool", "--db", h.db, "--agent", agent.id]
+            process.arguments = ["hook"] + (pre ? ["pre-tool", "--mode", "ultra", "--subagents"] : ["post-tool"]) + ["--db", h.db, "--agent", agent.id]
             process.environment = cliEnvironment(home: h.dir)
-            process.standardInput = input; process.standardOutput = FileHandle.nullDevice; process.standardError = errors
+            process.standardInput = input; process.standardOutput = output; process.standardError = errors
             try process.run()
         }
 
@@ -41,6 +42,18 @@ import Glibc
         #expect(!h.left(h.eng))
         #expect(try hook.finish(HookCallsTests.bash("ls")) == 0)
         #expect(h.files.isEmpty); #expect(!(try h.fresh(h.eng).sessionTainted))
+    }
+
+    /// At the end of a turn a hook that ends cleanly while it is waited for leaves nothing to count.
+    @Test func aHookThatEndsWhileWaitedForIsNotCounted() async throws {
+        let h = try Home()
+        let hook = try Hook(h, h.eng)
+        #expect(await eventually { h.files.count == 1 })
+        let (dir, id) = (h.dir, h.eng.id)
+        let waiting = Task.detached { HookCalls.settled(home: dir, agentId: id, within: 30) }   // scope-escape: reads this test's own folder
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(try hook.finish(HookCallsTests.bash("ls")) == 0)
+        #expect(await waiting.value == [])
     }
 
     /// Killed, and a crash, before the input was read: the agent reads as tainted at once. Beside it a second call that ends

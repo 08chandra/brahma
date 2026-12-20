@@ -805,7 +805,9 @@ self-granting.
 #### 4.8.4 Prompt-injection taint **[call, edge case S-1; 5L T10]**
 - External content (WebFetch/WebSearch, inbound mail/social, browser pages,
   tickets) is quoted and labelled untrusted. A PostToolUse hook marks the
-  session tainted **before** the model sees the result (fails closed); the MCP
+  session tainted **before** the model sees the result (fails closed, except
+  that a sub-agent's call goes unrecorded when the hook never starts, is killed
+  in its first moments, or refuses because it names another agent); the MCP
   server then refuses high-risk tools (`decide`, `review`, `request_access`,
   `use_secret`, `request_from_owner`, send/post/spend) until a fresh session.
   Tool classification is an allowlist of taint-safe tools; everything else is
