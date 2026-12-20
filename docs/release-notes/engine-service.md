@@ -25,6 +25,15 @@
   committed or landed unverified. But in one place Brahma could take the main checkout for clean and reset it without first
   saving uncommitted work, and a shared file could be pinned as an empty one. The engine had to be within one open file of its
   limit at that very moment. We know of no case where it happened.
+- **A restore after an interrupted one could miss entries.** When a restore was cut off, what it left beside its working copy
+  could be read into the next one, which then came out with older content and still passed its check. A restore that did not
+  finish also looked finished. Now Brahma stays stopped, says so, and shows the command that repeats it. `brahma resume`
+  waits for that, unless you add `--anyway`.
+- **Restoring the oldest copy made before a restore deleted it.** Brahma saves your data before each restore and keeps the
+  newest five of these copies. Making the new one removed the oldest, even when that was the one you were restoring.
+- **Deeply nested data from an agent could stop the engine.** Less than a kilobyte of it was enough. Brahma now refuses such
+  data unread. A turn that sends it ends as failed, its session counts as one that read outside content, and after three failed
+  turns in a row the agent waits for you.
 
 ## Known limits
 
@@ -42,6 +51,9 @@
 - **After each update** macOS asks about your secrets again, until Brahma is signed with an Apple Developer ID.
 - **A locked or sleeping Mac:** agents stop while it sleeps. On your own Claude subscription they also wait after 30 minutes
   without you, unless you allowed it for the company.
+- **The cost of a turn stopped for deeply nested data is not booked.** It is missing from the company's spending.
+- **A turn that keeps failing for another reason** is tried again without end, at most half an hour apart, and without
+  a notice.
 - **Not yet seen on a real Mac by us:** the steps in your checklist, above all the Keychain's questions and the logout.
 
 ## Tests
