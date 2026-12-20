@@ -375,13 +375,13 @@ struct ServiceLifecycleTests {
         config.lockRetryFirst = .seconds(600); config.lockRetryMax = .seconds(600)
         h.start(deps, config: config)
         try await h.waitFor { if case .failed = $0 { true } else { false } }
-        let client = h.client(), asking = ContinuousClock.now
+        let client = h.client(), asking = AwakeTime.now
         // Who only watches hears of `failed` once, however often it is read again because someone asks.
         let watcher = h.client(), heard = Recorder<ServiceState>(), events = await watcher.events([.state])
         let watching = Task { for await event in events { if case .state(let state) = event { heard.append(state) } } }
         defer { watching.cancel() }
         for _ in 0..<20 { _ = try await client.status() }
-        let most = 2 + Int((ContinuousClock.now - asking) / ServiceCore.ownerKeyReadGap)
+        let most = 2 + Int((AwakeTime.now - asking) / ServiceCore.ownerKeyReadGap)
         #expect(reads.values.count <= most, "\(reads.values.count) reads")
         let before = reads.values.count
         for _ in 0..<600 where reads.values.count < before + 2 {
