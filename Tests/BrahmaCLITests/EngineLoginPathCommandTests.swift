@@ -58,6 +58,12 @@ extension EngineServeCommandTests {
         // Refused outside in-process tests, so the vault does not open (no Keychain is involved; `runBrahma` insists on
         // the file store, so this one run is started directly).
         env["BRAHMA_SECRET_STORE"] = "memory"
+        // Inside a turn the same start is refused for the turn, before any store is opened, and leaves the app nothing to read.
+        var turn = env
+        turn["BRAHMA_TURN_MARK"] = "a-turn"
+        let inside = try run(brahmaExecutableURL().path, ["engine", "serve", "--unmanaged", "--skip-doctor"], env: turn)
+        #expect(inside.status == 0 && inside.stderr.contains("inside an agent turn") && !inside.stderr.contains("did not open"), "\(inside.stderr)")
+        #expect(ServiceRefusal.latest(paths) == nil, "a turn writes no refusal")
         let served = try run(brahmaExecutableURL().path, ["engine", "serve", "--unmanaged", "--skip-doctor"], env: env)
         #expect(served.status == 0, "a refusal, not a crash: \(served.stderr)")
         #expect(served.stderr.contains("did not open"), "\(served.stderr)")
