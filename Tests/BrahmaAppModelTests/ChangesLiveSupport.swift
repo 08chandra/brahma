@@ -29,6 +29,8 @@ final class LiveHarness: @unchecked Sendable {
         store.refHooks.setBoardRaw { try source.read(companyId: $0, key: $1, compare: $2, counted: false) }
         engine = LiveChanges(store: store, interval: Self.cadence, idle: Self.cadence, clock: loopClock,
                              source: { companyId, key, compare, _ in try source.read(companyId: companyId, key: key, compare: compare) })
+        // A model a test leaves behind may still read: its git would make the data home's `tmp` again after the test's end.
+        ScratchScope.current?.atEnd { await source.close() }
     }
 
     /// The model's sleeps: on `modelClock`.
@@ -110,6 +112,7 @@ final class ScriptedChanges: @unchecked Sendable {
     private var slots: [String: Slot] = [:]
     private var live: ((String, String, CompareMode) throws -> RawChanges)?
     private var count = 0
+    private var closed = false, reading = 0
 
     /// Readings so far (every call of the source, failures included).
     var reads: Int { lock.withLock { count } }
@@ -138,8 +141,15 @@ final class ScriptedChanges: @unchecked Sendable {
             return (slot.raw.map { .success($0) }, live)
         }
         if let scripted { return try scripted.get() }
-        guard let fallback else { throw WorkError.notFound(Store.refUnavailable) }
+        guard let fallback, lock.withLock({ if !closed { reading += 1 }; return !closed }) else { throw WorkError.notFound(Store.refUnavailable) }
+        defer { lock.withLock { reading -= 1 } }
         return try fallback(companyId, key, compare)
+    }
+
+    /// The test is over: no real reading starts any more, and the ones at work have ended.
+    func close() async {
+        lock.withLock { closed = true }
+        while lock.withLock({ reading > 0 }) { try? await Task.sleep(for: .milliseconds(10)) }
     }
 
     private static func id(_ key: String, _ compare: CompareMode) -> String { "\(key)|\(compare)" }

@@ -43,13 +43,20 @@ enum AppWorktreeTestHelper {
         return nil
     }()
 
+    /// One for the process, as the core tests': a store asks for its helper on whatever thread needs it first, often an engine's,
+    /// which belongs to no test. Each call makes a directory of its own inside.
+    static let home: URL = {
+        let url = Scratch.root.appending(path: "preview-helper", directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return URL(fileURLWithPath: SandboxPath.resolve(url.path), isDirectory: true)
+    }()
+
     static func client(for store: Store) -> HelperClient {
         let transport = AppInProcessHelperTransport(engineGit: engineGit, workspaces: {
             var map: [String: URL] = [:]
             for company in (try? store.companies()) ?? [] { map[company.id] = URL(fileURLWithPath: company.workspacePath, isDirectory: true) }
             return map
         })
-        let home = (try? Scratch.homeDir()) ?? URL(fileURLWithPath: "/nonexistent-brahma-helper-home")
         return HelperClient(transport: transport, home: home, pool: HelperPool(), gate: { _ in .allow((), because: "test") },
                             limits: { HelperLimits.forOp($0) }, log: { _ in }, gitCandidates: { engineGit.map { [$0] } ?? [] })
     }
