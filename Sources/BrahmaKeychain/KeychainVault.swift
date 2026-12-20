@@ -148,21 +148,18 @@ public enum KeychainTrust {
 
 #if canImport(Security)
 /// A generic-password Keychain item per secret: service `dev.brahma.secrets`, account `<companyId>:<name>`,
-/// `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`. Every Security call goes through `sec`, so `KeychainAccessLog`
-/// counts it and the tests' trap catches it.
+/// `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`.
 ///
-/// Access control: each item is created with `SecAccessCreate` and an EXPLICIT trusted-application list
-/// (`SecTrustedApplicationCreateFromPath`) holding only the running Brahma binary and its sibling (`KeychainTrust`), so the
-/// app, the CLI and the per-turn `brahma mcp` read it without a prompt, and every other program (`/usr/bin/security`, an
-/// agent's own tools) gets the system prompt instead of the value. Residual risk (README: "Keychain asks once per app
-/// build to allow access"): a trusted entry pins the binary's code identity; an unsigned or ad-hoc-signed binary that is
-/// rebuilt or re-signed is a different application, so macOS asks once per item per binary build (and only the binaries
-/// on the list of the build that last wrote the item are trusted) until "Always Allow" adds it.
+/// Access control: each item is created with an EXPLICIT list of programs holding only the running Brahma binary and its
+/// sibling (`KeychainTrust`), and macOS also ties it to the build that added it (`KeychainItems`). So the build of `brahma`
+/// that stored a secret (the CLI, the engine and the per-turn `brahma mcp` are one binary) reads it without a question, and
+/// every other program (`/usr/bin/security`, an agent's own tools), the Brahma app and a rebuilt `brahma` gets the system
+/// prompt instead of the value. A build signed with an Apple Developer ID would be known by its team instead of by each
+/// build, which should end the questions after an update; not yet tried.
 ///
-/// Reads are NON-interactive unless the vault was made `interactive` (explicit owner actions only): the query carries
-/// `kSecUseAuthenticationUIFail` and user interaction is switched off around the read (`SecKeychainSetUserInteractionAllowed`,
-/// restored after, under a process-wide lock), so a read that would prompt fails with errSecInteractionNotAllowed, a
-/// per-secret failure the redactor retries with backoff. No background read can raise a dialog or block on one.
+/// Reads are NON-interactive unless the vault was made `interactive` (explicit owner actions only): a read that would prompt
+/// fails with errSecInteractionNotAllowed, a per-secret failure the redactor retries with backoff. No background read can
+/// raise a dialog or block on one.
 ///
 /// Replacing a value deletes the old item and adds a new one with the current trusted list, never an in-place update: that
 /// also replaces an item written by older code whose access list trusted any application, and changing an existing
@@ -172,60 +169,66 @@ public struct KeychainVault: SecretVault {
     public static let service = "dev.brahma.secrets"
 
     private let trustedPaths: @Sendable () -> [String]
+    private let items: any KeychainItems
     public let interactive: Bool
 
-    /// Serializes reads, because the user-interaction switch is process-wide.
-
     public init(interactive: Bool = false) {
+        self.init(interactive: interactive, items: SystemKeychainItems()) { KeychainTrust.trustedApplicationPaths() }
+    }
+
+    init(interactive: Bool, items: any KeychainItems, trustedPaths: @escaping @Sendable () -> [String]) {
         self.interactive = interactive
-        trustedPaths = { KeychainTrust.trustedApplicationPaths() }
+        self.items = items
+        self.trustedPaths = trustedPaths
     }
 
     /// Background readers (the push dispatcher) hold this: the same items, read without ever prompting.
-    public func nonInteractive() -> any SecretVault { interactive ? KeychainVault(interactive: false) : self }
-
-    /// Every Security framework call goes through here so `KeychainAccessLog` sees it, under `KeychainInteraction.lock`.
-    private func sec<T>(_ call: String, _ body: () -> T) -> T {
-        KeychainAccessLog.record(call)
-        return KeychainInteraction.lock.withLock { body() }
+    public func nonInteractive() -> any SecretVault {
+        interactive ? KeychainVault(interactive: false, items: items, trustedPaths: trustedPaths) : self
     }
 
-    private func query(_ companyId: String, _ name: String) -> [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: Self.service,
-         kSecAttrAccount as String: "\(companyId):\(name)"]
-    }
+    private func account(_ companyId: String, _ name: String) -> String { "\(companyId):\(name)" }
+    private func access(_ name: String) -> KeychainItemAccess { .programs(trustedPaths(), label: "Brahma secret \(name)") }
 
     public func value(companyId: String, name: String) throws -> String? {
-        var q = query(companyId, name)
-        q[kSecReturnData as String] = true
-        q[kSecMatchLimit as String] = kSecMatchLimitOne
-        if !interactive { q[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUIFail }
-        var out: CFTypeRef?
-        let status: OSStatus = KeychainInteraction.lock.withLock {
-            guard !interactive else { return sec("SecItemCopyMatching") { SecItemCopyMatching(q as CFDictionary, &out) } }
-            var allowed: DarwinBoolean = true
-            _ = sec("SecKeychainGetUserInteractionAllowed") { SecKeychainGetUserInteractionAllowed(&allowed) }
-            _ = sec("SecKeychainSetUserInteractionAllowed") { SecKeychainSetUserInteractionAllowed(false) }
-            defer { _ = sec("SecKeychainSetUserInteractionAllowed") { SecKeychainSetUserInteractionAllowed(allowed.boolValue) } }
-            return sec("SecItemCopyMatching") { SecItemCopyMatching(q as CFDictionary, &out) }
-        }
-        if status == errSecItemNotFound { return nil }
+        try read(companyId, name, interactive: interactive)
+    }
+
+    private func read(_ companyId: String, _ name: String, interactive: Bool) throws -> String? {
+        let found = items.data(service: Self.service, account: account(companyId, name), interactive: interactive)
+        if found.status == errSecItemNotFound { return nil }
         // A read that would have prompted (background), a denied prompt, or a cancelled one (`errSecUserCanceled`, -128): the
         // owner's permission is what is missing, so the hold text points at `brahma secret load` / Load secrets.
-        if status == errSecInteractionNotAllowed || status == errSecAuthFailed || status == errSecUserCanceled { throw SecretError.needsPermission }
-        guard status == errSecSuccess, let data = out as? Data else { throw SecretError.vaultFailed("read failed (OSStatus \(status))") }
+        if isPermissionRefusal(found.status) { throw SecretError.needsPermission }
+        guard found.status == errSecSuccess, let data = found.data else { throw SecretError.vaultFailed("read failed (OSStatus \(found.status))") }
         return try SecretValue.decode(data)
+    }
+
+    /// A quiet read first: one that works needs nothing more. Otherwise the owner is asked, and the item is stored again as
+    /// this build's own. Between the delete and the add the value is in memory only, so the add is tried several times.
+    public func valueAsOwner(companyId: String, name: String) throws -> OwnerSecretRead? {
+        do { return try read(companyId, name, interactive: false).map { OwnerSecretRead(value: $0) } } catch SecretError.needsPermission where interactive {}
+        guard let value = try read(companyId, name, interactive: true) else { return nil }
+        do { try items.validate(access(name)) } catch {
+            return OwnerSecretRead(value: value, problem: "it was read, but Brahma could not store it as its own (\(error)), so macOS will ask again")
+        }
+        let removed = items.remove(service: Self.service, account: account(companyId, name))
+        guard removed.status == errSecSuccess else {
+            return OwnerSecretRead(value: value, problem: "it was read, but macOS kept the old Keychain item (OSStatus \(removed.status)), so it will ask again")
+        }
+        if let why = items.addFirmly(service: Self.service, account: account(companyId, name), data: Data(value.utf8), generic: nil,
+                                     access: access(name)) {
+            return OwnerSecretRead(value: value, problem: "macOS did not store \(name) again after it was read (\(why)), so IT IS NO LONGER IN THE "
+                                       + "KEYCHAIN: set it again with brahma secret set")
+        }
+        return OwnerSecretRead(value: value)
     }
 
     public func set(companyId: String, name: String, value: String) throws {
         // The access list first: if it cannot be built, the old item is left alone.
-        let access = try makeAccess(label: "Brahma secret \(name)")
+        try items.validate(access(name))
         let hadOld = try removeItems(companyId: companyId, name: name)
-        var add = query(companyId, name)
-        add[kSecValueData as String] = Data(value.utf8)
-        add[kSecAttrAccess as String] = access
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        let status = sec("SecItemAdd") { SecItemAdd(add as CFDictionary, nil) }
+        let status = try items.add(service: Self.service, account: account(companyId, name), data: Data(value.utf8), generic: nil, access: access(name))
         guard status == errSecSuccess else {
             throw SecretError.vaultFailed("add failed (OSStatus \(status))" + (hadOld ? "; the previous value was removed, set it again" : ""))
         }
@@ -235,40 +238,11 @@ public struct KeychainVault: SecretVault {
         _ = try removeItems(companyId: companyId, name: name)
     }
 
-    /// The trusted-application access list for a new item. Throws rather than ever passing nil or an empty list.
-    func makeAccess(label: String) throws -> SecAccess {
-        let paths = trustedPaths()
-        guard !paths.isEmpty else { throw SecretError.vaultFailed("the running executable could not be identified for the access list") }
-        var apps: [SecTrustedApplication] = []
-        for path in paths {
-            var app: SecTrustedApplication?
-            let status = sec("SecTrustedApplicationCreateFromPath") { SecTrustedApplicationCreateFromPath(path, &app) }
-            guard status == errSecSuccess, let app else {
-                throw SecretError.vaultFailed("the access list could not be built for \(path) (OSStatus \(status))")
-            }
-            apps.append(app)
-        }
-        var access: SecAccess?
-        let status = sec("SecAccessCreate") { SecAccessCreate(label as CFString, apps as CFArray, &access) }
-        guard status == errSecSuccess, let access else { throw SecretError.vaultFailed("the access list could not be created (OSStatus \(status))") }
-        return access
-    }
-
-    /// Deletes every item for the secret. `SecItemDelete` fails with errSecInvalidOwnerEdit for an item the other binary
-    /// (app vs CLI) created; the legacy per-item delete does not check the owner. Returns whether there was one.
+    /// Deletes every item for the secret. Returns whether there was one.
     private func removeItems(companyId: String, name: String) throws -> Bool {
-        var q = query(companyId, name)
-        q[kSecReturnRef as String] = true
-        q[kSecMatchLimit as String] = kSecMatchLimitAll
-        var out: CFTypeRef?
-        let status = sec("SecItemCopyMatching") { SecItemCopyMatching(q as CFDictionary, &out) }
-        if status == errSecItemNotFound { return false }
-        guard status == errSecSuccess, let items = out as? [AnyObject] else { throw SecretError.vaultFailed("lookup failed (OSStatus \(status))") }
-        for item in items {
-            let s = sec("SecKeychainItemDelete") { SecKeychainItemDelete(item as! SecKeychainItem) }
-            guard s == errSecSuccess else { throw SecretError.vaultFailed("delete failed (OSStatus \(s))") }
-        }
-        return !items.isEmpty
+        let removed = items.remove(service: Self.service, account: account(companyId, name))
+        guard removed.status == errSecSuccess else { throw SecretError.vaultFailed("delete failed (OSStatus \(removed.status))") }
+        return removed.found
     }
 }
 #endif

@@ -142,10 +142,10 @@ enum EngineCLI {
 
 /// The LaunchAgent's program: the service in the foreground, until it stops (spec §6.4).
 enum EngineServeError: Error, CustomStringConvertible {
-    case secretsHeld([String])
+    case secretsHeld([(name: String, reason: String)])
     var description: String {
         switch self {
-        case .secretsHeld(let names): "it still can't read " + names.joined(separator: ", ")
+        case .secretsHeld(let failed): "it still can't read " + failed.map { "\($0.name) (\($0.reason))" }.joined(separator: ", ")
         }
     }
 }
@@ -220,14 +220,14 @@ struct EngineServe: AsyncParsableCommand {
     }
 
     /// The app's Load secrets (`LoadSecrets(interactive: true)`, spike 3): the interactive store, so macOS may ask the owner to
-    /// allow `brahma` to read each item (Always Allow: with Allow only this process holds the values, until it stops, and each
-    /// turn's `brahma mcp` is held; see `SecretGroup.Load`); otherwise the background store. Throws naming what it
-    /// still can't read (the names only), so the app says so.
+    /// allow `brahma` to read each item (Allow is enough: the item is stored again as `brahma`'s own, which each turn's
+    /// `brahma mcp` reads too); otherwise the background store. Throws naming what it still can't read and why (never a value),
+    /// so the app says so.
     static func loadSecrets(store: Store, interactive: Bool, background: any SecretVault) throws {
         let vault = interactive ? try resolvedSecretVault(interactive: true) : background
         let result = try store.ownerLoadSecrets(vault: vault)
         guard result.failed.isEmpty else {
-            throw EngineServeError.secretsHeld(result.failed.map(\.name))
+            throw EngineServeError.secretsHeld(result.failed)
         }
     }
 

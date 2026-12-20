@@ -641,7 +641,7 @@ Every owner-only step, in the order needed. "OWN-n" is referenced from the unit 
 | # | Step | Needed by | When |
 |---|---|---|---|
 | OWN-0 | ~~Answer section 10's open questions (Q1–Q5).~~ Done 2026-12-15. | — | done |
-| OWN-1 | SVC-9 live check: quit the app, the engine keeps running; answer the Keychain dialog from the service with **Allow** (not Always Allow). | SVC-9 | end of Phase 1 |
+| OWN-1 | SVC-9 live check: quit the app, the engine keeps running; answer the Keychain dialog from the service with **Allow** (Always Allow is never needed); then the Keychain section of `docs/owner-checks/quit-and-logout.md`, with a rebuild. | SVC-9 | end of Phase 1 |
 | OWN-2 | Confirm or override the controller's lease ruling for `HoldForUpgrade` (default: 10 min lease). | SVC-6 | Phase 1 (optional) |
 | OWN-3 | **X8a-0 boot probes** (VM inventory §6): download the Containerization kernel (`kata-static-3.17.0-arm64.tar.xz`, record sha256) and build `vminitd`, or run Apple's `container` CLI once; boot the scratch spike; run it under `sandbox-exec` (decides stop rule ii); `claude -p` in the guest through a vsock relay (stop rule i); virtiofs on a 10k-file repo; ext4 home volume. Write `docs/research/x8a-0-probes.md`. | VM-5, VM-6 | **can start now**, during Phase 1 |
 | OWN-4 | Approve the first Linux image build (download + disk size shown). | VM-4/VM-6 | Phase 2 |

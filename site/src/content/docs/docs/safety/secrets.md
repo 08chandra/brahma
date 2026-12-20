@@ -19,11 +19,15 @@ The **owner key** is different. It is a file only you hold, and every owner-writ
 
 **Background reads never prompt.** The engine, `brahma mcp`, other CLI commands and app launch read secrets non-interactively. A read that needs your permission fails, is retried with backoff (`5` s doubling to `5` min) and pauses agents, and Brahma posts one notice: "Secrets need your permission". Run `brahma secret load` (or press **Load secrets** in the app) to allow access.
 
-**Answer "Always Allow" for `brahma`.** "Allow" covers one read, by one process. With `brahma secret load` that process is the command itself, and the value never reaches the engine. With **Load secrets** it is the engine, which keeps the value in memory until it stops; but every turn's `brahma mcp` is a new process that reads the secrets for itself, and the engine reads a deploy token or a model provider's key from the Keychain each time it needs one. None of these can ask you, so after "Allow" agents are soon held again. When **Load secrets** also asks for Brahma, the app, "Allow" lasts until you quit the app.
+**Choose "Allow".** To macOS, every rebuilt or updated `brahma` is a new program that may not read what an earlier one stored. When you press **Load secrets**, or run `brahma secret load`, macOS asks once per secret. Choose **Allow**: `brahma` reads the secret once and stores it again as its own. The engine and every turn then read it without asking until Brahma is rebuilt or updated. "Always Allow" is never needed for that. A secret you save in the app is the app's to macOS, so `brahma` asks for it once too.
 
-**What "Always Allow" exposes.** This build of `brahma` then reads that secret without asking, whoever starts it, until you set the secret again or remove it. It is the trust every build has for the secrets it stored itself. Builds from `scripts/make-app.sh` are not signed with the hardened runtime, which is what stops another program running as you from loading its own code into them. So treat the secret as readable by programs that run as you, including an agent's shell on Workspace or Full. Sandboxed agents cannot reach the Keychain.
+If macOS does not let `brahma` store a secret again, Brahma tries several times, then says so and names the secret. It may then be gone from the Keychain: set it again with `brahma secret set`.
 
-**Without "Always Allow".** If you have the value at hand, store it again with `brahma secret set`. That replaces the Keychain item and its list, so only the current build and its app are trusted, and earlier builds no longer are.
+**The app may ask once for itself.** After `brahma`, **Load secrets** can also ask for Brahma, the app. Choose "Allow" there too. The answer holds until you quit the app and only affects what the app can hide in its own display. If you refuse, the app withholds the text it cannot check, and agents work on.
+
+**What a stored secret is exposed to.** The build of `brahma` that stored a secret reads it without asking, whoever starts it. Builds from `scripts/make-app.sh` are not signed with the hardened runtime, which is what stops another program running as you from loading its own code into them. So treat the secret as readable by programs that run as you, including an agent's shell on Workspace or Full. Sandboxed agents cannot reach the Keychain.
+
+**Builds signed with an Apple Developer ID.** macOS knows such a build by its developer and not by each build, which should end these repeated questions. It is not yet tried.
 
 **Nothing runs until every secret has loaded.** The engine starts no turns, checks or merges; `brahma mcp` refuses tool calls ("secrets are not loaded yet; try again shortly"); text writes fail instead of storing unredacted text. Read-only CLI commands never read secrets.
 
@@ -52,7 +56,7 @@ An engine banner with **Load secrets** appears while the app cannot read every s
 
 ## What it does not do
 
-- **The Keychain asks once per item per binary build.** A rebuilt or re-signed binary is a new application to macOS, and only the binaries trusted by the build that last wrote an item can read it. After a rebuild, run `brahma secret load` and answer **Always Allow** for each secret, or set each one again.
+- **The Keychain asks once per item per binary build.** A rebuilt or re-signed binary is a new application to macOS, and only the binaries trusted by the build that last wrote an item can read it. After a rebuild or an update, press **Load secrets** or run `brahma secret load`, and choose **Allow** for each secret.
 - **The owner key and the turn token are a deterrent, not a security boundary on their own.** The Sandboxed profile denies agents the data home and the Keychain. On the Workspace and Full profiles an agent's shell can read the key, the hash and the MCP configs, or fake a TTY with `script`.
 - **A test key does reach the agent.** It is in the environment of every turn and check for the item, for as long as the agent holds it. Create test keys for test accounts only.
 - **Redaction covers what the engine stores.** The `claude` CLI keeps its own unredacted copy of each session transcript under `~/.claude/projects`.

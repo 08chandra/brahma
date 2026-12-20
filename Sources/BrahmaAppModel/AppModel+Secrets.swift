@@ -18,9 +18,10 @@ extension AppModel {
     }
 
     /// The owner's explicit "Load secrets" (spike 3): the engine service reads every secret with the interactive store, so
-    /// macOS may ask to allow access to `brahma` (answer Always Allow: each turn's `brahma mcp` reads for itself); then this
-    /// app's own store reloads, and only when it still can't read them does the app read with its own interactive store
-    /// (macOS may ask once more, for Brahma).
+    /// macOS may ask to allow access to `brahma` (Allow is enough: it stores the item again as its own, which each turn's
+    /// `brahma mcp` reads too); then this app's own store reloads, and only when it still can't read them does the app read
+    /// with its own interactive store (macOS may ask once more, for Brahma). That answer holds until the app quits and only
+    /// affects what the app can hide in its own display: refused, the app goes on withholding what it can't check.
     static let secretsLoadInProgress = "Loading the secrets is already in progress. macOS may be waiting for you to answer its Keychain dialog."
 
     public func loadSecrets() async {
@@ -45,7 +46,7 @@ extension AppModel {
                 secretsBanner = Self.noSecretStoreBanner
                 return
             }
-            result = await Task.detached { try? store.ownerLoadSecrets(vault: vault) }.value
+            result = await Task.detached { try? store.loadSecretsForDisplay(vault: vault) }.value
         }
         await refreshDisplayGates(force: true)
         refreshSecrets()

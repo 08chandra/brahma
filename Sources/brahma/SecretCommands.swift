@@ -88,10 +88,9 @@ struct SecretGroup: ParsableCommand {
         }
     }
 
-    /// Loads every secret now, interactively: macOS may ask to allow access. The owner answers Always Allow: this process reads
-    /// the values for itself only, so Allow (one read by one process) leaves the engine and each turn's `brahma mcp`, which
-    /// retry at once and can never ask, held as before. What Always Allow exposes: this build reads the item without asking,
-    /// whoever starts it, until the secret is set again (which replaces the item and its trusted list) or removed.
+    /// Loads every secret now, interactively: macOS may ask to allow access. Allow is enough: the item is stored again as
+    /// this build's own (`KeychainVault.valueAsOwner`), so the engine and each turn's `brahma mcp`, which are the same program,
+    /// retry at once and read it without asking, until `brahma` is rebuilt.
     struct Load: ParsableCommand {
         static let configuration = CommandConfiguration(
             abstract: "Load every secret now (macOS may ask you to allow access) so paused agents resume.")

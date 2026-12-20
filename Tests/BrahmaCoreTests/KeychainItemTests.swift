@@ -177,4 +177,95 @@ final class FakeKeychain: @unchecked Sendable {
         #expect(!OwnerKey.exists(paths: p))
     }
 }
+
+/// Final review A item 2: one Allow is enough for every later read by the same build of `brahma`.
+@Suite(.scratch) struct KeychainSecretItemTests {
+    private struct World {
+        let keychain = FakeKeychain(), path: String, company: Company
+
+        init() throws {
+            path = try tempDir().appending(path: "brahma.sqlite").path
+            company = try Store(path: path, migrations: .apply).createCompany(name: "Acme", goal: "g", workspacesRoot: try tempDir())
+        }
+
+        func vault(_ build: String, interactive: Bool = false) -> KeychainVault {
+            KeychainVault(interactive: interactive, items: keychain.program(build)) { ["/x/\(build)"] }
+        }
+
+        /// A new process of `build`.
+        func process() throws -> Store { try Store(path: path, migrations: .apply) }
+    }
+
+    @Test func oneAllowIsEnoughForTheBuild() throws {
+        let w = try World()
+        try w.process().setSecret(companyId: w.company.id, name: "A_KEY", value: "a-value-1234567", isTest: false, vault: w.vault("brahma 1"))
+        let engine = try w.process()
+        _ = try engine.reloadRedactorIfNeeded(vault: w.vault("brahma 2"), logFailures: false)
+        #expect(engine.secretsHeld, "a rebuild is a stranger"); #expect(w.keychain.questions.isEmpty)
+        // The owner presses Load secrets and answers Allow, once.
+        #expect(try engine.ownerLoadSecrets(vault: w.vault("brahma 2", interactive: true)).failed.isEmpty)
+        #expect(w.keychain.questions.count == 1)
+        #expect(w.keychain.items.count == 1); #expect(w.keychain.items[0].access == .programs(["/x/brahma 2"], label: "Brahma secret A_KEY"))
+        // A turn's `brahma mcp`, and the engine after a restart: no question, nothing held.
+        for _ in 0..<2 {
+            let fresh = try w.process()
+            _ = try fresh.reloadRedactorIfNeeded(vault: w.vault("brahma 2"), logFailures: false)
+            #expect(!fresh.secretsHeld); #expect(fresh.redactor.apply("a-value-1234567") == "[redacted A_KEY]")
+        }
+        // Pressed again: nothing to ask, and nothing stamped, so nothing reads again.
+        let version = try engine.secretsVersion()
+        #expect(try engine.ownerLoadSecrets(vault: w.vault("brahma 2", interactive: true)).failed.isEmpty)
+        #expect(try engine.secretsVersion() == version); #expect(w.keychain.questions.count == 1)
+    }
+
+    /// An item this build reads already is left as it is.
+    @Test func ownItemIsNotStoredAgain() throws {
+        let w = try World(), vault = w.vault("brahma 1", interactive: true)
+        try vault.set(companyId: w.company.id, name: "A_KEY", value: "a-value-1234567")
+        w.keychain.failAdds = 100   // an add would fail
+        let read = try #require(try vault.valueAsOwner(companyId: w.company.id, name: "A_KEY"))
+        #expect(read.value == "a-value-1234567"); #expect(read.problem == nil); #expect(w.keychain.questions.isEmpty)
+        #expect(try vault.valueAsOwner(companyId: w.company.id, name: "B_KEY") == nil)
+    }
+
+    /// The app's own read stores nothing again and stamps nothing: the engine keeps its item and is not put on hold.
+    @Test func theAppsReadChangesNothingForTheEngine() throws {
+        let w = try World()
+        let engine = try w.process()
+        try engine.setSecret(companyId: w.company.id, name: "A_KEY", value: "a-value-1234567", isTest: false, vault: w.vault("brahma 1"))
+        _ = try engine.reloadRedactorIfNeeded(vault: w.vault("brahma 1"), logFailures: false)
+        let app = try w.process()
+        #expect(try app.loadSecretsForDisplay(vault: w.vault("app 1", interactive: true)).failed.isEmpty)
+        #expect(w.keychain.questions.count == 1); #expect(!app.secretsHeld)
+        #expect(try engine.secretsReloadNeeded() == false, "the engine has nothing to read again")
+        #expect(w.keychain.items[0].builds == ["brahma 1"], "still brahma's item")
+        // Refused: the app withholds, as before, and the engine is not touched either.
+        let denied = try w.process()
+        w.keychain.allow = false
+        #expect(try denied.loadSecretsForDisplay(vault: w.vault("app 1", interactive: true)).failed.map(\.name) == ["A_KEY"])
+        #expect(denied.secretsHeld)
+        #expect(throws: SecretError.secretsNotLoaded) { try denied.redactForEngine("a-value-1234567") }
+        #expect(try engine.secretsReloadNeeded() == false)
+    }
+
+    /// The add is tried again; when it fails for good the value stays redacted in this process and the owner is told, by name,
+    /// that it is gone from the Keychain.
+    @Test func aFailedAddIsRetriedThenSaidLoudly() throws {
+        let w = try World()
+        try w.process().setSecret(companyId: w.company.id, name: "A_KEY", value: "a-value-1234567", isTest: false, vault: w.vault("brahma 1"))
+        let engine = try w.process(), vault = w.vault("brahma 2", interactive: true)
+        w.keychain.failAdds = 2
+        #expect(try engine.ownerLoadSecrets(vault: vault).failed.isEmpty)
+        #expect(w.keychain.items.count == 1)
+
+        let next = try w.process()
+        w.keychain.failAdds = 100
+        let failed = try next.ownerLoadSecrets(vault: w.vault("brahma 3", interactive: true)).failed
+        #expect(failed.map(\.name) == ["A_KEY"])
+        #expect(failed[0].reason.contains("A_KEY") && failed[0].reason.contains("NO LONGER IN THE KEYCHAIN"), "\(failed[0].reason)")
+        #expect(!failed[0].reason.contains("a-value-1234567"))
+        #expect(next.secretsHeld)
+        #expect(next.redactor.apply("a-value-1234567") == "[redacted A_KEY]", "still redacted here")
+    }
+}
 #endif

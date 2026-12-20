@@ -654,6 +654,12 @@ extension Store {
     /// never with a value, and each hold episode writes one owner notice. Throws only when the database cannot be read.
     @discardableResult
     public func reloadRedactorIfNeeded(vault: any SecretVault, logFailures: Bool = true, force: Bool = false) throws -> Bool {
+        try reloadRedactor(logFailures: logFailures, force: force) { meta in
+            try vault.value(companyId: meta.companyId, name: meta.name).map { OwnerSecretRead(value: $0) }
+        }
+    }
+
+    private func reloadRedactor(logFailures: Bool, force: Bool, read: (SecretMeta) throws -> OwnerSecretRead?) throws -> Bool {
         // One reload at a time per store, held across reading the metadata, reading the vault and installing: the engine's
         // background reload and the owner's load (in the app) can never interleave. The writes (log lines, the notice) happen
         // after the lock is released: the CLI's lazy loader may hold the database's write lock while it waits for this one.
@@ -672,8 +678,15 @@ extension Store {
                 let reason: String
                 var permission = false
                 do {
-                    if let value = try vault.value(companyId: meta.companyId, name: meta.name) {
-                        loaded[key] = Redactor.Loaded(name: meta.name, updatedAt: meta.updatedAt, value: value, protectShort: meta.protectShort)
+                    if let found = try read(meta) {
+                        guard let problem = found.problem else {
+                            loaded[key] = Redactor.Loaded(name: meta.name, updatedAt: meta.updatedAt, value: found.value, protectShort: meta.protectShort)
+                            continue
+                        }
+                        // Read but not stored again: redacted from now on, and still a failure (agents' processes can't read
+                        // it). The old stamp makes the next reload read it again.
+                        loaded[key] = Redactor.Loaded(name: meta.name, updatedAt: .distantPast, value: found.value, protectShort: meta.protectShort)
+                        failures.append((meta, key, problem, false))
                         continue
                     }
                     reason = "the vault has no value for it"
@@ -721,15 +734,34 @@ extension Store {
         return true
     }
 
-    /// An explicit owner action (`brahma secret load`, the app's Load secrets): reads every secret with `vault` (the
-    /// interactive one, so macOS may ask the owner), ignoring the backoff. It first touches every secret's `updatedAt`, so
-    /// other processes (the engine, `brahma mcp`) see a new secrets version and retry their background reads at once.
+    /// An explicit owner action in the `brahma` program (`brahma secret load`, the engine's `LoadSecrets`): reads every secret
+    /// this store has not loaded with `vault` (the interactive one, so macOS may ask the owner), ignoring the backoff, and
+    /// stores an item the owner had to allow again as `brahma`'s own (`SecretVault.valueAsOwner`). It first touches those
+    /// secrets' `updatedAt`, so other processes (the engine, `brahma mcp`) see a new secrets version and retry their background
+    /// reads at once; one this store already holds is left alone, so a load never puts anything on hold that was not.
     /// Returns how many loaded and which failed, with the reason (never a value).
     public func ownerLoadSecrets(vault: any SecretVault, now: Date = Store.now()) throws -> (loaded: Int, failed: [(name: String, reason: String)]) {
+        let held = redactor.cachedValues()
         try writer.write { db in
-            try db.execute(sql: "UPDATE secret SET updatedAt = ?", arguments: [try secretStamp(db, now: now)])
+            let stamp = try secretStamp(db, now: now)
+            for var meta in try SecretMeta.fetchAll(db) where held["\(meta.companyId):\(meta.name)"]?.updatedAt != meta.updatedAt {
+                meta.updatedAt = stamp
+                try meta.update(db, columns: ["updatedAt"])
+            }
         }
+        _ = try reloadRedactor(logFailures: false, force: true) { try vault.valueAsOwner(companyId: $0.companyId, name: $0.name) }
+        return try loadReport()
+    }
+
+    /// The app's own part of Load secrets, for what it shows: reads the secrets this store has not loaded with `vault` (macOS
+    /// may ask the owner, for the app). It stores nothing again, because an item the app adds is one `brahma` can't read
+    /// without asking, and it touches no `updatedAt`, because that puts the engine on hold until it has read the secret again.
+    public func loadSecretsForDisplay(vault: any SecretVault) throws -> (loaded: Int, failed: [(name: String, reason: String)]) {
         try reloadRedactorIfNeeded(vault: vault, logFailures: false, force: true)
+        return try loadReport()
+    }
+
+    private func loadReport() throws -> (loaded: Int, failed: [(name: String, reason: String)]) {
         let metas = try secretsMetas()
         let failed = redactor.lastFailures
         return (metas.count - failed.count, failed.map { ($0.name, $0.reason) })

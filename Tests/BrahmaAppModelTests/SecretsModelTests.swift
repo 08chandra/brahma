@@ -25,6 +25,22 @@ import BrahmaCore
         #expect(store.redactor.apply("app-secret-value-1") == "[redacted API_KEY]")
     }
 
+    /// Final review A item 2: the app's own load touches no secret's stamp, so the engine, which has them, reads nothing again.
+    @Test func loadSecretsDoesNotPutTheEngineOnHold() async throws {
+        let (engine, paths) = try makeHome()
+        let (acme, _, _, _) = try seedAcme(engine, paths)
+        let vault = MemoryVault()
+        try engine.setSecret(companyId: acme.id, name: "API_KEY", value: "app-secret-value-1", isTest: false, vault: vault)
+        _ = try engine.reloadRedactorIfNeeded(vault: vault)
+        let store = try Store(path: paths.database.path, migrations: .apply)
+        let model = AppModel(store: store, paths: paths)
+        model.ownerSecretVault = vault
+        #expect(store.secretsHeld)
+        await model.loadSecrets()
+        #expect(!store.secretsHeld)
+        #expect(try engine.secretsReloadNeeded() == false)
+    }
+
     @Test func provideSecretAnswersTheRequestThroughTheStore() async throws {
         let (store, paths) = try makeHome()
         let (acme, _, _, eng) = try seedAcme(store, paths)

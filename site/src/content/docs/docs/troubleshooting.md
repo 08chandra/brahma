@@ -66,9 +66,9 @@ brahma secret list <company>
 brahma notices
 ```
 
-**Fix.** Background reads never prompt, so the prompt comes from an owner action, and the loop is one prompt per secret, per binary build. Run `brahma secret load` once in a terminal (or press **Load secrets** in the app) and answer **Always Allow** to each prompt for `brahma`. The engine then resumes the held turns. Use the `brahma` inside the app, `Brahma.app/Contents/Helpers/brahma`: it is the one the engine runs, and another build is another program to macOS.
+**Fix.** Background reads never prompt, so the prompt comes from an owner action, and the loop is one prompt per secret, per binary build. Run `brahma secret load` once in a terminal (or press **Load secrets** in the app) and choose **Allow** for each prompt for `brahma`. The engine then resumes the held turns. Use the `brahma` inside the app, `Brahma.app/Contents/Helpers/brahma`: it is the one the engine runs, and another build is another program to macOS.
 
-"Allow" is not enough. It covers one read by one process, while the engine after a restart, and every turn's `brahma mcp`, read again and cannot ask. [Secrets](/docs/safety/secrets/) says what "Always Allow" exposes, and how to do without it by setting each secret again.
+"Allow" is enough, and "Always Allow" is never needed: `brahma` stores each secret again as its own when it has read it. If a secret asks again although Brahma was not rebuilt or updated, look at what **Load secrets** or `brahma secret load` says about it. A prompt for Brahma, the app, is for the app's own display only and comes back after you quit the app; see [Secrets](/docs/safety/secrets/).
 
 Why it repeats: each Keychain item trusts only the Brahma binary that wrote it. A rebuilt or re-signed binary is a new application to macOS, so after every rebuild each secret asks once more. If a secret still fails to load, set it again with `brahma secret set <company> <name>` or remove it with `brahma secret rm <company> <name>`; until every secret has loaded, the engine starts no turns, checks or merges.
 

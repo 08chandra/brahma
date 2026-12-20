@@ -103,7 +103,7 @@
 | Item | Status |
 |---|---|
 | **Owner spike 2**: `claude -p` under launchd | **Done** (`86778620`): auth works; bare `claude` is exit 127 under launchd. Tasks 15/17 resolve `claude` to an absolute path at install time; the doctor reports a missing path. |
-| **Owner spike 3**: Keychain dialog from a LaunchAgent | **Done** (`b776a41d`): the dialog appears in the owner's session. Task 19 keeps IPC `LoadSecrets(interactive: true)`; the fallback (in-app read + `secretsVersion()` signal) stays documented, unused. The owner answers **Allow**, never Always Allow (OWN-1). |
+| **Owner spike 3**: Keychain dialog from a LaunchAgent | **Done** (`b776a41d`): the dialog appears in the owner's session. Task 19 keeps IPC `LoadSecrets(interactive: true)`; the fallback (in-app read + `secretsVersion()` signal) stays documented, unused. The owner answers **Allow**; Always Allow is never needed (OWN-1): `brahma` stores the item again as its own after the one read (final review A). The app's own question, for its display, lasts until it quits. |
 | **Ruling R-R1**: socket deny in `SeatbeltProfile.render` | **Accepted** by the controller (ledger :87). Applied in Task 18 (SVC-8). |
 | **Decision O-3** | **Decided**: service lines only in `brahma engine status`; `doctor`/`status` output frozen. |
 | **Graph choice** | **Light graph** (C3). |
@@ -848,7 +848,7 @@ if !runDirs.isEmpty {
 ### Task 20 (SVC-10): Docs, measurements, cleanup, merge
 
 **Files:**
-- Modify: `README.md` ("Running the engine": the service, `brahma engine …`, Quit vs ⌥ Quit, Login Items, logs, Keychain prompts for the helper (Allow, not Always Allow), the canary re-run after the probe and R-R1, and that `(deny network*)` is the real wall with R-R1 as defense in depth (ruling 20) for Brahma's Seatbelt runs (checks, previews, release/smoke, probes, the canary's model-free layer, helpers) while a turn's Bash relies on Claude Code's sandbox (`allowAllUnixSockets: false`), proven by the owner-run live canary, the `BRAHMA_HOME` path-length limit, the update hold, and that every stamped rebuild drains the live engine (ruling 22)); `docs/superpowers/specs/2026-10-21-brahma-design-v2.md` (append an "After Plan R" note under §3.1; do not rewrite the diagram); `scripts/smoke-app.sh`.
+- Modify: `README.md` ("Running the engine": the service, `brahma engine …`, Quit vs ⌥ Quit, Login Items, logs, Keychain prompts for the helper (Allow; Always Allow is never needed), the canary re-run after the probe and R-R1, and that `(deny network*)` is the real wall with R-R1 as defense in depth (ruling 20) for Brahma's Seatbelt runs (checks, previews, release/smoke, probes, the canary's model-free layer, helpers) while a turn's Bash relies on Claude Code's sandbox (`allowAllUnixSockets: false`), proven by the owner-run live canary, the `BRAHMA_HOME` path-length limit, the update hold, and that every stamped rebuild drains the live engine (ruling 22)); `docs/superpowers/specs/2026-10-21-brahma-design-v2.md` (append an "After Plan R" note under §3.1; do not rewrite the diagram); `scripts/smoke-app.sh`.
 
 - [ ] **Step 1:** Record in the commit body: cold `swift build` time (informational), test count per target, full-suite time, `depscan.py --graph L` (0), and the R-R2 ruling as decided.
 - [ ] **Step 2:** Run `GuardAllowlistTests`, `PublicSurfaceTests`, `ModuleGraphTests`, `SafetyLintRootsTests`, `MovedPathsTests`, `CLIOutputFreezeTests` and `DisplayLintTests`, then `scripts/test.sh all --report` twice on a quiet Mac (one full suite at a time). Expected: green both times.

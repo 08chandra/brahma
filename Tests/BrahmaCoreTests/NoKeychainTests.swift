@@ -44,7 +44,7 @@ import BrahmaTestSupport
         #expect(!ownerTests.contains("SecItem"))
         // KeychainItemTests runs the two stores on a stand-in for the Keychain, and only on that.
         let itemTests = try String(contentsOf: tests.appending(path: "BrahmaCoreTests/KeychainItemTests.swift"), encoding: .utf8)
-        for needle in ["KeychainOwnerKeyStore()", "KeychainVault()", "KeychainVault(interactive", "SystemKeychainItems", "SecItemCopy", "SecItemAdd", "SecItemUpdate",
+        for needle in ["KeychainOwnerKeyStore()", "KeychainVault()", "KeychainVault(interactive: true)", "KeychainVault(interactive: false)", "SystemKeychainItems", "SecItemCopy", "SecItemAdd", "SecItemUpdate",
                        "SecItemDelete", "SecKeychain", "SecAccess"] {
             #expect(!itemTests.contains(needle), "\(needle)")
         }

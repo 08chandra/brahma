@@ -41,3 +41,33 @@ working, `brahma why <company>` says what holds them.
 **If something is different,** write down the step, what you saw and the time, and keep the output of
 `brahma engine logs --lines 200`. If Brahma holds up the logout, press ⌥⌘Esc and force it to quit; the engine is a program
 of its own and is not hurt by that.
+
+## The Keychain's questions
+
+No test touches your Keychain, so only you can see this part. It takes about ten minutes and one rebuild. The expected
+answers come from Apple's published source, not from a real run, so a difference here is worth knowing.
+
+**Before you start**
+
+1. Have a version of Brahma from before this change installed, with at least one secret stored, and quit it with **Stop
+   Engine and Quit**.
+2. Install the new one over it in `/Applications`.
+
+Always choose **Allow**, never Always Allow: that is what this checks. macOS may want your login password with it. Note the
+name in each question: `brahma` is the engine, `Brahma` is the app.
+
+| | Do this | You should see |
+| --- | --- | --- |
+| 1 | Open Brahma | One question about `dev.brahma.owner` (the owner key), for Brahma. Until you answer, Settings › Engine says "the engine can't check the owner key". |
+| 2 | Choose **Allow** and wait up to half a minute | The engine starts by itself. Because of your secrets the app shows **Load secrets**. |
+| 3 | Press **Load secrets** and choose **Allow** each time | One question per secret for `brahma`. Then perhaps one per secret for `Brahma`. The message goes away and agents work. |
+| 4 | Let an agent take a turn that uses Brahma's tools | No question, and `brahma why <company>` names no secret. |
+| 5 | Run `brahma engine restart`, then give an agent something | No question. The secrets are there at once. |
+| 6 | Quit the app and open it again | No question by itself. The app may withhold some text and show **Load secrets**; pressing it asks for `Brahma` only, and agents work on meanwhile. Choose **Deny** once: the text stays withheld, and no secret is shown. |
+| 7 | Save a new secret in the app, then press **Load secrets** | One question for `brahma`, for that secret only. |
+| 8 | **The rebuild.** Build and install the app again (`scripts/make-app.sh`), and open it | No question about the owner key, and the engine starts. Agents are held and **Load secrets** is there. |
+| 9 | Press **Load secrets** and choose **Allow** each time | As in step 3, once. |
+| 10 | Run `brahma engine restart` | No question, nothing held. |
+
+**If something is different,** write down the step, the name in the question, and what Brahma said. The two that matter most
+are a question about `dev.brahma.owner` in step 8, and a question for `brahma` in step 5 or 10.
