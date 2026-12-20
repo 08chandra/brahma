@@ -5,6 +5,8 @@ import Testing
 @testable import BrahmaFoundation
 import BrahmaSafety
 import BrahmaService
+import GRDB
+import SQLite3
 
 /// Scripted runner: one event list per call, in order.
 private final class ProbeRunner: TurnRunning, @unchecked Sendable {
@@ -510,23 +512,73 @@ private final class StarvationWatch: @unchecked Sendable {
 }
 
 /// Final review F3: the engine service's doctor runs, as the app's in-process engine made them (`Doctor.ensure`).
+/// Whether this process had the database open, noted at each of the doctor's own runs.
+private final class OpenDuringExec: @unchecked Sendable {
+    private let lock = NSLock()
+    private var notes: [Bool] = []
+    func note(_ open: Bool) { lock.withLock { notes.append(open) } }
+    var seen: [Bool] { lock.withLock { notes } }
+}
+
+/// The database as another connection has it (plain functions: GRDB's own calls, outside any task).
+private enum RawDatabase {
+    /// A connection (SQLite's own, no GRDB) that holds the database exclusively until `unlock`.
+    static func locked(_ path: String) throws -> OpaquePointer {
+        var handle: OpaquePointer?
+        guard sqlite3_open(path, &handle) == SQLITE_OK, let handle else { throw CocoaError(.fileReadUnknown) }
+        for sql in ["PRAGMA locking_mode = EXCLUSIVE", "BEGIN EXCLUSIVE"] {
+            guard sqlite3_exec(handle, sql, nil, nil, nil) == SQLITE_OK else {
+                sqlite3_close(handle)
+                throw CocoaError(.fileWriteUnknown)
+            }
+        }
+        return handle
+    }
+
+    static func unlock(_ handle: OpaquePointer) {
+        sqlite3_exec(handle, "ROLLBACK", nil, nil, nil)
+        sqlite3_close(handle)
+    }
+
+    static func appliedMigrations(_ path: String) throws -> Int {
+        let queue = try DatabaseQueue(path: path)
+        defer { try? queue.close() }
+        return try queue.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM grdb_migrations") ?? -1 }
+    }
+
+    /// Makes "vX5-pr-15" truly pending: its row and the four columns it added are taken away, so applying it again would
+    /// succeed (with the row alone gone, the second `ADD COLUMN` fails and rolls back, and a migrating start looks innocent).
+    static func undoLastMigration(_ path: String) throws {
+        let queue = try DatabaseQueue(path: path)
+        defer { try? queue.close() }
+        try queue.write { db in
+            try db.execute(sql: "DELETE FROM grdb_migrations WHERE identifier = 'vX5-pr-15'")
+            for column in ["firstPushSHA", "firstPushJudged", "firstPushPassed", "firstPushFailed"] {
+                try db.execute(sql: "ALTER TABLE prLanding DROP COLUMN \(column)")
+            }
+        }
+    }
+}
+
 @Suite(.scratch) struct ServiceDoctorTests {
     static func home() throws -> BrahmaPaths {
         let home = try tempDir()
         return BrahmaPaths(home: home, workspaces: try tempDir().appending(path: "workspaces", directoryHint: .isDirectory))
     }
 
-    /// With a database a client may open: the first start runs the full probe and saves it; the next start, of the same
-    /// `claude` and within the report's age, asks only for the version and reuses it; a changed `claude` is probed again.
-    @Test func startReusesARecentReportAndSavesAFreshOne() async throws {
+    /// With a database a client may open: the first start runs the full probe (saved by the service once its Store is
+    /// open, never here); the next start, of the same `claude` and within the report's age, asks only for the version and
+    /// reuses the saved one; a changed `claude` is probed again.
+    @Test func startReusesARecentReportAndNeverSavesItself() async throws {
         let paths = try Self.home()
         try Store(path: paths.database.path, migrations: .apply).close()
         let first = ProbeRunner(good())
         let a = await ServiceDoctor.atStart(claudePath: "claude", paths: paths, runner: first, exec: exec(), now: t0)
-        #expect(a.report.ok && a.saved)
+        #expect(a.report.ok && !a.saved)
         #expect(first.requests.count == 2)
-        let reader = try Store(path: paths.database.path, migrations: .refuseIfPending)
-        #expect(try reader.latestProbe() == a.report)
+        let writer = try Store(path: paths.database.path, migrations: .apply)
+        #expect(try writer.latestProbe() == nil, "nothing is written before the engine lock is held")
+        try writer.saveProbe(a.report)   // as `EngineService.saveStartReport` does, under the lock
 
         let second = ProbeRunner(good())
         let b = await ServiceDoctor.atStart(claudePath: "claude", paths: paths, runner: second, exec: exec(), now: t0.addingTimeInterval(60))
@@ -536,9 +588,62 @@ private final class StarvationWatch: @unchecked Sendable {
         let third = ProbeRunner(good())
         let c = await ServiceDoctor.atStart(claudePath: "claude", paths: paths, runner: third,
                                             exec: exec(version: "2.1.314 (Claude Code)"), now: t0.addingTimeInterval(120))
-        #expect(third.requests.count == 2 && c.saved)
-        #expect(try reader.latestProbe()?.cliVersion == "2.1.314")
-        try reader.close()
+        #expect(third.requests.count == 2 && !c.saved && c.report.cliVersion == "2.1.314")
+        #expect(try writer.latestProbe() == a.report)
+        try writer.close()
+    }
+
+    /// Review L2: the database is read and closed before anything runs. While the doctor's own `claude` runs, this process
+    /// does not have it open (a restore meanwhile would be told to close the engine's own pid).
+    @Test func theDatabaseIsClosedWhileTheDoctorRuns() async throws {
+        let paths = try Self.home()
+        try Store(path: paths.database.path, migrations: .apply).close()
+        let open = OpenDuringExec()
+        let inner = exec()
+        let database = paths.database
+        let watching: Doctor.Exec = { path, args in
+            open.note((try? DBOpeners.pids(of: database).contains(getpid())) ?? true)
+            return try await inner(path, args)
+        }
+        let runner = ProbeRunner(good())
+        let started = await ServiceDoctor.atStart(claudePath: "claude", paths: paths, runner: runner, exec: watching, now: t0)
+        #expect(started.report.ok && runner.requests.count == 2)
+        #expect(!open.seen.isEmpty && open.seen.allSatisfy { !$0 }, "open during a doctor run: \(open.seen)")
+    }
+
+    /// Review L2: a database locked elsewhere holds the start up for `ServiceDoctor.readWait` at most; the doctor then runs
+    /// in full, under the hold (it could not ask), and its report is left for the service to save.
+    @Test func aLockedDatabaseHoldsTheStartUpOnlyBriefly() async throws {
+        let paths = try Self.home()
+        try Store(path: paths.database.path, migrations: .apply).close()
+        let locker = try RawDatabase.locked(paths.database.path)
+        let runner = ProbeRunner(good())
+        // Only the read is timed (the doctor's own time under a loaded machine is not this test's), and against the Store's
+        // own wait: 2 s here, 30 s and more without the short one.
+        let begun = AwakeTime.uptime()
+        let read = ServiceDoctor.read(paths)
+        let took = AwakeTime.uptime() - begun
+        #expect(read.hold && read.last == nil)
+        #expect(took < Store.busyTimeout - 5, "not the Store's \(Store.busyTimeout) s: \(took)")
+        let started = await ServiceDoctor.atStart(claudePath: "claude", paths: paths, runner: runner, exec: exec(), now: t0)
+        RawDatabase.unlock(locker)
+        #expect(started.report.ok && !started.saved && runner.requests.count == 2)
+        #expect(runner.requests.allSatisfy { $0.holdClaudeUpdates == true }, "a database that could not be asked: nothing is updated")
+    }
+
+    /// Review L4 (a mutation that survived): the start's doctor never migrates. With a migration pending (the last row of
+    /// `grdb_migrations` removed) the database is left exactly so, and the report is not saved here.
+    @Test func theStartDoctorNeverMigrates() async throws {
+        let paths = try Self.home()
+        try Store(path: paths.database.path, migrations: .apply).close()
+        func applied() throws -> Int { try RawDatabase.appliedMigrations(paths.database.path) }
+        let all = try applied()
+        try RawDatabase.undoLastMigration(paths.database.path)
+        #expect(try applied() == all - 1)
+        let runner = ProbeRunner(good())
+        let started = await ServiceDoctor.atStart(claudePath: "claude", paths: paths, runner: runner, exec: exec(), now: t0)
+        #expect(try applied() == all - 1, "nothing was migrated before the engine lock is held")
+        #expect(started.report.ok && !started.saved && runner.requests.count == 2)
     }
 
     /// With no database yet, or one this process may not migrate, nothing is opened or made: a full run, not saved (the
@@ -566,7 +671,7 @@ private final class StarvationWatch: @unchecked Sendable {
         try store.close()
         let atStart = ProbeRunner(good())
         let started = await ServiceDoctor.atStart(claudePath: "claude", paths: paths, runner: atStart, exec: exec(), now: t0)
-        #expect(started.saved && atStart.requests.count == 2)
+        #expect(!started.saved && atStart.requests.count == 2)
         #expect(atStart.requests.allSatisfy { $0.holdClaudeUpdates == true })
         // Released: the next full run is without it.
         let again = try Store(path: paths.database.path, migrations: .apply)

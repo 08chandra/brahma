@@ -117,15 +117,16 @@ public final class Store: Sendable {
     public static let busyTimeout: TimeInterval = 30
 
     public init(path: String, catalog: PackCatalog = .builtin, lifecycleObservers: [any AgentLifecycleObserver] = [],
-                observers: [any WorkItemObserver] = [], backupsDir: URL? = nil, migrations: MigrationPolicy) throws {
+                observers: [any WorkItemObserver] = [], backupsDir: URL? = nil, migrations: MigrationPolicy,
+                busyTimeout: TimeInterval = Store.busyTimeout) throws {
         self.catalog = catalog
         self.lifecycleObservers = lifecycleObservers
         self.observers = [OutcomeFactsObserver(catalog: catalog), EpisodeObserver(catalog: catalog), TaintedCommitObserver()] + observers
         dataHome = URL(fileURLWithPath: path).deletingLastPathComponent()
         var config = Configuration()
-        config.busyMode = .timeout(Self.busyTimeout)
+        config.busyMode = .timeout(busyTimeout)
         config.prepareDatabase { db in
-            try db.execute(sql: "PRAGMA busy_timeout = \(Int(Self.busyTimeout * 1000))")
+            try db.execute(sql: "PRAGMA busy_timeout = \(Int(busyTimeout * 1000))")
             // DB-1: a checkpoint that resets the log truncates it back to 64 MiB (it does not cap the log during a spike).
             try db.execute(sql: "PRAGMA journal_size_limit = 67108864")
         }
