@@ -107,6 +107,12 @@ extension Store {
                     throw WorkError.conflict("main of \(name) is at \(head.prefix(12)), not \(expecting.prefix(12)); it moved since")
                 }
                 var target = head
+                // The owner's word never makes the engine's own folder part of `main` (`GitWorkspace.moveMainRef` refuses the move;
+                // this is the head as it stands). The engine only re-affirms what is recorded.
+                if case .owner = sender, commit == nil || commit == head {
+                    let names = try git.engineNames(trackedBy: head)
+                    guard names.isEmpty else { throw WorkError.conflict("could not \(command) main of \(name): it \(GitWorkspace.engineNamesRefusal(names))") }
+                }
                 if case .system = sender {
                     guard try self.company(id: companyId)?.mainCommit == head, commit == nil || commit == head else {
                         throw WorkError.conflict("main of \(name) is not the recorded head; the engine adopts nothing by itself (the main guard restores it)")

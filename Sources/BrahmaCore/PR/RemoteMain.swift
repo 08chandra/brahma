@@ -119,6 +119,16 @@ public actor RemoteMain: RemoteMainFetching {
             throw Held(reason: why)
         }
 
+        // Brahma's own folders never reach `main`: nothing is judged or moved until the remote has taken them out.
+        let names = try await blocking.tryRun { tip == known ? [] : try git.engineNames(trackedBy: tip) }
+        guard names.isEmpty else {
+            let place = "\(repo.owner)/\(repo.name)'s \(info.defaultBranch)"
+            try alert(company, "remotemain-engine-names:\(companyId)", "\(company.name): \(place) (now \(tip.prefix(12))) "
+                      + "\(GitWorkspace.engineNamesRefusal(names)), and push it there. The local main stays at \(known.prefix(12)) until then, and no "
+                      + "PR landing goes on.")
+            throw Held(reason: "\(place) has \(names.map { Store.flat($0, max: 40) }.joined(separator: " and ")) among its files, which is Brahma's own folder")
+        }
+
         // Each new commit judged, parents first.
         let untrusted = try await judge(commits, company: company, repo: repo, defaultBranch: info.defaultBranch, known: known, git: git)
         // Ruling X8-42: the remote main again contains the local one, so a standing rewritten-main hold is over — the plain

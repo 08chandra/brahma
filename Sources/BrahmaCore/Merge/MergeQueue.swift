@@ -484,6 +484,32 @@ public actor MergeQueue: EmergencyStopObserver {
                                  mergeBase: mergeBase, mainSide: mainSide)
                 case .built(_, let value):
                     let limits = clientLinkLimits
+                    // The engine's own folders never land (`GitWorkspace.moveMainRef` refuses them too). A tree whose top level
+                    // cannot be listed sends back only this request, like the links below.
+                    do {
+                        let names = try await blocking.tryRun { () throws -> [String] in
+                            try GitLock.withLock(paths: paths, companyId: company.id) {
+                                let names = try git.engineNames(trackedBy: value)
+                                // `main` itself has one (landed by an older engine): nothing lands until a change takes it out.
+                                if !names.isEmpty, try !git.engineNames(trackedBy: base).isEmpty {
+                                    let text = "\(Store.flat(company.name, max: 100)): main \(GitWorkspace.engineNamesRefusal(names)). "
+                                        + "Until a change that does so lands, every other change is sent back."
+                                    bestEffort("telling the owner that main tracks an engine folder") {
+                                        try store.alertOwnerWhilePending(companyId: company.id, reason: "main-engine-names:\(company.id)",
+                                                                         text: text, now: clock())
+                                    }
+                                }
+                                return names
+                            }
+                        }
+                        if !names.isEmpty {
+                            await bounce(r, .engineError, "it \(GitWorkspace.engineNamesRefusal(names))")
+                            continue
+                        }
+                    } catch is GitError {
+                        await bounce(r, .engineError, "its top-level files could not be listed, so it cannot be checked for Brahma's own folders")
+                        continue
+                    }
                     // Client config files (second review item 3): held for the owner, whatever the autonomy or auto-merge.
                     let changed = try await blocking.tryRun {
                         try GitLock.withLock(paths: paths, companyId: company.id) { try git.changeStats(base: from, head: value, rawLimit: limits.raw) }
@@ -1094,6 +1120,8 @@ public actor MergeQueue: EmergencyStopObserver {
                                 // that are still the batch's (not put back in the queue, not withdrawn while the engine was down).
                                 if try store.engineStopped() != nil { return .abandon }
                                 guard try store.batchStillOwns(requestIds: b.landedIds, batchId: b.id) else { return .abandon }
+                                // Checked by an older engine: back to the queue, which sends back the request it came with.
+                                guard try git.engineNames(trackedBy: landCommit).isEmpty else { return .abandon }
                                 try store.setPendingMainCommit(companyId: company.id, landCommit)
                                 let move: FastForwardResult
                                 do { move = try git.fastForwardMain(to: landCommit) } catch {

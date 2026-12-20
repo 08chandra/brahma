@@ -146,7 +146,7 @@ extension GitWorkspace {
     /// The root checkout as the engine itself sees it (Plan S combine, final review should-fix 4): its files staged over `base`
     /// in a private index (the quarantine's staging: `main`'s index untouched, `.brahma/` left out), the tree written, and
     /// whether that tree differs from `base`'s. Never the helper's word: what a reset or clean of the root would lose shows
-    /// here even when the helper's status says "clean".
+    /// here even when the helper's status says "clean". What `base` tracks under `.brahma/` counts on neither side.
     func rootSnapshot(over base: String) throws -> (tree: String, differs: Bool) {
         try Self.validCommit(base)
         ensureExclude()
@@ -155,10 +155,9 @@ extension GitWorkspace {
         defer { _ = try? EngineFiles.removeNoFollow(index, under: gitTemp) }
         let staged = main.withIndex(index)
         try staged.run(["read-tree", base])
+        let baseTree = try dropEngineNames(staged, readFrom: base)
         try stage(staged, in: root, relative: "")
-        try staged.run(["rm", "-r", "--cached", "--ignore-unmatch", "--quiet", "--", ".brahma"])
         let tree = try staged.run(["write-tree"]).text
-        let baseTree = try main.run(["rev-parse", "--verify", "\(base)^{tree}"]).text
         return (tree, tree != baseTree)
     }
 
@@ -180,7 +179,7 @@ extension GitWorkspace {
         if onMain, try isDirty(in: root) || rootSnapshot(over: current).differs {
             throw GitError.failed(command: "adopt main", status: -1, stderr: "the main checkout has uncommitted changes; commit or stash them first")
         }
-        guard try main.run(["update-ref", "--no-deref", Self.mainRef, commit, current], allowFailure: true).status == 0 else { return false }
+        guard try moveMainRef(from: current, to: commit).status == 0 else { return false }
         if onMain {
             try main.run(["reset", "--hard", "--quiet", "--no-recurse-submodules", commit])
             try main.run(["clean", "-fd", "--quiet", "-e", ".brahma/"])
@@ -206,7 +205,7 @@ extension GitWorkspace {
             guard try main.run(["read-tree", "-m", "-u", "-n", current, commit], allowFailure: true).status == 0 else {
                 return .blockedByLocalChanges
             }
-            let moved = try main.run(["update-ref", "--no-deref", Self.mainRef, commit, current], allowFailure: true)
+            let moved = try moveMainRef(from: current, to: commit)
             guard moved.status == 0 else {
                 // The ref could not be written: a lock something else holds is the company's fault; anything else, main moved.
                 if moved.stderr.contains(".lock") {

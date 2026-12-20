@@ -1576,7 +1576,10 @@ public struct GitWorkspace: Sendable {
         try recordPending(new)
         // The last moment before `main` moves (the owner's stop is read here; the caller clears the pending record).
         try beforeRefMove(Self.mainRef)
-        try main.run(["update-ref", "--no-deref", Self.mainRef, new, old])
+        let moved = try moveMainRef(from: old, to: new)
+        guard moved.status == 0 else {
+            throw GitError.failed(command: "update-ref \(Self.mainRef)", status: moved.status, stderr: String(moved.stderr.prefix(2000)))
+        }
         guard try head(of: Self.mainRef) == new else {
             throw GitError.failed(command: "update-ref \(Self.mainRef)", status: -1, stderr: "main is not at \(new.prefix(7)) after the update")
         }
@@ -1945,11 +1948,10 @@ public struct GitWorkspace: Sendable {
             defer { _ = try? EngineFiles.removeNoFollow(index, under: gitTemp) }
             let staged = main.withIndex(index)
             try staged.run(["read-tree", expectedMain])
-            // The engine's staging never takes `.brahma/` (M2); the `rm --cached` drops anything `main` already tracks there.
+            // The engine's staging never takes `.brahma/` (M2), and anything `main` already tracks there is left out first.
+            let mainTree = try dropEngineNames(staged, readFrom: expectedMain)
             try stage(staged, in: root, relative: "")
-            try staged.run(["rm", "-r", "--cached", "--ignore-unmatch", "--quiet", "--", ".brahma"])
             let tree = try staged.run(["write-tree"]).text
-            let mainTree = try main.run(["rev-parse", "--verify", "\(expectedMain)^{tree}"]).text
             var found: Quarantine?
             if tree != mainTree {
                 let commit = try main.run(["commit-tree", tree, "-p", expectedMain, "-m", "Uncommitted changes found in the main checkout"]).text
@@ -2465,6 +2467,54 @@ public struct GitWorkspace: Sendable {
 
     /// Whether a top-level name is one of the engine's own directories, by folded name.
     static func isEngineName(_ bytes: [UInt8]) -> Bool { engineNames.contains(foldedName(bytes)) }
+
+    // The engine's own folders are never part of `main`. The root's checkout follows `main`, and git writes a tracked file over
+    // an ignored one without a word: a landed `.brahma/hooks/post-checkout` would run as the owner (the folder is the
+    // repository's `core.hooksPath`), and a landed `.brahma` that is a file or a link would take the folder's place, with every
+    // agent's notes and worktree in it.
+
+    /// The top-level names of `commit`'s tree that name one of the engine's folders, as the volume folds names
+    /// (`isEngineName`), whatever they are (folder, file, link, submodule). A listing that fails or is cut throws: it is
+    /// never "none".
+    func engineNames(trackedBy commit: String) throws -> [String] {
+        try Self.validCommit(commit)
+        let out = try main.run(["ls-tree", "-z", "--name-only", "--full-tree", commit], maxOutput: planBarrierOutputLimit)
+        guard !out.cut, !out.timedOut else {
+            throw GitError.failed(command: "ls-tree", status: -1, stderr: "the top level of \(commit.prefix(7)) cannot be listed "
+                                  + "(\(out.timedOut ? "timed out" : "listing too long"))")
+        }
+        return out.stdout.split(separator: 0, omittingEmptySubsequences: true).map { Array($0) }.filter(Self.isEngineName)
+            .map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    /// Why such a tree is refused and how it is mended, after "it " or "main ": for the author and the owner alike.
+    static func engineNamesRefusal(_ names: [String]) -> String {
+        let shown = names.prefix(3).map { Store.flat($0, max: 40) }
+        return "has \(shown.joined(separator: " and ")) among its files, which is Brahma's own folder and never part of main; take it "
+            + "out and commit that: git rm -r --cached -- \(shown.joined(separator: " "))"
+    }
+
+    /// The one way `main` goes on to a commit that the root's checkout then follows (a landing, the owner's adopt and accept,
+    /// the remote main): the compare-and-swap, its status left to the caller, and never to a tree that holds an engine name.
+    /// The caller holds main's lock.
+    func moveMainRef(from current: String, to commit: String) throws -> GitCommand.Output {
+        let names = try engineNames(trackedBy: commit)
+        guard names.isEmpty else {
+            throw GitError.failed(command: "update-ref \(Self.mainRef)", status: -1, stderr: "\(commit.prefix(7)) \(Self.engineNamesRefusal(names))")
+        }
+        return try main.run(["update-ref", "--no-deref", Self.mainRef, commit, current], allowFailure: true)
+    }
+
+    /// Takes the engine's names out of a private index just read from `base` and returns the tree that leaves: what the
+    /// root's files are compared with, since `stage` never takes them either. Without it a root whose `main` tracks one would
+    /// look changed for ever.
+    func dropEngineNames(_ staged: GitCommand, readFrom base: String) throws -> String {
+        let names = try engineNames(trackedBy: base)
+        if !names.isEmpty {
+            try staged.run(["rm", "-r", "--cached", "--ignore-unmatch", "--quiet", "--"] + names)
+        }
+        return try staged.run(["write-tree"]).text
+    }
 
     /// Engine-fed staging (I1, fix round 5): what `git add -A` did for the engine, without git ever reading the checkout.
     ///
