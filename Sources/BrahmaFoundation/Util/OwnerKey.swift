@@ -105,15 +105,26 @@ public struct FileOwnerKeyStore: OwnerKeyStore {
 /// Dev/demo/test store: a 0600 file `<dataHome>/owner/keyhash` in a 0700 directory. Selected only by
 /// `BRAHMA_OWNER_KEY_STORE=file`, which the CLI and app refuse for the default data home, so production always uses
 /// the Keychain. Lives inside the data home, so it is weaker still than `FileOwnerKeyStore`.
-public struct HomeFileOwnerKeyStore: OwnerKeyStore {
+public struct HomeFileOwnerKeyStore: OwnerHashRecords {
     public init() {}
 
     func directory(_ paths: BrahmaPaths) -> URL { paths.home.appending(path: "owner", directoryHint: .isDirectory) }
     func file(_ paths: BrahmaPaths) -> URL { directory(paths).appending(path: "keyhash") }
 
     public func hash(for paths: BrahmaPaths) -> String? {
-        (try? String(contentsOf: file(paths), encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if case .hash(let hash) = record(for: paths) { hash } else { nil }
     }
+
+    /// A file that is there and can't be read is an unreadable record, as in the Keychain.
+    package func record(for paths: BrahmaPaths) -> OwnerHashReading {
+        do {
+            return .hash(try String(contentsOf: file(paths), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines))
+        } catch let e as CocoaError where e.code == .fileReadNoSuchFile {
+            return .missing
+        } catch { return .unreadable("the file \(file(paths).path) can't be read") }
+    }
+
+    package func migrateRecord(for paths: BrahmaPaths) throws -> Bool { false }
 
     public func setHash(_ hash: String, for paths: BrahmaPaths) throws {
         let dir = directory(paths)

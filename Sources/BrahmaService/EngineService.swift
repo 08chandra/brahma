@@ -201,6 +201,8 @@ actor ServiceCore: ServiceRequestHandling {
     var engineTask: Task<Void, Never>?
     var startTask: Task<Void, Never>?
     var lockRetry: Task<Void, Never>?
+    /// When the owner key's hash was last read and could not be, while a start waits to read it again.
+    var ownerKeyUnreadableAt: Duration?
     var lastDoctor: DoctorReport?
     var tools: EngineTools?
     /// This run's start is in `service-starts` as unclean (`CrashLoopGuard.record`), not yet marked clean.
@@ -543,6 +545,18 @@ actor ServiceCore: ServiceRequestHandling {
             + "asks. The engine tries again by itself."
     }
 
+    /// The least time between two reads of the owner key while its hash can't be read.
+    static let ownerKeyReadGap: Duration = .seconds(2)
+
+    /// A client asked something while the owner key's hash can't be read: perhaps the app, which has just stored it in a form
+    /// this build reads. The hash is read again now (never a question, and no oftener than `ownerKeyReadGap`), not only when
+    /// the backoff ends: until it reads, no proof verifies, so no client can ask for it with a `Recheck`.
+    func ownerKeyWanted() {
+        guard let last = ownerKeyUnreadableAt, deps.awake.now - last >= Self.ownerKeyReadGap else { return }
+        ownerKeyUnreadableAt = nil
+        lockRetry?.cancel()
+    }
+
     /// Before anything else of a start: the owner key verifies. While its hash can't be read (a record an earlier build wrote,
     /// a locked Keychain) the state is `failed` with what to do, and the read is tried again on the lock retry's backoff, or
     /// at once on a `Recheck`. Missing or not matching: the service ends (exit 0: launchd does not start it again). False
@@ -563,7 +577,9 @@ actor ServiceCore: ServiceRequestHandling {
                 guard !stopping else { return false }
                 if ServiceStateMachine.Kind(machine.state) != .failed { log.write("owner key unreadable") }
                 enterFailed(Self.ownerKeyUnreadable(why))
+                ownerKeyUnreadableAt = deps.awake.now
                 await waitForRetry(delay)
+                ownerKeyUnreadableAt = nil
                 delay = min(delay * 2, config.lockRetryMax)
             }
         }
@@ -895,6 +911,7 @@ actor ServiceCore: ServiceRequestHandling {
         }
         connection.greet(ServiceConnection.Greeted(role: hello.role, peer: peer, buildMismatch: mismatch, start: start,
                                                    ancestors: ancestors))
+        ownerKeyWanted()
         let welcome = Welcome(build: build, schemaVersion: Migrations.newest, engineId: engineId, state: machine.state,
                               nonce: connection.nonce, capabilities: WireCapability.all)
         return (Self.answer(to: envelope, welcome), true)
@@ -918,6 +935,7 @@ actor ServiceCore: ServiceRequestHandling {
             return IPCServer.refusal(to: envelope, .refused("the engine does not know that request"))
         }
         if row.key == .hello { return IPCServer.refusal(to: envelope, .refused("this connection already said hello")) }
+        ownerKeyWanted()
         if case .failure(let gone) = PeerAuth.samePeer(greeted.peer, start: greeted.start, now: { ProcessTable.entry($0)?.start }) {
             return IPCServer.refusal(to: envelope, gone)
         }

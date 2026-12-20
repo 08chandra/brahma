@@ -62,7 +62,7 @@ name in each question: `brahma` is the engine, `Brahma` is the app.
 | | Do this | You should see |
 | --- | --- | --- |
 | 1 | Open Brahma | One question about `dev.brahma.owner` (the owner key), for Brahma. Until you answer, Settings › Engine says "the engine can't check the owner key". |
-| 2 | Choose **Allow** and wait up to half a minute | The engine starts by itself. Because of your secrets the app shows **Load secrets**. |
+| 2 | Choose **Allow** and wait a few seconds | The engine starts by itself. Because of your secrets the app shows **Load secrets**. |
 | 3 | Press **Load secrets** and choose **Allow** each time | One question per secret for `brahma`, and one for each phone-alert credential. Then one per secret for `Brahma`. The message goes away and agents work. |
 | 4 | Let an agent take a turn that uses Brahma's tools | No question, and `brahma why <company>` names no secret. |
 | 5 | Run `brahma engine restart`, then give an agent something | No question. The secrets are there at once. |

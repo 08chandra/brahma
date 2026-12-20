@@ -33,6 +33,35 @@ import BrahmaCore
         #expect(ServiceLockRecord.live(paths) == nil)
     }
 
+    /// While the owner key's stored hash can't be read the service takes no proof, so `engine stop` goes by the signal; inside a
+    /// turn it is refused as ever. The hash of a test home is a file, made unreadable here.
+    @Test func stopWorksWhileTheOwnerKeyCannotBeRead() async throws {
+        let owner = try OwnerTestHome(short: true)
+        let paths = ownerPaths(owner.url)
+        var env = cliEnvironment(home: owner.url)
+        env["BRAHMA_CLAUDE"] = try FakeTools.script("claude", "exit 0").path
+        let hash = paths.home.appending(path: "owner/keyhash").path
+        try #require(chmod(hash, 0) == 0)
+        defer { _ = chmod(hash, 0o600) }
+        let serve = try ServeProcess(["engine", "serve", "--unmanaged", "--skip-doctor"], env: env, scratch: try tempDir())
+        defer { serve.kill() }
+        let waiting = await eventually(within: .seconds(60)) {
+            if case .failed(let why)? = await serviceStatus(paths, within: .seconds(1))?.state { why.contains("can't check the owner key") } else { false }
+        }
+        try #require(waiting, "the service never said so: \(serve.output())")
+        var turn = env
+        turn["BRAHMA_TURN_MARK"] = "a-turn"
+        let refused = try runBrahma(["engine", "stop"], env: turn)
+        #expect(refused.status != 0 && refused.stderr.contains("inside an agent turn"), "\(refused.stderr)")
+        #expect(serve.process.isRunning)
+        let stopped = try runBrahma(["engine", "stop"], env: env)
+        #expect(stopped.status == 0 && stopped.stdout.contains("stopped the engine service (pid \(serve.pid))"), "\(stopped.stderr)")
+        #expect(await serve.exitCode(within: .seconds(30)) == 0, "\(serve.output())")
+        #expect(OwnerStopMarker.exists(paths), "the app does not start it again")
+        // Every other owner command still wants the key itself.
+        #expect(try runBrahma(["engine", "restart"], env: env).status != 0)
+    }
+
     /// SVC-7 review m2: `engine restart` stops the running service over its socket, waits for it, and starts a new one.
     @Test func restartStartsANewService() async throws {
         let owner = try OwnerTestHome(short: true)

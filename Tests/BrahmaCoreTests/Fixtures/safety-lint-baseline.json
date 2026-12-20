@@ -289,7 +289,7 @@
     "Sources/BrahmaCore/Turns/TurnDigest.swift" : 8,
     "Sources/BrahmaCore/Turns/TurnProcess.swift" : 6,
     "Sources/BrahmaCore/Turns/TurnRunner.swift" : 8,
-    "Sources/BrahmaCore/Util/OwnerKey.swift" : 8,
+    "Sources/BrahmaCore/Util/OwnerKey.swift" : 7,
     "Sources/BrahmaCore/Verify/CheckScripts.swift" : 1,
     "Sources/BrahmaCore/Work/Liveness.swift" : 1,
     "Sources/BrahmaCore/Work/MergeSafety.swift" : 4,

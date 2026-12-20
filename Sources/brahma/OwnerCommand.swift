@@ -23,6 +23,9 @@ struct OwnerGroup: ParsableCommand {
                 FileHandle.standardError.write(Data("brahma owner init must be run in an interactive terminal\n".utf8))
                 throw ExitCode.failure
             }
+            // By ancestry and every variable of a turn too: an agent's shell can unset one variable and fake a terminal, and the
+            // read below may put a question of macOS's on the owner's screen.
+            try refuseInsideAgentTurn()
             let paths = BrahmaPaths.fromEnvironment()
             // Plan S step 0 fix round 1: the owner key is never written into a source tree.
             do { try SourceTreeGuard.check(paths: paths) } catch { throw fail("\(error)") }

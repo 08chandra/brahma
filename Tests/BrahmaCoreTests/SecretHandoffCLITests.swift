@@ -1,6 +1,8 @@
 import Foundation
 import Testing
-import BrahmaCore
+@testable import BrahmaCore
+@testable import BrahmaFoundation
+@testable import BrahmaSafety
 @testable import BrahmaService
 import BrahmaTestSupport
 
@@ -38,12 +40,32 @@ import BrahmaTestSupport
         #expect(try stored.value(companyId: "c1", name: "A_KEY") == nil)
 
         let owner = try OwnerTestHome(); defer { withExtendedLifetime(owner) {} }
-        var environment = cliEnvironment(home: owner.url)
-        environment["BRAHMA_AGENT_ID"] = "agent-1"
-        let why = OwnerHelper.run(.init(program: brahmaExecutableURL().path, arguments: SecretHandoff.arguments, environment: environment,
-                                        input: try SecretHandoff(.set, scope: "c1", name: "A_KEY", value: "a-value-1234567").encoded(), timeout: 60))
-        #expect(why?.isEmpty == false && why?.contains("a-value") == false, "\(why ?? "stored")")
+        for name in TurnEnvironment.variables {
+            var environment = cliEnvironment(home: owner.url)
+            environment[name] = "a-turn"
+            let why = OwnerHelper.run(.init(program: brahmaExecutableURL().path, arguments: SecretHandoff.arguments, environment: environment,
+                                            input: try SecretHandoff(.set, scope: "c1", name: "A_KEY", value: "a-value-1234567").encoded(), timeout: 60))
+            #expect(why?.contains("inside an agent turn") == true, "\(name): \(why ?? "stored")")
+        }
         #expect(try FileVault(home: ownerPaths(owner.url).home).value(companyId: "c1", name: "A_KEY") == nil)
+    }
+
+    /// An agent's shell that unset every variable of its turn and made itself a terminal (`script`): `owner init`, which may put a
+    /// question of macOS's on the owner's screen, and the handoff are both refused by ancestry (this process plays the turn).
+    @Test func aTurnIsRefusedByItsAncestryToo() throws {
+        let home = try tempDir(), paths = ownerPaths(home)
+        let records = paths.runDir.appending(path: "turns", directoryHint: .isDirectory)
+        let start = try #require(ProcessTable.entry(getpid())?.start)
+        try TurnRecords.add(TurnRecord(leader: getpid(), leaderStart: start, since: start, machMarker: nil), agentId: "agent-1", in: records)
+        #expect(try initOwnerKey(home: home) != 0); #expect(!OwnerKey.exists(paths: paths))
+        let (vault, stored) = Self.vault(home)
+        let refused = #expect(throws: SecretError.self) { try vault.set(companyId: "c1", name: "A_KEY", value: "a-value-1234567") }
+        #expect(refused?.message.contains("inside an agent turn") == true, "\(refused?.message ?? "")")
+        #expect(try stored.value(companyId: "c1", name: "A_KEY") == nil)
+        // Without the turn the same shell makes the key.
+        try FileManager.default.removeItem(at: records)
+        #expect(try initOwnerKey(home: home) == 0)
+        try vault.set(companyId: "c1", name: "A_KEY", value: "a-value-1234567")
     }
 
     /// Bounded in time, and a helper that never reads its input holds nothing up.

@@ -428,12 +428,11 @@ public struct ServiceInstaller: Sendable {
 
     // MARK: Kill (ruling 16)
 
-    /// SIGKILLs the service only after checking that `service.lock` is held, that the pid it records started exactly when
-    /// it says, and that the pid runs `brahma` (`proc_pidpath`); then unloads the job (when this home's plist is loaded), so
-    /// launchd does not start it again. The engine's recorded process groups are the caller's (`EmergencyStop`). Nothing is
-    /// signalled and launchd is never asked when the check fails.
-    public func kill(isService: (String) -> Bool = ServiceInstaller.isServiceExecutable,
-                     signal: (Int32, Int32) -> Int32 = { Darwin.kill($0, $1) }) -> KillOutcome {
+    /// SIGTERMs the service itself (its graceful stop), checked as `kill` checks it: for a service that launchd did not start
+    /// and that takes no request, because no owner proof can be checked now.
+    package func terminateService() -> KillOutcome { signalService(SIGTERM, isService: ServiceInstaller.isServiceExecutable) { Darwin.kill($0, $1) } }
+
+    private func signalService(_ signal: Int32, isService: (String) -> Bool, send: (Int32, Int32) -> Int32) -> KillOutcome {
         guard let record = ServiceLockRecord.read(paths) else { return .refused("no engine service is recorded in \(paths.serviceLock.path)") }
         guard ServiceLockRecord.live(paths) == record else {
             return .refused("\(paths.serviceLock.lastPathComponent) names pid \(record.pid), which is not the running engine service "
@@ -443,15 +442,29 @@ public struct ServiceInstaller: Sendable {
             return .refused("pid \(record.pid) is not a brahma engine service; nothing was signalled")
         }
         guard record.pid != getpid() else { return .refused("pid \(record.pid) is this process; nothing was signalled") }
-        guard signal(record.pid, SIGKILL) == 0 else {
+        guard send(record.pid, signal) == 0 else {
             return .refused("pid \(record.pid) could not be signalled (\(String(cString: strerror(errno))))")
+        }
+        return .killed(pid: record.pid)
+    }
+
+    /// SIGKILLs the service only after checking that `service.lock` is held, that the pid it records started exactly when
+    /// it says, and that the pid runs `brahma` (`proc_pidpath`); then unloads the job (when this home's plist is loaded), so
+    /// launchd does not start it again. The engine's recorded process groups are the caller's (`EmergencyStop`). Nothing is
+    /// signalled and launchd is never asked when the check fails.
+    public func kill(isService: (String) -> Bool = ServiceInstaller.isServiceExecutable,
+                     signal: (Int32, Int32) -> Int32 = { Darwin.kill($0, $1) }) -> KillOutcome {
+        let pid: Int32
+        switch signalService(SIGKILL, isService: isService, send: signal) {
+        case .refused(let why): return .refused(why)
+        case .killed(let signalled): pid = signalled
         }
         if managed, hasPlist, launchctl.isLoaded(label: label) {
             do { try launchctl.bootout(label: label) } catch {
                 FileHandle.standardError.write(Data("brahma: \(TerminalText.sanitize("\(error)"))\n".utf8))
             }
         }
-        return .killed(pid: record.pid)
+        return .killed(pid: pid)
     }
 
     /// `brahma`, compared case-insensitively (the disk is): the only program that serves the engine.

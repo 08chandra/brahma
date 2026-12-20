@@ -159,6 +159,7 @@ developer and not by each build. That is not yet tried.
 For the owner key macOS asks once at most, the first time you open this version: the hash an earlier version stored is read,
 with your permission, and stored again in a form every build reads without asking. Choose **Allow**. Until then the engine
 service runs without an engine, says so in Settings › Engine and `brahma engine status`, and tries again by itself.
+`brahma engine stop` works meanwhile.
 
 **Data home path.** The socket is `<data home>/run/engine.sock`, and macOS allows 103 bytes for that path. A longer
 `BRAHMA_HOME` is refused with a message that names it.
@@ -551,8 +552,9 @@ running sandboxed company (or the default shape), and again whenever a key chang
 claude or macOS update, an edited probe file), one run at a time, backing off after failures, never under your stop. You
 see nothing unless it fails: then agents in sandboxed companies wait and you get a sandbox-check alert naming the reason
 (a probe that got through, a leak, a refused probe file). Workspace and Full companies run. A run in which a probe got
-through also ends the earlier pass of its key, so sandboxed agents wait until it passes again; a run that proves nothing (no
-network, the model left a probe out) is noted as failed and leaves the pass.
+through, or whose session had a tool, plugin or MCP server Brahma does not allow, also ends the earlier pass of its key, so
+sandboxed agents wait until it passes again; a run that proves nothing (no network, the model left a probe out) is noted as
+failed and leaves the pass.
 
 **Hold claude updates.** `brahma settings claude-updates hold` (or "Hold claude updates for agents" in the menu bar
 menu) makes every `claude` Brahma starts carry `DISABLE_AUTOUPDATER=1`, so Brahma's agents never update the CLI under

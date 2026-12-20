@@ -216,8 +216,7 @@ public struct KeychainVault: OwnedSecretVault {
         guard removed.status == errSecSuccess else {
             return OwnerSecretRead(value: value, problem: "it was read, but macOS kept the old Keychain item (OSStatus \(removed.status)), so it will ask again")
         }
-        if let why = items.addFirmly(service: Self.service, account: account(companyId, name), data: Data(value.utf8), generic: nil,
-                                     access: access(name)) {
+        if let why = store(companyId, name, value) {
             return OwnerSecretRead(value: value, problem: "macOS did not store \(name) again after it was read (\(why)), so IT IS NO LONGER IN THE "
                                        + "KEYCHAIN: set it again with brahma secret set")
         }
@@ -228,10 +227,18 @@ public struct KeychainVault: OwnedSecretVault {
         // The access list first: if it cannot be built, the old item is left alone.
         try items.validate(access(name))
         let hadOld = try removeItems(companyId: companyId, name: name)
-        if let why = items.addFirmly(service: Self.service, account: account(companyId, name), data: Data(value.utf8), generic: nil,
-                                     access: access(name)) {
+        if let why = store(companyId, name, value) {
             throw SecretError.vaultFailed("add failed (\(why))" + (hadOld ? "; the previous value was removed, set it again" : ""))
         }
+    }
+
+    /// Adds the item (`addFirmly`). Nil when the value is stored, also when another process of this build stored the same one
+    /// meanwhile (two loads at once: the second add finds an item there), which one quiet read tells.
+    private func store(_ companyId: String, _ name: String, _ value: String) -> String? {
+        guard let why = items.addFirmly(service: Self.service, account: account(companyId, name), data: Data(value.utf8), generic: nil,
+                                        access: access(name)) else { return nil }
+        let now = items.data(service: Self.service, account: account(companyId, name), interactive: false)
+        return now.status == errSecSuccess && now.data == Data(value.utf8) ? nil : why
     }
 
     public func delete(companyId: String, name: String) throws {

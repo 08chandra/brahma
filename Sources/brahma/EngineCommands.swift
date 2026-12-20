@@ -302,13 +302,25 @@ struct EngineStop: AsyncParsableCommand {
         abstract: "Stop the engine service (owner only). To stop every agent at once, use 'brahma stop'.")
 
     func run() async throws {
-        try requireOwnerShell()
         let paths = EngineCLI.paths
+        // While the stored hash can't be read the service takes no proof, and its state tells the owner so: stopping it must
+        // still work. It goes by a signal then, which any program of this user can send; a turn is refused first, as always.
+        let readable: Bool
+        try refuseInsideAgentTurn()
+        if case .unreadable = OwnerKey.check(paths: paths, store: try ownerKeyStore(for: paths)) {
+            readable = false
+        } else {
+            try requireOwnerShell()
+            readable = true
+        }
         guard let live = ServiceLockRecord.live(paths) else {
             EngineCLI.say("the engine service is not running")
             return
         }
-        if !(await EngineCLI.askToStop(paths: paths)) {
+        let asked = readable ? await EngineCLI.askToStop(paths: paths) : false
+        if !readable, EngineCLI.installer(paths: paths).status() != .loaded {
+            if case .refused(let why) = EngineCLI.installer(paths: paths).terminateService() { throw fail(CLIMessage(fixed: why)) }
+        } else if !asked {
             // The service did not answer: launchd's SIGTERM, its graceful quit (a SIGTERMed service exits 0, not restarted).
             let installer = EngineCLI.installer(paths: paths)
             guard installer.status() == .loaded else { throw fail("the engine service (pid \(live.pid)) did not stop; try 'brahma engine kill'") }

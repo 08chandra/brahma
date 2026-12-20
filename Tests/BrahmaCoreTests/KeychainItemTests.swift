@@ -18,6 +18,8 @@ final class FakeKeychain: @unchecked Sendable {
     private var _failAdds = 0
     private var _allow = true
     private var _attributeStatus = errSecSuccess
+    private var _attributeUpdates = false
+    private var _beforeAdd: (@Sendable () -> Void)?
 
     var items: [Item] { get { lock.withLock { _items } } set { lock.withLock { _items = newValue } } }
     /// The accounts macOS asked the owner about, in order.
@@ -28,6 +30,11 @@ final class FakeKeychain: @unchecked Sendable {
     var allow: Bool { get { lock.withLock { _allow } } set { lock.withLock { _allow = newValue } } }
     /// What reading attributes answers when not a success (a locked Keychain).
     var attributeStatus: OSStatus { get { lock.withLock { _attributeStatus } } set { lock.withLock { _attributeStatus = newValue } } }
+
+    /// Whether an update of the attribute alone works for a build that did not add the item (Apple's source does not settle it).
+    var attributeUpdates: Bool { get { lock.withLock { _attributeUpdates } } set { lock.withLock { _attributeUpdates = newValue } } }
+    /// Runs once, when the next add begins: another process at work at the same time.
+    var beforeAdd: (@Sendable () -> Void)? { get { lock.withLock { _beforeAdd } } set { lock.withLock { _beforeAdd = newValue } } }
 
     func program(_ build: String) -> any KeychainItems { Program(keychain: self, build: build) }
 
@@ -48,18 +55,19 @@ final class FakeKeychain: @unchecked Sendable {
             return keychain.allow ? (errSecSuccess, item.data) : (errSecUserCanceled, nil)
         }
 
-        func update(service: String, account: String, data: Data, generic: Data) -> OSStatus {
+        func update(service: String, account: String, data: Data?, generic: Data) -> OSStatus {
             keychain.lock.withLock {
                 guard let i = keychain._items.firstIndex(where: { $0.account == account }) else { return errSecItemNotFound }
-                guard keychain._items[i].builds.contains(build) else { return errSecInteractionNotAllowed }
-                keychain._items[i].data = data
+                guard keychain._items[i].builds.contains(build) || (data == nil && keychain._attributeUpdates) else { return errSecInteractionNotAllowed }
+                if let data { keychain._items[i].data = data }
                 keychain._items[i].generic = generic
                 return errSecSuccess
             }
         }
 
         func add(service: String, account: String, data: Data, generic: Data?, access: KeychainItemAccess) throws -> OSStatus {
-            keychain.lock.withLock {
+            if let other = keychain.beforeAdd { keychain.beforeAdd = nil; other() }
+            return keychain.lock.withLock {
                 if keychain._failAdds > 0 { keychain._failAdds -= 1; return errSecNotAvailable }
                 guard !keychain._items.contains(where: { $0.account == account }) else { return errSecDuplicateItem }
                 keychain._items.append(Item(account: account, data: data, generic: generic, builds: [build], access: access))
@@ -177,6 +185,50 @@ final class FakeKeychain: @unchecked Sendable {
         keychain.items[0].generic = Data("junk".utf8)
         #expect(throws: OwnerKeyError.proofRequired) { try OwnerKey.initForCLI(paths: p, store: store, rotate: false) }
         #expect(!OwnerKey.exists(paths: p))
+    }
+}
+
+/// The record's migration and two processes at once (final review A, its second reading).
+@Suite(.scratch) struct KeychainInterruptionTests {
+    /// Where macOS takes a change of the attribute alone, the item is never deleted: nothing can be lost half-way.
+    @Test(arguments: [true, false]) func migratingPrefersAChangeInPlace(inPlace: Bool) throws {
+        let d = try tempDir(), p = BrahmaPaths(home: d.appending(path: "home"), workspaces: d.appending(path: "ws"))
+        let keychain = FakeKeychain(), hash = String(repeating: "e", count: 64)
+        let store = KeychainOwnerKeyStore(items: keychain.program("app 1"))
+        keychain.items = [.init(account: p.canonicalHomePath, data: Data(hash.utf8), generic: nil, builds: ["old app"], access: nil)]
+        keychain.attributeUpdates = inPlace
+        if inPlace { keychain.failAdds = 100 }   // an add would fail
+        #expect(try store.migrateAsOwner(for: p))
+        #expect(keychain.items.count == 1 && keychain.items[0].builds == [inPlace ? "old app" : "app 1"])
+        #expect(keychain.items[0].data == Data(hash.utf8), "for a build from before the attribute")
+        #expect(KeychainOwnerKeyStore(items: keychain.program("brahma 1")).hash(for: p) == hash); #expect(keychain.questions.count == 1)
+    }
+
+    /// Two loads at once: the other process has stored the same value when this one's add finds an item there.
+    @Test func anEqualValueStoredMeanwhileIsNoLoss() throws {
+        let keychain = FakeKeychain()
+        @Sendable func vault(_ build: String) -> KeychainVault { KeychainVault(interactive: true, items: keychain.program(build)) { ["/x/\(build)"] } }
+        for (other, loses) in [("a-value-1234567", false), ("another-value-1", true)] {
+            keychain.items = []
+            try vault("brahma 1").set(companyId: "c", name: "A_KEY", value: "a-value-1234567")
+            keychain.beforeAdd = { try! vault("brahma 2").set(companyId: "c", name: "A_KEY", value: other) }
+            let read = try #require(try vault("brahma 2").valueAsOwner(companyId: "c", name: "A_KEY"))
+            #expect((read.problem != nil) == loses, "\(other): \(read.problem ?? "none")"); #expect(read.value == "a-value-1234567")
+        }
+    }
+
+    /// The vault the engine and the command line get is one whose items are stored again after an Allow (`valueAsOwner`): a wrapper
+    /// around it would turn that off without a word.
+    @Test func theRealVaultStoresItsItemsAgain() throws {
+        let d = try tempDir(), paths = BrahmaPaths(home: d.appending(path: "home"), workspaces: d.appending(path: "ws"))
+        for interactive in [true, false] {
+            let selection = try PlatformSecretVault.resolve(environment: [:], paths: paths, interactive: interactive)
+            #expect(selection.kind == .keychain && selection.vault is any OwnedSecretVault)
+        }
+        // The one place `brahma` takes it from hands it on as it is.
+        let cli = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appending(path: "Sources/brahma/CLISupport.swift"), encoding: .utf8)
+        #expect(cli.contains("func resolvedSecretVault(interactive: Bool) throws -> any SecretVault {") && cli.contains("    return selection.vault\n"))
     }
 }
 

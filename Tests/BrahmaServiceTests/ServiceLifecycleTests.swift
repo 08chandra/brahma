@@ -361,6 +361,35 @@ struct ServiceLifecycleTests {
         #expect(try await h.stop() == 0)
     }
 
+    /// After the app has stored the hash again, a client's next question gets it read at once, not at the end of a long backoff;
+    /// however many ask, the reads are some seconds apart.
+    @Test func aClientsQuestionReadsTheOwnerKeyAgain() async throws {
+        let h = try ServiceHarness()
+        let readable = Recorder<Void>(), reads = Recorder<Void>()
+        var deps = h.deps(), config = ServiceHarness.fast
+        let keys = h.keys
+        deps.ownerKeyCheck = {
+            reads.append(())
+            return !readable.values.isEmpty ? OwnerKey.check(paths: $0, store: keys) : .unreadable("an old record")
+        }
+        config.lockRetryFirst = .seconds(600); config.lockRetryMax = .seconds(600)
+        h.start(deps, config: config)
+        try await h.waitFor { if case .failed = $0 { true } else { false } }
+        let client = h.client(), asking = ContinuousClock.now
+        for _ in 0..<20 { _ = try await client.status() }
+        let most = 2 + Int((ContinuousClock.now - asking) / ServiceCore.ownerKeyReadGap)
+        #expect(reads.values.count <= most, "\(reads.values.count) reads")
+        readable.append(())
+        var state = try await client.status().state
+        for _ in 0..<300 where state != .running {
+            try await Task.sleep(for: .milliseconds(100))
+            state = try await client.status().state
+        }
+        #expect(state == .running, "\(state)")
+        await client.close()
+        #expect(try await h.stop() == 0)
+    }
+
     /// A hash that reads and does not match is a refusal, as before: the service ends, exit 0.
     @Test func mismatchedOwnerKeyEndsTheService() async throws {
         let h = try ServiceHarness()
