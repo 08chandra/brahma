@@ -16,8 +16,8 @@ public struct DoctorItem: Codable, Equatable, Sendable {
 }
 
 extension DoctorReport {
-    /// The one order of two reports, wherever a later one must stand (the saved row, the service's last report): by
-    /// `checkedAt`, which `Doctor.run` sets when the check begins. So the check begun last wins.
+    /// The one order of two reports of which one comes from the database or another process: by `checkedAt`, which
+    /// `Doctor.run` sets when the check begins. The service orders its own checks by their number instead, which no clock changes.
     package func isOlder(than other: DoctorReport) -> Bool { checkedAt < other.checkedAt }
 }
 

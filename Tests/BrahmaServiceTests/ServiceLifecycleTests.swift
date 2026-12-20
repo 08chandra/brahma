@@ -570,12 +570,28 @@ extension ServiceLifecycleTests {
         // the start's older one never replaces it.
         let third = try ServiceHarness()
         let newer = DoctorReport(cliVersion: "2.1.330", items: [DoctorItem(name: "probe", status: .pass, detail: "newer")],
-                                 checkedAt: passingReport.checkedAt.addingTimeInterval(3600))
+                                 checkedAt: Date())
+        let early = DoctorReport(cliVersion: "2.1.306", items: passingReport.items, checkedAt: newer.checkedAt.addingTimeInterval(-3600))
         try third.store.saveProbe(newer)
-        third.start(third.deps())
+        var waited = third.deps()
+        waited.startDoctor = { _, _ in StartDoctor(report: early, saved: false) }
+        third.start(waited)
         try await third.waitFor { $0 == .running }
         #expect(try third.store.latestProbe() == newer)
         #expect(await third.service.core.unsavedStartReport == nil)
         #expect(try await third.stop() == 0)
+    }
+
+    /// The stored report's time lies in the future (the clock was corrected since): it counts as the older one, or no start's
+    /// report would take its place until the clock had passed it.
+    @Test func aStoredReportFromTheFutureIsReplaced() async throws {
+        let h = try ServiceHarness()
+        try h.store.saveProbe(DoctorReport(cliVersion: "2.1.330", items: [DoctorItem(name: "probe", status: .pass, detail: "future")],
+                                           checkedAt: Date().addingTimeInterval(86400)))
+        h.start(h.deps())
+        try await h.waitFor { $0 == .running }
+        #expect(try h.store.latestProbe() == passingReport)
+        #expect(await h.service.core.unsavedStartReport == nil)
+        #expect(try await h.stop() == 0)
     }
 }

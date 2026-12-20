@@ -243,6 +243,13 @@ actor ServiceCore: ServiceRequestHandling {
     /// When the owner key's hash was last read and could not be, while a start waits to read it again.
     var ownerKeyUnreadableAt: Duration?
     var lastDoctor: DoctorReport?
+    /// The doctor's checks are numbered as they begin (`beginCheck`), and the number alone says which of two stands: a clock
+    /// that was set back says nothing about that. `doctorCheck`: the one `lastDoctor` came from.
+    var checksBegun: UInt64 = 0
+    var doctorCheck: UInt64 = 0
+    /// The report to write next, and whether one is being written: one write at a time, the newest last (`setDoctor`).
+    var reportToSave: (report: DoctorReport, store: Store)?
+    var savingReport = false
     var tools: EngineTools?
     /// This run's start is in `service-starts` as unclean (`CrashLoopGuard.record`), not yet marked clean.
     var startCounted = false
@@ -496,9 +503,11 @@ actor ServiceCore: ServiceRequestHandling {
             tools = resolved
         }
         self.tools = tools
+        let check = beginCheck()
         let checked = await deps.startDoctor(tools.claudePath, paths)
         guard !stopping else { return }
         let report = checked.report
+        doctorCheck = check   // no other check begins while one starts (`recheck`)
         lastDoctor = report
         // Final review F3: the report belongs in the database (the engine reads its last probe for the agents a turn may
         // list, the plan it runs on and the `claude` it was made with); kept until a Store is open to take it.
@@ -617,7 +626,9 @@ actor ServiceCore: ServiceRequestHandling {
             // review P2: never over a newer one that `brahma doctor` or a run saved while this start waited for its lock).
             let stored = try store.latestProbe()
             var write = true
-            if let stored, !stored.isOlder(than: report) { write = false }
+            // One whose time lies in the future (the clock was corrected since) counts as older: otherwise no start's report
+            // would take its place until the clock had passed it.
+            if let stored, stored.checkedAt <= Date(), !stored.isOlder(than: report) { write = false }
             if write { try store.saveProbe(report) }
             unsavedStartReport = nil
         } catch {
@@ -1237,31 +1248,45 @@ actor ServiceCore: ServiceRequestHandling {
             lockRetry?.cancel()
         case .running:
             guard let tools else { return }
-            let doctor = deps.doctor, fresh = deps.freshDoctor, store = self.store
+            let doctor = deps.doctor, fresh = deps.freshDoctor, store = self.store, check = beginCheck()
             Task.detached {
                 // The login shell's `PATH` is asked again (review L1): saved, and said when a restart would change it.
                 await self.lookAtEnvironment()
                 let report = if let store { await fresh(tools.claudePath, store) } else { await doctor(tools.claudePath) }
                 // Plan R Task 19: the app's Retry reads this report's counts; it is saved as the engine's last probe too, as
                 // the app's own Retry saved it before (the hold it clears is the app's owner write).
-                var unsaved: (any Error)?
-                if let store {
-                    do { try store.saveProbe(report) } catch { unsaved = error }
-                }
-                await self.setDoctor(report, unsaved: unsaved)
+                await self.setDoctor(report, check: check, store: store)
             }
         case .starting, .doctoring, .recovering, .suspended, .draining, .stopping, .stopped:
             break
         }
     }
 
-    func setDoctor(_ report: DoctorReport, unsaved: (any Error)? = nil) {
-        // Two checks at once: the one begun last stands.
-        if let last = lastDoctor, report.isOlder(than: last) { return }
+    /// The number of a check that begins now.
+    func beginCheck() -> UInt64 {
+        checksBegun += 1
+        return checksBegun
+    }
+
+    /// The report of check number `check`. Two checks at once: the one begun last stands, decided here once for `status` and
+    /// for the database, so an older pass never takes the place of a newer failure in either. It is written to `store` off the
+    /// actor (`status` keeps answering), one write after the other, so the newest is written last.
+    func setDoctor(_ report: DoctorReport, check: UInt64, store: Store?) async {
+        guard check > doctorCheck else { return }
+        doctorCheck = check
         lastDoctor = report
         // A newer report stands: the start's is not written over it later.
         unsavedStartReport = nil
-        if let unsaved { log.write("doctor report not saved", ["error": .error(unsaved)]) }
+        guard let store else { return }
+        reportToSave = (report, store)
+        guard !savingReport else { return }   // the write under way takes it next
+        savingReport = true
+        while let next = reportToSave {
+            reportToSave = nil
+            let saved: Result<Void, any Error> = await Self.onThread { Result { try next.store.saveProbe(next.report) } }
+            if case .failure(let error) = saved { log.write("doctor report not saved", ["error": .error(error)]) }
+        }
+        savingReport = false
     }
 
     /// `LoadSecrets` (ruling 14): on a thread of its own, so the actor keeps answering `status` while a Keychain dialog is up.
@@ -1291,9 +1316,9 @@ actor ServiceCore: ServiceRequestHandling {
                 return ErrorText.shown(error)
             }
         }
-        if let failure { return IPCServer.refusal(to: envelope, .refused("the secrets could not be loaded: \(failure)")) }
-        // Loaded for an engine that a suspend ended meanwhile: the one that runs now may not hold them.
+        // Loaded, or not, for an engine that a suspend ended meanwhile: neither says anything of the one that runs now.
         guard self.store === store else { return IPCServer.refusal(to: envelope, Self.changingState) }
+        if let failure { return IPCServer.refusal(to: envelope, .refused("the secrets could not be loaded: \(failure)")) }
         return Self.answer(to: envelope, Ack())
     }
 

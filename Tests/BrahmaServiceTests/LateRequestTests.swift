@@ -223,27 +223,77 @@ struct LateRequestTests {
         #expect(try await h.stop() == 0)
     }
 
-    /// Two checks at once: the newer one's report stands.
-    @Test func anOlderCheckDoesNotReplaceANewerOne() async throws {
-        let h = try ServiceHarness(), read = VerdictTests.HeldRead(), calls = Counter()
+    /// The same load, failed: why it failed says nothing about the engine that runs now, so the answer is the same.
+    @Test func aFailedLoadForAnEngineThatIsGoneIsNotAFailureOfThisOne() async throws {
+        struct Refused: Error {}
+        let h = try ServiceHarness(), read = VerdictTests.HeldRead()
         var deps = h.deps()
-        let old = DoctorReport(cliVersion: "old", items: [], checkedAt: Date(timeIntervalSince1970: 1))
-        deps.freshDoctor = { _, _ in
-            guard calls.next() == 1 else { return DoctorReport(cliVersion: "new", items: [], checkedAt: Date()) }
-            await withCheckedContinuation { c in Thread.detachNewThread { read.pass(); c.resume() } }  // scope-escape: waits for the test's word; makes no scratch dirs
-            return old
+        deps.loadSecrets = { _, _ in
+            read.pass()
+            throw Refused()
         }
         h.start(deps)
         try await h.waitFor { $0 == .running }
-        let app = h.client(), key = h.ownerKey, core = h.service.core
+        let app = h.client(), key = h.ownerKey
+        read.arm()
+        let asked = Task { try await app.send(LoadSecrets(interactive: true), ownerKey: key, timeout: .seconds(60)) }
+        await read.entered.wait()
+        try await VerdictTests.swapStore(h, h.service.core)
+        read.letGo()
+        await #expect(throws: ServiceCore.changingState) { _ = try await asked.value }
+        await app.close()
+        #expect(try await h.stop() == 0)
+    }
+
+    /// Two checks at once, the one begun first ending last: the later one's report stands, for `status` and in the database,
+    /// whatever the clock said when each began (`first` and `second`: its time).
+    private func twoChecks(first: Date, second: Date) async throws {
+        let h = try ServiceHarness(), read = VerdictTests.HeldRead(), calls = Counter()
+        var deps = h.deps()
+        let failed = DoctorReport(cliVersion: "second", items: [DoctorItem(name: "version", status: .fail, detail: "gone")], checkedAt: second)
+        deps.freshDoctor = { _, _ in
+            guard calls.next() == 1 else { return failed }
+            await withCheckedContinuation { c in Thread.detachNewThread { read.pass(); c.resume() } }  // scope-escape: waits for the test's word; makes no scratch dirs
+            return DoctorReport(cliVersion: "first", items: [], checkedAt: first)
+        }
+        h.start(deps)
+        try await h.waitFor { $0 == .running }
+        let app = h.client(), key = h.ownerKey, core = h.service.core, store = h.store
         read.arm()
         _ = try await app.send(Recheck(), ownerKey: key)
         await read.entered.wait()
         _ = try await app.send(Recheck(), ownerKey: key)
-        try await eventuallyAsync { await core.lastDoctor?.cliVersion == "new" }
+        try await eventuallyAsync { await core.lastDoctor?.cliVersion == "second" }
+        try await eventuallyAsync { try store.latestProbe()?.cliVersion == "second" }
         read.letGo()
         try await Task.sleep(for: .seconds(1))
-        #expect(await core.lastDoctor?.cliVersion == "new")
+        #expect(await core.lastDoctor?.cliVersion == "second")
+        #expect(try store.latestProbe()?.cliVersion == "second", "an older pass was saved over a newer failure")
+        await app.close()
+        #expect(try await h.stop() == 0)
+    }
+
+    @Test func anOlderCheckDoesNotReplaceANewerOne() async throws {
+        try await twoChecks(first: Date(timeIntervalSince1970: 1), second: Date())
+    }
+
+    /// The same when the clock was set back between the two.
+    @Test func anOlderCheckDoesNotReplaceANewerOneUnderAClockSetBack() async throws {
+        try await twoChecks(first: Date().addingTimeInterval(3600), second: Date())
+    }
+
+    /// The clock was set back since the last check: the next one counts all the same, for `status` and in the database.
+    @Test func aCheckAfterTheClockWasSetBackCounts() async throws {
+        let h = try ServiceHarness()
+        var deps = h.deps()
+        deps.freshDoctor = { _, _ in DoctorReport(cliVersion: "after", items: [], checkedAt: Date(timeIntervalSince1970: 1)) }
+        h.start(deps)
+        try await h.waitFor { $0 == .running }
+        let app = h.client(), core = h.service.core, store = h.store
+        #expect(await core.lastDoctor?.cliVersion != "after")
+        _ = try await app.send(Recheck(), ownerKey: h.ownerKey)
+        try await eventuallyAsync { await core.lastDoctor?.cliVersion == "after" }
+        try await eventuallyAsync { try store.latestProbe()?.cliVersion == "after" }
         await app.close()
         #expect(try await h.stop() == 0)
     }
