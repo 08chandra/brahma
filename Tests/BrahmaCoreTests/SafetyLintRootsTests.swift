@@ -49,13 +49,13 @@ import BrahmaTestSupport
         #expect(SafetyLint.coreRoots(t) == ["Sources/BrahmaSafety", "Sources/BrahmaFoundation", "Sources/BrahmaService", "Sources/brahma"])
     }
 
-    /// The per-rule totals equal Task 0b's (19 rules, 2,401 hits), plus SVC-4's `unixSocket` (50), less two `failOpen` (SVC-6, final review A) and three more (secrets saved in the app), and three `fileAPI` (`EngineUserHome`): a key a move renamed keeps
+    /// The per-rule totals equal Task 0b's (19 rules, 2,401 hits), plus SVC-4's `unixSocket` (50), less two `failOpen` (SVC-6, final review A) and three more (secrets saved in the app) and less four (git's pipes), and three `fileAPI` (`EngineUserHome`): a key a move renamed keeps
     /// its count.
     @Test func baselineKeysRenamedNotDropped() throws {
         let baseline = try #require(try SafetyLint.baseline(root: Self.root))
         let totals = baseline.reduce(into: [String: Int]()) { $0[$1.key.rawValue] = $1.value.values.reduce(0, +) }
         #expect(totals == [
-            "alertScope": 0, "companyWorkspace": 2, "descriptor": 352, "dirWalk": 48, "failOpen": 1_042, "fileAPI": 327, "idSubject": 0,
+            "alertScope": 0, "companyWorkspace": 2, "descriptor": 352, "dirWalk": 48, "failOpen": 1_038, "fileAPI": 327, "idSubject": 0,
             "loopbackHTTP": 40, "pathPrefix": 0, "pathRemove": 121, "pathSplit": 0, "prompt": 0, "promptEscape": 430, "publicBool": 0,
             "sandboxPolicy": 12, "slashLiteral": 0, "spawn": 3, "trustedToken": 11, "turnScope": 5, "unixSocket": 49,
         ])

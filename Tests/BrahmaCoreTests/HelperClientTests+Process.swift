@@ -36,7 +36,7 @@ import Glibc
         // own: the call is a task, and in a whole run it can wait minutes behind thousands of tests before it begins. That is
         // the pool's delay, not the transport's, so the clock starts with the call, however late that is.
         let began = HelperClientTests.Lines()
-        Thread.detachNewThread {
+        Thread.detachNewThread { // scope-escape: only looks at the test's own home and sleeps; makes no scratch dir
             let giveUp = AwakeTime.uptime() + HelperClientTests.deliveryHangGuard
             while (try? HelperClientTests.callDirs(home).isEmpty) ?? true {
                 guard AwakeTime.uptime() < giveUp else { return }
