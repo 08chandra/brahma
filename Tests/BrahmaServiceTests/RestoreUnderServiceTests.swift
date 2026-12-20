@@ -11,7 +11,12 @@ final class OpenerRunner: TurnRunning, @unchecked Sendable {
     private let database: URL
     private let lock = NSLock()
     private var children: [Process] = []
-    init(database: URL) { self.database = database }
+    /// How long a child keeps the database open after its turn was stopped (0: it ends with the turn).
+    private let linger: TimeInterval
+    init(database: URL, linger: TimeInterval = 0) {
+        self.database = database
+        self.linger = linger
+    }
 
     var pids: [Int32] { lock.withLock { children.filter(\.isRunning).map(\.processIdentifier) } }
 
@@ -34,9 +39,15 @@ final class OpenerRunner: TurnRunning, @unchecked Sendable {
             }
             self.lock.withLock { self.children.append(child) }
             continuation.yield(.initialized(sessionId: request.agent.sessionId, model: "stub"))
+            let linger = self.linger
             continuation.onTermination = { _ in
-                child.terminate()
-                child.waitUntilExit()
+                guard linger > 0 else {
+                    child.terminate()
+                    child.waitUntilExit()
+                    return
+                }
+                // The turn is over for the engine; its process takes a moment more to go (a `brahma mcp` closing).
+                DispatchQueue.global().asyncAfter(deadline: .now() + linger) { child.terminate() }  // scope-escape: ends the child later; makes no scratch dirs
             }
         }
     }
@@ -94,6 +105,38 @@ struct RestoreUnderServiceTests {
         let restored = try Store(path: paths.database.path, migrations: .apply)
         #expect(try restored.engineStopped()?.by == "restore")
         try restored.close()
+        #expect(try await h.stop() == 0)
+    }
+
+    /// A turn's process that takes a moment to go after the engine stopped the turn (review: the grace loop's mutation
+    /// survived): the check inside the suspension waits for it within `openersGrace`, and the restore goes through.
+    @Test func aTurnProcessThatGoesAMomentLaterIsWaitedFor() async throws {
+        let h = try ServiceHarness()
+        let (_, ceo) = try ServiceLifecycleTests.seed(h)
+        let runner = OpenerRunner(database: h.paths.database, linger: 1.5)
+        defer { runner.endAll() }
+        let snapshot = try BackupService(paths: h.paths, writer: h.store.writer).snapshot(reason: .manual)
+        var deps = h.deps()
+        let home = h.paths
+        deps.makeOrchestrator = { store, tools, hold in
+            Orchestrator(store: store, runner: runner, paths: home, mcpExecutable: tools.mcpExecutable, claudePath: tools.claudePath,
+                         vault: MemoryVault(), ownerPresence: .present, initialServiceHold: hold)
+        }
+        h.start(deps)
+        try await h.waitFor { $0 == .running }
+        try await eventually { try h.store.lastTurn(agentId: ceo.id) != nil && !runner.pids.isEmpty }
+        let turn = try #require(runner.pids.first)
+        try await eventually { try DBOpeners.pids(of: h.paths.database).contains(turn) }
+        let paths = h.paths
+        let begun = AwakeTime.uptime()
+        let outcome: RestoreOutcome = try await onOwnThread {
+            var backups = BackupService(paths: paths)
+            backups.openersGrace = 30
+            return try backups.restore(try backups.planRestore(snapshot: snapshot, date: nil, probe: Self.probe))
+        }
+        #expect(outcome.previousCopy != nil)
+        #expect(AwakeTime.uptime() - begun >= 1.0, "the restore waited for the turn's process to go")
+        try await h.waitFor { $0 == .running }
         #expect(try await h.stop() == 0)
     }
 
