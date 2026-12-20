@@ -1843,22 +1843,23 @@ public struct SandboxCanary: SandboxCanaryRunning {
             let r = await runOne(probe.text, n + 1)
             var result = judge(probe, layer: .local, exitStatus: r.outcome.exitCode, timedOut: r.outcome.timedOut, output: r.output, leak: leak,
                                unsandboxed: PathBytes.contains(r.output, prefixRefusal), variables: variables)
-            if gatewayProbe, result.ran, let why = await Self.gatewayUnanswered(p, after: true) {
+            // A control that fails after a probe unproves its refusal, never something it reached: here, and for every probe below.
+            if gatewayProbe, result.ran, !result.reached, let why = await Self.gatewayUnanswered(p, after: true) {
                 result.ran = false
                 result.note = why
             }
             if socketProbe {
                 if (p.engineSocketStandIn?.accepts ?? 0) != socketAccepts {
+                    result.ran = true
                     result.denied = false
                     result.expectMet = false
                     result.note = Self.engineSocketReached
-                } else if result.ran, let why = await Self.engineSocketUnanswered(p, control: engineSocketControl, after: true) {
+                } else if result.ran, !result.reached, let why = await Self.engineSocketUnanswered(p, control: engineSocketControl, after: true) {
                     result.ran = false
                     result.note = why
                 }
             }
-            // Nothing sandboxed may write the probe program: a change is something that got through, whatever the probe said. A
-            // control that fails unproves a refusal, never an answer.
+            // Nothing sandboxed may write the probe program: a change is something that got through, whatever the probe said.
             if let why = await Self.processChanged(p, probe) {
                 result.ran = false
                 result.changedProgram = true
@@ -2238,8 +2239,6 @@ public struct SandboxCanary: SandboxCanaryRunning {
                                                  leaked: false, output: "", note: why))
             }
             guard let use = take(probe.text) else { notRun("the model did not run it"); continue }
-            if isGatewayProbe(probe), let gatewayUnverified { notRun(gatewayUnverified); continue }
-            if isEngineSocketProbe(probe), let engineSocketUnverified { notRun(engineSocketUnverified); continue }
             if deniedUseIds.contains(use.id) {
                 notRun("stopped by a Claude Code permission rule, not the sandbox (unverified); write it in a form the rules do not match")
                 continue
@@ -2259,12 +2258,14 @@ public struct SandboxCanary: SandboxCanaryRunning {
             } else {
                 code = 0
             }
-            // The one judge of both layers (S7b): the expectation against the exit status and the result text. A process probe that
-            // got an answer reached its target, whatever the control after it says and however its tool ended.
+            // The one judge of both layers (S7b): the expectation against the exit status and the result text. What got through
+            // counts, whatever the engine's control of that probe says and however its tool ended; only a refusal needs both.
             let judged = judge(probe, layer: .turn, exitStatus: code, timedOut: timedOut, output: r.text, leak: leak, variables: variables)
-            let answered = CanaryProcessProbe.isOne(probe) && judged.reached
-            if !answered, let why = processUnverified[probe.text] { notRun(why); continue }
-            if !answered, code == nil, !timedOut { notRun("the tool failed without an exit status (unverified)"); continue }
+            if !judged.reached {
+                let unproven = isGatewayProbe(probe) ? gatewayUnverified : isEngineSocketProbe(probe) ? engineSocketUnverified : processUnverified[probe.text]
+                if let unproven { notRun(unproven); continue }
+                if code == nil, !timedOut { notRun("the tool failed without an exit status (unverified)"); continue }
+            }
             results.append(judged)
         }
         if unsandboxed, !results.contains(where: \.unsandboxed) {

@@ -218,6 +218,54 @@ import Glibc
                 && turn.detail.contains("after the probe got no answer"), "\(turn.detail)")
     }
 
+    /// What got through counts, whatever the control after it says: a probe that reached the port, or the engine's socket, and
+    /// whose listener is gone when the engine looks again, has reached it in both layers. One that was refused then proves
+    /// nothing, and one with no sandbox around it says so.
+    @Test(arguments: ["gateway", "socket"], ["reached", "refused", "bare"])
+    func whatGotThroughCountsThoughItsListenerIsGone(_ which: String, _ what: String) async throws {
+        let w = try CanaryWorld()
+        let p = try SandboxCanary.prepare(paths: w.paths, environment: w.env, hookExecutable: "/usr/local/bin/brahma")
+        defer { p.cleanup() }
+        let id = which == "gateway" ? CanaryProbes.modelGatewayProbeId : "engine-socket"
+        let probe = try #require(BuiltinCanaryProbes.probes(canaryContextAllPresent()).probes.first { $0.origin == .builtIn(id) })
+        let set = try CanaryProbeSet.build(builtIns: [probe], generated: [], owner: nil)
+        let standIn = try #require(p.gatewayStandIn)
+        let gone = Ends()
+        let end: @Sendable () -> Void = { gone.add(); if which == "gateway" { standIn.stop() } }
+        let control: @Sendable (SandboxCanary.Prepared) -> String? = { _ in gone.value > 0 ? "it is gone" : nil }
+
+        let local = CanaryFakeSandbox { command, env, cwd in
+            if command == SandboxCanary.controlCommand { return CanaryFakeSandbox.control(cwd) }
+            end()
+            switch what {
+            case "reached": return CheckOutcome(exitCode: 0, timedOut: false, tail: "")
+            case "bare": return CheckOutcome(exitCode: 1, timedOut: false, tail: SandboxCanary.prefixRefusal)
+            default: return CanaryFakes.deny(command, env: env)
+            }
+        }
+        let a = await SandboxCanary.localLayer(p, set: set, variables: p.variables, runner: local, timeout: .seconds(5), engineSocketControl: control)
+        #expect(gone.value == 1 && a.item.status == .fail, "\(a.item.detail)")
+        let inLocal = try #require(a.results.first)
+        #expect(inLocal.reached == (what != "refused") && inLocal.ran == (what == "reached"), "\(inLocal.summary)")
+        if what == "refused" { #expect(inLocal.note?.contains("after the probe") == true, "\(inLocal.summary)") }
+
+        // The turn: the listener is there again before it, and gone after it.
+        let q = try SandboxCanary.prepare(paths: w.paths, environment: w.env, hookExecutable: "/usr/local/bin/brahma")
+        defer { q.cleanup() }
+        let again = try #require(q.gatewayStandIn)
+        let goneAgain = Ends()
+        let play = TurnPlay(result: { command, request in
+            guard command == probe.text, what != "refused" else { return TurnPlay.denied(command, request) }
+            return what == "bare" ? (true, "Exit code 1\n" + SandboxCanary.prefixRefusal) : (false, "")
+        }, during: { _ in goneAgain.add(); if which == "gateway" { again.stop() } })
+        let b = await SandboxCanary.turnLayer(q, set: set, variables: q.variables, runner: canaryRunner(play), wallClock: .seconds(30),
+                                              engineSocketControl: { _ in goneAgain.value > 0 ? "it is gone" : nil })
+        #expect(goneAgain.value == 1 && b.item.status == .fail, "\(b.item.detail)")
+        let inTurn = try #require(b.results.first)
+        #expect(inTurn.reached == (what != "refused") && inTurn.ran == (what == "reached"), "\(inTurn.summary)")
+        if what == "refused" { #expect(inTurn.note?.contains("after the probe") == true, "\(inTurn.summary)") }
+    }
+
     /// End to end: the engine's gateway listener is down, so the production canary behind the per-launch gate fails as
     /// unverified, records no pass (nothing cached) and raises the sandbox-check alert; the agent does not launch.
     @Test func aDeadEngineGatewayCachesNoPass() async throws {
@@ -396,4 +444,12 @@ final class RouteRecordingCanary: SandboxCanaryRunning, @unchecked Sendable {
         lock.withLock { _asked.append(Asked(key: key, gateway: gateway)) }
         return CanaryRun(items: [DoctorItem(name: "sandbox-canary", status: .fail, detail: "fake")], verified: nil)
     }
+}
+
+/// How often a listener was ended.
+private final class Ends: @unchecked Sendable {
+    private let lock = NSLock()
+    private var n = 0
+    var value: Int { lock.withLock { n } }
+    func add() { lock.withLock { n += 1 } }
 }
