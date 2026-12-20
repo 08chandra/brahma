@@ -152,6 +152,10 @@ public final class EngineConnection {
     public private(set) var autostart = true
     /// The program the LaunchAgent names when it is not this app's and still exists (ruling 9: the owner chooses).
     public private(set) var repointCandidate: URL?
+    /// The LaunchAgent was looked at (`checkInstaller`) since this connection began.
+    @ObservationIgnored private var installerChecked = false
+    /// The owner kept the LaunchAgent's other `brahma` (`keepRecordedProgram`): an older service of it is not asked to restart.
+    @ObservationIgnored private var keptRecordedProgram = false
     /// An installer or service action is running (Settings › Engine's buttons wait).
     public private(set) var working = false
     /// The last action's failure (raw: drawn through the app-wide gate, `AppModel.shownEngineProblem`).
@@ -255,7 +259,7 @@ public final class EngineConnection {
             let reached = await poll()
             if first {
                 first = false
-                await checkInstaller()
+                if !installerChecked { await checkInstaller() }
             }
             if reached {
                 backoff.succeeded()
@@ -290,7 +294,12 @@ public final class EngineConnection {
             status = EngineStatus(read.state)
         } else if engine.isOlder(than: build) {
             status = .updatePending
-            await askForUpgrade(engineBuild: engine)
+            // Final review F6: the LaunchAgent is looked at before the first ask (the monitor's own look comes after its
+            // first poll). While it names another `brahma` that exists, a restart would only start that older program
+            // again: nothing is asked until the owner chose this app's engine (the install restarts it) and nothing after
+            // they chose to keep the other one.
+            if !installerChecked { await checkInstaller() }
+            if repointCandidate == nil, !keptRecordedProgram { await askForUpgrade(engineBuild: engine) }
         } else if engine.isNewer(than: build) {
             status = .newerEngine
         } else {
@@ -373,6 +382,7 @@ public final class EngineConnection {
     /// Ruling 9: the plist is rewritten on its own only when the program it names is gone; a different one that exists is
     /// the owner's choice (`repointCandidate`).
     private func checkInstaller() async {
+        installerChecked = true
         guard let installer, let program else { return }
         do {
             switch try await Self.offMain({ try installer.ensureCurrent(program: program) }) {
@@ -708,7 +718,10 @@ public final class EngineConnection {
     public func repoint() async { await install() }
 
     /// The owner keeps the LaunchAgent's program.
-    public func keepRecordedProgram() { repointCandidate = nil }
+    public func keepRecordedProgram() {
+        if repointCandidate != nil { keptRecordedProgram = true }
+        repointCandidate = nil
+    }
 
     /// Whether the service starts at login.
     public func setAutostart(_ on: Bool) async {
