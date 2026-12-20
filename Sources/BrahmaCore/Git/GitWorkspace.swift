@@ -768,8 +768,9 @@ public struct GitWorkspace: Sendable {
     /// through it. The store files the engine alert.
     public var onUnsafeEngineFile: (@Sendable (UnsafeEngineFile) -> Void)?
     /// What became of files in the engine's own folders that `main` at `commit` tracked: `removed` and `changed` (they stay) by
-    /// `takeEngineFilesOut`, `foreign` (they stay) by `leaveForeignEngineFiles`.
-    enum EngineFolderFiles: Sendable { case removed, changed, foreign }
+    /// `takeEngineFilesOut`; `restored` and `replaced` (they stay) by `leaveForeignEngineFiles`, when `main` goes back from a
+    /// commit that is not the engine's, and when the owner adopts another over it.
+    enum EngineFolderFiles: Sendable { case removed, changed, restored, replaced }
     var onEngineFolderFiles: (@Sendable (_ what: EngineFolderFiles, _ paths: [String], _ commit: String) -> Void)?
     /// Tests only: called with an engine checkout's place once it is created, right before git or tar is run into it.
     var checkoutProbe: (@Sendable (URL) -> Void)?

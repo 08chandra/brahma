@@ -130,6 +130,19 @@ extension GitWorkspace {
         return tree
     }
 
+    /// Before the record of `main` goes from `recorded` to `new` while `main` itself is elsewhere (the owner mended it by hand, say):
+    /// `recorded` is the last that names its files. One that is gone from the repository names nothing and stops nobody; a git
+    /// that fails or is stopped throws, and the record must then stay.
+    func takeRecordedEngineFilesOut(of recorded: String, for new: String) throws {
+        try Self.validCommit(recorded)
+        let out = try main.run(["rev-parse", "--verify", "--quiet", "\(recorded)^{commit}"], allowFailure: true)
+        if out.timedOut { throw GitTimedOut(command: "rev-parse") }
+        if out.status == 1 { return }
+        guard out.status == 0 else { throw GitError.failed(command: "rev-parse", status: out.status, stderr: String(out.stderr.prefix(2000))) }
+        guard try !engineNames(trackedBy: recorded).isEmpty else { return }
+        try takeEngineFilesOut(of: recorded, for: new)
+    }
+
     /// The files' part of `leaveEngineFolders`.
     func takeEngineFilesOut(of old: String, for new: String) throws {
         let leaving = try engineFiles(of: old, notIn: new)
@@ -147,15 +160,15 @@ extension GitWorkspace {
         }
     }
 
-    /// Before `main` goes back from a tip that is not the engine's: what that tip tracks in the engine's own folders leaves the
+    /// Before `main` leaves a tip that is not the engine's (`what`: `restored` or `replaced`) for `new`: what that tip tracks in the engine's own folders leaves the
     /// index of a root on `main` (a later `reset --hard` of the owner's would delete it), and nothing is deleted. Anybody can
     /// have force-added files that were there before, the engine's own notes or homes, and they would be equal to the tip's.
     /// The owner is told the paths, while the tip still names them.
-    func leaveForeignEngineFiles(of tip: String, for recorded: String, rootOnMain: Bool) throws {
+    func leaveForeignEngineFiles(of tip: String, for new: String, rootOnMain: Bool, _ what: EngineFolderFiles) throws {
         let names = try engineNames(trackedBy: tip)
         guard !names.isEmpty else { return }
-        let left = leftInEngineFolders(try engineFiles(of: tip, notIn: recorded))
-        if !left.isEmpty { onEngineFolderFiles?(.foreign, left, tip) }
+        let left = leftInEngineFolders(try engineFiles(of: tip, notIn: new))
+        if !left.isEmpty { onEngineFolderFiles?(what, left, tip) }
         if rootOnMain { try dropFromRootIndex(names) }
     }
 

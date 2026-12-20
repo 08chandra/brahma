@@ -93,6 +93,25 @@ import Foundation
         #expect(try left.isEmpty && !t.isPlanted(.forced, m))
     }
 
+    /// git that fails or hangs over the recorded head says nothing about it: nothing is adopted, and the next adopt finds the file.
+    @Test(arguments: CheckPinTests.Fault.allCases, [false, true])
+    func anAdoptWaitsForTheRecordedHead(_ fault: CheckPinTests.Fault, another: Bool) throws {
+        let m = try MergeFixture(), t = EngineNameLandingTests(), f = GitFixture(existing: m.root)
+        let clean = try t.main(m), old = try t.landedByAnOlderEngine(m), target = another ? clean : nil
+        try f.git(["rm", "-r", "--quiet", "--cached", "--", ".brahma"])
+        try f.git(["commit", "--quiet", "-m", "mend on main"])
+        let head = try t.main(m), seen = try tempDir().appending(path: "seen").path
+        let act = fault == .hang ? "exec /bin/sleep 600" : "echo 'fatal: stand-in' >&2; exit 128"
+        let dir = try CheckPinTests.standIn(cases: "*\"\(old)\"*) echo x >> '\(seen)'; \(act);;")
+        #expect(throws: (any Error).self) {
+            try CheckPinTests().with(git: dir, m) { try m.store.adoptMain(companyId: m.company.id, commit: target, now: m.now, owner: .test) }
+        }
+        #expect(FileManager.default.fileExists(atPath: seen), "the fixture holds: git was asked")
+        #expect(try t.company(m).mainCommit == old && t.main(m) == head && t.isPlanted(.forced, m))
+        try m.store.adoptMain(companyId: m.company.id, commit: target, now: m.now, owner: .test)
+        #expect(try !t.isPlanted(.forced, m))
+    }
+
     /// git that fails or hangs over a candidate says nothing about it: its request goes back uncounted, as often as it happens,
     /// and the owner is told at the third. `after`: how many listings of the candidate go well first (the queue's own, then the
     /// two of the landing). In a process of its own: the queue's git runs on other threads.

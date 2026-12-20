@@ -132,7 +132,7 @@ extension GitWorkspace {
             }
             let resets = onMain && refused.isEmpty
             let leaving = try resets ? savedFiles(in: saved, notIn: recorded) : []
-            try leaveForeignEngineFiles(of: foreignTip, for: recorded, rootOnMain: onMain)
+            try leaveForeignEngineFiles(of: foreignTip, for: recorded, rootOnMain: onMain, .restored)
             let zero = String(repeating: "0", count: saved.count)
             var ref: String?
             for n in 1...999 {
@@ -172,8 +172,10 @@ extension GitWorkspace {
     /// The owner's `adopt-main <commit>` (Plan 4a Task 3); the caller holds main's lock (`withMainLock`, not re-entrant).
     /// `main` moves from `current` to `commit` by compare-and-swap (false when it is no longer `current`, or is symbolic) and a
     /// root checkout on `main` follows (`resetRoot`); one with uncommitted edits refuses (`GitError`), since they would be
-    /// overwritten. A root elsewhere is left alone, but for `leaveEngineFolders`. `commit` must exist in the repository.
-    func swapMainLocked(to commit: String, expecting current: String) throws -> Bool {
+    /// overwritten. A root elsewhere is left alone, but for the engine's own folders. `commit` must exist in the
+    /// repository. `recorded`: the company's record of `main`. When `current` is another commit, its files in those folders may be
+    /// the engine's own and stay; those of `recorded` go. All that can refuse comes before the first file goes.
+    func swapMainLocked(to commit: String, expecting current: String, recorded: String?) throws -> Bool {
         try Self.validCommit(commit); try Self.validCommit(current)
         guard try head(of: Self.mainRef) == current, try !mainIsSymbolic() else { return false }
         guard try main.run(["cat-file", "-e", "\(commit)^{commit}"], allowFailure: true).status == 0 else {
@@ -194,7 +196,12 @@ extension GitWorkspace {
         // The root is `current`, so what `current` has and `commit` does not may go; a file `commit` no longer ignores stays.
         let leaving = try onMain ? savedFiles(in: current, notIn: commit) : []
         try refuseEngineNames(in: commit)
-        _ = try leaveEngineFolders(of: current, for: commit, rootFollows: onMain)
+        if recorded == current {
+            _ = try leaveEngineFolders(of: current, for: commit, rootFollows: onMain)
+        } else {
+            if let recorded { try takeRecordedEngineFilesOut(of: recorded, for: commit) }
+            try leaveForeignEngineFiles(of: current, for: commit, rootOnMain: onMain, .replaced)
+        }
         guard try moveMainRef(from: current, to: commit).status == 0 else { return false }
         if onMain { try resetRoot(to: commit, leaving: leaving) }
         return true

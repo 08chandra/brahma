@@ -233,7 +233,7 @@ import Foundation
         }
         let (first, second) = (try rev("HEAD~1"), try rev("HEAD"))
         let ws = GitWorkspace(root: source)
-        #expect(throws: GitError.self) { _ = try ws.swapMainLocked(to: first, expecting: second) }
+        #expect(throws: GitError.self) { _ = try ws.swapMainLocked(to: first, expecting: second, recorded: second) }
         #expect(try rev("refs/heads/main") == second)
     }
 

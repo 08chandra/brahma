@@ -286,6 +286,72 @@ import GRDB
         #expect(try !m.ws.isDirty(in: m.root))
     }
 
+    /// The owner mends on `main` by hand and adopts another commit: the recorded head is the last that names the file.
+    @Test(arguments: [false, true]) func anotherCommitAdoptedAfterAMendOnMain(changed: Bool) throws {
+        let m = try MergeFixture(), f = GitFixture(existing: m.root), hook = m.root.appending(path: ".brahma/hooks/post-checkout")
+        try landedByAnOlderEngine(m)
+        if changed { try "echo changed\n".write(to: hook, atomically: true, encoding: .utf8) }
+        try f.git(["rm", "-r", "--quiet", "--cached", "--", ".brahma"])
+        try f.git(["commit", "--quiet", "-m", "mend on main"])
+        try f.git(["switch", "--quiet", "-c", "more"])
+        try f.git(["commit", "--quiet", "--allow-empty", "-m", "more"])
+        try m.store.adoptMain(companyId: m.company.id, commit: "more", now: m.now, owner: .test)
+        #expect(FileManager.default.fileExists(atPath: hook.path) == changed)
+        #expect(try alerts(m).filter { $0.contains("Brahma did not remove them: \"\(hook.path)\". ") }.count == (changed ? 1 : 0))
+    }
+
+    /// An adopt that is refused for the owner's edit has removed nothing and moved no record; the next one still finds the file.
+    /// `mended`: `main` itself was mended by hand first.
+    @Test(arguments: [false, true]) func aRefusedAdoptLosesNothing(mended: Bool) throws {
+        let m = try MergeFixture(), f = GitFixture(existing: m.root)
+        let clean = try main(m), old = try landedByAnOlderEngine(m)
+        if mended {
+            try f.git(["rm", "-r", "--quiet", "--cached", "--", ".brahma"])
+            try f.git(["commit", "--quiet", "-m", "mend on main"])
+        }
+        let edit = try f.write("notes.txt", "the owner's")
+        #expect(throws: WorkError.self) { try m.store.adoptMain(companyId: m.company.id, commit: clean, now: m.now, owner: .test) }
+        #expect(try company(m).mainCommit == old && isPlanted(.forced, m))
+        try FileManager.default.removeItem(at: edit)
+        try m.store.adoptMain(companyId: m.company.id, commit: clean, now: m.now, owner: .test)
+        #expect(try company(m).mainCommit == clean && !isPlanted(.forced, m))
+    }
+
+    /// A recorded head that is no longer in the repository does not stop the owner's adopt.
+    @Test(arguments: [false, true]) func aRecordedHeadThatIsGoneStopsNoAdopt(another: Bool) throws {
+        let m = try MergeFixture(), head = try main(m)
+        let next = try GitFixture(existing: m.root).git(["commit-tree", "\(head)^{tree}", "-p", head, "-m", "next"])
+        try m.store.recordMainCommit(companyId: m.company.id, commit: String(repeating: "1", count: 40))
+        let adopted = try m.store.adoptMain(companyId: m.company.id, commit: another ? next : nil, now: m.now, owner: .test)
+        #expect(try adopted == (another ? next : head) && main(m) == adopted && company(m).mainCommit == adopted)
+    }
+
+    enum Mend: CaseIterable, Sendable { case onMain, onABranch, onABranchWithMainCheckedOut }
+
+    /// The owner force-added the engine's own files on `main` and mends that. `main` was never the engine's there: they stay,
+    /// the owner reads which, and no later reset takes them.
+    @Test(arguments: Mend.allCases) func filesForceAddedByHandStay(_ mend: Mend) throws {
+        let m = try MergeFixture(), f = GitFixture(existing: m.root)
+        let notes = (10..<35).map { ".brahma/notes/n\($0).md" }
+        for note in notes { try f.write(note, "a note") }
+        try f.git(["add", "-f", "--", ".brahma/notes"])
+        try f.git(["commit", "--quiet", "-m", "everything"])
+        #expect(throws: WorkError.self) { try m.store.adoptMain(companyId: m.company.id, now: m.now, owner: .test) }
+        if mend != .onMain { try f.git(["switch", "--quiet", "-c", "fix"]) }
+        try f.git(["rm", "-r", "--quiet", "--cached", "--", ".brahma"])
+        try f.git(["commit", "--quiet", "-m", "mend"])
+        // git itself takes a file of `main`'s back in when it is switched to; the adopt then has it in the index.
+        if mend == .onABranchWithMainCheckedOut { try f.git(["switch", "--quiet", "main"]) }
+        try m.store.adoptMain(companyId: m.company.id, commit: mend == .onMain ? nil : "fix", now: m.now, owner: .test)
+        func left() -> Int { notes.filter { FileManager.default.fileExists(atPath: m.root.appending(path: $0).path) }.count }
+        #expect(left() == 25)
+        try f.git(["switch", "--quiet", "main"])
+        try f.git(["reset", "--hard", "--quiet"])
+        #expect(left() == 25)
+        let told = try alerts(m).filter { $0.contains("\(m.root.path)/.brahma/notes/n10.md") }
+        #expect(told.count == (mend == .onMain ? 0 : 1) && told.allSatisfy { $0.contains("main goes on without them, and Brahma removes none") }, "\(told)")
+    }
+
     /// An approved item whose commit takes every engine name out of `main`.
     func mending(_ m: MergeFixture) async throws -> WorkItem {
         let i = try m.item("Mend")

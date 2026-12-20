@@ -107,26 +107,24 @@ extension Store {
                     throw WorkError.conflict("main of \(name) is at \(head.prefix(12)), not \(expecting.prefix(12)); it moved since")
                 }
                 var target = head
+                let recorded = try self.company(id: companyId)?.mainCommit
                 // The owner's word never makes the engine's own folder part of `main` (`GitWorkspace.moveMainRef` refuses the move;
                 // this is the head as it stands). The engine only re-affirms what is recorded.
                 if case .owner = sender, commit == nil || commit == head {
                     let names = try git.engineNames(trackedBy: head)
                     guard names.isEmpty else { throw WorkError.conflict("could not \(command) main of \(name): it \(GitWorkspace.engineNamesRefusal(names))") }
-                    // The owner took the folder out on `main` itself: nothing moves here, and the recorded head is the last that names
-                    // the files.
-                    if let recorded = company.mainCommit, recorded != head, try git.head(of: recorded) != nil {
-                        try git.takeEngineFilesOut(of: recorded, for: head)
-                    }
+                    // The owner took the folder out on `main` itself: nothing moves here.
+                    if let recorded, recorded != head { try git.takeRecordedEngineFilesOut(of: recorded, for: head) }
                 }
                 if case .system = sender {
-                    guard try self.company(id: companyId)?.mainCommit == head, commit == nil || commit == head else {
+                    guard recorded == head, commit == nil || commit == head else {
                         throw WorkError.conflict("main of \(name) is not the recorded head; the engine adopts nothing by itself (the main guard restores it)")
                     }
                 } else if let commit {
                     guard let wanted = try git.revParse(commit) else { throw WorkError.invalid("\(Self.flat(commit, max: 80)) names no commit in the workspace of \(name)") }
                     if wanted != head {
                         // `setMain` takes main's lock itself: a nested take would wait on this one, so the swap runs here.
-                        guard try git.swapMainLocked(to: wanted, expecting: head) else {
+                        guard try git.swapMainLocked(to: wanted, expecting: head, recorded: recorded) else {
                             throw WorkError.conflict("main of \(name) moved while it was being adopted; look at it and try again")
                         }
                         target = wanted
