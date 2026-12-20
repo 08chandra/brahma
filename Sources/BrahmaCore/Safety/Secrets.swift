@@ -105,27 +105,32 @@ public protocol SecretVault: Sendable {
     /// The same store with reads that can never ask the owner (no Keychain prompt): what every background reader holds
     /// (the push dispatcher, the engine's redactor reloads). Stores that never prompt return themselves.
     func nonInteractive() -> any SecretVault
-    /// The owner's load (`brahma secret load`, and the engine's when the app asks it to; only ever in the `brahma` program):
-    /// `value`, and when that needed the owner's answer, the item is stored again as `brahma`'s own, so that one Allow is
-    /// enough for every later read by this build.
-    func valueAsOwner(companyId: String, name: String) throws -> OwnerSecretRead?
+}
+
+/// A vault whose items belong to the program that stored them, behind `SecretVault.valueAsOwner`.
+package protocol OwnedSecretVault: SecretVault {
+    func takeOver(companyId: String, name: String) throws -> OwnerSecretRead?
 }
 
 /// What `SecretVault.valueAsOwner` read.
-public struct OwnerSecretRead: Sendable {
-    public var value: String
+package struct OwnerSecretRead: Sendable {
+    package var value: String
     /// Why the item could not be stored again, for the owner (never a value): the value is in this process's memory only.
-    public var problem: String?
+    package var problem: String?
 
-    public init(value: String, problem: String? = nil) {
+    package init(value: String, problem: String? = nil) {
         self.value = value
         self.problem = problem
     }
 }
 
 extension SecretVault {
-    public func valueAsOwner(companyId: String, name: String) throws -> OwnerSecretRead? {
-        try value(companyId: companyId, name: name).map { OwnerSecretRead(value: $0) }
+    /// The owner's load (`brahma secret load`, and the engine's when the app asks it to; only ever in the `brahma` program):
+    /// `value`, and when that needed the owner's answer, the item is stored again as `brahma`'s own, so that one Allow is
+    /// enough for every later read by this build.
+    package func valueAsOwner(companyId: String, name: String) throws -> OwnerSecretRead? {
+        if let owned = self as? any OwnedSecretVault { return try owned.takeOver(companyId: companyId, name: name) }
+        return try value(companyId: companyId, name: name).map { OwnerSecretRead(value: $0) }
     }
     public func nonInteractive() -> any SecretVault { self }
 }

@@ -232,7 +232,7 @@
     "Sources/BrahmaCore/Refs/TaintHold.swift" : 1,
     "Sources/BrahmaCore/Refs/TextExtract.swift" : 1,
     "Sources/BrahmaCore/Release/Release.swift" : 1,
-    "Sources/BrahmaCore/Release/ReleaseExecutor.swift" : 24,
+    "Sources/BrahmaCore/Release/ReleaseExecutor.swift" : 23,
     "Sources/BrahmaCore/Resources/ResourceIntake.swift" : 2,
     "Sources/BrahmaCore/Resources/ResourceModel.swift" : 1,
     "Sources/BrahmaCore/Runtime/Claude/ClaudeSettings.swift" : 3,

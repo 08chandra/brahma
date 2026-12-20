@@ -165,7 +165,7 @@ public enum KeychainTrust {
 /// also replaces an item written by older code whose access list trusted any application, and changing an existing
 /// item's access list in place needs its change-ACL right, which prompts. A failed add after the delete leaves no value
 /// (the redactor then fails closed until it is set again) and says so.
-public struct KeychainVault: SecretVault {
+public struct KeychainVault: OwnedSecretVault {
     public static let service = "dev.brahma.secrets"
 
     private let trustedPaths: @Sendable () -> [String]
@@ -206,7 +206,7 @@ public struct KeychainVault: SecretVault {
 
     /// A quiet read first: one that works needs nothing more. Otherwise the owner is asked, and the item is stored again as
     /// this build's own. Between the delete and the add the value is in memory only, so the add is tried several times.
-    public func valueAsOwner(companyId: String, name: String) throws -> OwnerSecretRead? {
+    package func takeOver(companyId: String, name: String) throws -> OwnerSecretRead? {
         do { return try read(companyId, name, interactive: false).map { OwnerSecretRead(value: $0) } } catch SecretError.needsPermission where interactive {}
         guard let value = try read(companyId, name, interactive: true) else { return nil }
         do { try items.validate(access(name)) } catch {

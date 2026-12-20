@@ -27,18 +27,18 @@ extension BrahmaPaths {
 public protocol OwnerKeyStore: Sendable {
     /// The stored hash, or nil when there is none that counts. Never asks the owner anything.
     func hash(for paths: BrahmaPaths) -> String?
-    /// The same read with the reason there is no hash. Never asks the owner anything.
-    func reading(for paths: BrahmaPaths) -> OwnerHashReading
     func setHash(_ hash: String, for paths: BrahmaPaths) throws
     func removeHash(for paths: BrahmaPaths)
-    /// An owner action only (the app's start, `brahma owner init`): stores a hash that an earlier build stored in a form this
-    /// one reads only with the owner's permission, so macOS may ask, once. It stores THAT hash again, never one computed from
-    /// `owner.key`. True when it did; false when there was nothing to do.
-    func migrateAsOwner(for paths: BrahmaPaths) throws -> Bool
+}
+
+/// An `OwnerKeyStore` that can hold something other than a hash or nothing, behind `reading` and `migrateAsOwner`.
+package protocol OwnerHashRecords: OwnerKeyStore {
+    func record(for paths: BrahmaPaths) -> OwnerHashReading
+    func migrateRecord(for paths: BrahmaPaths) throws -> Bool
 }
 
 /// What an `OwnerKeyStore` holds for a home.
-public enum OwnerHashReading: Equatable, Sendable {
+package enum OwnerHashReading: Equatable, Sendable {
     case hash(String)
     case missing
     /// Something is stored that can't be the hash (a wrong form, or two records where there must be one): nothing verifies.
@@ -48,8 +48,19 @@ public enum OwnerHashReading: Equatable, Sendable {
 }
 
 extension OwnerKeyStore {
-    public func reading(for paths: BrahmaPaths) -> OwnerHashReading { hash(for: paths).map { .hash($0) } ?? .missing }
-    public func migrateAsOwner(for paths: BrahmaPaths) throws -> Bool { false }
+    /// `hash(for:)` with the reason when there is none. Never asks the owner anything.
+    package func reading(for paths: BrahmaPaths) -> OwnerHashReading {
+        if let records = self as? any OwnerHashRecords { return records.record(for: paths) }
+        return hash(for: paths).map { .hash($0) } ?? .missing
+    }
+
+    /// An owner action only (the app's start, `brahma owner init`): stores a hash that an earlier build stored in a form this
+    /// one reads only with the owner's permission, so macOS may ask, once. It stores THAT hash again, never one computed from
+    /// `owner.key`. True when it did; false when there was nothing to do.
+    package func migrateAsOwner(for paths: BrahmaPaths) throws -> Bool {
+        guard let records = self as? any OwnerHashRecords else { return false }
+        return try records.migrateRecord(for: paths)
+    }
 }
 
 /// Process-local store for unit tests.
@@ -120,13 +131,17 @@ public struct HomeFileOwnerKeyStore: OwnerKeyStore {
 public enum OwnerKeyError: Error, Equatable {
     case alreadyExists
     case cannotWrite(String)
-    /// The stored hash could not be read, even with the owner asked (`migrateAsOwner`).
-    case cannotRead(String)
     /// A hash is stored (or rotation was asked for) and the current key file does not verify against it.
     case proofRequired
     /// Storing the new hash failed and the previous hash could not be put back: the stored hash no longer matches
     /// the (untouched) key file. The owner must replace the key from the app.
     case restoreFailed(String)
+}
+
+/// The stored hash could not be read, even with the owner asked (`OwnerKeyStore.migrateAsOwner`).
+package struct OwnerHashUnreadable: Error, Equatable, CustomStringConvertible {
+    package let description: String
+    package init(_ why: String) { description = why }
 }
 
 /// `<home>/owner.key`: 32 random bytes, hex, mode 0600, plus SHA-256(key) in an `OwnerKeyStore`.
@@ -215,7 +230,7 @@ public enum OwnerKey {
     /// (constant-time compare).
     public static func verify(paths: BrahmaPaths, store: any OwnerKeyStore) -> Bool { check(paths: paths, store: store) == .valid }
 
-    public enum Check: Equatable, Sendable {
+    package enum Check: Equatable, Sendable {
         case valid
         /// No key file, no stored hash, or they do not match.
         case invalid
@@ -224,7 +239,7 @@ public enum OwnerKey {
     }
 
     /// `verify`, telling a hash that can't be read from one that is missing or does not match. Never asks the owner anything.
-    public static func check(paths: BrahmaPaths, store: any OwnerKeyStore) -> Check {
+    package static func check(paths: BrahmaPaths, store: any OwnerKeyStore) -> Check {
         guard let data = try? Data(contentsOf: url(paths: paths)), let text = String(data: data, encoding: .utf8) else { return .invalid }
         let key = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { return .invalid }

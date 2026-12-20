@@ -756,7 +756,7 @@ extension Store {
     /// The app's own part of Load secrets, for what it shows: reads the secrets this store has not loaded with `vault` (macOS
     /// may ask the owner, for the app). It stores nothing again, because an item the app adds is one `brahma` can't read
     /// without asking, and it touches no `updatedAt`, because that puts the engine on hold until it has read the secret again.
-    public func loadSecretsForDisplay(vault: any SecretVault) throws -> (loaded: Int, failed: [(name: String, reason: String)]) {
+    package func loadSecretsForDisplay(vault: any SecretVault) throws -> (loaded: Int, failed: [(name: String, reason: String)]) {
         try reloadRedactorIfNeeded(vault: vault, logFailures: false, force: true)
         return try loadReport()
     }

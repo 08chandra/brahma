@@ -1308,19 +1308,19 @@ final class FakeTime: @unchecked Sendable {
 
     /// Final review A item 1c: the app's start, an owner action, migrates a hash that only an earlier build could read.
     @Test func appLaunchMigratesAnUnreadableHash() async throws {
-        final class OldRecord: OwnerKeyStore, @unchecked Sendable {
+        final class OldRecord: OwnerHashRecords, @unchecked Sendable {
             let inner = InMemoryOwnerKeyStore()
             let migrated = AsyncStream<Void>.makeStream()
             private let lock = NSLock()
             private var old = false
             func makeOld() { lock.withLock { old = true } }
             func hash(for paths: BrahmaPaths) -> String? { lock.withLock { old } ? nil : inner.hash(for: paths) }
-            func reading(for paths: BrahmaPaths) -> OwnerHashReading {
+            func record(for paths: BrahmaPaths) -> OwnerHashReading {
                 lock.withLock { old } ? .unreadable("old") : inner.reading(for: paths)
             }
             func setHash(_ hash: String, for paths: BrahmaPaths) throws { try inner.setHash(hash, for: paths) }
             func removeHash(for paths: BrahmaPaths) { inner.removeHash(for: paths) }
-            func migrateAsOwner(for paths: BrahmaPaths) throws -> Bool {
+            func migrateRecord(for paths: BrahmaPaths) throws -> Bool {
                 lock.withLock { old = false }
                 migrated.continuation.finish()
                 return true

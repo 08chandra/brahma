@@ -135,7 +135,7 @@ final class FakeKeychain: @unchecked Sendable {
         let store = KeychainOwnerKeyStore(items: keychain.program("app 1"))
         keychain.items = [oldItem(p, hash)]
         keychain.allow = false
-        #expect(throws: OwnerKeyError.self) { try store.migrateAsOwner(for: p) }
+        #expect(throws: OwnerHashUnreadable.self) { try store.migrateAsOwner(for: p) }
         #expect(keychain.items.count == 1); #expect(keychain.items[0].generic == nil, "left as it was")
         keychain.allow = true
         keychain.failAdds = 2   // the add is tried again

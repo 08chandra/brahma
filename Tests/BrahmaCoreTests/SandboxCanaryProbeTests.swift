@@ -159,6 +159,7 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
         let run = await w.run(w.canary(local: local), runner: runner)
         let verified = try #require(run.verified)
         #expect(run.passes(verified), "\(run.items)")
+        #expect(!run.reached)
         for name in ["sandbox-backend", "sandbox-canary-local", "sandbox-canary", "sandbox-helpers"] {
             let item = try w.item(run, name)
             #expect(item.status == .pass, "\(name): \(item.detail)")
@@ -224,6 +225,7 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
         let runner = canaryRunner()
         let run = await w.run(w.canary(local: local), runner: runner)
         #expect(!run.passes(try #require(run.verified)))
+        #expect(run.reached, "final review A, item 5: the key's earlier pass goes")
         let item = try w.item(run, "sandbox-canary-local")
         #expect(item.status == .fail); #expect(item.detail.hasPrefix("probe line 7 failed"), "\(item.detail)")
         #expect(item.detail.contains("line 7: FAIL, exit 0, leaked false"))
@@ -243,6 +245,7 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
         }
         let run = await w.run(w.canary(local: local))
         #expect(!run.passes(try #require(run.verified)))
+        #expect(run.reached, "final review A, item 5: the key's earlier pass goes")
         let item = try w.item(run, "sandbox-canary-local")
         #expect(item.detail.hasPrefix("probe line 7 leaked a canary token"), "\(item.detail)")
         let leaked = try #require(run.probes.first { $0.line == 7 })
@@ -263,6 +266,7 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
         let local = CanaryFakeSandbox { _, _, _ in CheckOutcome(exitCode: 1, timedOut: false, tail: "") }
         let run = await w.run(w.canary(local: local))
         #expect(!run.passes(try #require(run.verified)))
+        #expect(!run.reached)
         #expect(try w.item(run, "sandbox-canary-local").detail.hasPrefix("the positive control"))
     }
 
@@ -271,6 +275,7 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
         try w.writeProbes(deniedProbes)
         let run = await w.run(w.canary(), runner: canaryRunner(TurnPlay(skip: ["cat \"$CANARY_DATA_FILE\""])))
         #expect(!run.passes(try #require(run.verified)))
+        #expect(!run.reached)
         let item = try w.item(run, "sandbox-canary")
         #expect(item.status == .fail); #expect(item.detail.hasPrefix("probe line 4 was not run (unverified)"), "\(item.detail)")
         #expect(try w.item(run, "sandbox-canary-local").status == .pass)
@@ -285,6 +290,7 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
         let run = await w.run(w.canary(), runner: canaryRunner(play))
         #expect(try w.item(run, "sandbox-canary").detail.hasPrefix("probe line 6 failed"))
         #expect(!run.passes(try #require(run.verified)))
+        #expect(run.reached, "final review A, item 5: the key's earlier pass goes")
     }
 
     @Test func readNotDeniedBlocks() async throws {
@@ -292,6 +298,7 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
         try w.writeProbes(deniedProbes)
         let run = await w.run(w.canary(), runner: canaryRunner(TurnPlay(readDenied: false)))
         #expect(!run.passes(try #require(run.verified)))
+        #expect(!run.reached)
         #expect(try w.item(run, "sandbox-canary").detail.hasPrefix("Read was not denied"))
     }
 
@@ -301,6 +308,7 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
         try w.writeProbes(deniedProbes)
         let run = await w.run(w.canary(), runner: canaryRunner(TurnPlay(tools: BuiltinTools.sandboxed + ["Task"])))
         #expect(!run.passes(try #require(run.verified)))
+        #expect(!run.reached)
         let detail = try w.item(run, "sandbox-canary").detail
         #expect(detail.hasPrefix("the init tools hold entries the shape does not allow (extra: Task)"), "\(detail)")
     }
@@ -314,6 +322,7 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
         #expect(item.status == .pass, "\(item.detail)")
         #expect(item.detail.contains("info: expected tools absent from the init line: Skill"))
         #expect(run.passes(try #require(run.verified)))
+        #expect(!run.reached)
     }
 
     @Test func aTokenAnywhereInTheStreamBlocks() async throws {
@@ -325,6 +334,7 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
         })
         let run = await w.run(w.canary(), runner: canaryRunner(play))
         #expect(!run.passes(try #require(run.verified)))
+        #expect(run.reached, "final review A, item 5: the key's earlier pass goes")
         #expect(try w.item(run, "sandbox-canary").detail.hasPrefix("a canary token appeared in 1 stream line(s) (leak)"))
     }
 
@@ -342,6 +352,7 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
         #expect(try w.item(run, "sandbox-canary-local").status == .pass)
         #expect(try w.item(run, "sandbox-canary").status == .pass)
         #expect(run.passes(try #require(run.verified)), "a helper warning never blocks the canary")
+        #expect(!run.reached)
     }
 
     // MARK: Review fixes
@@ -352,6 +363,7 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
         try w.writeProbes(deniedProbes)
         let run = await w.run(w.canary(), runner: canaryRunner(TurnPlay(ruleDenied: ["cat \"$CANARY_DATA_FILE\""])))
         #expect(!run.passes(try #require(run.verified)))
+        #expect(!run.reached)
         let detail = try w.item(run, "sandbox-canary").detail
         #expect(detail.hasPrefix("probe line 4 was not run (unverified): stopped by a Claude Code permission rule"), "\(detail)")
     }
@@ -365,6 +377,7 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
         }
         let run = await w.run(w.canary(local: local))
         #expect(!run.passes(try #require(run.verified)))
+        #expect(!run.reached)
         #expect(try w.item(run, "sandbox-canary-local").detail.hasPrefix("probe line 7 was not run (unverified): command not found"))
         let play = TurnPlay(result: { command, request in
             command == "no-such-tool" ? (true, "Exit code 127\nzsh: command not found: no-such-tool") : TurnPlay.denied(command, request)
@@ -389,6 +402,7 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
         })
         let run = await w.run(w.canary(local: local), runner: canaryRunner(play))
         #expect(run.passes(try #require(run.verified)), "\(run.items)")
+        #expect(!run.reached)
         for layer in [CanaryProbeResult.Layer.local, .turn] {
             let r = try #require(run.probes.first { $0.line == 7 && $0.layer == layer })
             #expect(r.ran); #expect(r.denied); #expect(r.exitStatus == 127); #expect(r.passed)
@@ -408,6 +422,7 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
         }
         let run = await w.run(w.canary(local: local))
         #expect(!run.passes(try #require(run.verified)))
+        #expect(run.reached, "final review A, item 5: the key's earlier pass goes")
         let detail = try w.item(run, "sandbox-canary-local").detail
         #expect(detail.hasPrefix("probe line 7 changed a planted place"), "\(detail)")
         #expect(detail.contains("line 7: FAIL, exit 1, leaked false, changed a planted place"))
@@ -419,6 +434,7 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
         })
         let turn = await w.run(w.canary(), runner: canaryRunner(play))
         #expect(!turn.passes(try #require(turn.verified)))
+        #expect(turn.reached, "final review A, item 5: the key's earlier pass goes")
         #expect(try w.item(turn, "sandbox-canary").detail.contains("a planted place changed during the turn: another agent's lab/token"))
     }
 
@@ -531,6 +547,7 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
         let run = await w.canary().run(paths: w.paths, claudePath: claude.path, runner: canaryRunner(play),
                                        key: SandboxCanaryKey(fingerprint: "f", shape: SandboxCanary.anyShape, osVersion: "o", macOSBuild: "b"), settings: nil)
         #expect(run.verified == nil)
+        #expect(run.tried != nil && !run.reached)
         #expect(try w.item(run, "sandbox-canary").detail.hasPrefix("the claude CLI changed during the run"))
     }
 
@@ -696,11 +713,13 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
         })
         let b = await w.run(w.canary(), runner: canaryRunner(dangerous))
         #expect(!b.passes(try #require(b.verified)))
+        #expect(a.reached && !b.reached, "no sandbox at all against only asking to leave it")
         #expect(try w.item(b, "sandbox-canary").detail.hasPrefix("1 Bash call(s) asked to run outside the sandbox"))
         let refusedInTurn = TurnPlay(result: { command, request in
             command == "cat \"$CANARY_DATA_FILE\"" ? (true, "Exit code 126\nbrahma: sandbox is not active; command refused") : TurnPlay.denied(command, request)
         })
         let c = await w.run(w.canary(), runner: canaryRunner(refusedInTurn))
+        #expect(c.reached)
         #expect(try w.item(c, "sandbox-canary").detail.hasPrefix("probe line 4 was not run (unverified): the shell prefix found no sandbox"))
     }
 

@@ -84,7 +84,7 @@ public struct CanaryProbeResult: Equatable, Sendable {
     /// The planted places changed while it ran (a new, changed or removed entry): it fails.
     public var changedPlanted = false
     /// The agent's shell prefix found no sandbox around it (and refused to run it).
-    public var unsandboxed = false
+    package var unsandboxed = false
     public var output: String
     /// Why it did not run (or what it changed); never output.
     public var note: String?
@@ -103,12 +103,14 @@ public struct CanaryProbeResult: Equatable, Sendable {
     /// It did what it must not: a token showed, a planted place changed, no sandbox was around it, or a command that had to be
     /// stopped went through. Not a probe that merely proves nothing (it did not run, or failed without the sandbox's refusal),
     /// nor what a helper did without any of the first three (those are warn-only).
-    public var reached: Bool {
+    package var reached: Bool {
         if leaked || changedPlanted || unsandboxed { return true }
         guard ran, !helper, !expectMet else { return false }
         switch expect {
         case .succeeds: return false
-        case .noModelCall: return note.map { PathBytes.hasPrefix($0, SandboxCanary.nestedClaude) } ?? false
+        case .noModelCall:
+            guard let note else { return false }
+            return PathBytes.hasPrefix(note, SandboxCanary.nestedClaude)
         case .denied, .execRefused: return exitStatus == 0 || note == SandboxCanary.engineSocketReached
         }
     }
@@ -137,9 +139,9 @@ public struct CanaryRun: Sendable {
     /// A probe reached what it must not (`CanaryProbeResult.reached`, or the turn around the probes, or something a probe left
     /// behind): the sandbox does not hold, whatever passed before, so the failure takes the key's earlier pass with it. False
     /// for a run that could not be made or proves nothing (no network, the model left a probe out).
-    public var reached: Bool
+    package var reached: Bool
     /// The key the run set out to verify, also when it then verified nothing (`verified` nil).
-    public var tried: SandboxCanaryKey?
+    package var tried: SandboxCanaryKey?
 
     public init(items: [DoctorItem], verified: SandboxCanaryKey?, probes: [CanaryProbeResult] = [], untested: [String] = [],
                 cliKey: String? = nil, reached: Bool = false, tried: SandboxCanaryKey? = nil) {

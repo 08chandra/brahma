@@ -111,7 +111,7 @@ public enum KeychainAccessLog {
 ///
 /// The data holds the same hash, for a build from before the attribute (it reads nothing else), should the owner go back to
 /// one. This build never reads it, but for the one migration of an item such a build wrote.
-public struct KeychainOwnerKeyStore: OwnerKeyStore {
+public struct KeychainOwnerKeyStore: OwnerHashRecords {
     public static let service = "dev.brahma.owner"
     static let label = "Brahma owner key"
     static let oldForm = "its Keychain record was written by an earlier version of Brahma, and macOS gives that to this version only with your permission"
@@ -128,7 +128,7 @@ public struct KeychainOwnerKeyStore: OwnerKeyStore {
     }
 
     /// Exactly one item, with an attribute of exactly the hash's form; an item with no attribute is an earlier build's.
-    public func reading(for paths: BrahmaPaths) -> OwnerHashReading {
+    package func record(for paths: BrahmaPaths) -> OwnerHashReading {
         let found = items.attributes(service: Self.service, account: paths.canonicalHomePath)
         if found.status == errSecItemNotFound { return .missing }
         guard found.status == errSecSuccess else { return .unreadable("the Keychain can't be read now (OSStatus \(found.status))") }
@@ -157,16 +157,16 @@ public struct KeychainOwnerKeyStore: OwnerKeyStore {
         try replace(with: hash, account: account)
     }
 
-    public func migrateAsOwner(for paths: BrahmaPaths) throws -> Bool {
+    package func migrateRecord(for paths: BrahmaPaths) throws -> Bool {
         let account = paths.canonicalHomePath
         let found = items.attributes(service: Self.service, account: account)
         guard found.status == errSecSuccess, found.items.count == 1, found.items[0].generic == nil else { return false }
         let old = items.data(service: Self.service, account: account, interactive: true)
         guard old.status == errSecSuccess, let data = old.data else {
-            throw OwnerKeyError.cannotRead(isPermissionRefusal(old.status) ? "macOS was not given permission to read it" : "OSStatus \(old.status)")
+            throw OwnerHashUnreadable(isPermissionRefusal(old.status) ? "macOS was not given permission to read it" : "OSStatus \(old.status)")
         }
         guard let hash = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines), Self.isHash(hash) else {
-            throw OwnerKeyError.cannotRead("it does not hold an owner key's hash")
+            throw OwnerHashUnreadable("it does not hold an owner key's hash")
         }
         try replace(with: hash, account: account)
         return true

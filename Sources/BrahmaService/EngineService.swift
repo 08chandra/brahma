@@ -75,7 +75,7 @@ public struct EngineServiceDeps: Sendable {
     public var ownerShellRefusal: @Sendable (BrahmaPaths) -> String?
     /// The owner key, checked before each engine start. A hash that can't be read now keeps the service up with no engine until
     /// it can be (`awaitOwnerKey`); a key that is missing or does not match ends the service, as `engine serve` refuses one.
-    public var ownerKeyCheck: @Sendable (BrahmaPaths) -> OwnerKey.Check
+    package var ownerKeyCheck: @Sendable (BrahmaPaths) -> OwnerKey.Check
     /// The running turns' leaders (D-R11 item 4), from the open Store when there is one and always from the turn records
     /// (ruling 21: the records alone while the Store is closed). Throws when they cannot be read.
     public var turnLeaders: @Sendable (BrahmaPaths, Store?) throws -> Set<Int32>
@@ -83,7 +83,7 @@ public struct EngineServiceDeps: Sendable {
     /// Tests record it instead.
     public var exitNow: @Sendable (Int32) -> Void
 
-    public init(makeOrchestrator: @escaping @Sendable (Store, EngineTools, String?) -> Orchestrator,
+    package init(makeOrchestrator: @escaping @Sendable (Store, EngineTools, String?) -> Orchestrator,
                 openStore: @escaping @Sendable (BrahmaPaths) throws -> Store = {
                     try Store(path: $0.database.path, backupsDir: $0.backupsDir, migrations: .apply)
                 },
