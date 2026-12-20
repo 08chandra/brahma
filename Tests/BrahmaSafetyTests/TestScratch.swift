@@ -458,8 +458,9 @@ enum FakeTools {
     /// After the startup sweep no root of a dead test process remains, in `$TMPDIR` or in the home (Seatbelt tests).
     @Test func noStaleRootsAfterTheStartupSweep() {
         _ = Scratch.root; _ = Scratch.homeRoot
-        #expect(Scratch.deadRoots(in: Scratch.temporaryBase, prefix: "brahma-test-").isEmpty)
-        #expect(Scratch.deadRoots(in: Scratch.homeBase, prefix: ".brahma-test-").isEmpty)
+        // A failure names what it found: the names tell whose they are.
+        #expect(Scratch.deadRoots(in: Scratch.temporaryBase, prefix: "brahma-test-").map(\.lastPathComponent) == [])
+        #expect(Scratch.deadRoots(in: Scratch.homeBase, prefix: ".brahma-test-").map(\.lastPathComponent) == [])
         #expect(FileManager.default.fileExists(atPath: Scratch.root.path))
         #expect(Scratch.pidNumber("12") == 12 && Scratch.pidNumber("-1") == nil && Scratch.pidNumber("+5") == nil && Scratch.pidNumber("") == nil)
         #expect(Scratch.isOldFormat("3B02DE0E-11AE-4E61-AF53-731D7180DB90") && !Scratch.isOldFormat("home-3B02DE0E") && !Scratch.isOldFormat("12"))
