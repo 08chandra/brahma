@@ -154,6 +154,16 @@ extension Store {
             return ReviewDigest.quotePrefix + status + "\t" + ReviewDigest.flat(parts.last ?? line, max: 300)
         }
         if q.nameStatus.count > 200 { files.append(ReviewDigest.quotePrefix + "… and \(q.nameStatus.count - 200) more") }
+        var stayed = q.stayed.prefix(50).map { ReviewDigest.quotePrefix + ReviewDigest.flat($0, max: 300) }
+        if q.stayed.count > 50 { stayed.append(ReviewDigest.quotePrefix + "… and \(q.stayed.count - 50) more") }
+        let still = stayed.isEmpty ? "" : """
+
+
+            These files are still in the checkout and are saved nowhere: only the .gitignore that was moved aside named them, or they \
+            changed while Brahma was saving. Before you approve, move them out of the checkout or name them in .git/info/exclude; \
+            until then an approval is refused. If you reject, Brahma saves them and asks about them next.
+            \(stayed.joined(separator: "\n"))
+            """
         let summary = """
             Brahma found uncommitted changes in the main checkout of \(Self.flat(company.name, max: 100)). They were not committed to main: \
             they are saved as \(q.ref) (\(q.commit.prefix(7))) and the checkout was restored to main (\(expectedMain.prefix(7))). \
@@ -162,7 +172,7 @@ extension Store {
             Review exactly what would be merged with: git --no-replace-objects diff \(expectedMain) \(q.commit)
             Merge them into main by approving this ask, or with: brahma main accept \(Self.flat(company.name, max: 100)) \(q.ref)
             Only commit \(q.commit) is merged; if \(q.ref) points anywhere else by then, the accept is refused.
-            Rejecting this ask leaves main as it is; the changes stay on \(q.ref).
+            Rejecting this ask leaves main as it is; the changes stay on \(q.ref).\(still)
 
             Changed files:
             \(files.joined(separator: "\n"))

@@ -1922,6 +1922,9 @@ public struct GitWorkspace: Sendable {
         /// `<status>\t<path>` per changed path, against `main`.
         var nameStatus: [String]
         var stat: String
+        /// What is still in the checkout, saved nowhere, and that `main`'s ignore rules do not name: files only the
+        /// `.gitignore` moved aside had named, or changed while they were being saved.
+        var stayed: [String] = []
     }
 
     static func isQuarantineRef(_ ref: String) -> Bool {
@@ -1977,6 +1980,7 @@ public struct GitWorkspace: Sendable {
             }
             try requireCompanyRoot(command: "reset the root checkout")
             try resetRoot(to: expectedMain, leaving: leaving)
+            found?.stayed = visibleFiles()
             return found
         }
     }
@@ -2020,7 +2024,11 @@ public struct GitWorkspace: Sendable {
             let snapshot = try rootSnapshot(over: mainHead)
             try requireSavable(snapshot.refused, command: "accept")
             guard try !isDirty(in: root), !snapshot.differs else {
-                throw GitError.failed(command: "accept", status: -1, stderr: "the main checkout has uncommitted changes")
+                let names = visibleFiles()
+                throw GitError.failed(command: "accept", status: -1, stderr: names.isEmpty ? "the main checkout has uncommitted changes"
+                    : "files in the main checkout are not in main: \(names.prefix(3).map { Store.flat($0, max: 60) }.joined(separator: ", "))"
+                        + (names.count > 3 ? " and \(names.count - 3) more" : "")
+                        + "; move them out of it, or name them in .git/info/exclude, then accept again")
             }
             var next = commit
             if try !isAncestor(mainHead, of: commit) {

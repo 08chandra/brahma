@@ -29,6 +29,19 @@ extension GitWorkspace {
                               stderr: "the main checkout holds files Brahma cannot save: \(refusedNames(refused, max: 3))")
     }
 
+    /// The untracked files in the root checkout that its ignore rules do not name, for a message: empty when git cannot say.
+    func visibleFiles() -> [String] {
+        var names: [String] = []
+        bestEffort("listing the files that stay in the root checkout") {
+            let out = try main.run(["ls-files", "-z", "--others", "--exclude-standard"], maxOutput: planBarrierOutputLimit)
+            names = out.stdout.split(separator: 0, omittingEmptySubsequences: true).compactMap { entry in
+                guard let first = entry.split(separator: UInt8(ascii: "/")).first, !Self.isEngineName(Array(first)) else { return nil }
+                return Self.shown(Data(entry))
+            }
+        }
+        return names
+    }
+
     /// A file as a tree of the engine's records it: the mode (`100644`, `100755`, `120000`) and the blob of its exact bytes.
     struct SavedFile: Equatable, Sendable {
         var bytes: [UInt8]

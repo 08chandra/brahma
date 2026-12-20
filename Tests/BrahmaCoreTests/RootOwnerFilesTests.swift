@@ -63,6 +63,7 @@ import GRDB
         #expect(text(f, ".gitignore") == nil, "the saved file left the checkout")
         #expect(text(f, "notes.txt") == "the owner's notes")
         #expect(text(f, "local/deep/settings") == "the owner's settings")
+        #expect(q.stayed == ["local/deep/settings", "notes.txt"])
     }
 
     @Test func restoreKeepsWhatOnlyTheForeignIgnoreFileNamed() throws {
@@ -274,6 +275,34 @@ import GRDB
     }
 
     // MARK: The queue
+
+    /// The owner's uncommitted `.gitignore`, all the way: the ask names the file that stayed, an accept is refused by its name,
+    /// and goes through once `.git/info/exclude` names it. (`.gitignore` itself is in `main` from then on.)
+    @Test func theAskAndTheRefusalNameWhatStayed() throws {
+        let m = try MergeFixture()
+        let f = GitFixture(existing: m.root)
+        let main = try f.git(["rev-parse", "refs/heads/main"])
+        try f.write(".gitignore", "notes.txt\n")
+        try f.write("notes.txt", "the owner's notes")
+        let git = m.store.gitWorkspace(root: m.root, companyId: m.company.id)
+        try m.store.quarantineRoot(company: m.company, git: git, expectedMain: main, now: m.now)
+        let asks = try m.store.writer.read { db in
+            try Ask.filter(Column("companyId") == m.company.id && Column("category") == Store.quarantineCategory).fetchAll(db)
+        }
+        let summary = try #require(asks.first?.summary)
+        #expect(asks.count == 1 && summary.contains("| notes.txt") && summary.contains(".git/info/exclude"), "\(summary)")
+        let ref = try f.git(["for-each-ref", "--format=%(refname)", "refs/brahma/quarantine/"])
+        func accept() throws { _ = try m.store.acceptMainCommit(companyId: m.company.id, ref: ref, owner: .test) }
+        var refusal = ""
+        do { try accept() } catch { refusal = "\(error)" }
+        #expect(refusal.contains("notes.txt") && refusal.contains(".git/info/exclude"), "\(refusal)")
+        #expect(try f.git(["rev-parse", "refs/heads/main"]) == main)
+        let exclude = f.root.appending(path: ".git/info/exclude")
+        try Data((try String(contentsOf: exclude, encoding: .utf8) + "\nnotes.txt\n").utf8).write(to: exclude)
+        try accept()
+        #expect(try f.git(["show", "refs/heads/main:.gitignore"]) == "notes.txt")
+        #expect(text(f, "notes.txt") == "the owner's notes")
+    }
 
     /// The merge waits, uncounted, with one alert; while it is open no batch is made for another look; the alert ends by itself
     /// and the merge lands once the owner has moved the file away.
