@@ -81,6 +81,22 @@ struct WireTests {
         }
     }
 
+    /// The shape is right and the body nests: refused before it is decoded.
+    @Test(arguments: [152, 500, 100_000]) func deepBodyRejected(levels: Int) throws {
+        for (open, close) in [(#"{"a":"#, "}"), ("[", "]")] {
+            var buffer = Self.frame(nested: levels, open, close)
+            #expect(throws: Framing.Failure.malformed("tooDeep")) { try Framing.decode(from: &buffer) }
+        }
+        var shallow = Self.frame(nested: 63, "[", "]")
+        #expect(try Framing.decode(from: &shallow)?.type == Hello.type)
+    }
+
+    static func frame(nested levels: Int, _ open: String, _ close: String) -> Data {
+        let body = String(repeating: open, count: levels) + "1" + String(repeating: close, count: levels)
+        let json = Data(#"{"v":\#(WireProtocol.version),"id":1,"kind":"request","type":"\#(Hello.type)","body":\#(body)}"#.utf8)
+        return Data((0..<4).map { UInt8(json.count >> (24 - 8 * $0) & 0xff) }) + json
+    }
+
     @Test func partialFrameWaits() throws {
         let first = try Framing.encode(Envelope(id: 1, kind: .request, type: Nudge.type, body: try Envelope.bodyOf(Nudge())))
         let second = try Framing.encode(Envelope(id: 2, kind: .request, type: Resume.type, body: try Envelope.bodyOf(Resume())))

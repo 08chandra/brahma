@@ -30,7 +30,8 @@ extension TurnRunning {
 public struct ControlTranscript: Equatable, Sendable {
     public var exitStatus: Int32?
     public var lines: [String]
-    /// Why the session never started (no `claude` to start), as the doctor names it; nil when it ran.
+    /// Why the session never started (no `claude` to start), as the doctor names it, or why its output was not read
+    /// (`JSONDepth`); nil when it ran.
     public var failure: String?
 
     public init(exitStatus: Int32?, lines: [String], failure: String? = nil) {
@@ -67,6 +68,10 @@ public enum TurnError: Error, Equatable {
     /// Plan X1 Task 3: the request names a runtime the catalog does not have (`RuntimeCatalog.runtime`): nothing was compiled
     /// or spawned (fail closed).
     case runtimeUnavailable(RuntimeId)
+    /// A line of the process's stdout that must not be decoded (`JSONDepth`). It may have held a tool call, a result or a cost, so
+    /// it is never skipped: the process is killed and the turn failed, whatever came before. The engine taints the session and
+    /// does not resume it.
+    case unreadableOutput(reason: String)
 }
 
 extension TurnError: CustomStringConvertible {
@@ -84,6 +89,7 @@ extension TurnError: CustomStringConvertible {
         case .leaderNotRecorded(let reason): "the turn's leader could not be recorded (\(reason)); the turn was stopped"
         case .startNotRecorded: "the start time of the turn's process could not be read, so it could not be recorded; the turn was stopped before it ran"
         case .runtimeUnavailable(let id): "runtime \(id.rawValue) is not available"
+        case .unreadableOutput(let reason): reason
         }
     }
 }
@@ -244,6 +250,7 @@ public struct RuntimeProcessRunner: TurnRunning {
             // Foundation's convention, as before: the exit code, or the number of the signal that ended it.
             let raw = child.waitStatus()
             let status: Int32 = raw & 0x7f == 0 ? (raw >> 8) & 0xff : raw & 0x7f
+            if let refused = collected.refused { return ControlTranscript(exitStatus: nil, lines: [], failure: refused) }
             return ControlTranscript(exitStatus: exitedByItself && !child.lostTrack ? status : nil, lines: collected.lines)
         }.value
     }
@@ -425,9 +432,17 @@ public struct RuntimeProcessRunner: TurnRunning {
 
         var state = TurnStreamState()
         var parser = runtime.parser()
+        var unreadable: String?
         await withTaskCancellationHandler {
             for await line in lines {
-                guard unrecorded == nil, !startUnreadable else { continue }
+                guard unrecorded == nil, !startUnreadable, unreadable == nil else { continue }
+                // Before anything decodes it, the raw line's readers included. Killed, not asked to end: no call of a turn whose
+                // calls can no longer be read may still be made.
+                if let refusal = JSONDepth.refusal(line) {
+                    unreadable = refusal.ofModelOutput
+                    child.group.signalGroup(SIGKILL)
+                    continue
+                }
                 if request.emitRawLines { yield(.raw(line)) }
                 for event in parser.parse(line: line, now: .now) {
                     state.apply(event)
@@ -462,6 +477,7 @@ public struct RuntimeProcessRunner: TurnRunning {
             FileHandle.standardError.write(Data("brahma: \(left.count) process(es) of @\(request.agent.name)'s turn could not be killed: \(left.map { String($0.pid) }.joined(separator: ", "))\n".utf8))
         }
         if let requested = TurnAudit.effortCap(in: stderrTail) { yield(.effortCapped(requested: requested)) }
+        if let unreadable { throw TurnError.unreadableOutput(reason: unreadable) }
         try Task.checkCancellation()
         if let unrecorded { throw TurnError.leaderNotRecorded(reason: unrecorded) }
         if startUnreadable { throw TurnError.startNotRecorded }
@@ -661,17 +677,21 @@ private final class ControlLines: @unchecked Sendable {
     private var buffer = Data()
     private var _lines: [String] = []
     private var waiting: Set<String>
+    private var _refused: String?
     static let maxBytes = 1 << 20
 
     init(waitingFor ids: Set<String>) { waiting = ids }
 
     func append(_ data: Data) {
         lock.withLock {
+            guard _refused == nil else { return }
             guard buffer.count + data.count < Self.maxBytes else { waiting = []; return }
             buffer.append(data)
             while let nl = buffer.firstIndex(of: UInt8(ascii: "\n")) {
                 let line = String(decoding: buffer[buffer.startIndex..<nl], as: UTF8.self)
                 buffer.removeSubrange(buffer.startIndex...nl)
+                // Never decoded, here or by the readers of `lines`: the session failed.
+                if let refusal = JSONDepth.refusal(line) { _refused = refusal.ofModelOutput; waiting = []; return }
                 _lines.append(line)
                 if let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
                    obj["type"] as? String == "control_response",
@@ -684,6 +704,17 @@ private final class ControlLines: @unchecked Sendable {
 
     var done: Bool { lock.withLock { waiting.isEmpty } }
     var lines: [String] { lock.withLock { _lines } }
+    /// Why a line was not decoded.
+    var refused: String? { lock.withLock { _refused } }
+}
+
+private extension JSONDepth.Refusal {
+    var ofModelOutput: String {
+        switch self {
+        case .tooDeep: "the model's output nested deeper than Brahma reads"
+        case .zeroByte: "the model's output held a zero byte, which Brahma does not read"
+        }
+    }
 }
 
 /// Number of turns whose child process has not been reaped yet.

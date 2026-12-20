@@ -174,6 +174,14 @@ import Testing
         #expect(BackendAdapter.redactedJSON(plain, redactor: r) == .json(plain))
         #expect(BackendAdapter.redactedJSON(Data("openapi: 3.0.0".utf8), redactor: r) == .notJSON)
         #expect(BackendAdapter.redactedJSON(plain, redactor: nil) == .notLoaded)
+        // Not decoded: nested too deep for the decoder's stack, or UTF-16, whose value the scrub of the text would not see.
+        for levels in [152, 500, 100_000] {
+            for (open, close) in [(#"{"a":"#, "}"), ("[", "]")] {
+                let deep = String(repeating: open, count: levels) + "1" + String(repeating: close, count: levels)
+                #expect(BackendAdapter.redactedJSON(Data(deep.utf8), redactor: r) == .unreadable)
+            }
+        }
+        #expect(BackendAdapter.redactedJSON(try #require(#"{"a":"8812345678"}"#.data(using: .utf16LittleEndian)), redactor: r) == .unreadable)
     }
 
     @Test func theCopiedOpenAPIFileIsValid() async throws {

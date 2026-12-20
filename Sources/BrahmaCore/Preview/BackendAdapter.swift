@@ -30,6 +30,7 @@ public struct BackendAdapter: PreviewAdapter {
     public static let openapiMaxBytes = 2_097_152
     static let openapiRefusal = "openapi_path must be a regular file of at most 2 MB inside the repo"
     static let openapiWithheld = "openapi_path was not copied: secrets could not be loaded to scrub it"
+    static let openapiUnreadable = "openapi_path was not copied: it nests deeper than \(JSONDepth.limit) levels or is not UTF-8 text"
     static let openapiHoldsSecret = "openapi_path was not copied: it holds a stored secret that can't be taken out of it as valid JSON; remove it from the file"
     static let offOrigin = "the smoke path does not stay on the preview's origin"
     static let ownPortOnly = "smoke requests run only against the preview's own port"
@@ -230,6 +231,7 @@ public struct BackendAdapter: PreviewAdapter {
         switch redactedJSON(data, redactor: c.redactor) {
         case .notJSON: break
         case .json(let clean): data = clean
+        case .unreadable: return openapiUnreadable
         case .refused: return openapiHoldsSecret
         case .notLoaded: return openapiWithheld
         }
@@ -251,11 +253,13 @@ public struct BackendAdapter: PreviewAdapter {
         return nil
     }
 
-    enum RedactedJSON: Equatable { case notJSON, json(Data), refused, notLoaded }
+    enum RedactedJSON: Equatable { case notJSON, json(Data), refused, notLoaded, unreadable }
 
     /// `data`'s JSON with each string and key redacted (`Redactor.applyJSON`); the same bytes when they hold no value. `refused`
     /// when a value can still be read in the result (a number, or a member the parser dropped): nothing is guessed at.
+    /// `unreadable`: not decoded at all (`JSONDepth`).
     static func redactedJSON(_ data: Data, redactor: Redactor?) -> RedactedJSON {
+        guard JSONDepth.refusal(data) == nil else { return .unreadable }
         let json: JSONValue
         do { json = try JSONDecoder().decode(JSONValue.self, from: data) } catch { return .notJSON }
         guard let redactor else { return .notLoaded }

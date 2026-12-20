@@ -194,11 +194,15 @@ extension Orchestrator {
     }
 
     /// The least an Ultra turn is charged: its cap when it was killed (the agent-count kill, the owner's stop or a quit, the
-    /// wall clock, SIGTERM with no result, background work still pending); nil when it ended by itself.
+    /// wall clock, a line of output that is not decoded, SIGTERM with no result, background work still pending); nil when it
+    /// ended by itself.
     nonisolated static func ultraChargeFloor(_ plan: UltraPlan?, end: TurnEnd, runnerError: (any Error)?, agentCapped: Bool) -> Double? {
         guard let plan else { return nil }
         var killed = agentCapped || end.outcome == .interrupted
-        if case .timedOut? = runnerError as? TurnError { killed = true }
+        switch runnerError as? TurnError {
+        case .timedOut?, .unreadableOutput?: killed = true
+        default: break
+        }
         return killed ? plan.run.variant.capLE : nil
     }
 
