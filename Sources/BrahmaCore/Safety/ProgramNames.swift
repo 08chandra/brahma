@@ -64,23 +64,15 @@ enum ProgramNames {
         guard depth < 4 else { return true }   // as `GitClassifier.reachesNetwork`
         // Read as bash and as zsh where they differ: zsh runs `{CURL x}` (a brace that touches a word opens a group as well), and
         // the `!` of its `>! out CURL x` belongs to the operator, where bash runs `>! CURL x` and writes to a file named `!`.
-        let braces = command.utf8.contains(UInt8(ascii: "{")) ? [true, false] : [true], bangs = bangAfterOperator(command) ? [false, true] : [false]
+        let braces = command.utf8.contains(UInt8(ascii: "{")) ? [true, false] : [true]
         for braceWords in braces {
-            for zshBang in bangs {
+            // (Without such a `!` the two readings are one.)
+            var hasBang = false
+            for zshBang in [false, true] where !zshBang || hasBang {
                 guard meter.spend(command.utf8.count) else { return true }
-                let read = commands(command, braceWords: braceWords, zshBang: zshBang, meter: meter)
+                let read = commands(command, braceWords: braceWords, zshBang: zshBang, meter: meter, hasBang: &hasBang)
                 if read.contains(where: { starts($0, depth: depth, meter: meter) }) || meter.isSpent { return true }
             }
-        }
-        return false
-    }
-
-    /// Whether a `!` stands right after a `<`, `>`, `&` or `|`.
-    private static func bangAfterOperator(_ command: String) -> Bool {
-        var last: UInt8 = 0
-        for byte in command.utf8 {
-            if byte == UInt8(ascii: "!"), "<>&|".utf8.contains(last) { return true }
-            last = byte
         }
         return false
     }
@@ -191,9 +183,10 @@ enum ProgramNames {
     /// commands; a shell reading one is network by the git classifier) and its redirections with their targets. Read once, left
     /// to right, by Unicode scalar: a quote with a combining mark after it is a quote. `braceWords`: a brace that touches a word
     /// belongs to it (`{}`, and `{a,b}`, which an expansion makes into several words: `dynamic`); otherwise every brace
-    /// separates commands. `zshBang`: a `!` right after a redirection's operator, or after `&`, is part of it. The caller charges `command` once for this; the here-documents' lines, compared with their delimiter,
-    /// are charged here, and with the allowance spent the rest is not read.
-    static func commands(_ command: String, braceWords: Bool, zshBang: Bool, meter: ClassifierMeter) -> [[Word]] {
+    /// separates commands. `zshBang`: a `!` right after a redirection's operator, or after `&`, is part of it; `hasBang`: there is one. The
+    /// caller charges `command` once for this; the here-documents' lines, compared with their delimiter, are charged here, and with
+    /// the allowance spent the rest is not read.
+    static func commands(_ command: String, braceWords: Bool, zshBang: Bool, meter: ClassifierMeter, hasBang: inout Bool) -> [[Word]] {
         var chars: [Unicode.Scalar] = []
         chars.reserveCapacity(command.utf8.count)
         for u in command.unicodeScalars { if u == "\n", chars.last == "\r" { chars.removeLast() }; chars.append(u) }
@@ -278,7 +271,7 @@ enum ProgramNames {
             case "&" where at(k) == ">": endWord()   // `&>out`: the `>` is read next
             case ";", "&", "|":
                 endCommand()
-                if zshBang, ch == "&", at(k) == "!" { k += 1 }   // `&!` is `&|`: the job is let go of
+                if ch == "&", at(k) == "!" { hasBang = true; if zshBang { k += 1 } }   // `&!` is `&|`: the job is let go of
             case "<", ">":
                 // The descriptor before it (`2>`, `{fd}>`) is no word.
                 if inWord, cur.utf8.allSatisfy({ (0x30...0x39).contains($0) }) || cur.hasPrefix("{") && cur.hasSuffix("}") { cur = ""; inWord = false }
@@ -286,7 +279,8 @@ enum ProgramNames {
                 if at(k) == "(" { break }   // `<(…)`: the commands in it are read as any others
                 if ch == "<", at(k) == "<", at(k + 1) != "<", arithmetic == 0 { k += 1; readDelimiter(); break }
                 while let c = at(k), "<>&|".unicodeScalars.contains(c) { k += 1 }
-                if zshBang, at(k) == "!" { k += 1 }
+                // (`<! x` reads the file `!` in both shells.)
+                if at(k) == "!", chars[k - 1] != "<" { hasBang = true; if zshBang { k += 1 } }
                 target = true
             case "{" where !braceWords || !inWord && " \t\n".unicodeScalars.contains(at(k) ?? "\n"): endCommand()
             case "}" where !braceWords || !inWord: endCommand()
