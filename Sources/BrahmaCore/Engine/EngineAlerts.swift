@@ -141,15 +141,15 @@ extension Store {
                 return
             case .changed:
                 text = "\(name): main at \(at) had files in Brahma's own folder. These are no longer what main had, so Brahma did not "
-                    + "remove them: \(shown). Each may still run as you (git runs the hooks in .brahma/hooks). Look at it and delete it."
+                    + "remove them: \(shown). Do not run any of them. Look at each and delete it."
             case .replaced:
                 text = "\(name): main was at \(at), a commit that is not Brahma's, with files in Brahma's own folder. main goes on without them, and "
-                    + "Brahma removes none of them, because some may be its own: \(shown). Each may still run as you (git runs the hooks in "
-                    + ".brahma/hooks). Look at each, and delete what neither you nor Brahma put there."
+                    + "Brahma removes none of them, because some may be its own: \(shown). Do not run any of them. Look at each, and "
+                    + "delete what neither you nor Brahma put there."
             case .restored:
                 text = "\(name): main was moved to \(at) outside Brahma, and that commit has files in Brahma's own folder. Brahma puts main "
-                    + "back and removes none of them, because some may be its own: \(shown). Each may still run as you (git runs the hooks in "
-                    + ".brahma/hooks). Look at each, and delete what neither you nor Brahma put there."
+                    + "back and removes none of them, because some may be its own: \(shown). Do not run any of them. Look at each, and "
+                    + "delete what neither you nor Brahma put there."
             }
             try alertOwnerWhilePending(companyId: companyId, reason: "engine-folder:\(companyId)@\(commit):\(StableHash.fnv1a64(paths.joined(separator: "\n")))",
                                        text: text, now: now)

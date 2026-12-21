@@ -95,11 +95,7 @@ import Foundation
                           "\(git) commit -m \"Take \(word == name ? name : Store.flat(name)) out\" &&",
                           "brahma merge adopt-main \(m.company.slug) brahma-take-out", "\(git) switch main"])
         #expect(try t.main(m) != old && f.git(["rev-parse", "main"]) == f.git(["rev-parse", "HEAD"]))
-        if path.hasSuffix("pre-commit") {
-            #expect(try String(contentsOf: file, encoding: .utf8) == CompanyHooks.preCommit)
-        } else {
-            #expect(!FileManager.default.fileExists(atPath: file.path))
-        }
+        #expect(!FileManager.default.fileExists(atPath: file.path))
         let left = try m.ws.engineNames(trackedBy: t.main(m))
         #expect(try left.isEmpty && !m.ws.isDirty(in: m.root))
     }
