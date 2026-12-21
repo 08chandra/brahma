@@ -36,9 +36,10 @@
   turns in a row the agent waits for you.
 
 - **An agent's change could bring Brahma's own folder into main.** Files that an item committed under `.brahma` were landed with
-  it, and git would have run a hook among them as you. Brahma now sends such a change back. If your main has that folder already,
-  Brahma tells you, and one command takes it out: `brahma merge take-out <company>`. Your own work in the main checkout stays as
-  it is. Work that you had only staged is no longer lost when Brahma puts main back: the notice names the ref that keeps it.
+  it, and git would have run a hook among them as you. Brahma now sends such a change back, and git's hooks are in
+  `.git/hooks/brahma`, where no change can bring a file. If your main has Brahma's folder already, Brahma tells you, and one
+  command takes it out: `brahma merge take-out <company>`. Your own work in the main checkout stays as it is. Work that you had
+  only staged is no longer lost when Brahma puts main back: the notice names the ref that keeps it.
 
 ## Known limits
 
@@ -49,7 +50,9 @@
   `--latest` takes the newest copy that the older Brahma can open. Restored data comes back stopped: no agent runs until that
   `resume`. The restore also sets the machine-wide lab mark, so no new lab commit counts as clean until you have checked the
   labs and run the same with `lab clear-taint --machine-wide`. What was done since the update is not in it. Nothing is
-  deleted: the newer data is kept beside it as `brahma.sqlite.pre-restore-<time>`.
+  deleted: the newer data is kept beside it as `brahma.sqlite.pre-restore-<time>`. The older Brahma has git run the hooks in a
+  company's `.brahma/hooks` again, so look there first and delete what you did not put there. It may also say once that a
+  repository has settings it does not run git with (`core.hookspath`); its own start puts that right.
 - **Two copies of Brahma.** When the login service names another copy of Brahma, is turned off, and no engine is running,
   opening this app starts this app's engine before you have answered which one to use. The copy of your data made before the
   update is the way back (see above).

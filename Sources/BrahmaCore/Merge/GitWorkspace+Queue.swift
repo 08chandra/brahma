@@ -267,7 +267,10 @@ extension GitWorkspace {
             let snapshot = try rootSnapshot(over: current)
             try requireSavable(snapshot.refused, command: "adopt main")
             if try isDirty(in: root) || snapshot.differs || indexDiffers(from: current) {
-                throw GitError.failed(command: "adopt main", status: -1, stderr: "the main checkout has uncommitted changes; commit or stash them first")
+                // A stash resets the checkout to `current`, and a `.brahma` that is a link there takes the place of the whole folder.
+                let first = try engineNames(trackedBy: current).isEmpty ? "" : "take Brahma's own folder out of main first (brahma merge take-out), then "
+                throw GitError.failed(command: "adopt main", status: -1, stderr: "the main checkout has uncommitted changes; \(first)commit or stash them"
+                    + (first.isEmpty ? " first" : ""))
             }
         }
         // The root is `current`, so what `current` has and `commit` does not may go; a file `commit` no longer ignores stays.

@@ -40,6 +40,22 @@ import Foundation
             try FakeTools.fixtureMode(0o755, at: at(path))
         }
 
+        /// Every hook git has, landed in the older folder by an older engine. Returns `main` then.
+        func land() throws -> String {
+            let old = try quiet("rev-parse", "refs/heads/main"), index = ["GIT_INDEX_FILE": try tempDir().appending(path: "index").path]
+            try quiet("read-tree", old, env: index)
+            for name in HooksFolderTests.names {
+                let file = try tempDir().appending(path: "blob")
+                try hook(name).write(to: file, atomically: true, encoding: .utf8)
+                try quiet("update-index", "--add", "--cacheinfo", "100755,\(quiet("hash-object", "-w", file.path)),\(HooksFolderTests.older)/\(name)", env: index)
+            }
+            let bad = try quiet("commit-tree", quiet("write-tree", env: index), "-p", old, "-m", "landed")
+            try quiet("update-ref", "refs/heads/main", bad)
+            try quiet("read-tree", "-m", "-u", old, bad)
+            for name in HooksFolderTests.names { #expect(text("\(HooksFolderTests.older)/\(name)") == hook(name), "the fixture holds: \(name)") }
+            return bad
+        }
+
         /// What the owner does in the main checkout; returns the planted hooks that ran.
         func ownersGit() throws -> Set<String> {
             let n = UUID().uuidString.prefix(6)
@@ -85,19 +101,9 @@ import Foundation
 
     /// Every hook git has, landed by an older engine in a workspace this engine has set up: none of them runs, and Brahma's own does.
     @Test func aLandedHookNeverRuns() throws {
-        let f = try Fixture(), old = try t.main(f.m)
+        let f = try Fixture()
         try f.install()
-        let index = ["GIT_INDEX_FILE": try tempDir().appending(path: "index").path]
-        try f.quiet("read-tree", old, env: index)
-        for name in Self.names {
-            let file = try tempDir().appending(path: "blob")
-            try f.hook(name).write(to: file, atomically: true, encoding: .utf8)
-            try f.quiet("update-index", "--add", "--cacheinfo", "100755,\(f.quiet("hash-object", "-w", file.path)),\(Self.older)/\(name)", env: index)
-        }
-        let bad = try f.quiet("commit-tree", f.quiet("write-tree", env: index), "-p", old, "-m", "landed")
-        try f.quiet("update-ref", "refs/heads/main", bad)
-        try f.quiet("read-tree", "-m", "-u", old, bad)
-        for name in Self.names { #expect(f.text("\(Self.older)/\(name)") == f.hook(name), "the fixture holds: \(name)") }
+        _ = try f.land()
         #expect(try f.ownersGit() == [])
         #expect(try f.theHookStopsAKey())
         #expect(try f.hooksPath() == f.at(Self.folder).path)
@@ -121,6 +127,34 @@ import Foundation
         for name in planted { #expect(f.text("\(Self.older)/\(name)") == f.hook(name)) }
         #expect(try !f.install(), "nothing is left to do")
         #expect(try t.alerts(f.m).isEmpty)
+    }
+
+    /// The whole way of an older workspace whose `main` tracks planted hooks: the engine's start and the owner's take-out, in either order.
+    /// No planted hook is left to run or to be found, Brahma's own runs from its new folder, and nobody is told of a file that is gone.
+    @Test(arguments: [false, true]) func anOlderWorkspaceIsMovedAndMended(takeOutFirst: Bool) async throws {
+        let f = try Fixture(), old = try f.land(), m = f.m
+        try f.olderInstall()   // (Its script went over the planted one of that name.)
+        try m.store.recordMainCommit(companyId: m.company.id, commit: old)
+        func start() async throws {
+            try await m.world.orchestrator.startForTest()
+            #expect(try f.hooksPath() == f.at(Self.folder).path)
+            _ = try GitFixture.plainGit(["switch", "--quiet", "--detach"], in: f.root)
+            _ = try GitFixture.plainGit(["switch", "--quiet", "main"], in: f.root)
+            #expect(!FileManager.default.fileExists(atPath: f.log.path), "a planted hook ran")
+        }
+        if !takeOutFirst { try await start() }
+        #expect(try MainGuardTests().check(m) == .ok)
+        let alert = try #require(try t.alerts(m).first { $0.contains("main at \(old.prefix(7)) has .brahma") })
+        #expect(try t.runCommand(of: alert, m) == .adopted(head: t.main(m)))
+        #expect(try m.ws.engineNames(trackedBy: t.main(m)).isEmpty)
+        if takeOutFirst {
+            #expect(f.text("\(Self.older)/pre-commit") == CompanyHooks.preCommit, "git still uses it")
+            try await start()
+        }
+        for name in Self.names { #expect(!f.exists("\(Self.older)/\(name)"), "\(name)") }
+        #expect(try f.ownersGit() == [] && f.theHookStopsAKey())
+        let open = try m.store.asks(companyId: m.company.id).filter { $0.kind == .engineAlert && $0.status == .pendingOwner }.map(\.summary)
+        #expect(open.isEmpty, "\(open)")
     }
 
     enum Older: CaseIterable, Sendable { case edited, link, linkedFolder, linkedDot, none }

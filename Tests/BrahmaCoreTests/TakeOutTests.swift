@@ -205,6 +205,21 @@ import GRDB
         #expect(try p.alerts().contains("\(company.name): main checkout is on a detached HEAD; switch it back to main. Brahma merges nothing there until you do."))
     }
 
+    /// An adopt over work that is saved nowhere asks for a commit or a stash, and a stash resets the checkout to `main`: the same order.
+    @Test func theCommandComesBeforeAStash() throws {
+        let p = try Place(.link, .dirty), why = p.refusal { try p.adopt(p.base) }
+        let first = try #require(why.range(of: "brahma merge take-out")?.lowerBound, "\(why)"), then = try #require(why.range(of: "stash")?.lowerBound, "\(why)")
+        #expect(why.contains("uncommitted changes") && first < then, "\(why)")
+        try FileManager.default.removeItem(at: p.root.appending(path: ".brahma"))
+        try p.m.write(".brahma/wt/K-1/w.txt", "an agent's\n", in: p.root)
+        #expect(try p.takeOut() == .adopted(head: p.main))
+        try p.git("stash", "-q")
+        #expect(try p.text(".brahma/wt/K-1/w.txt") == "an agent's\n" && p.lost().isEmpty)
+        // A main without the folder needs none of this.
+        try p.git("stash", "pop", "-q")
+        #expect(p.refusal { try p.adopt(p.base) }.hasSuffix("uncommitted changes; commit or stash them first"))
+    }
+
     /// The owner stood on a branch that tracks the link while it was taken out. The engine made its folder again since; the switch back to
     /// `main`, which the engine asks for, leaves it alone.
     @Test(arguments: [Place.Owner.onABranch, .detached]) func theSwitchBackKeepsTheFolder(_ owner: Place.Owner) throws {
