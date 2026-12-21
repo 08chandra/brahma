@@ -1952,10 +1952,11 @@ public struct GitWorkspace: Sendable {
     /// Moves everything uncommitted in the root checkout onto `refs/brahma/quarantine/<stamp>` (a commit on top of `main`
     /// built in a private index, so `main` and its checkout's index are untouched), then restores the checkout to
     /// `expectedMain` (`resetRoot`): the files that were saved and that `main` does not have go, and what was not saved stays: an
-    /// ignored file, also one that only an uncommitted `.gitignore` named, and a new file changed since. Nil when nothing
+    /// ignored file, also one that only an uncommitted `.gitignore` named, and a new file changed since. Nil when no file
     /// differed from `main`. `main` must be `expectedMain`. With a file in the checkout that cannot be saved nothing is done at
-    /// all (`RootFilesRefused`): the reset would lose it.
-    func quarantineRoot(expectedMain: String, stamp: String) throws -> Quarantine? {
+    /// all (`RootFilesRefused`): the reset would lose it. What only the checkout's index has is kept beside it (`stagedWork`), and
+    /// `keptStaged` hears of it before the reset.
+    func quarantineRoot(expectedMain: String, stamp: String, keptStaged: (StagedWork) throws -> Void = { _ in }) throws -> Quarantine? {
         try Self.validCommit(expectedMain)
         return try withMainLock {
             guard try head(of: Self.mainRef) == expectedMain, try checkedOutRef() == Self.mainRef else {
@@ -1997,6 +1998,11 @@ public struct GitWorkspace: Sendable {
                 found = Quarantine(ref: ref, commit: commit, nameStatus: lines, stat: stat, takesOut: takesOut)
             }
             try requireCompanyRoot(command: "reset the root checkout")
+            try MergeInfrastructureError.wrapping {
+                guard var staged = try stagedWork(on: expectedMain, base: mainTree, files: tree) else { return }
+                staged.ref = try saveForeign(staged.commit, stamp: stamp)
+                try keptStaged(staged)
+            }
             try resetRoot(to: expectedMain, leaving: leaving)
             found?.stayed = visibleFiles()
             return found
@@ -2540,19 +2546,48 @@ public struct GitWorkspace: Sendable {
             .map { String(decoding: $0, as: UTF8.self) }
     }
 
-    /// Why such a tree is refused and how it is mended, after "it " or "main ": for the author and the owner alike.
+    /// What is wrong with such a tree, after "it ", "main " or a commit's id. The owner's texts go on with `brahma merge take-out`.
+    static func engineNamesFault(_ names: [String]) -> String {
+        "has \(names.prefix(3).map { Store.flat($0, max: 40) }.joined(separator: " and ")) among its files, which is Brahma's own folder and never part of main"
+    }
+
+    /// The same for its author, an agent in a worktree of its own, and how it is mended there.
     static func engineNamesRefusal(_ names: [String]) -> String {
-        let shown = names.prefix(3).map { Store.flat($0, max: 40) }
-        return "has \(shown.joined(separator: " and ")) among its files, which is Brahma's own folder and never part of main; take it "
-            + "out and commit that: git rm -r --cached -- \(shown.joined(separator: " "))"
+        "\(engineNamesFault(names)); take it out and commit that: git rm -r --cached -- \(names.prefix(3).map { Store.flat($0, max: 40) }.joined(separator: " "))"
     }
 
     /// `infrastructure`: a tree that cannot be listed is the company's fault (the names themselves never are).
     func refuseEngineNames(in commit: String, infrastructure: Bool = false) throws {
         let names = try infrastructure ? MergeInfrastructureError.wrapping { try engineNames(trackedBy: commit) } : engineNames(trackedBy: commit)
         guard names.isEmpty else {
-            throw GitError.failed(command: "update-ref \(Self.mainRef)", status: -1, stderr: "\(commit.prefix(7)) \(Self.engineNamesRefusal(names))")
+            throw GitError.failed(command: "update-ref \(Self.mainRef)", status: -1, stderr: "\(commit.prefix(7)) \(Self.engineNamesFault(names))")
         }
+    }
+
+    /// What became of `main` when git was told to move it.
+    enum MainMove: Equatable, Sendable {
+        case moved
+        /// It still stands where it was, for this reason.
+        case stayed(String)
+        /// Something else moved it meanwhile.
+        case elsewhere
+        /// git cannot say (this is what it said last).
+        case unknown(String)
+    }
+
+    /// The outcome of `update` (an `update-ref` of `main` from `old` to `new`). A git that was stopped, or died after its work, says "no"
+    /// about a `main` that did move, so after a "no" the ref itself is asked.
+    func outcome(from old: String, to new: String, _ update: () throws -> GitCommand.Output) -> MainMove {
+        var why = ""
+        do {
+            let out = try update()
+            if out.status == 0 { return .moved }
+            why = out.timedOut ? GitTimedOut(command: "update-ref").description : String(out.stderr.prefix(2000))
+        } catch { why = "\(error)" }
+        do {
+            let head = try surely(headOf: Self.mainRef)
+            return head == new ? .moved : head == old ? .stayed(why) : .elsewhere
+        } catch { return .unknown(why) }
     }
 
     /// The one way `main` goes on to a commit that the root's checkout then follows (a landing, the owner's adopt and accept,
@@ -3327,6 +3362,16 @@ public struct GitWorkspace: Sendable {
         try Self.validRef(ref)
         let out = try main.run(["rev-parse", "--verify", "--quiet", "\(ref)^{commit}"], allowFailure: true)
         return out.status == 0 && !out.text.isEmpty ? out.text : nil
+    }
+
+    /// `head(of:)`, but a git that failed or was stopped throws: it is never "there is none".
+    func surely(headOf ref: String) throws -> String? {
+        try Self.validRef(ref)
+        let out = try main.run(["rev-parse", "--verify", "--quiet", "\(ref)^{commit}"], allowFailure: true)
+        if out.timedOut { throw GitTimedOut(command: "rev-parse") }
+        if out.status == 0, !out.text.isEmpty { return out.text }
+        guard out.status == 1 else { throw GitError.failed(command: "rev-parse", status: out.status, stderr: String(out.stderr.prefix(2000))) }
+        return nil
     }
 
     // MARK: Backups

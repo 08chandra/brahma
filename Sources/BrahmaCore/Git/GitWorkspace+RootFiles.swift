@@ -91,10 +91,101 @@ extension GitWorkspace {
         removeSaved(leaving)
     }
 
+    // MARK: What only the root's index has
+
+    /// What the owner staged in the root and that is in none of its files, as a commit, and the ref that keeps it.
+    struct StagedWork: Equatable, Sendable {
+        var commit: String
+        var ref = ""
+        /// The files in conflict. A tree holds one file of a name, so each side stands beside it: `<path>~base`, `~ours`, `~theirs`.
+        var conflicts: [String] = []
+    }
+
+    /// Before a reset of the root. A snapshot of its files (`files`, a tree) does not look at its index, and the reset forgets that: what was
+    /// staged and then changed or deleted would be in no file and no ref. Nil when the index is as `base` (a tree) or as the files, the
+    /// engine's names left out. The commit stands on `tip`; one that is being merged is its second parent, because nothing else may name it.
+    func stagedWork(on tip: String, base: String, files: String) throws -> StagedWork? {
+        let listed = try main.run(["ls-files", "--stage", "-z"], maxOutput: planBarrierOutputLimit)
+        let entries = listed.stdout.split(separator: 0, omittingEmptySubsequences: true).compactMap { entry -> (blob: String, side: String, path: [UInt8])? in
+            let words = String(decoding: entry.prefix { $0 != UInt8(ascii: "\t") }, as: UTF8.self).split(separator: " ").map(String.init)
+            guard words.count == 3, let tab = entry.firstIndex(of: UInt8(ascii: "\t")) else { return nil }
+            return ("\(words[0]) \(words[1])", words[2], Array(entry[entry.index(after: tab)...]))
+        }
+        guard !listed.cut, entries.count == listed.stdout.split(separator: 0, omittingEmptySubsequences: true).count else {
+            throw GitError.failed(command: "ls-files --stage", status: -1, stderr: "the index of the main checkout cannot be read whole")
+        }
+        var taken = Set(entries.map(\.path)), conflicts: [String] = [], lines = Data()
+        for entry in entries where !Self.isInEngineFolder(entry.path) {
+            var path = entry.path
+            if entry.side != "0" {
+                let name = Self.shown(Data(path))
+                if conflicts.last != name { conflicts.append(name) }
+                path += Array((["1": "~base", "2": "~ours"][entry.side] ?? "~theirs").utf8)
+                while !taken.insert(path).inserted { path.append(UInt8(ascii: "~")) }
+            }
+            lines += Data("\(entry.blob) 0\t".utf8) + path + [0]
+        }
+        try BrahmaPaths.ensurePrivateDirectory(gitTemp)
+        let index = gitTemp.appending(path: "brahma-staged-\(UUID().uuidString).index")
+        defer { bestEffort("removing a private index") { _ = try EngineFiles.removeNoFollow(index, under: gitTemp) } }
+        let own = main.withIndex(index)
+        try own.run(["update-index", "-z", "--index-info"], stdin: .data(lines))
+        let tree = try own.run(["write-tree"]).text, merging = try surely(headOf: "MERGE_HEAD")
+        guard merging != nil || (tree != base && tree != files) else { return nil }
+        let commit = try main.run(["commit-tree", tree, "-p", tip] + (merging.map { ["-p", $0] } ?? [])
+                                  + ["-m", "What was staged in the main checkout"]).text
+        try Self.validCommit(commit)
+        return StagedWork(commit: commit, conflicts: conflicts)
+    }
+
+    /// Whether the root's index differs from `commit` outside the engine's folders. Neither the helper's status nor `rootSnapshot` says so when
+    /// the files are as `commit` has them.
+    func indexDiffers(from commit: String) throws -> Bool {
+        let out = try main.run(["diff-index", "--cached", "--name-only", "-z", "--no-ext-diff", "--no-textconv", commit, "--"], maxOutput: planBarrierOutputLimit)
+        return out.cut || out.stdout.split(separator: 0, omittingEmptySubsequences: true).contains { !Self.isInEngineFolder(Array($0)) }
+    }
+
+    /// Whether `path` (from the repository's top) is one of the engine's folders, or in one.
+    private static func isInEngineFolder(_ path: [UInt8]) -> Bool {
+        path.split(separator: UInt8(ascii: "/")).first.map { isEngineName(Array($0)) } == true
+    }
+
     // MARK: The engine's own folders in an older engine's `main`
 
+    /// `base` without the engine's folders, as a commit on top of it that is in no ref yet: made in a private index, no hook, nothing
+    /// checked out. Nil when it has none.
+    func commitWithoutEngineNames(_ base: String) throws -> String? {
+        let names = try engineNames(trackedBy: base)
+        guard !names.isEmpty else { return nil }
+        let shown = names.prefix(3).map { Store.flat($0, max: 40) }.joined(separator: " ")
+        let commit = try main.run(["commit-tree", treeWithoutEngineNames(base), "-p", base, "-m", "Take \(shown) out"]).text
+        try Self.validCommit(commit)
+        return commit
+    }
+
+    /// Whether `new` is what `old` holds without the engine's folders, and `old` has some: then going from one to the other changes no file
+    /// of the owner's.
+    func isMend(_ new: String, of old: String) throws -> Bool {
+        let tree = try treeWithoutEngineNames(old)
+        return try tree != old && main.run(["rev-parse", "--verify", "--end-of-options", "\(new)^{tree}"]).text == tree
+    }
+
+    /// The owner's local branches (not `main`, not the items') that still track one of the engine's folders. A switch of the root to one writes
+    /// that there again, and a link or file named `.brahma` in the place of the whole folder.
+    func branchesWithEngineNames() throws -> [String] {
+        var known: [Substring: Bool] = [:]
+        return try main.run(["for-each-ref", "--format=%(objectname) %(refname)", "refs/heads/"], maxOutput: planBarrierOutputLimit).text
+            .split(separator: "\n").compactMap { line in
+                let words = line.split(separator: " ", maxSplits: 1)
+                guard words.count == 2, words[1] != Self.mainRef, let name = PathBytes.dropping(String(words[1]), prefix: "refs/heads/"),
+                      !PathBytes.hasPrefix(name, "item/") else { return nil }
+                if known[words[0]] == nil { known[words[0]] = try !engineNames(trackedBy: String(words[0])).isEmpty }
+                return known[words[0]] == true ? name : nil
+            }
+    }
+
     /// `commit` itself when it tracks none of the engine's folders, else its tree without them.
-    private func treeWithoutEngineNames(_ commit: String) throws -> String {
+    func treeWithoutEngineNames(_ commit: String) throws -> String {
         guard try !engineNames(trackedBy: commit).isEmpty else { return commit }
         try BrahmaPaths.ensurePrivateDirectory(gitTemp)
         let index = gitTemp.appending(path: "brahma-names-\(UUID().uuidString).index")
@@ -109,8 +200,10 @@ extension GitWorkspace {
     /// none, which is every `main` but an older engine's). So git neither looks nor writes there: a planted file that has been
     /// changed since does not block the way, and a folder that stands where `old` had a file or a link stays.
     ///
-    /// `rootFollows`: the root is on `main`, so its index loses the names too. The files go wherever the root stands, on a branch
-    /// or detached: an owner who commits the mend on a branch there and adopts it still has the file, and it would run on.
+    /// The files go wherever the root stands, on a branch or detached: an owner who commits the mend on a branch there and adopts it still
+    /// has the file, and it would run on. The root's index loses the names wherever it stands too (`rootFollows`: it is on `main`), those
+    /// of the branch it is on with them: while a `.brahma` that is a link stands in the index, `git switch main`, which the engine asks for,
+    /// takes the engine's new folder away with every agent's unsaved work in it.
     ///
     /// A file goes only while it is, byte for byte, what `old` has (its mode may differ), reached through no link. One that
     /// differs stays, and the owner is told its path, because it may still run; the engine's own hook, which the engine writes
@@ -124,9 +217,9 @@ extension GitWorkspace {
         let names = try engineNames(trackedBy: old)
         guard !names.isEmpty else { return old }
         // All that is read is read before anything goes.
-        let tree = try treeWithoutEngineNames(old)
+        let tree = try treeWithoutEngineNames(old), inIndex = try names + (rootFollows ? [] : engineNamesOfRootHead())
         try takeEngineFilesOut(of: old, for: new)
-        if rootFollows { try dropFromRootIndex(names) }
+        try dropFromRootIndex(inIndex)
         return tree
     }
 
@@ -135,11 +228,7 @@ extension GitWorkspace {
     /// that fails or is stopped throws, and the record must then stay.
     func takeRecordedEngineFilesOut(of recorded: String, for new: String) throws {
         try Self.validCommit(recorded)
-        let out = try main.run(["rev-parse", "--verify", "--quiet", "\(recorded)^{commit}"], allowFailure: true)
-        if out.timedOut { throw GitTimedOut(command: "rev-parse") }
-        if out.status == 1 { return }
-        guard out.status == 0 else { throw GitError.failed(command: "rev-parse", status: out.status, stderr: String(out.stderr.prefix(2000))) }
-        guard try !engineNames(trackedBy: recorded).isEmpty else { return }
+        guard try surely(headOf: recorded) != nil, try !engineNames(trackedBy: recorded).isEmpty else { return }
         try takeEngineFilesOut(of: recorded, for: new)
     }
 
@@ -161,15 +250,21 @@ extension GitWorkspace {
     }
 
     /// Before `main` leaves a tip that is not the engine's (`what`: `restored` or `replaced`) for `new`: what that tip tracks in the engine's own folders leaves the
-    /// index of a root on `main` (a later `reset --hard` of the owner's would delete it), and nothing is deleted. Anybody can
-    /// have force-added files that were there before, the engine's own notes or homes, and they would be equal to the tip's.
-    /// The owner is told the paths, while the tip still names them.
-    func leaveForeignEngineFiles(of tip: String, for new: String, rootOnMain: Bool, _ what: EngineFolderFiles) throws {
+    /// root's index, wherever the root stands (a later `reset --hard` or `switch` of the owner's would delete it: `leaveEngineFolders`),
+    /// and nothing is deleted. Anybody can have force-added files that were there before, the engine's own notes or homes, and they
+    /// would be equal to the tip's. The owner is told the paths, while the tip still names them. Returns the names.
+    @discardableResult
+    func leaveForeignEngineFiles(of tip: String, for new: String, rootOnMain: Bool, _ what: EngineFolderFiles) throws -> [String] {
         let names = try engineNames(trackedBy: tip)
-        guard !names.isEmpty else { return }
+        guard !names.isEmpty else { return [] }
+        let inIndex = try names + (rootOnMain ? [] : engineNamesOfRootHead())
         tell(what, leftInEngineFolders(try engineFiles(of: tip, notIn: new)), tip)
-        if rootOnMain { try dropFromRootIndex(names) }
+        try dropFromRootIndex(inIndex)
+        return names
     }
+
+    /// The engine's folders that the commit the root stands on tracks.
+    private func engineNamesOfRootHead() throws -> [String] { try surely(headOf: "HEAD").map { try engineNames(trackedBy: $0) } ?? [] }
 
     /// `paths` are relative to the root.
     private func tell(_ what: EngineFolderFiles, _ paths: [String], _ commit: String) {

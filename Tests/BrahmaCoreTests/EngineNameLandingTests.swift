@@ -219,7 +219,7 @@ import GRDB
             }
         }
         #expect(moves.sorted() == [
-            #"GitWorkspace+Queue.swift: let moved = try main.run(["update-ref", "--no-deref", Self.mainRef, recorded, foreignTip], allowFailure: true)"#,
+            #"GitWorkspace+Queue.swift: try main.run(["update-ref", "--no-deref", Self.mainRef, recorded, foreignTip], allowFailure: true)"#,
             #"GitWorkspace.swift: return try main.run(["update-ref", "--no-deref", Self.mainRef, commit, current], allowFailure: true)"#,
             #"GitWorkspace.swift: try git.run(["update-ref", Self.mainRef, root])"#,
             #"GitWorkspace.swift: try git.run(["update-ref", Self.mainRef, upstream])"#,
