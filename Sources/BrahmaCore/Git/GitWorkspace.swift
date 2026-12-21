@@ -1400,10 +1400,17 @@ public struct GitWorkspace: Sendable {
     /// Where older engines kept the merge checkout, inside the agent-writable `<ws>/.brahma`.
     private var legacyMergeWorktreePath: URL { worktreesDir.appending(path: ".merge", directoryHint: .isDirectory) }
 
-    /// The full ref the root checkout's `HEAD` points at (`refs/heads/main` when all is well); nil for a detached `HEAD`.
+    /// The full ref the root checkout's `HEAD` points at (`refs/heads/main` when all is well); nil for a detached `HEAD`, which git
+    /// says with status 1 and no word. A git that failed or was stopped says nothing about it and throws: taken for "detached",
+    /// `main` would move under a root that stands on it.
     public func checkedOutRef() throws -> String? {
         let out = try main.run(["symbolic-ref", "--quiet", "HEAD"], allowFailure: true)
-        return out.status == 0 && !out.text.isEmpty ? out.text : nil
+        if out.timedOut { throw GitTimedOut(command: "symbolic-ref") }
+        if out.status == 0, !out.text.isEmpty { return out.text }
+        guard out.status == 1, out.text.isEmpty, out.stderr.isEmpty else {
+            throw GitError.failed(command: "symbolic-ref", status: out.status, stderr: String(out.stderr.prefix(2000)))
+        }
+        return nil
     }
 
     /// `-c` settings for the engine's rebase: nothing from the repository's config adds steps or moves other refs.

@@ -250,7 +250,8 @@ extension GitWorkspace {
     public func fastForwardMain(to commit: String) throws -> FastForwardResult {
         try Self.validCommit(commit)
         return try withMainLock(infrastructure: true) {
-            guard let ref = try checkedOutRef() else { return .rootNotOnMain(ref: "a detached HEAD") }
+            // A git that cannot say where the root stands is the company's fault, never the item's.
+            guard let ref = try MergeInfrastructureError.wrapping({ try checkedOutRef() }) else { return .rootNotOnMain(ref: "a detached HEAD") }
             guard ref == Self.mainRef else { return .rootNotOnMain(ref: Self.shown(ref)) }
             guard try !mainIsSymbolic() else {
                 throw GitError.failed(command: "update-ref refs/heads/main", status: -1, stderr: "main is a symbolic ref")
