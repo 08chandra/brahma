@@ -17,8 +17,9 @@ public enum MainGuardResult: Equatable, Sendable {
 /// engine's record (`company.mainCommit`, written only by the engine at the company's creation, the queue's journaled landing,
 /// the owner's `adopt-main` and the restore step). A head that is not the record is foreign, whoever made it and whatever its
 /// subject says: it is saved under a unique `refs/brahma/foreign/<yyyyMMdd-HHmmss UTC>-<n>` and `main` is put back; the owner is
-/// told (activity, a notice, and an alert when the root checkout is off `main`) and can adopt the saved tip with
-/// `brahma merge adopt-main`. A symbolic `main` is never the engine's (3a) and is refused, not repaired: 3a's alert, `.skipped`.
+/// told before `main` moves (activity, a notice; after it an alert when the root checkout is off `main` or did not follow) and can adopt the
+/// saved tip with `brahma merge adopt-main`. A recorded `main` that tracks one of the engine's own folders is told too, without waiting for a
+/// merge to be sent back (`Store.lookForEngineNames`). A symbolic `main` is never the engine's (3a) and is refused, not repaired: 3a's alert, `.skipped`.
 /// Uncommitted edits at the root are not a move (they stay); when `main` did move they go with the saved tip, never onto `main`.
 /// No record at all (B6) adopts nothing: one owner alert, and the owner accepts with `adopt-main`.
 ///
@@ -57,7 +58,10 @@ public enum MainGuard {
                 catch let error as WorkError where error.message == Store.mainChangedMessage {}
                 return .skipped
             }
-            if head == recorded { return .ok }
+            if head == recorded {
+                store.lookForEngineNames(in: recorded, company: current, git: git, now: now)
+                return .ok
+            }
             if let pending = current.pendingMainCommit, pending == head {
                 // 3a's crash record: the engine itself was moving `main` here (an owner accept, say) and did not get to record
                 // it. `checkMain` records a pending head it finds; anything else it throws for.
@@ -65,14 +69,15 @@ public enum MainGuard {
                 return .ok
             }
             store.mergeRefProbe.call("refs/brahma/foreign")      // the test seam between the record read and the restore
-            let restore = try git.restoreMain(to: recorded, from: head, stamp: stamp(now)) {
+            let restore = try git.restoreMain(to: recorded, from: head, stamp: stamp(now), recordStillStands: {
                 // The record as it stands under main's lock; a pending head equal to the tip names the engine's or the owner's
                 // own move in flight, never a foreign one.
                 let fresh = try store.company(id: company.id)
                 return fresh?.mainCommit == recorded && fresh?.pendingMainCommit != head
-            }
+            }, say: { try store.sayMainRestored(company: current, restore: $0, recorded: recorded, now: now) })
             guard let restore else { return .skipped }
             store.reportMainRestored(company: current, restore: restore, recorded: recorded, now: now)
+            store.lookForEngineNames(in: recorded, company: current, git: git, now: now)
             return .restored(foreignRef: restore.ref, to: recorded)
         }
     }

@@ -203,8 +203,8 @@ extension Store {
                 matches = try onMain && unsaved.isEmpty && !git.isDirty(in: URL(fileURLWithPath: company.workspacePath, isDirectory: true))
             }
             catch { throw WorkError.conflict("\(Self.rootBehindRefusal) (the root could not be read: \(Self.flat("\(error)", max: 120)))") }
-            guard unsaved.isEmpty else { throw WorkError.conflict(Self.rootFilesRefusal(git.refusedNames(unsaved, max: 3))) }
-            guard matches else { throw WorkError.conflict(Self.rootBehindRefusal) }
+            guard unsaved.isEmpty else { throw WorkError.conflict(takeOutFirst(company, git: git) + Self.rootFilesRefusal(git.refusedNames(unsaved, max: 3))) }
+            guard matches else { throw WorkError.conflict(takeOutFirst(company, git: git) + Self.rootBehindRefusal) }
         }
         try setMergeHold(companyId: companyId, reason: nil, now: now)
         return true

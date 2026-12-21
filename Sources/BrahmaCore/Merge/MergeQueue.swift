@@ -804,7 +804,8 @@ public actor MergeQueue: EmergencyStopObserver {
                     requeueUnsettled()
                     return finish()
                 case .offMain(let ref):
-                    try? store.raiseMainHeadAlert(company: company, ref: PathBytes.hasPrefix(ref, "refs/") ? ref : nil)
+                    // (It asks git what `main` tracks.)
+                    try? await blocking.tryRun { try store.raiseMainHeadAlert(company: company, ref: PathBytes.hasPrefix(ref, "refs/") ? ref : nil) }
                     ledger.batchError = "the workspace root is not on main"
                     requeueUnsettled()
                     return finish()

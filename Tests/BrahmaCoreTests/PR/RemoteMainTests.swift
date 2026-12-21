@@ -149,7 +149,14 @@ final class Upstream {
         #expect(try env.main == env.base && env.remoteRef.isEmpty && env.mark == nil)
         #expect(!FileManager.default.fileExists(atPath: env.fx.root.appending(path: ".brahma/hooks/post-checkout").path))
         let told = try env.alerts().map(\.summary)
-        #expect(told.count == 1 && told.first?.contains("git rm -r --cached -- .brahma, and push it there. The local main stays at") == true, "\(told)")
+        #expect(told.count == 1 && told.first?.contains("Run brahma merge take-out \(env.company.slug) \(bad): it prints the line that pushes") == true
+                && told.first?.contains("The local main stays at") == true && told.first?.contains("git rm") == false, "\(told)")
+        // It does, for the remote's tip that was fetched, and nothing local moves. (No record here names the repository.)
+        var said: [String] = []
+        try env.store.setLanding(.pr, engineMerge: false, companyId: env.company.id, owner: .test)
+        guard case .kept(let ref, let commit) = try env.store.takeOutOfMain(companyId: env.company.id, ref: bad, owner: .test, told: { said.append($0) }) else { Issue.record("moved"); return }
+        #expect(try env.main == env.base && env.fx.git(["rev-parse", "\(ref)^"]) == bad && env.fx.git(["ls-tree", "--name-only", commit]) == env.fx.git(["ls-tree", "--name-only", env.base]))
+        #expect(said.contains { $0.contains(" push https://github.com/OWNER/REPOSITORY.git \(ref):refs/heads/") }, "\(said)")
         try env.upstream.git(["rm", "-r", "-q", "--", ".brahma"])
         try env.upstream.git(["commit", "-q", "-m", "take it out"])
         let good = try env.upstream.git(["rev-parse", "HEAD"])

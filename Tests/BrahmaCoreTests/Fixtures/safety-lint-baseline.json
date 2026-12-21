@@ -269,7 +269,7 @@
     "Sources/BrahmaCore/Store/Store+HumanTasks.swift" : 1,
     "Sources/BrahmaCore/Store/Store+Leases.swift" : 4,
     "Sources/BrahmaCore/Store/Store+MCPAuth.swift" : 8,
-    "Sources/BrahmaCore/Store/Store+MainGuard.swift" : 4,
+    "Sources/BrahmaCore/Store/Store+MainGuard.swift" : 3,
     "Sources/BrahmaCore/Store/Store+Merge.swift" : 7,
     "Sources/BrahmaCore/Store/Store+MergeQueue.swift" : 5,
     "Sources/BrahmaCore/Store/Store+Modes.swift" : 1,

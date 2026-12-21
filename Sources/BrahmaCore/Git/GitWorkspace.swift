@@ -2042,7 +2042,8 @@ public struct GitWorkspace: Sendable {
             }
             let checkedOut = try checkedOutRef()
             guard checkedOut == Self.mainRef else {
-                throw GitError.failed(command: "accept", status: -1, stderr: "the main checkout is on \(checkedOut ?? "a detached HEAD"); switch it back to main")
+                let first = try engineNames(trackedBy: mainHead).isEmpty ? "" : "take Brahma's own folder out of main first (brahma merge take-out), then "
+                throw GitError.failed(command: "accept", status: -1, stderr: "the main checkout is on \(checkedOut ?? "a detached HEAD"); \(first)switch it back to main")
             }
             // Plan S combine (should-fix 4): the engine's own snapshot too, never the helper's "clean" alone.
             let snapshot = try rootSnapshot(over: mainHead)

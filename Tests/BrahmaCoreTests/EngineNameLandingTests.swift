@@ -238,12 +238,12 @@ import GRDB
 
     // MARK: A company whose main has one already
 
-    /// The owner's other way out: adopting a commit without it. The root is judged like any other, with a file of the owner's kept,
-    /// the planted file leaves the engine's folder, and the queue goes on.
+    /// The owner's other way out: adopting a commit without it. One that differs in more than that has the root judged like any other, with
+    /// a file of the owner's kept, the planted file leaves the engine's folder, and the queue goes on.
     @Test func theOwnerCanAdoptACommitWithoutIt() async throws {
         let m = try MergeFixture()
         let i = try await m.approved(file: "src/a.txt")
-        let clean = try main(m), f = GitFixture(existing: m.root)
+        let f = GitFixture(existing: m.root), clean = try f.plantCommit(parent: main(m), path: "other.txt", text: "other", message: "other")
         _ = try landedByAnOlderEngine(m)
         try f.write("notes.txt", "the owner's")
         #expect(throws: WorkError.self) { try m.store.adoptMain(companyId: m.company.id, commit: clean, now: m.now, owner: .test) }
@@ -258,8 +258,7 @@ import GRDB
 
     enum Stand: String, CaseIterable, Sendable { case branch, detached, main }
 
-    /// The owner's mend in the main checkout (the alert's own lines: `EngineNameLandingProcessTests`): there the file stays on disk, and no commit names it
-    /// after the adopt. `main`: the owner commits on `main` after all, and adopts it as it stands.
+    /// The owner's own mend in the main checkout, with git: there the file stays on disk, and no commit names it after the adopt. `main`: the owner commits on `main` after all, and adopts it as it stands.
     @Test(arguments: Stand.allCases, [false, true]) func theOwnersMendInTheRootTakesTheFileOut(_ stand: Stand, changed: Bool) throws {
         let m = try MergeFixture(), hook = m.root.appending(path: ".brahma/hooks/post-checkout")
         try landedByAnOlderEngine(m)
@@ -304,7 +303,7 @@ import GRDB
     /// `mended`: `main` itself was mended by hand first.
     @Test(arguments: [false, true]) func aRefusedAdoptLosesNothing(mended: Bool) throws {
         let m = try MergeFixture(), f = GitFixture(existing: m.root)
-        let clean = try main(m), old = try landedByAnOlderEngine(m)
+        let clean = try f.plantCommit(parent: main(m), path: "other.txt", text: "other", message: "other"), old = try landedByAnOlderEngine(m)
         if mended {
             try f.git(["rm", "-r", "--quiet", "--cached", "--", ".brahma"])
             try f.git(["commit", "--quiet", "-m", "mend on main"])
@@ -315,6 +314,75 @@ import GRDB
         try FileManager.default.removeItem(at: edit)
         try m.store.adoptMain(companyId: m.company.id, commit: clean, now: m.now, owner: .test)
         #expect(try company(m).mainCommit == clean && !isPlanted(.forced, m))
+    }
+
+    /// The command of an alert, run as the owner would: its words after `brahma merge take-out` are the company's slug and perhaps a commit.
+    @discardableResult
+    func runCommand(of alert: String, _ m: MergeFixture) throws -> MainTakeOut {
+        let after = try #require(alert.components(separatedBy: "brahma merge take-out ").dropFirst().first, "\(alert)")
+        let words = after.split(separator: " ").prefix(2).map(String.init), slug = m.company.slug
+        try #require(words[0] == slug || words[0] == slug + ":", "\(alert)")
+        return try m.store.takeOutOfMain(companyId: m.company.id, ref: words[0] == slug ? words[1] : nil, now: m.now, owner: .test)
+    }
+
+    /// The alert about `main` at `old`.
+    func alert(_ m: MergeFixture, _ old: String) throws -> String {
+        m.store.alertMainTracksEngineNames(try m.ws.engineNames(trackedBy: old), commit: old, company: m.company, now: m.now)
+        return try #require(try alerts(m).first { $0.contains("main at \(old.prefix(7)) has ") })
+    }
+
+    /// The alert's command, whatever the folder is called there: the planted file is gone after it, and the engine's own hook in its place stays.
+    @Test(arguments: [".brahma/hooks/pre-commit", ".BRAHMA/hooks/post-checkout", ".bra\u{200C}hma/hooks/post-checkout"])
+    func theAlertsCommandTakesItOut(_ path: String) throws {
+        let m = try MergeFixture(), old = try landedByAnOlderEngine(m, path: path), file = m.root.appending(path: path)
+        #expect(try runCommand(of: alert(m, old), m) == .adopted(head: main(m)))
+        #expect(try main(m) != old && m.ws.engineNames(trackedBy: main(m)).isEmpty && !m.ws.isDirty(in: m.root))
+        if path.hasSuffix("pre-commit") {
+            #expect(try String(contentsOf: file, encoding: .utf8) == CompanyHooks.preCommit)
+        } else {
+            #expect(!FileManager.default.fileExists(atPath: file.path))
+        }
+    }
+
+    enum Root: CaseIterable, Sendable { case main, featureTracksIt, featureWithout, detachedWithout }
+
+    /// Wherever the root stands, the command takes the folder out of `main` and nothing else: work that landed later stays in it, the owner's
+    /// feature stays out of it. Run again after more work landed, it changes nothing.
+    @Test(arguments: Root.allCases) func theAlertsCommandKeepsLandedWork(_ root: Root) throws {
+        let m = try MergeFixture(), f = GitFixture(existing: m.root)
+        let base = try main(m), bad = try landedByAnOlderEngine(m)
+        try f.write("landed.txt", "landed later")
+        try f.git(["add", "landed.txt"]); try f.git(["commit", "--quiet", "-m", "landed later"])
+        let old = try main(m)
+        try m.store.recordMainCommit(companyId: m.company.id, commit: old)
+        if root != .main {
+            try f.git(["switch", "--quiet", "-c", "feature", root == .featureTracksIt ? bad : base])
+            try f.write("mine.txt", "the owner's")
+            try f.git(["add", "mine.txt"]); try f.git(["commit", "--quiet", "-m", "the owner's feature"])
+            if root == .detachedWithout { try f.git(["switch", "--quiet", "--detach"]) }
+        }
+        let alert = try alert(m, old), head = try f.git(["rev-parse", "HEAD"])
+        try runCommand(of: alert, m)
+        let now = try main(m), left = try m.ws.engineNames(trackedBy: now)
+        #expect(try f.git(["ls-tree", "--name-only", now]) == f.git(["ls-tree", "--name-only", old]).replacingOccurrences(of: ".brahma\n", with: ""))
+        #expect(try left.isEmpty && m.ws.isAncestor(old, of: now) && company(m).mainCommit == now)
+        #expect(try root == .main || (f.git(["rev-parse", "HEAD"]) == head && f.git(["ls-tree", "--name-only", "feature", "mine.txt"]) == "mine.txt"))
+        #expect(!FileManager.default.fileExists(atPath: m.root.appending(path: ".brahma/hooks/post-checkout").path))
+        let more = try f.git(["commit-tree", "\(now)^{tree}", "-p", now, "-m", "more"])
+        try m.store.adoptMain(companyId: m.company.id, commit: more, now: m.now, owner: .test)
+        #expect(try runCommand(of: alert, m) == .nothing(head: more) && main(m) == more)
+        #expect(try m.store.takeOutOfMain(companyId: m.company.id, ref: old, now: m.now, owner: .test) == .nothing(head: more) && main(m) == more)
+    }
+
+    /// The guard's restore took the names out of the index before the owner runs the command.
+    @Test func theAlertsCommandWorksAfterARestore() throws {
+        let m = try MergeFixture(), f = GitFixture(existing: m.root)
+        let old = try landedByAnOlderEngine(m)
+        try f.git(["commit", "--quiet", "--allow-empty", "-m", "foreign"])
+        guard case .restored = try MainGuardTests().check(m) else { Issue.record("not restored"); return }
+        #expect(try f.git(["ls-files", "--", ".brahma"]).isEmpty && isPlanted(.forced, m), "the fixture holds")
+        try runCommand(of: alert(m, old), m)
+        #expect(try m.ws.engineNames(trackedBy: main(m)).isEmpty && !isPlanted(.forced, m))
     }
 
     /// A recorded head that is no longer in the repository does not stop the owner's adopt.

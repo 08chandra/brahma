@@ -157,10 +157,10 @@ private func brahma(_ args: [String], home: URL? = nil, env: [String: String] = 
         let rewritten = try GitFixture.plainGit(["rev-parse", "refs/heads/main"], in: ws)
         #expect(rewritten != recorded)
         #expect(throws: WorkError.self) { try store.prepareRepo(company: company) }
-        func open() throws -> Int {
-            try store.writer.read { try Ask.filter(Column("kind") == AskKind.engineAlert && Column("status") == AskStatus.pendingOwner.rawValue).fetchCount($0) }
+        func open() throws -> [String] {
+            try store.writer.read { try Ask.filter(Column("kind") == AskKind.engineAlert && Column("status") == AskStatus.pendingOwner.rawValue).fetchAll($0) }.map(\.summary)
         }
-        #expect(try open() == 1)
+        #expect(try open().count == 1)
         // Not from an agent's shell, and not for an unknown company.
         let refused = try brahma(["main", "accept", "Acme"], home: home, env: ["BRAHMA_AGENT_ID": "a1"])
         #expect(refused.status != 0); #expect(refused.stderr.contains("owner commands can't run inside an agent turn"))
@@ -170,7 +170,8 @@ private func brahma(_ args: [String], home: URL? = nil, env: [String: String] = 
         let accepted = try brahma(["main", "accept", "Acme"], home: home)
         #expect(accepted.status == 0, "\(accepted.stderr)"); #expect(accepted.stdout.contains(String(rewritten.prefix(7))))
         #expect(try store.company(id: company.id)?.mainCommit == rewritten)
-        #expect(try open() == 0, "the alert is resolved")
+        let left = try open()
+        #expect(left.count == 1 && left[0].contains("1 commit left main"), "the alert is resolved; what the amend took out is told: \(left)")
         // A quarantine is merged only from the owner's shell, only a quarantine ref is accepted, and only one Brahma made.
         try "q\n".write(to: ws.appending(path: "q.txt"), atomically: true, encoding: .utf8)
         try GitFixture.plainGit(["add", "-A"], in: ws)

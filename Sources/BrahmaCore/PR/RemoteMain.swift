@@ -124,8 +124,8 @@ public actor RemoteMain: RemoteMainFetching {
         guard names.isEmpty else {
             let place = "\(repo.owner)/\(repo.name)'s \(info.defaultBranch)"
             try alert(company, "remotemain-engine-names:\(companyId)", "\(company.name): \(place) (now \(tip.prefix(12))) "
-                      + "\(GitWorkspace.engineNamesRefusal(names)), and push it there. The local main stays at \(known.prefix(12)) until then, and no "
-                      + "PR landing goes on.")
+                      + "\(GitWorkspace.engineNamesFault(names)). Run \(Store.takeOutCommand(company, tip)): it prints the line that pushes the mended "
+                      + "commit for a pull request. The local main stays at \(known.prefix(12)) until then, and no PR landing goes on.")
             throw Held(reason: "\(place) has \(names.map { Store.flat($0, max: 40) }.joined(separator: " and ")) among its files, which is Brahma's own folder")
         }
 

@@ -51,7 +51,7 @@ import BrahmaTestSupport
                     "AccessPresets.evaluate(", "DecisionAuthority", "PolicyPrincipal", ".preset(",
                     // Fix round 1 (and re-review I-1).
                     "setAutonomy(", "trustImport(", "clearCompanyLabTaint(", "clearLabTaint(", "clearMachineLabTaint(", "acceptMainCommit(",
-                    "adoptMain(", "adoptMainAsEngine(", "completeHumanTask(", "declineHumanTask(", "clearCompanyMark(", "clearMachineMark(",
+                    "adoptMain(", "takeOutOfMain(", "adoptMainAsEngine(", "completeHumanTask(", "declineHumanTask(", "clearCompanyMark(", "clearMachineMark(",
                     "RepoImport.trust(",
                     // Final wave B3 (item 28): the owner settings and queue controls behind the interim agent-process guard. (The
                     // preview surface and re-adopt APIs take agent senders through their tools and are not listed.)

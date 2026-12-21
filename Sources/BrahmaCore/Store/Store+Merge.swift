@@ -146,7 +146,16 @@ extension Store {
         f.locale = Locale(identifier: "en_US_POSIX")
         f.timeZone = TimeZone(identifier: "UTC")
         f.dateFormat = "yyyyMMdd-HHmmss"
-        guard let q = try git.quarantineRoot(expectedMain: expectedMain, stamp: f.string(from: now)) else { return }
+        let found = try git.quarantineRoot(expectedMain: expectedMain, stamp: f.string(from: now), keptStaged: { staged in
+            // No file has it, so no ask shows it: the owner reads where it is before the reset forgets it.
+            try writer.write { db in
+                let text = Self.stagedText(staged)
+                try ActivityEvent(companyId: company.id, agentId: nil, turnId: nil, kind: .error, text: text, createdAt: now).insert(db)
+                try notifyOwner(db: db, companyId: company.id, kind: .system, urgency: .normal, title: "staged work kept",
+                                body: "\(Self.flat(company.name, max: 100)): \(text)", now: now)
+            }
+        })
+        guard let q = found else { return }
         // `<status>\t<path>`, each part one cleaned line (paths are whatever was in the checkout).
         var files = q.nameStatus.prefix(200).map { line -> String in
             let parts = line.split(separator: "\t", maxSplits: 1).map(String.init)
@@ -221,8 +230,9 @@ extension Store {
                            && Column("subjectId") == Store.engineAlertKey(reason) && Column("companyId") == company.id).fetchCount(db)
         }
         guard open == 0 else { return }
+        let first = takeOutFirst(company)
         try EngineAlerts.raise(
-            store: self, text: "\(company.name): main checkout is on \(ref ?? "a detached HEAD"); switch it back to main. "
+            store: self, text: "\(company.name): main checkout is on \(ref ?? "a detached HEAD"); \(first.isEmpty ? "" : "do not switch it yet. \(first)")switch it back to main. "
                 + "Brahma merges nothing there until you do.", now: now, reason: reason, scope: .company(company.id))
     }
 
@@ -241,11 +251,12 @@ extension Store {
     /// the owner resumes it, and the reset that the resume asks for overwrites the very files that could not be saved. So the
     /// order is told: move them, reset, resume. It takes the place of an open alert of the other kind, which promises more.
     func raiseRootFilesAlert(company: Company, names: String, restoredTo recorded: String, savedAs ref: String, now: Date) throws {
+        let first = takeOutFirst(company)
         try writer.write { db in
             try resolveEngineAlerts(db, reasons: [Self.rootFilesAlertReason(company.id)], now: now)
             try EngineAlerts.raise(
                 store: self, db: db, text: "\(company.name): main is back at \(recorded.prefix(7)), but \(Self.rootFilesWait), so the checkout still holds "
-                    + "the other files and merges are held: \(names). Do this in this order. 1. Move each of these files out of the checkout: "
+                    + "the other files and merges are held: \(names). \(first)Do this in this order. 1. Move each of these files out of the checkout: "
                     + "Brahma has no copy of them, and the reset can overwrite them. 2. Save what else you need (your other changes are in \(ref)), "
                     + "then reset the checkout to main (git reset --hard main) and take out untracked files that are left. "
                     + "3. Run brahma merge resume \(company.name).",

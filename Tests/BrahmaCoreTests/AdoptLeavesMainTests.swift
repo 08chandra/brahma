@@ -98,6 +98,38 @@ import GRDB
         #expect(try t.company(m).mainCommit == base && refs(m).isEmpty)
     }
 
+    enum Planted: CaseIterable, Sendable { case hook, overTheEnginesOwn, link }
+
+    /// A head that tracks the engine's folder cannot be adopted as it is. The command in its alert brings the work back without it, and nothing
+    /// of it is written into the root meanwhile: the engine's own hook and the items' worktrees there stay. A second time it changes nothing.
+    @Test(arguments: Planted.allCases) func theWayBackForAHeadThatTracksTheFolder(_ planted: Planted) throws {
+        let m = try MergeFixture(), base = try t.main(m)
+        let path = planted == .hook ? ".brahma/hooks/post-checkout" : planted == .overTheEnginesOwn ? ".brahma/hooks/pre-commit" : ".brahma"
+        let landed = try plumbed(m, "landed.txt", on: base)
+        let index = ["GIT_INDEX_FILE": try tempDir().appending(path: "index").path]
+        func git(_ arguments: String...) throws -> String { try GitFixture.plainGit(arguments, in: m.root, env: index) }
+        _ = try git("read-tree", landed)
+        _ = try git("update-index", "--add", "--cacheinfo", "\(planted == .link ? "120000" : "100755"),\(try git("rev-parse", "\(landed):landed.txt")),\(path)")
+        let bad = try git("commit-tree", try git("write-tree"), "-p", landed, "-m", "planted")
+        try m.store.recordMainCommit(companyId: m.company.id, commit: bad)
+        for own in ["hooks/pre-commit", "wt/K-1/work.txt"] { try m.write(".brahma/\(own)", own, in: m.root) }
+
+        try adopt(m, nil)
+        let ref = try #require(try refs(m).first), alert = try #require(try told(m).first)
+        #expect(throws: WorkError.self) { try adopt(m, ref) }
+        #expect(alert.contains("2 commits left main") && alert.contains("take-out \(m.company.slug) \(ref) (that is an adopt too"), "\(alert)")
+        #expect(try t.runCommand(of: alert, m) == .adopted(head: t.main(m)))
+        let now = try t.main(m)
+        #expect(try m.ws.isAncestor(bad, of: now) && m.ws.engineNames(trackedBy: now).isEmpty && t.company(m).mainCommit == now)
+        #expect(try self.git(m, "symbolic-ref", "--short", "HEAD") == "main" && self.git(m, "status", "--porcelain").isEmpty)
+        #expect(FileManager.default.fileExists(atPath: m.root.appending(path: "landed.txt").path))
+        for own in ["hooks/pre-commit", "wt/K-1/work.txt"] {
+            #expect(try String(contentsOf: m.root.appending(path: ".brahma/\(own)"), encoding: .utf8) == own)
+        }
+        #expect(!FileManager.default.fileExists(atPath: m.root.appending(path: ".brahma/hooks/post-checkout").path))
+        #expect(try t.runCommand(of: alert, m) == .nothing(head: now) && t.main(m) == now)
+    }
+
     /// With landing by pull requests the local `main` is the remote's.
     @Test func inPRModeTheWayBackIsAPullRequest() throws {
         var company = try MergeFixture().company
