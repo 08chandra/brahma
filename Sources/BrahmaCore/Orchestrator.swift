@@ -560,11 +560,12 @@ public actor Orchestrator {
             let companies = try store.companies()
             for failure in await blocking.run({ () -> [String] in
                 companies.compactMap { company in
-                    do {
-                        let layout = SandboxLayout(paths: paths, company: company, agentHandle: "engine")
-                        try CompanyHooks.install(layout: layout, git: store.gitWorkspace(root: layout.workspace, companyId: company.id))
-                        return nil
-                    } catch { return "\(company.name): \(error)" }
+                    let layout = SandboxLayout(paths: paths, company: company, agentHandle: "engine")
+                    let git = store.gitWorkspace(root: layout.workspace, companyId: company.id)
+                    do { try CompanyHooks.install(layout: layout, git: git); return nil } catch {
+                        store.tellIfOlderHooksRun(git: git, layout: layout, company: company, error: error, now: now)
+                        return "\(company.name): \(error)"
+                    }
                 }
             }) { log("could not install the pre-commit hook: \(failure)") }
             // DB1-R11: a post-tool hook's pending taint a crash left (its turn never reached turn end) is recorded now.

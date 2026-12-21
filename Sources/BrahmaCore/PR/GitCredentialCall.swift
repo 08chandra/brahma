@@ -43,8 +43,7 @@ struct GitCredentialCall {
         git.tempRoot = callDir
         // A company workspace may name its own advisory hooks directory (`CompanyHooks`); the forced `core.hooksPath=/dev/null`
         // overrides it. Any other hooks path refuses the repository.
-        let root = gitCommonDir.deletingLastPathComponent()
-        git.engineHooksPath = root.pathComponents.contains(".brahma") ? nil : root.appending(path: ".brahma/hooks").path
+        git.engineHooksPath = GitWorkspace.engineHooksPath(root: gitCommonDir.deletingLastPathComponent())
         self.tempRoot = tempRoot; self.callDir = callDir; self.git = git
     }
 

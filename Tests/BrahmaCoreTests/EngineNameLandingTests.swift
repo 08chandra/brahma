@@ -6,8 +6,9 @@ import GRDB
 @testable import BrahmaFoundation
 
 /// No tree that tracks `.brahma` (or `.brahma-tmp`, or a spelling the disk folds to one of them) becomes `main`: the root's
-/// checkout follows `main`, and `.brahma/hooks` there is the repository's `core.hooksPath`, so a landed
-/// `.brahma/hooks/post-checkout` would run as the owner, in the owner's git and in every agent's turn.
+/// checkout follows `main`, so a landed file replaces the engine's own of that name, and a landed `.brahma` that is a file or a link
+/// takes the folder's place. A landed `.brahma/hooks/post-checkout` ran as the owner while an older engine had its hooks there; since
+/// they are under `.git` none does (`HooksFolderTests`).
 @Suite(.scratch, .serialized) struct EngineNameLandingTests {
     /// The ways a commit of an item's own can track an engine name.
     enum Way: String, CaseIterable, Sendable {
@@ -331,17 +332,13 @@ import GRDB
         return try #require(try alerts(m).first { $0.contains("main at \(old.prefix(7)) has ") })
     }
 
-    /// The alert's command, whatever the folder is called there: the planted file is gone after it, and the engine's own hook in its place stays.
+    /// The alert's command, whatever the folder is called there: the planted file is gone after it.
     @Test(arguments: [".brahma/hooks/pre-commit", ".BRAHMA/hooks/post-checkout", ".bra\u{200C}hma/hooks/post-checkout"])
     func theAlertsCommandTakesItOut(_ path: String) throws {
         let m = try MergeFixture(), old = try landedByAnOlderEngine(m, path: path), file = m.root.appending(path: path)
         #expect(try runCommand(of: alert(m, old), m) == .adopted(head: main(m)))
         #expect(try main(m) != old && m.ws.engineNames(trackedBy: main(m)).isEmpty && !m.ws.isDirty(in: m.root))
-        if path.hasSuffix("pre-commit") {
-            #expect(try String(contentsOf: file, encoding: .utf8) == CompanyHooks.preCommit)
-        } else {
-            #expect(!FileManager.default.fileExists(atPath: file.path))
-        }
+        #expect(!FileManager.default.fileExists(atPath: file.path))
     }
 
     enum Root: CaseIterable, Sendable { case main, featureTracksIt, featureWithout, detachedWithout }
@@ -436,7 +433,8 @@ import GRDB
     enum Since: String, CaseIterable, Sendable { case ownHook, plantedHook, mode, text, folder, temporary, link }
 
     /// What became of the planted file since never blocks the change that takes it out. It goes while its bytes are the
-    /// planted ones; another stays, and the owner reads its path; the engine's own hook and folder stay, and nobody is told.
+    /// planted ones; another stays, and the owner reads its path; the hook that an older engine wrote over it and the engine's own
+    /// folder stay, and nobody is told.
     @Test(arguments: Since.allCases) func theMendingChangeLandsWhateverBecameOfTheFile(_ since: Since) async throws {
         let m = try MergeFixture(), fm = FileManager.default
         let path = switch since {
@@ -469,8 +467,8 @@ import GRDB
         #expect(try GitFixture(existing: m.root).git(["ls-files", "--", ".brahma", ".brahma-tmp"]).isEmpty, "the root's index")
         let told = try alerts(m).filter { $0.contains("Brahma did not remove them") }
         switch since {
-        case .ownHook, .plantedHook: #expect(try String(contentsOf: file, encoding: .utf8) == CompanyHooks.preCommit && told.isEmpty, "\(told)")
-        case .mode, .temporary: #expect(!fm.fileExists(atPath: file.path) && told.isEmpty)
+        case .ownHook: #expect(try String(contentsOf: file, encoding: .utf8) == CompanyHooks.preCommit && told.isEmpty, "\(told)")
+        case .plantedHook, .mode, .temporary: #expect(!fm.fileExists(atPath: file.path) && told.isEmpty)
         case .text: #expect(try String(contentsOf: file, encoding: .utf8) == "echo changed\n" && told.count == 1 && told[0].contains("\"\(file.path)\". "), "\(told)")
         case .folder: #expect(try String(contentsOf: file.appending(path: "notes/kept.md"), encoding: .utf8) == "a note" && told.isEmpty)
         case .link: #expect(try fm.destinationOfSymbolicLink(atPath: file.path) == outside.path && fm.fileExists(atPath: outside.path) && told.count == 1)

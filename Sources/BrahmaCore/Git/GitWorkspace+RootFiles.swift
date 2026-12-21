@@ -201,18 +201,18 @@ extension GitWorkspace {
     /// changed since does not block the way, and a folder that stands where `old` had a file or a link stays.
     ///
     /// The files go wherever the root stands, on a branch or detached: an owner who commits the mend on a branch there and adopts it still
-    /// has the file, and it would run on. The root's index loses the names wherever it stands too (`rootFollows`: it is on `main`), those
+    /// has the file, and it would stay. The root's index loses the names wherever it stands too (`rootFollows`: it is on `main`), those
     /// of the branch it is on with them: while a `.brahma` that is a link stands in the index, `git switch main`, which the engine asks for,
     /// takes the engine's new folder away with every agent's unsaved work in it.
     ///
     /// A file goes only while it is, byte for byte, what `old` has (its mode may differ), reached through no link. One that
-    /// differs stays, and the owner is told its path, because it may still run; the engine's own hook, which the engine writes
-    /// over a planted one, is neither removed nor told.
+    /// differs stays, and the owner is told its path; the hook that an older engine wrote there is neither removed nor told
+    /// (`CompanyHooks.install` takes it out).
     ///
     /// Files first, then the index, then (the caller) the ref. While `main` still names them, every later follow finds them
     /// again, so an engine that dies in between, or a ref that cannot be moved, leaves nothing behind that is not looked for
     /// again; a missing one is no change to anybody (`rootSnapshot`, `quarantineRoot` and `isDirty` leave these folders out).
-    /// With the ref first, `main` would be clean, nothing would name the files any more, and a planted hook would run for ever.
+    /// With the ref first, `main` would be clean, nothing would name the files any more, and a planted one would stay for ever.
     func leaveEngineFolders(of old: String, for new: String, rootFollows: Bool) throws -> String {
         let names = try engineNames(trackedBy: old)
         guard !names.isEmpty else { return old }
@@ -241,12 +241,6 @@ extension GitWorkspace {
         let left = leftInEngineFolders(leaving)
         tell(.removed, removed, old)
         tell(.changed, left, old)
-        // A planted pre-commit stood where the engine's own belongs; the next install would write it only when the engine starts.
-        if removed.contains(where: { Self.foldedOnAnyVolume(Array($0.utf8)) == Self.ownHook }) {
-            bestEffort("writing the engine's own hook back") {
-                _ = try EngineFiles.replace(Data(CompanyHooks.preCommit.utf8), workspace: root, dir: ".brahma/hooks", name: "pre-commit", mode: 0o755)
-            }
-        }
     }
 
     /// Before `main` leaves a tip that is not the engine's (`what`: `restored` or `replaced`) for `new`: what that tip tracks in the engine's own folders leaves the
@@ -272,8 +266,9 @@ extension GitWorkspace {
         onEngineFolderFiles?(what, Self.whatRunsFirst(paths).map { root.appending(path: $0).path }, commit)
     }
 
-    /// `paths` with what git can run before everything else, since a long list is cut: `.brahma` or `.brahma/hooks` itself (a file
-    /// or a link in the folder's place), the hooks git knows, what else is in the hooks folder, the rest. By folded names.
+    /// `paths` with what looks like a hook before everything else, since a long list is cut: `.brahma` or `.brahma/hooks` itself (a
+    /// file or a link in the folder's place), the hooks git knows, what else is in that folder, the rest. By folded names. Git ran
+    /// what is there under an older engine, and would again under one.
     static func whatRunsFirst(_ paths: [String]) -> [String] {
         func rank(_ path: String) -> Int {
             let parts = path.utf8.split(separator: UInt8(ascii: "/")).map { foldedOnAnyVolume(Array($0)) }
@@ -286,7 +281,7 @@ extension GitWorkspace {
         return (0...3).flatMap { n in ranked.filter { $0.0 == n }.map(\.1) }
     }
 
-    /// The names git runs from the hooks folder (githooks(5)).
+    /// The names git runs from a hooks folder (githooks(5)).
     private static let gitHooks: Set<String> = [
         "applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit", "prepare-commit-msg", "commit-msg", "post-commit",
         "pre-rebase", "post-checkout", "post-merge", "pre-push", "pre-receive", "update", "proc-receive", "post-receive", "post-update",
@@ -311,8 +306,8 @@ extension GitWorkspace {
         }
     }
 
-    /// The one file of the engine's that git itself runs (`CompanyHooks.install`), as `foldedOnAnyVolume` gives it.
-    private static let ownHook = foldedOnAnyVolume(Array(".brahma/hooks/pre-commit".utf8))
+    /// The hook that an older engine wrote (`CompanyHooks.olderFolder`), as `foldedOnAnyVolume` gives it.
+    private static let ownHook = foldedOnAnyVolume(Array("\(CompanyHooks.olderFolder)/pre-commit".utf8))
 
     /// The paths (relative to the root) of `files` at which something still stands that is neither a folder nor the engine's own hook.
     private func leftInEngineFolders(_ files: [SavedFile]) -> [String] {

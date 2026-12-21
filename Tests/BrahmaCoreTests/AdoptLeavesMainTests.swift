@@ -101,7 +101,7 @@ import GRDB
     enum Planted: CaseIterable, Sendable { case hook, overTheEnginesOwn, link }
 
     /// A head that tracks the engine's folder cannot be adopted as it is. The command in its alert brings the work back without it, and nothing
-    /// of it is written into the root meanwhile: the engine's own hook and the items' worktrees there stay. A second time it changes nothing.
+    /// of it is written into the root meanwhile: what stands there now, the items' worktrees too, stays. A second time it changes nothing.
     @Test(arguments: Planted.allCases) func theWayBackForAHeadThatTracksTheFolder(_ planted: Planted) throws {
         let m = try MergeFixture(), base = try t.main(m)
         let path = planted == .hook ? ".brahma/hooks/post-checkout" : planted == .overTheEnginesOwn ? ".brahma/hooks/pre-commit" : ".brahma"

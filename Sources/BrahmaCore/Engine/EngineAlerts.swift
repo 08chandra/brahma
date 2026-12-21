@@ -121,18 +121,34 @@ extension Store {
                 return
             case .changed:
                 text = "\(name): main at \(at) had files in Brahma's own folder. These are no longer what main had, so Brahma did not "
-                    + "remove them: \(shown). Each may still run as you (git runs the hooks in .brahma/hooks). Look at it and delete it."
+                    + "remove them: \(shown). Do not run any of them. Look at each and delete it."
             case .replaced:
                 text = "\(name): main was at \(at), a commit that is not Brahma's, with files in Brahma's own folder. main goes on without them, and "
-                    + "Brahma removes none of them, because some may be its own: \(shown). Each may still run as you (git runs the hooks in "
-                    + ".brahma/hooks). Look at each, and delete what neither you nor Brahma put there."
+                    + "Brahma removes none of them, because some may be its own: \(shown). Do not run any of them. Look at each, and "
+                    + "delete what neither you nor Brahma put there."
             case .restored:
                 text = "\(name): main was moved to \(at) outside Brahma, and that commit has files in Brahma's own folder. Brahma puts main "
-                    + "back and removes none of them, because some may be its own: \(shown). Each may still run as you (git runs the hooks in "
-                    + ".brahma/hooks). Look at each, and delete what neither you nor Brahma put there."
+                    + "back and removes none of them, because some may be its own: \(shown). Do not run any of them. Look at each, and "
+                    + "delete what neither you nor Brahma put there."
             }
             try alertOwnerWhilePending(companyId: companyId, reason: "engine-folder:\(companyId)@\(commit):\(StableHash.fnv1a64(paths.joined(separator: "\n")))",
                                        text: text, now: now)
+        }
+    }
+
+    /// `CompanyHooks.install` failed. Where git may still look at the folder an older engine used, what is planted there still runs
+    /// as the owner, who is told, once while that alert is open. Never throws. Blocking (engine git).
+    func tellIfOlderHooksRun(git: GitWorkspace, layout: SandboxLayout, company: Company, error: any Error, now: Date) {
+        bestEffort("telling the owner that git still looks at the older hooks folder") {
+            let older = layout.workspace.appending(path: CompanyHooks.olderFolder).path
+            var named: String?   // one that cannot be read may be the older folder
+            bestEffort("reading core.hooksPath") { named = try git.hooksPath() }
+            guard SandboxPath.kind(older) != .missing, named != layout.hooksDir.path, named != CompanyHooks.noHooks else { return }
+            try alertOwnerWhilePending(companyId: company.id, reason: "hooks-folder:\(company.id)", text: """
+                \(Store.flat(company.name, max: 100)): Brahma could not move git's hooks to their new folder (\(Store.flat("\(error)", max: 300))). \
+                Until it can, git may still run what is in \(Store.quoted(older, max: 400)) as you. Look there, and delete what is not Brahma's. Brahma tries \
+                again each time it starts.
+                """, now: now)
         }
     }
 

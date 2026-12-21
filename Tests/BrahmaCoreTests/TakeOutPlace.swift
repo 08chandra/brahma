@@ -60,7 +60,9 @@ struct TakeOutPlace {
         try f.git(["update-index", "--add", "--cacheinfo", "\(planted == .link ? "120000" : "100755"),\(blob),\(planted.rawValue)"], env: index)
         old = try f.git(["commit-tree", try f.git(["write-tree"], env: index), "-p", landed, "-m", "planted"])
         // What the older engine's landing did: `main` moved and the root followed.
-        if planted == .link { try FileManager.default.removeItem(at: m.root.appending(path: ".brahma")) }
+        if planted == .link, FileManager.default.fileExists(atPath: m.root.appending(path: ".brahma").path) {
+            try FileManager.default.removeItem(at: m.root.appending(path: ".brahma"))
+        }
         try f.git(quiet + ["update-ref", "refs/heads/main", old]); try f.git(quiet + ["read-tree", "-m", "-u", landed, old])
         try m.store.recordMainCommit(companyId: m.company.id, commit: old)
         try #require(planted == .link ? isLink(".brahma") : FileManager.default.fileExists(atPath: m.root.appending(path: planted.rawValue).path))

@@ -139,8 +139,9 @@ struct GitCommand: Sendable {
 
     func withIndex(_ url: URL) -> GitCommand { var copy = self; copy.indexFile = url; return copy }
 
-    /// The one `core.hooksPath` value the config allowlist admits: `<workspace>/.brahma/hooks`, set by `GitWorkspace` only for a
-    /// company workspace (never a lab under `.brahma/labs`, the merge repository or a standalone repo). Nil admits none.
+    /// The hooks folder of a company workspace, `<workspace>/.git/hooks/brahma`, set by `GitWorkspace` only for one (never a lab
+    /// under `.brahma/labs`, the merge repository or a standalone repo). The config allowlist admits a `core.hooksPath` that names
+    /// it, and the two others `CompanyHooks` knows (`RepoConfigGuard.isHooksPath`). Nil admits none.
     var engineHooksPath: String? = nil
 
     /// Tests only: handed the `tempRoot` of every git run, to prove the engine's captured output never lands in the shared
@@ -585,8 +586,8 @@ enum RepoConfigGuard {
         var device: Int32, inode: UInt64, size: Int64, mtime: Int, mtimeNS: Int, ctime: Int, ctimeNS: Int
     }
 
-    /// A verdict depends on the file and on the caller's `engineHooksPath` (`core.hooksPath` is admitted only when it names
-    /// exactly that directory), so both key it: a scan for one caller is never served to another (final wave B5, C7b m-3).
+    /// A verdict depends on the file and on the caller's `engineHooksPath` (`core.hooksPath` is admitted only by it,
+    /// `isHooksPath`), so both key it: a scan for one caller is never served to another (final wave B5, C7b m-3).
     private struct CacheKey: Hashable, Sendable { var path: String, hooksPath: String? }
 
     private final class Cache: @unchecked Sendable {
@@ -605,6 +606,16 @@ enum RepoConfigGuard {
     }
     private static let cache = Cache()
 
+    /// Is `value` a `core.hooksPath` that `CompanyHooks` sets in the workspace whose hooks folder is `engine`? That folder; the one an
+    /// older engine used, which is there until `install` moves it (refused, every engine git would be, before that and in a CLI
+    /// that never installs); and no hooks at all, where the folder cannot be made. Compared as Strings: git may have written the
+    /// workspace's name composed.
+    private static func isHooksPath(_ value: String, engine: String) -> Bool {
+        if value == engine || value == CompanyHooks.noHooks { return true }
+        guard let root = PathBytes.dropping(engine, suffix: CompanyHooks.folder) else { return false }
+        return value == root + CompanyHooks.olderFolder
+    }
+
     /// Is this config key one the engine runs git with? Only what git itself and the engine write, and inert settings;
     /// everything else (any program, helper, driver, include, remote or alias) refuses the repository. Keys come canonical
     /// from `git config --list`: section and variable lowercased, a subsection as written (dots and all).
@@ -615,9 +626,9 @@ enum RepoConfigGuard {
         let hasSubsection = firstDot != lastDot
         switch section {
         case "core":
-            // `core.hooksPath` only when it names exactly the engine's own hooks directory of this workspace (`CompanyHooks`);
-            // engine git overrides it with `/dev/null` anyway, so this admits the agents' advisory hook and nothing else.
-            if !hasSubsection, variable == "hookspath", let hooksPath { return value == hooksPath }
+            // `core.hooksPath` only as `CompanyHooks` sets it in this workspace; engine git overrides it with `/dev/null` anyway, so
+            // this admits the agents' advisory hook and nothing else.
+            if !hasSubsection, variable == "hookspath", let hooksPath { return isHooksPath(value, engine: hooksPath) }
             return !hasSubsection && ["repositoryformatversion", "filemode", "bare", "logallrefupdates", "ignorecase",
                                       "precomposeunicode", "symlinks", "worktree"].contains(variable)
         // Only the extensions the engine works with: another ref storage (reftable) or a partial clone breaks its checks.
@@ -834,13 +845,13 @@ public struct GitWorkspace: Sendable {
     public func branchRef(key: String) -> String { "refs/heads/item/\(key)" }
     var gitDir: URL { root.appending(path: ".git", directoryHint: .isDirectory) }
     private func adminDir(key: String) -> URL { gitDir.appending(path: "worktrees/\(key)", directoryHint: .isDirectory) }
-    /// `<root>/.brahma/hooks` for a company workspace; nil when the root lies inside a `.brahma` directory (a lab).
+    /// `<root>/.git/hooks/brahma` for a company workspace; nil when the root lies inside a `.brahma` directory (a lab).
     private var engineHooksPath: String? { Self.engineHooksPath(root: root) }
 
-    /// The `core.hooksPath` the config allowlist admits for the repository at `root` (C7b: `SafeGit` scans with the same rule,
-    /// so Collab's reads work in a workspace whose hooks `CompanyHooks` installed).
+    /// The hooks folder the config allowlist goes by for the repository at `root` (C7b: `SafeGit` and `GitCredentialCall` scan with
+    /// the same rule, so Collab's reads and the push work in a workspace whose hooks `CompanyHooks` installed).
     static func engineHooksPath(root: URL) -> String? {
-        root.pathComponents.contains(".brahma") ? nil : root.appending(path: ".brahma/hooks").path
+        root.pathComponents.contains(".brahma") ? nil : root.appending(path: CompanyHooks.folder).path
     }
 
     var main: GitCommand {
@@ -2522,9 +2533,9 @@ public struct GitWorkspace: Sendable {
     }
 
     // The engine's own folders are never part of `main`. The root's checkout follows `main`, and git writes a tracked file over
-    // an ignored one without a word: a landed `.brahma/hooks/post-checkout` would run as the owner (the folder is the
-    // repository's `core.hooksPath`), and a landed `.brahma` that is a file or a link would take the folder's place, with every
-    // agent's notes and worktree in it.
+    // an ignored one without a word: a landed `.brahma` that is a file or a link would take the folder's place, with every agent's
+    // notes and worktree in it, and a landed file would replace the engine's own of that name. (No hook lands: git's hooks folder
+    // is under `.git`, `CompanyHooks.folder`. With an older engine it was `.brahma/hooks`.)
 
     /// The top-level names of `commit`'s tree that name one of the engine's folders, as the volume folds names
     /// (`isEngineName`), whatever they are (folder, file, link, submodule). A listing that fails or is cut throws: it is

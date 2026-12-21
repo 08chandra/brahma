@@ -50,7 +50,7 @@ public enum Measure {
     /// admin directory.
     static func repositoryRoot(_ workspacePath: String) -> URL? {
         // Plan S combine: taken as stored, never standardized (that swaps `/private/var` for the link `/var`, so the
-        // `core.hooksPath` the workspace names, `<root>/.brahma/hooks`, no longer matched and git refused the repository);
+        // `core.hooksPath` the workspace names, `<root>/.git/hooks/brahma`, no longer matched and git refused the repository);
         // a `.` or `..` part is refused instead.
         guard PathBytes.isAbsolute(workspacePath), !PathBytes.hasDotPart(workspacePath) else { return nil }
         let root = URL(fileURLWithPath: workspacePath, isDirectory: true)
