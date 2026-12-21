@@ -965,7 +965,11 @@ is saved under a unique `refs/brahma/foreign/<yyyyMMdd-HHmmss>-<n>`, `main` is p
 checkout is never touched when it is off `main`), and you are told in the activity feed and a notice. Uncommitted edits at the
 root are not a move; when a batch finds them it quarantines them (3a, `refs/brahma/quarantine/*`) and the queue waits for
 your decision. The engine's own journaled commit is accepted; a database restore re-adopts the head the restored record names.
-`brahma merge adopt-main <co> [<commit|ref>]` makes `main` as it stands (or a saved foreign tip) the record.
+`brahma merge adopt-main <co> [<commit|ref>]` makes `main` as it stands (or a saved foreign tip) the record. What only the
+root's index had when the guard put `main` back is kept under a ref of its own, which the notice names. An older version could
+land a commit that tracks Brahma's own folder, `.brahma`, and until it is out every other change is sent back:
+`brahma merge take-out <co>` takes it out, in one commit that touches nothing else, and leaves your work in the main checkout
+as it is. With landing by pull requests it moves nothing here and prints the line that pushes that commit to a branch.
 `refs/brahma/pre-merge/<n>` marks what `main` was before batch `n` landed (the queue's); `refs/brahma/main-backup` is L's
 record of the last deployed commit (the release executor's); neither is a tag and neither moves `main`.
 
@@ -975,6 +979,7 @@ brahma merge settings <co> [--batch 1..8] [--strategy ff|merge] [--main-check <c
 brahma merge retry <co> M-<n>|<KEY>                            put a failed merge back in the queue (owner only)
 brahma merge resume <co>                                       release a held queue (owner only; a root-behind hold lifts once the root is on main)
 brahma merge adopt-main <co> [<commit>|refs/brahma/foreign/…]  make main as it stands (or a saved tip) the engine's record (owner only)
+brahma merge take-out <co> [<commit>|refs/brahma/foreign/…]    take Brahma's own folder (.brahma) out of main (or out of a saved tip) (owner only)
 brahma artifacts <co>                                          published artifacts, newest first (AR-<n>; asks keep A-<n>)
 brahma artifacts publish <co> <path> [--title <t>]             publish a workspace file or folder (owner only; agents use publish_artifact)
 brahma artifacts rm <co> AR-<n>                                delete an artifact and its copy (owner only)

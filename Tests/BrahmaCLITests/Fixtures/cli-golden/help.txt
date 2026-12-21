@@ -2680,8 +2680,9 @@ OVERVIEW: Restore the database from a snapshot (owner only). Quit the app and
 The current database is kept next to it as brahma.sqlite.pre-restore-<time>.
 Git repositories are never touched; when Brahma starts it re-adopts each main
 the snapshot recorded. Commits made after the snapshot are kept, but Brahma
-alerts you and holds that company until you review main and accept it (brahma
-main accept).
+alerts you, puts main back to the snapshot's commit and saves the newer one;
+its notice has the command that takes it (brahma merge adopt-main <company>
+<ref>). brahma main accept takes main only as it stands.
 
 USAGE: brahma restore [--list] [--latest] [--at <at>] [--with-files] [--dry-run] [<path>]
 
@@ -3891,8 +3892,14 @@ SUBCOMMANDS:
   retry                   Put a failed merge back in the queue (owner only).
   resume                  Release a held merge queue (owner only).
   adopt-main              Make main as it stands the engine's record (owner
-                          only), or move main to a tip the main guard saved
-                          (refs/brahma/foreign/...) and record that.
+                          only), or move main to a commit or a tip Brahma saved
+                          (refs/brahma/foreign/...) and record that. Commits
+                          that this takes out of main are saved there too.
+  take-out                Take Brahma's own folder (.brahma) out of main, where
+                          an older version let it in (owner only). Your own
+                          work in the main checkout stays as it is. With a ref
+                          that Brahma saved, main goes to that without the
+                          folder.
   abandon-pr              Give up on an item's pull request landing (owner
                           only); the item goes back to its owner agent.
 
@@ -3981,7 +3988,8 @@ $ brahma merge adopt-main --help
 [status 0]
 [stdout]
 OVERVIEW: Make main as it stands the engine's record (owner only), or move main
-to a tip the main guard saved (refs/brahma/foreign/...) and record that.
+to a commit or a tip Brahma saved (refs/brahma/foreign/...) and record that.
+Commits that this takes out of main are saved there too.
 
 USAGE: brahma merge adopt-main <company> [<commit>]
 
@@ -3990,6 +3998,27 @@ ARGUMENTS:
   <commit>                A commit, or a ref the main guard saved
                           (refs/brahma/foreign/<yyyyMMdd-HHmmss>-<n>). Without
                           it, main's current head.
+
+OPTIONS:
+  -h, --help              Show help information.
+
+[stderr]
+[end]
+
+$ brahma merge take-out --help
+[status 0]
+[stdout]
+OVERVIEW: Take Brahma's own folder (.brahma) out of main, where an older
+version let it in (owner only). Your own work in the main checkout stays as it
+is. With a ref that Brahma saved, main goes to that without the folder.
+
+USAGE: brahma merge take-out <company> [<ref>]
+
+ARGUMENTS:
+  <company>               Company name or slug.
+  <ref>                   A commit, or a ref that Brahma saved
+                          (refs/brahma/foreign/<yyyyMMdd-HHmmss>-<n>). Without
+                          it, main as it stands.
 
 OPTIONS:
   -h, --help              Show help information.

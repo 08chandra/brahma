@@ -9,7 +9,7 @@ import BrahmaCore
 struct MergeGroup: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "merge", abstract: "A company's merge queue: list it, change its settings, retry a failed merge, resume a held queue.",
-        subcommands: [List.self, Settings.self, Retry.self, Resume.self, AdoptMain.self, AbandonPR.self], defaultSubcommand: List.self)
+        subcommands: [List.self, Settings.self, Retry.self, Resume.self, AdoptMain.self, TakeOut.self, AbandonPR.self], defaultSubcommand: List.self)
 
     /// `main <sha7> · batch <n> · <strategy title> · main check: <cmd|none>[ · HELD: <reason>]`. Frozen output: a later plan
     /// adds lines (`landingLine`), never fields to this one.
@@ -160,6 +160,32 @@ struct MergeGroup: ParsableCommand {
             do { adopted = try store.adoptMain(companyId: c.id, commit: commit, owner: owner, told: { left.append($0) }) } catch let e as WorkError { throw fail(text: e.message) }
             print(shownLine("\(c.name): main adopted at \(adopted.prefix(7)) (\(adopted))"))
             for line in left.flatMap({ $0.split(separator: "\n") }) { print(shownLine("\(line)")) }
+        }
+    }
+
+    /// `brahma merge take-out <co> [<ref>]` (`Store.takeOutOfMain`): what every alert about such a `main` tells the owner to run.
+    struct TakeOut: ParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "take-out",
+            abstract: "Take Brahma's own folder (.brahma) out of main, where an older version let it in (owner only). Your own work in the main checkout stays as it is. With a ref that Brahma saved, main goes to that without the folder.")
+        @Argument(help: "Company name or slug.") var company: String
+        @Argument(help: "A commit, or a ref that Brahma saved (refs/brahma/foreign/<yyyyMMdd-HHmmss>-<n>). Without it, main as it stands.") var ref: String?
+
+        func run() throws {
+            let owner = try requireOwnerShell()
+            let (store, _) = try openStore()
+            let c = try resolveCompany(store, company)
+            let done: MainTakeOut
+            var told: [String] = []
+            do { done = try store.takeOutOfMain(companyId: c.id, ref: ref, owner: owner, told: { told.append($0) }) } catch let e as WorkError { throw fail(text: e.message) }
+            switch done {
+            case .nothing(let head):
+                print(shownLine("\(c.name): there is nothing to take out: \(head.prefix(7)) has none of Brahma's own folders among its files. Nothing was changed."))
+            case .adopted(let head): print(shownLine("\(c.name): main is at \(head.prefix(7)) now, without Brahma's own folder (\(head))"))
+            case .kept(let ref, let commit):
+                print(shownLine("\(c.name): \(commit.prefix(7)) is that commit without Brahma's own folder. It is kept as \(ref); main has not moved."))
+            }
+            for line in told.flatMap({ $0.split(separator: "\n") }) { print(shownLine("\(line)")) }
         }
     }
 

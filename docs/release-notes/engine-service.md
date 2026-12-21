@@ -35,6 +35,11 @@
   data unread. A turn that sends it ends as failed, its session counts as one that read outside content, and after three failed
   turns in a row the agent waits for you.
 
+- **An agent's change could bring Brahma's own folder into main.** Files that an item committed under `.brahma` were landed with
+  it, and git would have run a hook among them as you. Brahma now sends such a change back. If your main has that folder already,
+  Brahma tells you, and one command takes it out: `brahma merge take-out <company>`. Your own work in the main checkout stays as
+  it is. Work that you had only staged is no longer lost when Brahma puts main back: the notice names the ref that keeps it.
+
 ## Known limits
 
 - **Going back to an older version.** An older Brahma does not open data that a newer one has updated. Before it updates your data, the newer Brahma saves a copy in
