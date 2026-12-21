@@ -31,7 +31,7 @@ public struct SandboxLayout: Equatable, Sendable {
     public let sharedCache: URL
     /// `.brahma/ext`: mounted extension plugin parts, read-only to agents.
     public let extLib: URL
-    /// `.brahma/hooks`.
+    /// `.git/hooks/brahma` (`CompanyHooks.folder`).
     public let hooksDir: URL
     /// `.brahma/bin/shell-<h>.sh`: the agent's Bash prefix (Task 1b).
     public let shellPrefix: URL
@@ -66,7 +66,7 @@ public struct SandboxLayout: Equatable, Sendable {
         agentCache = agentHome.appending(path: "cache")
         sharedCache = dotBrahma.appending(path: "cache/shared")
         extLib = dotBrahma.appending(path: "ext")
-        hooksDir = dotBrahma.appending(path: "hooks")
+        hooksDir = workspace.appending(path: CompanyHooks.folder)
         shellPrefix = workspace.appending(path: (root.map { "\($0)/bin" } ?? ".brahma/bin") + "/shell-\(agentHandle).sh")
         notes = workspace.appending(path: (root.map { "\($0)/notes" } ?? ".brahma/notes/agents") + "/\(agentHandle).md")
         gitDir = workspace.appending(path: ".git")

@@ -432,7 +432,7 @@ README.md (Safety, Backups sections)  scripts/seed-demo.sh (extend)
     - `workspace`, `dotBrahma` (= `ws/.brahma`);
     - `agentHome` (`.brahma/home/<h>`), `lab` (`.brahma/labs/<h>`);
     - `agentCache` (`.brahma/home/<h>/cache`; it moved inside the agent's home so `.brahma/cache` can be write-denied, 5L-2), `sharedCache` (`.brahma/cache/shared`, written only by engine-run checks);
-    - `extLib` (`.brahma/ext`, mounted extension plugin parts, read-only to agents), `hooksDir` (`.brahma/hooks`), `shellPrefix` (`.brahma/bin/shell-<h>.sh`), `notes` (`.brahma/notes/<h>.md`), `plansDir(key)` (`.brahma/plans/<KEY>`);
+    - `extLib` (`.brahma/ext`, mounted extension plugin parts, read-only to agents), `hooksDir` (`.git/hooks/brahma`; `.brahma/hooks` until 2026-12-21), `shellPrefix` (`.brahma/bin/shell-<h>.sh`), `notes` (`.brahma/notes/<h>.md`), `plansDir(key)` (`.brahma/plans/<KEY>`);
     - `gitDir` (`ws/.git`).
 
     It also has `func ensure() throws`, which:
@@ -1068,7 +1068,8 @@ Source: `/Users/chandra/.claude/jobs/6d89b87c/tmp/brahma-extensions-design.md` Â
   - **Session freeze:** the Orchestrator stores `mountSetHash` (StableHash of the sorted mount hashes) on the `agentSession`. If the next turn's mount set differs, it calls `forceFreshSession(reason: "mounts changed")` (Task 10) instead of `--resume`. Mounts are byte-stable within a session.
   - `CompanyHooks.install(layout:git:)`:
     - It writes `hooksDir/pre-commit` (0755) if the content differs.
-    - It sets `core.hooksPath` in the repo config through `GitCommand`.
+    - It sets `core.hooksPath` in the repo config through `GitCommand`. The folder is under `.git`, where git checks nothing out, so nothing that lands on `main` can become a hook. A workspace that still names `.brahma/hooks` (an older engine's) is moved: the config guard admits that value until then, and the older script is removed when it is unchanged; everything else there stays, and nothing runs it.
+    - When the folder cannot be made (`.git/hooks` is a link or a file, say), that thing is left alone, `core.hooksPath` is `/dev/null` and the install fails. A `.git` that is not a folder is refused before anything is changed.
     - `preCommit` is a POSIX `sh` script:
       1. `git diff --cached -U0 --no-color` added lines (`^+[^+]`) are matched against each `SecretScan.patterns` ERE with `grep -E`. A match prints `"Brahma: possible secret (<label>) in staged changes â€” commit blocked."` and exits 1.
       2. `git diff --cached --name-status --diff-filter=D` paths matching `(^|/)(Tests?|__tests__|spec|specs)/|[._-](test|spec)\.|Tests?\.swift$` print `"Brahma: you deleted test files: <paths>. Your reviewer must approve this explicitly."` and the script exits 0.

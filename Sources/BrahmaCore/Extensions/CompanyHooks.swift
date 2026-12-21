@@ -1,9 +1,17 @@
 import Foundation
 
-/// The engine-owned git hooks of a company workspace (Task 5a): `.brahma/hooks/pre-commit`, named by `core.hooksPath` in the
+/// The engine-owned git hooks of a company workspace (Task 5a): `.git/hooks/brahma/pre-commit`, named by `core.hooksPath` in the
 /// repository config (set through `GitCommand`). Advisory, because `--no-verify` bypasses it; engine git never runs it
-/// (`core.hooksPath=/dev/null` on every engine call). Agents cannot write `.brahma/hooks` (it is write-denied on every turn).
+/// (`core.hooksPath=/dev/null` on every engine call). Sandboxed agents cannot write `.git/hooks` (it is write-denied on every turn).
 public enum CompanyHooks {
+    /// Under `.git`, where git checks nothing out and tracks nothing: whatever lands on `main`, none of it can become a hook. Beside
+    /// the owner's own hooks in `.git/hooks`, which stay as they are and do not run while this folder is named.
+    static let folder = ".git/hooks/brahma"
+    /// Where an older engine had it: in the work tree, so a landed `.brahma/hooks/post-checkout` ran as the owner. `install` moves it.
+    static let olderFolder = ".brahma/hooks"
+    /// A `core.hooksPath` in which git finds no hook: what a workspace has while `folder` cannot be made there.
+    static let noHooks = "/dev/null"
+
     public static let banner = "Brahma: possible secret"
 
     /// The POSIX `sh` pre-commit script: every added line of the staged diff (marked `>` with `--output-indicator-new`, taken
@@ -45,27 +53,47 @@ public enum CompanyHooks {
     }()
 
     /// Writes the script (0755, through `EngineFiles`, replaced when it differs; a link there is replaced, never followed) and
-    /// points `core.hooksPath` at `.brahma/hooks` through `GitCommand`. Returns whether anything changed. Blocking (engine git).
+    /// points `core.hooksPath` at its folder through `GitCommand`; then the script an older engine left in `olderFolder` goes, when
+    /// it is still as it was written. All else in that folder stays: nothing runs it any more. Returns whether anything changed.
+    /// Blocking (engine git).
+    ///
+    /// When something else stands in the folder's way (`.git/hooks` is a link, say), it is left alone and this throws, with
+    /// `core.hooksPath` at `noHooks`: left at `olderFolder`, git would go on running what is planted there.
     @discardableResult
     public static func install(layout: SandboxLayout, git: GitWorkspace) throws -> Bool {
         let ws = layout.workspace
-        var changed = false
-        _ = try EngineFiles.directory(workspace: ws, ".brahma/hooks")
-        let want = Data(preCommit.utf8)
-        let current = try EngineFiles.entry(workspace: ws, dir: ".brahma/hooks", name: "pre-commit")
-        var same = false
-        if case .regular = current, let have = try EngineFiles.read(workspace: ws, dir: ".brahma/hooks", name: "pre-commit"), have == want {
-            var st = stat()
-            same = lstat(layout.hooksDir.appending(path: "pre-commit").path, &st) == 0 && (st.st_mode & 0o777) == 0o755
+        // A `.git` that is a file or a link names another repository, whose config and hooks are not this workspace's.
+        guard SandboxPath.kind(layout.gitDir.path) == .directory else {
+            throw UnsafeEngineFile(path: layout.gitDir.path, problem: "is not a folder", kind: .notRegular)
         }
-        if !same {
-            _ = try EngineFiles.replace(want, workspace: ws, dir: ".brahma/hooks", name: "pre-commit", mode: 0o755)
-            changed = true
+        var changed: Bool
+        do { changed = try writeScript(layout) } catch {
+            if try git.hooksPath() != noHooks { try git.setHooksPath(URL(fileURLWithPath: noHooks)) }
+            throw error
         }
         if try git.hooksPath() != layout.hooksDir.path {
             try git.setHooksPath(layout.hooksDir)
             changed = true
         }
+        // Last, so git has a hook at every moment; looked for every time, so an engine that dies before it leaves nothing for good.
+        let older = ws.appending(path: "\(olderFolder)/pre-commit")
+        if EngineFiles.readNoFollow(older, under: ws) == Data(preCommit.utf8) {
+            bestEffort("removing the hook an older engine wrote") {
+                if case .removed = try EngineFiles.removeNoFollow(older, under: ws) { changed = true }
+            }
+        }
         return changed
+    }
+
+    private static func writeScript(_ layout: SandboxLayout) throws -> Bool {
+        let ws = layout.workspace, want = Data(preCommit.utf8)
+        _ = try EngineFiles.directory(workspace: ws, folder)
+        if case .regular = try EngineFiles.entry(workspace: ws, dir: folder, name: "pre-commit"),
+           try EngineFiles.read(workspace: ws, dir: folder, name: "pre-commit") == want {
+            var st = stat()
+            if lstat(layout.hooksDir.appending(path: "pre-commit").path, &st) == 0, st.st_mode & 0o777 == 0o755 { return false }
+        }
+        _ = try EngineFiles.replace(want, workspace: ws, dir: folder, name: "pre-commit", mode: 0o755)
+        return true
     }
 }
