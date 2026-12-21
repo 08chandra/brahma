@@ -12,8 +12,7 @@ import Foundation
     enum Mode: String, CaseIterable, Sendable { case fails, killedAfter, deadFrom }
     enum Scene: String, CaseIterable, Sendable { case mend, mendOnABranch, savedHead, restore }
 
-    /// The engine's git, which misbehaves at its `k`th call and counts them in `dir`. Not the scan of the config file: `RepoConfigGuard`
-    /// remembers its verdict for as long as the file stays the same, so one fault there refuses every later call of the trial.
+    /// The engine's git, which misbehaves at its `k`th call and counts them in `dir`.
     static func standIn(_ mode: Mode, _ k: Int, _ dir: URL) throws -> String {
         let real = try ToolPaths.engine().get().git
         let act = switch mode {
@@ -22,7 +21,7 @@ import Foundation
         case .deadFrom: "[ \"$n\" -ge \(k) ] && { echo 'fatal: dead' >&2; exit 128; }"
         }
         return try FakeTools.bin(["git": """
-            case " $* " in *" --version "*|*" version "*|*" config --file "*) exec '\(real)' "$@";; esac
+            case " $* " in *" --version "*|*" version "*) exec '\(real)' "$@";; esac
             c='\(dir.path)/n'; n=$(( $(/bin/cat "$c" 2>/dev/null || echo 0) + 1 )); echo $n > "$c"; echo "$n $*" >> '\(dir.path)/log'
             \(act)
             exec '\(real)' "$@"

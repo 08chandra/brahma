@@ -25,6 +25,23 @@ import Foundation
         #expect(try !t.isPlanted(.forced, m))
     }
 
+    /// git that fails once over the repository's config says nothing about it: that call is refused, and the next one asks again. Taken for
+    /// a verdict about the file, it would refuse every git of the company until the engine starts again.
+    @Test func aGitThatFailsOverTheConfigIsAskedAgain() throws {
+        let m = try MergeFixture(), t = EngineNameLandingTests(), head = try t.main(m), seen = try tempDir().appending(path: "seen").path
+        let config = m.root.appending(path: ".git/config")
+        // (Another file for the guard than the one it knows.)
+        try (String(contentsOf: config, encoding: .utf8) + "\n").write(to: config, atomically: true, encoding: .utf8)
+        let dir = try CheckPinTests.standIn(cases: "*\" config --file \"*\" --list \"*) echo x >> '\(seen)'; "
+            + "[ \"$(/usr/bin/wc -l < '\(seen)')\" -gt 1 ] || { echo 'fatal: stand-in' >&2; exit 128; };;")
+        let then = try CheckPinTests().with(git: dir, m) { () throws -> [String?] in
+            #expect(throws: GitError.self) { try m.ws.head(of: GitWorkspace.mainRef) }
+            return try [m.ws.head(of: GitWorkspace.mainRef), m.ws.head(of: GitWorkspace.mainRef)]
+        }
+        #expect(then == [head, head])
+        #expect(try String(contentsOfFile: seen, encoding: .utf8) == "x\nx\n", "a good answer is remembered")
+    }
+
     /// git that fails or hangs over a candidate says nothing about it: its request goes back uncounted, as often as it happens,
     /// and the owner is told at the third. `after`: how many listings of the candidate go well first (the queue's own, then the
     /// two of the landing). In a process of its own: the queue's git runs on other threads.

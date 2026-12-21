@@ -656,7 +656,8 @@ enum RepoConfigGuard {
         let key = CacheKey(path: file.path, hooksPath: git.engineHooksPath)
         if let known = cache.get(key, stamp) { return known }
         let result: Scan
-        // A git that could not start or was cut off says nothing about the file: refused this time, asked again next time.
+        // A git that could not start, failed or was cut off says nothing about the file: refused this time, asked again next time.
+        // (Remembered, one such failure would refuse every git of the company until the engine starts again.)
         guard let out = try? git.listConfig(file), !out.cut, !out.timedOut else { return Scan(refused: "cannot be read by git") }
         if out.status == 0 {
             var refused: [String] = []
@@ -672,7 +673,7 @@ enum RepoConfigGuard {
             let named = unique.prefix(6).joined(separator: ", ") + (unique.count > 6 ? " and \(unique.count - 6) more" : "")
             result = Scan(refused: unique.isEmpty ? nil : "sets \(named)", sha256: sha256)
         } else {
-            result = Scan(refused: "cannot be read by git")
+            return Scan(refused: "cannot be read by git")
         }
         cache.set(key, stamp, result)
         return result
