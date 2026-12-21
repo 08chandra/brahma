@@ -239,6 +239,18 @@ import Foundation
         }
     }
 
+    /// A workspace whose config cannot be changed keeps the older folder, and what is in it runs: the owner reads that, once.
+    @Test func aMoveThatFailsIsTold() async throws {
+        let f = try Fixture()
+        try f.olderInstall(planted: ["post-commit"])
+        try f.m.write(".git/config.lock", "", in: f.root)
+        for _ in 0..<2 { try await f.m.world.orchestrator.startForTest() }
+        #expect(try f.hooksPath() == f.at(Self.older).path, "the fixture holds")
+        #expect(f.exists("\(Self.older)/pre-commit"), "the hook git still uses stays")
+        let alerts = try t.alerts(f.m), told = alerts.filter { $0.contains("git may still run what is in \"\(f.at(Self.older).path)\" as you") }
+        #expect(told.count == 1, "\(alerts)")
+    }
+
     // MARK: The turns
 
     /// Every sandboxed turn the engine can compile, and a trial's: the settings it runs under deny writes to `.git/hooks`, the parent

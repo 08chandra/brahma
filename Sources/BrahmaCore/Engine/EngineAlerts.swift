@@ -156,6 +156,22 @@ extension Store {
         }
     }
 
+    /// `CompanyHooks.install` failed. Where git may still look at the folder an older engine used, what is planted there still runs
+    /// as the owner, who is told, once while that alert is open. Never throws. Blocking (engine git).
+    func tellIfOlderHooksRun(git: GitWorkspace, layout: SandboxLayout, company: Company, error: any Error, now: Date) {
+        bestEffort("telling the owner that git still looks at the older hooks folder") {
+            let older = layout.workspace.appending(path: CompanyHooks.olderFolder).path
+            var named: String?   // one that cannot be read may be the older folder
+            bestEffort("reading core.hooksPath") { named = try git.hooksPath() }
+            guard SandboxPath.kind(older) != .missing, named != layout.hooksDir.path, named != CompanyHooks.noHooks else { return }
+            try alertOwnerWhilePending(companyId: company.id, reason: "hooks-folder:\(company.id)", text: """
+                \(Store.flat(company.name, max: 100)): Brahma could not move git's hooks to their new folder (\(Store.flat("\(error)", max: 300))). \
+                Until it can, git may still run what is in \(Store.quoted(older, max: 400)) as you. Look there, and delete what is not Brahma's. Brahma tries \
+                again each time it starts.
+                """, now: now)
+        }
+    }
+
     /// The reason that keys a company's alert about git checkouts the engine could not set up.
     static func worktreeSetupAlertReason(_ companyId: String) -> String { "worktree-setup:\(companyId)" }
 
