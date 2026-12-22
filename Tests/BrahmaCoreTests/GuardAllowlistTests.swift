@@ -36,16 +36,17 @@ import BrahmaTestSupport
     /// (git's pipes), plus eleven in HookCalls.swift (what the hooks leave behind), split by the root
     /// each file sat in before Plan R moved anything (a moved file counts under the
     /// root it came from, through `MovedPaths`). Less 22 in Restore.swift and WALShipping.swift: one function removes a staged database.
-    /// Less one `failOpen` in Store+MainGuard.swift (the adopt and the take-out are one path).
+    /// Less one `failOpen` in Store+MainGuard.swift (the adopt and the take-out are one path). Less four in GitWorkspace.swift (one function
+    /// forgets removed worktrees, in place of `git worktree prune` at six places).
     @Test func safetyLintBaselineIsPinned() throws {
         let baseline = try #require(try SafetyLint.baseline(root: Self.root))
         #expect(baseline.count == 20, "\(baseline.keys.map(\.rawValue).sorted())")
-        #expect(baseline.values.reduce(0) { $0 + $1.values.reduce(0, +) } == 2_425)
+        #expect(baseline.values.reduce(0) { $0 + $1.values.reduce(0, +) } == 2_421)
         var byRoot: [String: Int] = [:]
         for files in baseline.values {
             for (path, n) in files { byRoot[Self.originRoot(path), default: 0] += n }
         }
-        #expect(byRoot == ["Sources/BrahmaCore": 2_134, "Sources/BrahmaSafety": 219, "Sources/brahma": 69, "Sources/BrahmaAppModel": 3],
+        #expect(byRoot == ["Sources/BrahmaCore": 2_130, "Sources/BrahmaSafety": 219, "Sources/brahma": 69, "Sources/BrahmaAppModel": 3],
                 "\(byRoot)")
     }
 
