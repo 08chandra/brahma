@@ -1966,9 +1966,13 @@ public struct GitWorkspace: Sendable {
     /// `expectedMain` (`resetRoot`): the files that were saved and that `main` does not have go, and what was not saved stays: an
     /// ignored file, also one that only an uncommitted `.gitignore` named, and a new file changed since. Nil when no file
     /// differed from `main`. `main` must be `expectedMain`. With a file in the checkout that cannot be saved nothing is done at
-    /// all (`RootFilesRefused`): the reset would lose it. What only the checkout's index has is kept beside it (`stagedWork`), and
-    /// `keptStaged` hears of it before the reset.
-    func quarantineRoot(expectedMain: String, stamp: String, keptStaged: (StagedWork) throws -> Void = { _ in }) throws -> Quarantine? {
+    /// all (`RootFilesRefused`): the reset would lose it. What only the checkout's index has is kept beside it (`stagedWork`).
+    ///
+    /// Between the refs and the reset `say` tells the owner of both, because from then on nothing else names them: when it throws, nothing
+    /// leaves the checkout. It returns what takes those words back, run when the owner took the root off `main` by then: that one is left
+    /// alone, and this throws. `rootBehind` hears why a reset stopped: some of the files may be at `main` by then, others not.
+    func quarantineRoot(expectedMain: String, stamp: String, say: (Quarantine?, StagedWork?) throws -> () -> Void = { _, _ in {} },
+                        rootBehind: (any Error) throws -> Void = { throw $0 }) throws -> Quarantine? {
         try Self.validCommit(expectedMain)
         return try withMainLock {
             guard try head(of: Self.mainRef) == expectedMain, try checkedOutRef() == Self.mainRef else {
@@ -2003,7 +2007,7 @@ public struct GitWorkspace: Sendable {
                     if try main.run(["update-ref", name, commit, zero], allowFailure: true).status == 0 { ref = name; break }
                 }
                 guard let ref else { throw GitError.failed(command: "update-ref quarantine", status: -1, stderr: "no free quarantine name") }
-                let listing = try main.run(["diff", "--name-status", "-z", "--no-renames", expectedMain, commit])
+                let listing = try main.run(["diff", "--name-status", "-z", "--no-renames", expectedMain, commit], maxOutput: planBarrierOutputLimit)
                 let tokens = String(decoding: listing.stdout, as: UTF8.self).split(separator: "\0", omittingEmptySubsequences: true).map(String.init)
                 var lines: [String] = []
                 var i = 0
@@ -2012,12 +2016,20 @@ public struct GitWorkspace: Sendable {
                 found = Quarantine(ref: ref, commit: commit, nameStatus: lines, stat: stat, takesOut: takesOut)
             }
             try requireCompanyRoot(command: "reset the root checkout")
-            try MergeInfrastructureError.wrapping {
-                guard var staged = try stagedWork(on: expectedMain, base: mainTree, files: tree) else { return }
-                staged.ref = try saveForeign(staged.commit, stamp: stamp)
-                try keptStaged(staged)
+            let takeBack = try MergeInfrastructureError.wrapping {
+                var work = try stagedWork(on: expectedMain, base: mainTree, files: tree)
+                if let commit = work?.commit { work?.ref = try saveForeign(commit, stamp: stamp) }
+                return try say(found, work)
             }
-            if let left = try resetRoot(to: expectedMain, leaving: leaving) { throw MergeInfrastructureError(underlying: left) }
+            let left: RootLeftMain?
+            do { left = try resetRoot(to: expectedMain, leaving: leaving) } catch {
+                try rootBehind(error)
+                return found
+            }
+            if let left {
+                takeBack()
+                throw MergeInfrastructureError(underlying: left)
+            }
             found?.stayed = visibleFiles()
             return found
         }
