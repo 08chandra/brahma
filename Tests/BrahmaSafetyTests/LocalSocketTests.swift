@@ -148,8 +148,15 @@ import Darwin
         #expect(refusal { () throws(LocalSocketError) in try LocalSocket.connect(runDir: dir, name: "engine.sock", expectedServerPid: getpid()) }
                 == .notListening(path: dir + "/engine.sock"))
         close(try LocalSocket.listen(runDir: dir, name: "engine.sock"))   // bound, then closed: a socket nobody accepts on
-        #expect(refusal { () throws(LocalSocketError) in try LocalSocket.connect(runDir: dir, name: "engine.sock", expectedServerPid: getpid()) }
-                == .notAccepting(path: dir + "/engine.sock"))
+        // A child that another test starts at this very moment holds the listener too, until its exec closes it. While it does, a
+        // connect still gets through, so it is asked again for a moment.
+        var refused: LocalSocketError?
+        let deadline = ContinuousClock.now + .seconds(10)
+        repeat {
+            refused = refusal { () throws(LocalSocketError) in try LocalSocket.connect(runDir: dir, name: "engine.sock", expectedServerPid: getpid()) }
+            if refused == nil { usleep(20_000) }
+        } while refused == nil && ContinuousClock.now < deadline
+        #expect(refused == .notAccepting(path: dir + "/engine.sock"))
         #expect(FileManager.default.fileExists(atPath: dir + "/engine.sock"), "a refusing socket is left where it is")
     }
 
