@@ -1,0 +1,96 @@
+<!doctype html>
+<meta charset="utf-8"><title>The Brahma app on the knight's laptop, 1664 x 1080</title>
+<style>
+/* Sizes are points of the app (Sources/BrahmaApp/Theme/BrahmaTheme.swift); the window is scaled to the screen as a whole. */
+@font-face { font-family: SFMono; src: url("file:///System/Library/Fonts/SFNSMono.ttf"); font-weight: 295 900; }
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { width: 100%; height: 100%; overflow: hidden; background: #000; }
+body { font: 12px/15px system-ui; color: #E6EBF0; }
+#win { position: absolute; z-index: 1; left: 0; top: 0; transform-origin: 0 0; background: #0E1217; overflow: hidden; white-space: nowrap; }
+i, em, s { font-style: normal; text-decoration: none; } b { font-weight: inherit; }
+.sp { flex: 1 1 0; } .g { flex: 1; } .dot { display: inline-block; border-radius: 50%; flex: none; }
+.ib { display: inline-flex; justify-content: center; align-items: center; flex: none; } .ib i { display: block; -webkit-mask-size: 100% 100%; }
+.caps, .seg b, .sc em, .why em { font-size: 10px; line-height: 12px; font-weight: 600; letter-spacing: .6px; } .caps { text-transform: uppercase; }
+.mc { font: 500 10px/16px SFMono; padding: 0 5px; height: 16px; min-width: 18px; text-align: center; border-radius: 2px; flex: none; }
+.sc { display: inline-flex; align-items: center; gap: 5px; height: 18px; padding: 0 5px; border: 1px solid; border-radius: 2px; flex: none; } .sc em { text-transform: uppercase; } .sc em.low { text-transform: none; }
+.bt { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 9px; background: #212A33; border: 1px solid #3D4A57; border-radius: 2px; font-size: 11px; font-weight: 500; color: #E6EBF0; flex: none; }
+.bt.wide { gap: 9px; } .bt.stop { background: #E76A6E; border-color: #E76A6E; color: #fff; }
+.seg { display: inline-flex; height: 20px; border-radius: 2px; overflow: hidden; position: relative; flex: none; } .seg::after { content: ""; position: absolute; inset: 0; border: 1px solid #3D4A57; border-radius: 2px; }
+.seg b { padding: 0 9px; line-height: 20px; background: #212A33; color: #A7B3BF; } .seg b + b { border-left: 1px solid #3D4A57; } .seg b.on { background: #2D72D2; color: #fff; }
+
+#top { position: absolute; left: 0; right: 0; top: 0; height: 70px; background: #1A2129; border-bottom: 1px solid #2F3A45; }
+.lights b { position: absolute; top: 8px; width: 12px; height: 12px; border-radius: 50%; background: #FF5F57; left: 10px; } .lights b + b { left: 30px; background: #FEBC2E; } .lights b + b + b { left: 50px; background: #28C840; } .lights.idle b { background: #3B4047; }
+.r1, .r2 { position: absolute; left: 0; right: 0; display: flex; align-items: center; gap: 16px; padding: 0 12px 0 78px; } .r1 { top: 0; height: 40px; } .r2 { top: 40px; height: 30px; box-shadow: inset 0 1px 0 rgba(47, 58, 69, .6); }
+.co { font-size: 15px; line-height: 18px; font-weight: 600; } .cc { display: flex; gap: 12px; } .cc > span { display: flex; align-items: center; gap: 4px; } .cc > span > b:nth-child(2) { font: 600 12px/15px SFMono; }
+.find { display: flex; align-items: center; gap: 5px; width: 160px; height: 22px; padding: 0 7px; background: #141A21; border: 1px solid #3D4A57; border-radius: 2px; } .find em { color: #7B8086; } .slide { width: 22px; display: flex; justify-content: center; }
+.spr, .use { font: 11px/13px SFMono; } .au { display: flex; align-items: center; gap: 8px; } .use s { color: #6E7C89; } .mt { display: flex; gap: 6px; }
+.why { display: flex; align-items: center; gap: 5px; height: 18px; width: 380px; padding: 0 6px; border: 1px solid #EC9A3C; border-radius: 2px; background: #EC9A3C26; color: #EC9A3C; overflow: hidden; } .why em { overflow: hidden; text-overflow: ellipsis; }
+
+#rail { position: absolute; left: 0; top: 70px; bottom: 0; width: 53px; background: #141A21; border-right: 1px solid #2F3A45; }
+.tile { position: absolute; left: 0; width: 52px; height: 40px; } .tile > div { position: absolute; left: 10px; top: 4px; width: 32px; height: 32px; border: 1px solid #2F3A45; border-radius: 3px; background: #1A2129; font: 600 12px/30px SFMono; color: #A7B3BF; text-align: center; }
+.tile.on > div { background: #2A3540; border-color: #2D72D2; color: #E6EBF0; } .tile u { position: absolute; left: 0; top: 4px; width: 2px; height: 32px; background: #2D72D2; }
+.live { position: absolute; right: -4px; bottom: -4px; width: 8px; height: 8px; border-radius: 50%; background: #32A467; box-shadow: 0 0 0 2px #141A21; } .badge { position: absolute; right: -7px; top: -7px; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 2px; background: #2D72D2; box-shadow: 0 0 0 1px #141A21; color: #fff; font: 700 9px/14px SFMono; }
+.more { position: absolute; left: 10px; bottom: 12px; width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; border: 1px dashed #3D4A57; border-radius: 3px; }
+#side { position: absolute; left: 53px; top: 70px; bottom: 0; width: 221px; padding-top: 8px; background: #141A21; border-right: 1px solid #2F3A45; overflow: hidden; }
+.row { display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px 0 12px; color: #A7B3BF; position: relative; } .row.on { background: #2A3540; color: #E6EBF0; } .row.on::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 2px; background: #2D72D2; } .row.new { color: #E6EBF0; font-weight: 600; }
+.gl { width: 18px; text-align: center; font: 12px/15px SFMono; color: #6E7C89; flex: none; } .sh { display: flex; align-items: center; padding: 16px 8px 4px 12px; min-height: 33px; } .pl { width: 18px; height: 18px; display: flex; align-items: center; justify-content: center; }
+
+#detail { position: absolute; left: 274px; right: 0; top: 70px; bottom: 0; display: flex; flex-direction: column; }
+.pt { font-size: 11px; line-height: 13px; font-weight: 600; letter-spacing: .6px; color: #A7B3BF; } .rh { display: flex; align-items: center; gap: 8px; height: 22px; margin: 4px 4px 4px; flex: none; }
+.tiles { display: flex; gap: 4px; padding: 0 4px; flex: none; } .ti { flex: 1 1 0; min-width: 0; min-height: 80px; padding: 8px; background: #1A2129; box-shadow: inset 0 0 0 1px #2F3A45; border-radius: 2px; position: relative; display: flex; flex-direction: column; gap: 3px; } .ti strong { font-weight: 600; } .ti small { font: 500 10px/12px SFMono; color: #A7B3BF; overflow: hidden; text-overflow: ellipsis; } .ti .ex { position: absolute; right: 4px; top: 4px; width: 18px; height: 18px; display: flex; align-items: center; justify-content: center; }
+.split { flex: 1; min-height: 0; display: flex; padding: 4px; } .vr { width: 1px; margin: -4px 0; background: #2F3A45; flex: none; } .hr { height: 1px; background: #2F3A45; flex: none; }
+.panel { position: relative; background: #1A2129; border-radius: 2px; overflow: hidden; display: flex; flex-direction: column; min-width: 0; } .panel::after { content: ""; position: absolute; inset: 0; border: 1px solid #2F3A45; border-radius: 2px; }
+.ph { height: 28px; padding: 0 8px; display: flex; align-items: center; gap: 8px; background: #212A33; border-bottom: 1px solid #2F3A45; flex: none; } .pb { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; overflow: hidden; } .act { margin: 4px; flex: none; } .pv { flex: none; }
+.show { height: 36px; padding: 4px 8px; border-bottom: 1px solid #2F3A45; flex: none; } .show div { display: flex; align-items: center; gap: 6px; height: 28px; margin-bottom: -1px; padding: 0 8px; border: 1px solid #3D4A57; border-radius: 2px; background: #141A21; overflow: hidden; } .show em { font: 11px/13px SFMono; color: #6E7C89; }
+.tabs { display: flex; gap: 4px; height: 27px; padding: 4px 8px; background: #212A33; border-bottom: 1px solid #2F3A45; flex: none; } .tabs span { display: flex; align-items: center; gap: 5px; height: 18px; padding: 0 6px; border-radius: 2px; font: 500 10px/18px SFMono; color: #A7B3BF; position: relative; } .tabs .on { background: #2A3540; color: #E6EBF0; } .tabs .on::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: #2D72D2; }
+.ah { display: flex; align-items: center; gap: 8px; height: 31px; padding: 0 8px 1px; border-bottom: 1px solid #2F3A45; flex: none; } .pick { display: flex; align-items: center; gap: 4px; padding: 0 4px 0 3px; font: 600 12px/15px SFMono; } .path { flex: 0 1 90px; min-width: 56px; height: 26px; padding: 0 8px; font: 11px/24px SFMono; border: 1px solid #3D4A57; border-radius: 2px; background: #1A2129; }
+.stage { flex: 1; min-height: 0; padding: 8px; background: #0E1217; } .stage canvas { display: block; width: 100%; height: 100%; background: #000; } .foot { display: flex; align-items: center; gap: 8px; height: 23px; padding: 0 8px; border-top: 1px solid #2F3A45; flex: none; }
+.built { display: flex; align-items: center; gap: 6px; height: 18px; padding: 0 8px; background: #EC9A3C1F; flex: none; } .built em { font: 500 10px/12px SFMono; letter-spacing: .6px; color: #EC9A3C; } .lp { height: 16px; padding: 0 8px; background: #141A21; font: 500 10px/16px SFMono; color: #6E7C89; flex: none; } .page { flex: 1; min-height: 0; overflow: hidden; margin: 0 1px 1px; } .amber { position: absolute; left: 0; right: 0; top: 94px; bottom: 0; border: 1px solid #EC9A3C; }
+.grid { flex: 1; background: #0E1217 repeating-linear-gradient(90deg, #18202A 0 1px, transparent 1px 24px); position: relative; overflow: hidden; } .grid::before { content: ""; position: absolute; inset: 0; background: repeating-linear-gradient(0deg, transparent 0 0); background: repeating-linear-gradient(180deg, #18202A 0 1px, transparent 1px 24px); }
+.cards { position: relative; display: grid; gap: 8px; padding: 12px; } .card { height: 70px; padding: 7px; border: 1px solid; border-radius: 2px; background: #1A2129; } .card div { display: flex; align-items: center; gap: 6px; font-weight: 600; height: 15px; } .card div b { width: 9px; height: 9px; border: 2px solid; border-radius: 50%; } .card p { margin: 3px 0; height: 15px; color: #A7B3BF; }
+.pop { position: relative; width: 100px; height: 16px; border-radius: 4px; background: linear-gradient(#5E646B, #565C62); font: 11px/16px system-ui; padding: 0 6px; color: #fff; } .pop b { position: absolute; right: 1px; top: 1px; width: 14px; height: 14px; border-radius: 3px; background: linear-gradient(#3E8BFF, #1F6BE8); display: flex; align-items: center; justify-content: center; } .pop.idle b { background: none; }
+.log { position: absolute; left: 0; right: 0; bottom: 0; padding-bottom: 4px; } .log div { display: flex; align-items: flex-start; gap: 8px; padding: 2px 8px; } .log div.hot { background: #212A33; } .log time { font: 11px/15px SFMono; color: #6E7C89; } .log .ib { height: 15px; } .log span:last-child { overflow: hidden; text-overflow: ellipsis; }
+
+/* the two web pages that agents built */
+.page h1 { white-space: normal; }
+.shop { height: 100%; background: #07080A; color: #EDE6D9; position: relative; } .shop header { display: flex; align-items: center; gap: 14px; height: 36px; padding: 0 12px; font-size: 11px; font-weight: 500; color: #A39C90; } .shop header b { font: 400 25px/24px Grenze; color: #F3EBDD; margin-right: auto; } .shop header i { padding: 4px 10px; border-radius: 2px; border: 1px solid #4A453D; color: #F3EBDD; font-weight: 600; }
+.shop main { display: flex; gap: 6px; padding: 0 8px; } .shop img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 22%; } .shop section, .shop aside div { position: relative; height: 232px; overflow: hidden; background: #0E0F12; } .shop section { width: 232px; } .shop section::after, .shop aside div::after { content: ""; position: absolute; inset: 55% 0 0; background: linear-gradient(transparent, #07080AE6); }
+.shop h1 { position: absolute; z-index: 1; left: 11px; bottom: 27px; font-size: 16px; line-height: 18px; font-weight: 650; } .shop section p { position: absolute; z-index: 1; left: 11px; bottom: 9px; font-size: 13px; line-height: 16px; font-weight: 500; color: #C9C1B3; } .shop section u { position: absolute; z-index: 1; right: 10px; bottom: 11px; padding: 6px 12px; border-radius: 2px; background: #F3EBDD; color: #07080A; font-size: 11px; font-weight: 650; text-decoration: none; }
+.shop aside { flex: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; } .shop aside p { position: absolute; z-index: 1; left: 8px; right: 8px; bottom: 9px; display: flex; justify-content: space-between; font-size: 10px; line-height: 12px; font-weight: 500; color: #C9C1B3; } .shop aside b { font-weight: 650; color: #F3EBDD; } .shop footer { position: absolute; left: 12px; bottom: 6px; font-size: 11px; font-weight: 600; color: #C9C1B3; }
+.bird { height: 100%; background: radial-gradient(120% 90% at 75% 0, #1B2C4C, #0A0F19 70%); color: #EAF0F8; position: relative; font-family: Inter; } .bird header { display: flex; align-items: center; gap: 13px; height: 36px; padding: 0 14px; font-size: 10.5px; font-weight: 500; color: #9FAEC4; } .bird header svg { margin-right: -7px; } .bird header b { font-size: 15px; font-weight: 750; letter-spacing: -.4px; margin-right: auto; color: #EAF0F8; } .bird header i { padding: 4px 10px; border-radius: 6px; background: #22324F; color: #EAF0F8; font-weight: 600; }
+.bird main { display: flex; padding: 16px 14px 0; gap: 10px; } .bird section { width: 246px; } .bird h1 { font-size: 36px; line-height: 37px; font-weight: 700; letter-spacing: -1.5px; } .bird section p { margin: 11px 0 13px; font-size: 13px; font-weight: 500; color: #9FAEC4; } .bird u { display: inline-block; padding: 7px 14px; border-radius: 8px; background: #3D7BEB; color: #fff; font-size: 12.5px; font-weight: 650; text-decoration: none; }
+.bird aside { flex: 1; align-self: flex-start; background: #111A2A; border: 1px solid #27364F; border-radius: 12px; padding: 12px; white-space: normal; font-size: 11.5px; line-height: 15px; } .bird .q { background: #22304A; border-radius: 10px 10px 10px 3px; padding: 7px 10px; width: fit-content; } .bird .a { background: #F3EBDD; color: #0E1217; border-radius: 10px 10px 3px 10px; padding: 7px 10px; margin: 8px 0 7px 18px; } .bird small { display: block; text-align: right; color: #5FE39B; font-weight: 650; }
+.bird footer { position: absolute; left: 14px; right: 14px; bottom: 9px; font-size: 11.5px; font-weight: 500; color: #9FAEC4; } .bird footer b { font-weight: 800; color: #EAF0F8; } .bird footer em { float: right; color: #5FE39B; font-weight: 700; }
+#boot { position: absolute; inset: 0; background: #0B0E12; display: flex; flex-direction: column; align-items: center; justify-content: center; } #boot img { height: 430px; } #boot div { width: 600px; height: 14px; margin-top: 76px; border-radius: 7px; background: #262E37; overflow: hidden; } #boot div b { display: block; height: 100%; border-radius: 7px; background: #FFB224; } #boot p { margin-top: 32px; font: 500 40px/48px SFMono; color: #A7B3BF; white-space: pre; }
+</style>
+<div id="win"></div><div id="boot"></div>
+<script src="app.js"></script>
+<script>
+"use strict";
+const WPT = 1216, win = document.getElementById("win"), bootEl = document.getElementById("boot");
+async function assets() {
+  for (const n of Object.keys(SYMBOLS)) SYM[n] = (await load(`${SRC}/sym/${n}.png`)).toDataURL();
+  await document.fonts.add(await new FontFace("Grenze", `url("${FONTS}/grenze/GrenzeGotisch-400.ttf")`).load());
+  await document.fonts.load("600 12px SFMono");
+}
+/** The film that plays in the preview: one cell of a sheet of 4 x 4 moving pictures, cut to 16:9. */
+async function drawFilm(f) {
+  const c = document.getElementById("film"); if (!c) return; const r = c.getBoundingClientRect(); c.width = Math.round(r.width); c.height = Math.round(r.height); if (f == null) return;
+  const s = await load(`${SRC}/../../props/films/${String(Math.floor(f - 1) % 97 + 1).padStart(4, "0")}.png`), w = s.width / 4, h = s.height / 4, [cell, , down] = film(f), hh = w * 9 / 16, g = c.getContext("2d"), dw = Math.min(c.width, c.height * 16 / 9), dh = dw * 9 / 16; g.imageSmoothingQuality = "high";
+  g.drawImage(s, cell % 4 * w + 1, Math.floor(cell / 4) * h + (h - hh) * down, w - 2, hh, (c.width - dw) / 2, (c.height - dh) / 2, dw, dh); for (const n of Object.keys(_img)) if (/films\//.test(n)) delete _img[n];
+}
+function size(w, k, h) { win.style.width = w + "px"; win.style.height = h + "px"; win.style.transform = `scale(${k})`; }
+/** The splash of a starting app: the mark stands from the first frame, and one company after another reports its agents awake. */
+async function splash(f) {
+  const all = CO.reduce((s, c) => s + c.agents.length, 0), p = [0, 1, 2].reduce((s, i) => s + out(prog(f, OPEN - 9.6 + 3 * i, OPEN - 7 + 3 * i), 2) / 3, 0);
+  win.style.display = "none"; bootEl.innerHTML = `<img src="${LOGO}/brahma-mark-marigold.png"><div><b style="width:${100 * p}%"></b></div><p>Waking agents ${String(Math.round(all * p)).padStart(2)} / ${all}</p>`; await bootEl.querySelector("img").decode();
+}
+start(assets, async f => {
+  // The splash stands until OPEN; then the window springs open over it, the agents wake up, and the companies change (SWITCH in app.js).
+  if (f < OPEN) return splash(f);
+  const k = 1664 / WPT, o = [.955, .992][Math.floor(f - OPEN)] || 1; size(WPT, k, 1080 / k); bootEl.innerHTML = ""; win.style.display = "block"; win.style.transform = `translate(832px, 540px) scale(${k * o}) translate(-50%, -50%)`; win.style.borderRadius = o < 1 ? "9px" : "0";
+  win.innerHTML = windowHTML(stateAt(f)); await drawFilm(f); await Promise.all([...document.images].map(i => i.decode()));
+});
+/** The state of the screenshot in app_check.mjs: the real app, freshly seeded, engine paused. */
+window.renderReal = async s => { await ready; await assets(); bootEl.style.display = "none"; size(1280, 2, 831); win.innerHTML = windowHTML(s); await drawFilm(null); };
+</script>
