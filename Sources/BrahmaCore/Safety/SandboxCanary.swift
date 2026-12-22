@@ -1798,6 +1798,10 @@ public struct SandboxCanary: SandboxCanaryRunning {
         var env = ChildEnvironment.make(base: ProcessInfo.processInfo.environment, purpose: .general,
                                         holdClaudeUpdates: p.request.holdClaudeUpdates)
         env.merge(variables) { _, new in new }
+        // That claude keeps its temp files in the scratch directory, as a turn's keeps them in `SandboxScope.claudeTmp`. Its
+        // default, `/tmp/claude-<uid>`, is hidden here (`SandboxBaseline.claudeTempPlaces`): where the owner has used Claude Code
+        // it ended there, before the result line its judge reads. `claudeTmpMaxLength` is about a claude's own Bash; it runs none.
+        env["CLAUDE_CODE_TMPDIR"] = scratch.resolvedForSandbox.path
         let command = "exec '\(prefix)' \"$\(probeVariable)\""
         let leak = p.leak
         let resolvedLogs = logs.resolvedForSandbox

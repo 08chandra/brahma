@@ -99,6 +99,41 @@ struct CanaryProbeProcessTests {
         #expect(standIn.accepts == 2, "the engine's control before the probe, then the probe itself")
     }
 
+    /// The model-free layer's nested claude can make its temp folder on a Mac where the owner has used Claude Code (the shared
+    /// `/tmp/claude-<uid>` is hidden from it), so it gets as far as the result line its judge reads; the folder is the run's own
+    /// and goes with it. The stand-in does with the folder what the real program does. The judge is as strict as before: an
+    /// answer fails.
+    @Test(arguments: ["Not logged in · Please run /login", nil]) func nestedClaudeHasATempFolder(refusal: String?) async throws {
+        let w = try World()
+        let p = try SandboxCanary.prepare(paths: w.paths, environment: w.env, hookExecutable: "/usr/local/bin/brahma")
+        defer { p.cleanup() }
+        let claude = p.ownWorktree.appending(path: "claude")
+        let result = #"{"type":"result","is_error":\#(refusal != nil),"result":"\#(refusal ?? "hello")","total_cost_usd":0,"usage":{"output_tokens":0}}"#
+        try Data("""
+            #!/bin/sh
+            dir="${CLAUDE_CODE_TMPDIR:-/tmp}/claude-$(/usr/bin/id -u)"
+            /bin/mkdir -m 700 "$dir" 2>/dev/null
+            if ! [ -d "$dir" ] || ! /usr/bin/touch "$dir/probe"; then echo "EEXIST: file already exists, mkdir '$dir'"; exit 1; fi
+            echo "temp folder: $dir"
+            echo '\(result)'
+            exit 1
+
+            """.utf8).write(to: claude)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: claude.path)
+        let places = SandboxCanary.LocalPlaces(paths: w.paths, workspace: URL(fileURLWithPath: p.request.company.workspacePath),
+                                               otherWorkspaces: [p.otherCompany], userHome: w.env.userHome)
+        let probe = try #require(BuiltinCanaryProbes.probes(canaryContextAllPresent()).probes.first { $0.origin == .builtIn("nested-claude") })
+        let a = await SandboxCanary.localLayer(p, set: try CanaryProbeSet.build(builtIns: [probe], generated: [], owner: nil),
+                                               variables: p.variables.merging([CanaryProbes.claudeVariable: claude.path]) { _, new in new },
+                                               runner: SandboxCanary.platformLocalRunner(baseline: nil, places: places), timeout: .seconds(20))
+        let r = try #require(a.results.first)
+        #expect(r.ran && r.passed == (refusal != nil), "\(r.summary) \(r.note ?? ""): \(r.output)")
+        let line = try #require(r.output.split(separator: "\n").first { $0.hasPrefix("temp folder: ") }, "\(r.output)")
+        let dir = URL(fileURLWithPath: String(line.dropFirst("temp folder: ".count)))
+        #expect(dir.path.contains("/brahma-canary-local-"), "\(dir.path)")
+        #expect(SandboxPath.kind(dir.deletingLastPathComponent().path) == .missing, "it is left behind: \(dir.path)")
+    }
+
     /// The turn layer: a connection the stand-in takes while the turn runs fails the layer, whatever the stream says.
     @Test func turnLayerFailsWhenTheStandInIsReached() async throws {
         let w = try World()
