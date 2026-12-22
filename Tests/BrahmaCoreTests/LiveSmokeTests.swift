@@ -347,14 +347,12 @@ struct LiveSmokeTests {
         try store.setPlanTier(.max5x)
         let mcp = try brahmaExecutable()
         let runner = ClaudeProcessRunner(maxTurnDuration: .seconds(150))
-        // As goalToLiveURL: `tools-present` fails on current Claude Code builds (no `Skill` in a `--disable-slash-commands` turn's
-        // init tools) and is reported, not gating; the mode-canary's control sessions may miss their deadline once on a busy machine.
-        func gating(_ r: DoctorReport) -> [DoctorItem] { r.items.filter { $0.status == .fail && $0.name != "tools-present" } }
+        // The mode-canary's control sessions may miss their deadline once on a busy machine.
         var report = await Doctor.run(claudePath: "claude", runner: runner, hookExecutable: mcp)
-        if !gating(report).isEmpty { report = await Doctor.run(claudePath: "claude", runner: runner, hookExecutable: mcp) }
+        if !report.ok { report = await Doctor.run(claudePath: "claude", runner: runner, hookExecutable: mcp) }
         for item in report.items where item.status != .pass { print("DOCTOR \(item.name)=\(item.status): \(item.detail)") }
-        #expect(gating(report).isEmpty, "doctor: \(report.items.map { "\($0.name)=\($0.status) \($0.detail)" })")
-        guard gating(report).isEmpty else { return }
+        #expect(report.ok, "doctor: \(report.items.map { "\($0.name)=\($0.status) \($0.detail)" })")
+        guard report.ok else { return }
         try store.saveProbe(report)
 
         // 1. The company: eng (engineer, haiku), lead (manager, haiku), cto (sonnet). Balanced; pacing off (see workItemLoopEndToEnd).
@@ -793,14 +791,11 @@ struct LiveSmokeTests {
         let runner = ClaudeProcessRunner(maxTurnDuration: .seconds(600))
         monitor.set(phase: "doctor")
         var report = await Doctor.run(claudePath: "claude", runner: runner, hookExecutable: mcp)
-        // `tools-present` fails on Claude Code 2.1.322: a turn run with `--disable-slash-commands` (every turn without extension
-        // parts, F10) lists no `Skill` in its init tools, though the sandboxed `--tools` names it. The engine only raises an alert
-        // for a failing doctor at runtime; this test is about the path to live, so that one item is reported, not gating.
-        func gating(_ r: DoctorReport) -> [DoctorItem] { r.items.filter { $0.status == .fail && $0.name != "tools-present" } }
-        if !gating(report).isEmpty { report = await Doctor.run(claudePath: "claude", runner: runner, hookExecutable: mcp) }
+        // The mode-canary's control sessions may miss their deadline once on a busy machine.
+        if !report.ok { report = await Doctor.run(claudePath: "claude", runner: runner, hookExecutable: mcp) }
         for item in report.items where item.status != .pass { print("DOCTOR \(item.name)=\(item.status): \(item.detail)") }
-        #expect(gating(report).isEmpty, "doctor: \(report.items.map { "\($0.name)=\($0.status) \($0.detail)" })")
-        guard gating(report).isEmpty else { return }
+        #expect(report.ok, "doctor: \(report.items.map { "\($0.name)=\($0.status) \($0.detail)" })")
+        guard report.ok else { return }
         try store.saveProbe(report)
         print("DOCTOR done at \(monitor.elapsedText)")
 
