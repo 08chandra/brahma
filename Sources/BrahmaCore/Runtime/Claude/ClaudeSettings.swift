@@ -219,7 +219,7 @@ public enum ClaudeSettingsCompiler {
                     allowWrite: dedupe([scope.cwd] + scope.writable + (scope.toolchainTempWrite.map { [$0] } ?? [])
                                        + (scope.claudeTmp.map { [$0] } ?? [])),
                     // A read-only place may also be an `--add-dir`, which can carry a write grant of the CLI's own.
-                    denyWrite: dedupe(scope.denyWrite + scope.readOnlyDirs) + lookups,
+                    denyWrite: dedupe(scope.denyWrite + scope.readOnlyDirs) + lookups + sharedGitDenies(scope),
                     denyRead: deniedReads(scope),
                     allowRead: dedupe(scope.readable + scope.readOnlyDirs + [scope.cwd] + (scope.claudeTmp.map { [$0] } ?? [])))
                 s.sandbox = ClaudeSettings.Sandbox(
@@ -283,6 +283,52 @@ public enum ClaudeSettingsCompiler {
 
     /// The place a deny rule names: a pattern's (`deniedReads`) without its `*`.
     static func deniedPlace(_ rule: String) -> String { PathBytes.dropping(rule, suffix: "*") ?? rule }
+
+    /// What an item turn leaves alone in the common git dir. Claude Code opens that folder to a turn that works in a worktree, and
+    /// `scope.denyWrite` can name only what is there when the turn starts. These patterns name the rest: every branch but the
+    /// item's own, with its lock and its reflog, whether it is packed or not there yet, and the main checkout's own files and
+    /// locks. They are as many for ten thousand branches as for one, and need no rule for the file tools, which stay in the
+    /// worktree. `packed-refs.lock` is left out: git takes it to finish a merge, a rebase or a cherry-pick in a worktree
+    /// (`GitWorkspace.clearLocksLeftByTurns` clears one that was left behind).
+    static func sharedGitDenies(_ scope: SandboxScope) -> [String] {
+        guard let key = scope.itemKey else { return [] }
+        let git = scope.workspace.appending(path: ".git").path
+        /// Every name in `dir` that does not begin with `word`, by the first character that differs, and the beginnings of `word`.
+        func others(_ word: String, in dir: String) -> [String] {
+            let word = Array(word.utf8)
+            return word.indices.flatMap { i in
+                let same = dir + String(decoding: word[..<i], as: UTF8.self)
+                return ["\(same)\(anyBut(word[i]))*"] + (i > 0 ? [same] : [])
+            }
+        }
+        // `refs/heads` and `logs/refs/heads`.
+        let heads = "\(git)/**/refs/heads/", own = "\(heads)item/\(key)"
+        return others("item", in: heads) + ["\(heads)item?*"] + others(key, in: "\(heads)item/")
+            + ["\(own)\(anyBut(UInt8(ascii: ".")))*", "\(own).\(anyBut(UInt8(ascii: "l")))*"]
+            // The top of the git dir but for `logs`, `objects`, `refs`, `worktrees` and what begins with a `p`.
+            + ["\(git)/[ -km-nqs-vx-~\(everyScript)]*", "\(git)/packed-refs.new", "\(git)/or*", "\(git)/re\(anyBut(UInt8(ascii: "f")))*",
+               "\(git)/refs/\(anyBut(UInt8(ascii: "h")))*", "\(git)/logs/\(anyBut(UInt8(ascii: "r")))*"]
+    }
+
+    /// Every character outside ASCII, inside a pattern's `[...]`.
+    private static let everyScript = "\u{4000}-\u{100000}"
+
+    /// A pattern for one character that is not `c` (a letter an item key has: in neither case). Claude Code hands the ranges of a
+    /// `[...]` to macOS as they are, but a `^` as that character, so it lists what is meant. macOS compares without case and
+    /// takes at most 15 ranges and bytes in one `[...]`; with more, or with a range from an upper-case letter to a lower-case
+    /// one, the rule matches nothing (`SharedGitDenyProcessTests` holds every pattern against the real sandbox).
+    static func anyBut(_ c: UInt8) -> String {
+        func s(_ c: UInt8) -> String { String(UnicodeScalar(c)) }
+        let others: String
+        switch c {
+        case UInt8(ascii: "-"): others = " -,/-~."
+        case UInt8(ascii: "."): others = "- -,/-~"
+        case UInt8(ascii: "A")...UInt8(ascii: "Z"):
+            others = " -\(s(c - 1))\(c == UInt8(ascii: "Z") ? "" : "\(s(c + 1))-Z")[-\(s(c + 31))\(s(c + 33))-~"
+        default: others = " -\(s(c - 1))\(s(c + 1))-~"
+        }
+        return "[\(others)\(everyScript)]"
+    }
 
     static func unique(_ items: [String]) -> [String] {
         var seen: Set<String> = []

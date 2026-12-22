@@ -201,6 +201,8 @@ public struct SandboxScope: Equatable, Sendable {
     /// it is not a `writable` entry: the compiler grants it like `toolchainTempWrite`. Every agent's sibling is unreadable
     /// (the root is in `denyRead`).
     public var claudeTmp: URL? = nil
+    /// The item of an item turn: `refs/heads/item/<KEY>` is the one branch such a turn writes.
+    package var itemKey: String? = nil
 
     /// Claude Code 2.1.312 uses `CLAUDE_CODE_TMPDIR` only when its path is at most this long (probed live: 33 bytes worked,
     /// 35 fell back to `/tmp/claude-<uid>`); the engine's own form is `/private/tmp/b-<uid>/<6 hex>`.
@@ -599,6 +601,7 @@ public struct SandboxScope: Equatable, Sendable {
         scope.skippedUnsafe = skipped
         scope.grantReadDirs = grantReads
         scope.hiddenReads = hiddenReads
+        scope.itemKey = ownKey
         if let tmpRoot {
             let tmp = tmpRoot.appending(path: String(StableHash.fnv1a64(SandboxPath.key(ws.path) + "\u{0}" + h).prefix(6)))
             guard tmp.path.utf8.count <= claudeTmpMaxLength else {

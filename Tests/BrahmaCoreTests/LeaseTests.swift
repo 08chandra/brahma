@@ -625,6 +625,40 @@ import GRDB
         #expect(!FileManager.default.fileExists(atPath: l.ws.worktreePath(key: "ACME-9").path))
     }
 
+    /// A git command that ends half-way leaves its lock. In a company that merges nothing only the sweep clears it: the work in
+    /// the worktree is saved and the worktree goes, instead of being skipped at every sweep. A lock git may hold is left alone.
+    @Test func sweepClearsTheLocksAnEndedTurnLeft() async throws {
+        let l = try L(), fm = FileManager.default
+        func git(_ name: String) -> URL { l.ws.root.appending(path: ".git/\(name)") }
+        let locks = ["ACME-8": "refs/heads/item/ACME-8.lock", "ACME-9": "worktrees/ACME-9/HEAD.lock", "ACME-10": "refs/heads/item/ACME-10.lock",
+                     "ACME-11": "logs/refs/heads/item/ACME-11.lock"]
+        for key in locks.keys { try Data("work\n".utf8).write(to: l.ws.addWorktree(key: key).appending(path: "left.txt")) }
+        let old = Array(locks.values) + ["packed-refs.lock", "objects/maintenance.lock"]
+        // (The engine's commit has an index of its own; this one goes with the worktree.)
+        try Data().write(to: git("worktrees/ACME-8/index.lock"))
+        for name in old where name != locks["ACME-10"] { try Data().write(to: git(name)) }
+        // (A folder of that name holds git just as well.)
+        try fm.createDirectory(at: git("refs/heads/item/ACME-10.lock/x"), withIntermediateDirectories: true)
+        for name in old {
+            let age: TimeInterval = name.hasPrefix("objects/") ? 13 * 3600 : 120
+            try fm.setAttributes([.modificationDate: Date().addingTimeInterval(-age)], ofItemAtPath: git(name).path)
+        }
+        // Git's own, now: one of a ref just taken, housekeeping that has run for two minutes, and the owner's commit in an editor.
+        _ = try l.ws.addWorktree(key: "ACME-12")
+        let held = ["refs/heads/item/ACME-12.lock", "objects/pack/multi-pack-index.lock", "index.lock"]
+        try fm.createDirectory(at: git("objects/pack"), withIntermediateDirectories: true)
+        for name in held { try Data().write(to: git(name)) }
+        for name in held.dropFirst() { try fm.setAttributes([.modificationDate: Date().addingTimeInterval(-120)], ofItemAtPath: git(name).path) }
+
+        await l.world.orchestrator.sweepNow(company: l.company)
+        for name in old { #expect(!fm.fileExists(atPath: git(name).path), "\(name)") }
+        for name in held { #expect(fm.fileExists(atPath: git(name).path), "\(name)") }
+        for key in locks.keys {
+            #expect(!fm.fileExists(atPath: l.ws.worktreePath(key: key).path), "\(key)")
+            #expect(try GitFixture.plainGit(["show", "item/\(key):left.txt"], in: l.ws.root) == "work", "\(key)")
+        }
+    }
+
     @Test func hotPathListCapMatchesValidation() throws {
         let l = try L()
         try l.store.setHotPaths((0..<100).map { "dir\($0)/**" })

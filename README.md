@@ -538,8 +538,8 @@ Switching a company back to Sandboxed does not rule out a process an earlier Wor
 - read `/Volumes`;
 - read or delete your backup targets and the WAL replica folder;
 - write outside its own places in the workspace: the item turn's worktree, or the agent's lab, plus its home (with its
-  own cache inside) and its notes file. `.brahma/cache` and the other engine-owned parts of `.brahma`, and git's
-  config, hooks, `info/` and `main` ref, are write-denied;
+  own cache inside) and its notes file. `.brahma/cache` and the other engine-owned parts of `.brahma`, git's config,
+  hooks and `info/`, and every branch but the item's own (`item/<KEY>`) are write-denied;
 - reach hosts outside its allowlist: Bash's network is limited by Claude Code's own sandbox network allowlist
   (`sandbox.network.allowedDomains`), set from the company's Bash list plus the agent's granted domains. Turns do not go
   through Brahma's egress proxy. WebFetch has its own list. Anthropic's domains are never allowed. Listening on loopback

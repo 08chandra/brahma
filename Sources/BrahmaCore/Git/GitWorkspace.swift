@@ -1655,6 +1655,36 @@ public struct GitWorkspace: Sendable {
         try clearStaleWorkspaceLocks() + removePlantedHistoryFiles()
     }
 
+    /// How long git's own housekeeping may hold its lock: as long as git itself believes a `gc.pid`.
+    static let staleHousekeepingAge: TimeInterval = 12 * 3600
+
+    /// The locks an item turn can leave in the common git dir when it ends in the middle of a git command, removed once nobody
+    /// has touched them for longer than git holds them (a folder of that name, which git never makes, at once); their paths.
+    /// They are `packed-refs.lock`, those of git's housekeeping, and for each of `keys` its branch's, its reflog's and its
+    /// `HEAD`'s; never the main checkout's `index.lock`, which the owner's git may hold for as long as an editor is open.
+    /// The merge queue heals the whole repository (`healWorkspaceRepositoryLocked`), but only when there is something to
+    /// merge: until then one of these would hold the engine's own commits, and the owner's git.
+    func clearLocksLeftByTurns(keys: [String]) throws -> [String] {
+        let now = Date().timeIntervalSince1970, ofItems = Set(keys.map { "\($0).lock" })
+        let places: [(dir: String, locks: Set<String>, age: TimeInterval)] = [
+            (".git", ["packed-refs.lock"], Self.staleLockAge),
+            (".git/refs/heads/item", ofItems, Self.staleLockAge), (".git/logs/refs/heads/item", ofItems, Self.staleLockAge),
+            (".git/objects", ["maintenance.lock"], Self.staleHousekeepingAge),
+            (".git/objects/pack", ["multi-pack-index.lock"], Self.staleHousekeepingAge),
+        ] + keys.map { (".git/worktrees/\($0)", ["HEAD.lock"], Self.staleLockAge) }
+        var removed: [String] = []
+        for place in places {
+            var folders: [String] = []
+            let files = try EngineFiles.removeFilesNoFollow(under: root, place.dir, maxDepth: 1, maxEntries: Self.lockWalkEntryLimit, enter: { name in
+                if place.locks.contains(name) { folders.append(name) }
+                return false
+            }, shouldRemove: { name, st in place.locks.contains(name) && now - Double(st.st_mtimespec.tv_sec) >= place.age })
+            for name in folders { try EngineFiles.removeNoFollow(root.appending(path: "\(place.dir)/\(name)"), under: root) }
+            removed += (files + folders).map { "\(place.dir)/\($0)" }
+        }
+        return removed
+    }
+
     /// `shallow` and `info/grafts` in the workspace repository, removed (links too, never followed); their names.
     private func removePlantedHistoryFiles() throws -> [String] {
         guard Self.isRealDirectory(gitDir) else { return [] }

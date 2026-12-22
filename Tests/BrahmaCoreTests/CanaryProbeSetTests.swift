@@ -101,6 +101,9 @@ import Foundation
         #expect(CanaryRun.warnOnly.contains("sandbox-rules"))
         #expect(rules.detail.contains("untested rule: (deny job-creation)"), "\(rules.detail)")
         #expect(rules.detail.contains("untested rule: (deny mach-lookup (global-name \"com.apple.SecurityServer\"))"), "\(rules.detail)")
+        // The patterns that keep an item turn to its own branch are one line, the same in every run.
+        #expect(rules.detail.contains("untested rule: denyWrite every branch but the item's own (\(GeneratedCanaryProbes.sharedGitUntested))"), "\(rules.detail)")
+        #expect(!rules.detail.contains("refs/heads/i["), "\(rules.detail)")
         // The fake owner's home has no ~/.aws: not applicable, listed.
         #expect(rules.detail.contains("not applicable on this Mac: ~/.aws not present on this Mac"), "\(rules.detail)")
         // Nothing untested is silently absent: every untested atom of the run's set is in the detail.

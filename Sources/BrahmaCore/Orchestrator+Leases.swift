@@ -77,6 +77,12 @@ extension Orchestrator {
             let git = store.gitWorkspace(root: ws, companyId: companyId)
             let items: [(key: String, path: URL)]
             do { items = try git.itemWorktrees() } catch { self.log("worktree sweep failed: \(error)"); return }
+            // First what would hold the engine's commits below at every sweep: git's locks that an ended turn left behind.
+            guard !self.stoppedNow else { return }
+            do {
+                let left = try git.clearLocksLeftByTurns(keys: items.map(\.key))
+                if !left.isEmpty { self.log("removed git locks that were left behind in \(company.name): \(left.joined(separator: ", "))") }
+            } catch { self.log("git locks left behind in \(company.name) could not be removed: \(error)") }
             // Only registered `item/<KEY>` worktrees; engine checkouts (".preview", ".merge", ...) are never listed. One
             // item that cannot be decided (busy lock, unreadable lease) is skipped; the others are still swept.
             for (key, _) in items {
