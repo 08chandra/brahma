@@ -45,6 +45,11 @@
   in `git reflog` then. Brahma no longer moves the branch you are on, and it leaves a checkout that is not on main alone.
 - **Approved work could wait without a word.** Something staged in the main checkout, a half-done merge, or a file that was only
   touched stopped it from landing, and nothing said so. A touched file no longer matters, and Brahma tells you about the rest.
+- **Uncommitted work could leave the main checkout without a word.** Brahma saves what is not committed there under a ref, puts the
+  checkout back to main and asks you about it. With a hundred new files or more the question could be too long to be filed, and
+  when git could not write one of the files it was not asked either: the work was saved, but nothing named the place. Brahma now
+  asks first, and takes nothing out when it cannot ask. If you miss files from before, `git for-each-ref refs/brahma/quarantine/`
+  in the company's folder lists all that was saved.
 
 ## Known limits
 
