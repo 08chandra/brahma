@@ -306,7 +306,7 @@ public enum ClaudeSettingsCompiler {
         return others("item", in: heads) + ["\(heads)item?*"] + others(key, in: "\(heads)item/")
             + ["\(own)\(anyBut(UInt8(ascii: ".")))*", "\(own).\(anyBut(UInt8(ascii: "l")))*"]
             // The top of the git dir but for `logs`, `objects`, `refs`, `worktrees` and what begins with a `p`.
-            + ["\(git)/[ -km-nqs-vx-~\(everyScript)]*", "\(git)/packed-refs.new", "\(git)/or*", "\(git)/re\(anyBut(UInt8(ascii: "f")))*",
+            + ["\(git)/[\u{1}-km-nqs-vx-\u{7F}\(everyScript)]*", "\(git)/packed-refs.new", "\(git)/or*", "\(git)/rr*", "\(git)/re\(anyBut(UInt8(ascii: "f")))*",
                "\(git)/refs/\(anyBut(UInt8(ascii: "h")))*", "\(git)/logs/\(anyBut(UInt8(ascii: "r")))*"]
     }
 
@@ -321,11 +321,11 @@ public enum ClaudeSettingsCompiler {
         func s(_ c: UInt8) -> String { String(UnicodeScalar(c)) }
         let others: String
         switch c {
-        case UInt8(ascii: "-"): others = " -,/-~."
-        case UInt8(ascii: "."): others = "- -,/-~"
+        case UInt8(ascii: "-"): others = "\u{1}-,/-\u{7F}."
+        case UInt8(ascii: "."): others = "-\u{1}-,/-\u{7F}"
         case UInt8(ascii: "A")...UInt8(ascii: "Z"):
-            others = " -\(s(c - 1))\(c == UInt8(ascii: "Z") ? "" : "\(s(c + 1))-Z")[-\(s(c + 31))\(s(c + 33))-~"
-        default: others = " -\(s(c - 1))\(s(c + 1))-~"
+            others = "\u{1}-\(s(c - 1))\(c == UInt8(ascii: "Z") ? "" : "\(s(c + 1))-Z")[-\(s(c + 31))\(s(c + 33))-\u{7F}"
+        default: others = "\u{1}-\(s(c - 1))\(s(c + 1))-\u{7F}"
         }
         return "[\(others)\(everyScript)]"
     }

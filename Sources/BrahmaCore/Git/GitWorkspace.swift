@@ -1641,6 +1641,12 @@ public struct GitWorkspace: Sendable {
     /// A git lock file nobody has touched for this long is left behind, not held: git holds its locks for milliseconds.
     static let staleLockAge: TimeInterval = 60
 
+    /// Whether a lock file with this `lstat` is left behind: last touched `age` ago or longer, or dated as far ahead of now, which
+    /// git does with no lock it holds.
+    static func isLeft(_ st: stat, age: TimeInterval) -> Bool {
+        abs(Date().timeIntervalSince1970 - Double(st.st_mtimespec.tv_sec) - Double(st.st_mtimespec.tv_nsec) / 1e9) >= age
+    }
+
     /// What the merge-queue self-heal reports when it fetched objects of `main`'s history back into the workspace.
     static let restoredHistoryNote = "objects of main's history that were missing (restored from Brahma's merge repository)"
 
@@ -1649,40 +1655,62 @@ public struct GitWorkspace: Sendable {
     /// the owner's alert.
     /// - every `*.lock` file in the common git dir (`objects` aside) nobody has touched for `staleLockAge` (a younger one is
     ///   left alone: git may be using it; the step that needs it then fails as the company's fault and is retried);
-    /// - a planted `shallow` (the engine never makes a shallow repository; merges need full history) and `info/grafts`.
+    /// - a planted `shallow` (the engine never makes a shallow repository; merges need full history) and `info/grafts`;
+    /// - first, the folders of `reopenSharedFolders`, for git and for the rest of this.
     /// Nothing is followed through a link; a link in the way is removed as the file it stands for.
     func healWorkspaceRepositoryLocked() throws -> [String] {
-        try clearStaleWorkspaceLocks() + removePlantedHistoryFiles()
+        try reopenSharedFolders().reopened + clearStaleWorkspaceLocks() + removePlantedHistoryFiles()
+    }
+
+    /// The folders of the common git dir that a turn in a worktree writes in, and those above them, given back to this user where
+    /// they are closed to it (`EngineFiles.reopen`): the engine's git and the owner's need them, and git leaves a worktree out of
+    /// its list when it cannot read the folder of its record. Their paths relative to the git dir, and what stays closed.
+    func reopenSharedFolders() -> (reopened: [String], stuck: [UnsafeEngineFile]) {
+        guard Self.isRealDirectory(gitDir) else { return ([], []) }
+        var reopened: [String] = [], stuck: [UnsafeEngineFile] = []
+        for dir in ["refs/heads/item", "logs/refs/heads/item", "objects/info", "objects/pack", "worktrees"] {
+            Self.collect(&stuck, dir) {
+                reopened += try EngineFiles.reopen(under: root, ".git/\(dir)", inside: dir == "worktrees").map { PathBytes.dropping($0, prefix: ".git/") ?? $0 }
+            }
+        }
+        return (reopened, stuck)
+    }
+
+    /// Runs `body` for `place`; what it throws joins `problems`, and the caller goes on with the next place.
+    private static func collect(_ problems: inout [UnsafeEngineFile], _ place: String, _ body: () throws -> Void) {
+        do { try body() } catch let problem as UnsafeEngineFile { problems.append(problem) } catch {
+            problems.append(UnsafeEngineFile(path: place, problem: "\(error)"))
+        }
     }
 
     /// How long git's own housekeeping may hold its lock: as long as git itself believes a `gc.pid`.
     static let staleHousekeepingAge: TimeInterval = 12 * 3600
 
     /// The locks an item turn can leave in the common git dir when it ends in the middle of a git command, removed once nobody
-    /// has touched them for longer than git holds them (a folder of that name, which git never makes, at once); their paths.
-    /// They are `packed-refs.lock`, those of git's housekeeping, and for each of `keys` its branch's, its reflog's and its
-    /// `HEAD`'s; never the main checkout's `index.lock`, which the owner's git may hold for as long as an editor is open.
+    /// has touched them for longer than git holds them (`isLeft`; a folder of that name, which git never makes, at once): their
+    /// paths, and those that are still there, with why. Each is asked for by its name, as git does, and one that stays keeps
+    /// none of the others. They are `packed-refs.lock`, those of git's housekeeping, and for each of `keys` its branch's, its
+    /// reflog's and its `HEAD`'s; never the main checkout's `index.lock`, which the owner's git may hold for as long as an
+    /// editor is open.
     /// The merge queue heals the whole repository (`healWorkspaceRepositoryLocked`), but only when there is something to
     /// merge: until then one of these would hold the engine's own commits, and the owner's git.
-    func clearLocksLeftByTurns(keys: [String]) throws -> [String] {
-        let now = Date().timeIntervalSince1970, ofItems = Set(keys.map { "\($0).lock" })
-        let places: [(dir: String, locks: Set<String>, age: TimeInterval)] = [
-            (".git", ["packed-refs.lock"], Self.staleLockAge),
-            (".git/refs/heads/item", ofItems, Self.staleLockAge), (".git/logs/refs/heads/item", ofItems, Self.staleLockAge),
-            (".git/objects", ["maintenance.lock"], Self.staleHousekeepingAge),
-            (".git/objects/pack", ["multi-pack-index.lock"], Self.staleHousekeepingAge),
-        ] + keys.map { (".git/worktrees/\($0)", ["HEAD.lock"], Self.staleLockAge) }
-        var removed: [String] = []
-        for place in places {
-            var folders: [String] = []
-            let files = try EngineFiles.removeFilesNoFollow(under: root, place.dir, maxDepth: 1, maxEntries: Self.lockWalkEntryLimit, enter: { name in
-                if place.locks.contains(name) { folders.append(name) }
-                return false
-            }, shouldRemove: { name, st in place.locks.contains(name) && now - Double(st.st_mtimespec.tv_sec) >= place.age })
-            for name in folders { try EngineFiles.removeNoFollow(root.appending(path: "\(place.dir)/\(name)"), under: root) }
-            removed += (files + folders).map { "\(place.dir)/\($0)" }
+    func clearLocksLeftByTurns(keys: [String]) -> (removed: [String], stuck: [UnsafeEngineFile]) {
+        guard Self.isRealDirectory(gitDir) else { return ([], []) }
+        let housekeeping = ["objects/maintenance.lock", "objects/info/commit-graph.lock", "objects/pack/multi-pack-index.lock"]
+        let ofItems = keys.flatMap { ["refs/heads/item/\($0).lock", "logs/refs/heads/item/\($0).lock", "worktrees/\($0)/HEAD.lock"] }
+        var removed: [String] = [], stuck: [UnsafeEngineFile] = []
+        for (names, age) in [(["packed-refs.lock"] + ofItems, Self.staleLockAge), (housekeeping, Self.staleHousekeepingAge)] {
+            for name in names {
+                Self.collect(&stuck, name) {
+                    switch try EngineFiles.removeLeft(".git/\(name)", under: root, if: { $0.st_mode & S_IFMT == S_IFDIR || Self.isLeft($0, age: age) }) {
+                    case .removed: removed.append(name)
+                    case .missing: break
+                    case .blocked(let problem): throw problem
+                    }
+                }
+            }
         }
-        return removed
+        return (removed, stuck)
     }
 
     /// `shallow` and `info/grafts` in the workspace repository, removed (links too, never followed); their names.
@@ -1704,23 +1732,21 @@ public struct GitWorkspace: Sendable {
     }
 
     /// Removes every `*.lock` file under the workspace's common git dir (`objects` aside, no link followed, at most 16 levels
-    /// deep) that nobody has touched for `staleLockAge`; the paths removed, relative to the git dir.
+    /// deep) that is left behind (`isLeft`); the paths removed, relative to the git dir.
     private func clearStaleWorkspaceLocks() throws -> [String] {
         guard Self.isRealDirectory(gitDir) else { return [] }
-        let now = Date().timeIntervalSince1970
         // Descriptor-relative (`EngineFiles.removeFilesNoFollow`): every directory is opened by name in its parent's
         // descriptor with `O_NOFOLLOW` and every lock unlinked relative to its own directory's descriptor, so a directory
         // swapped for a link mid-walk is never followed. Bounded in depth and in entries looked at.
-        return try EngineFiles.removeFilesNoFollow(under: root, ".git", maxDepth: 16, maxEntries: Self.lockWalkEntryLimit,
+        return try EngineFiles.removeFilesNoFollow(under: root, ".git", maxDepth: 16, maxEntries: Self.lockWalkEntryLimit, unlocking: true,
                                                    enter: { relative in
             guard relative != "objects" else { return false }
             healProbe?(relative)
             return true
         }, shouldRemove: { relative, st in
             let type = st.st_mode & S_IFMT
-            guard relative.hasSuffix(".lock"), type == S_IFREG || type == S_IFLNK else { return false }
-            let touched = Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1e9
-            return now - touched >= Self.staleLockAge
+            // (On a disk that ignores case, git meets such a name in any case.)
+            return relative.lowercased().hasSuffix(".lock") && (type == S_IFREG || type == S_IFLNK) && Self.isLeft(st, age: Self.staleLockAge)
         })
     }
 

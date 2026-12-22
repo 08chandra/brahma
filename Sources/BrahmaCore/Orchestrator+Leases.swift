@@ -75,14 +75,19 @@ extension Orchestrator {
         guard FileManager.default.fileExists(atPath: ws.appending(path: ".git").path) else { return }
         await blocking.run {
             let git = store.gitWorkspace(root: ws, companyId: companyId)
+            guard !self.stoppedNow else { return }
+            // First what would hold git at every sweep, the listing too: its folders closed to this user, and its locks that an
+            // ended turn left behind. The owner hears of what stays.
+            var (mended, stuck) = git.reopenSharedFolders()
+            defer {
+                if !mended.isEmpty { self.log("git folders reopened or left locks removed in \(company.name): \(mended.joined(separator: ", "))") }
+                store.noteGitLeftovers(stuck, company: company, now: self.clock())
+            }
             let items: [(key: String, path: URL)]
             do { items = try git.itemWorktrees() } catch { self.log("worktree sweep failed: \(error)"); return }
-            // First what would hold the engine's commits below at every sweep: git's locks that an ended turn left behind.
-            guard !self.stoppedNow else { return }
-            do {
-                let left = try git.clearLocksLeftByTurns(keys: items.map(\.key))
-                if !left.isEmpty { self.log("removed git locks that were left behind in \(company.name): \(left.joined(separator: ", "))") }
-            } catch { self.log("git locks left behind in \(company.name) could not be removed: \(error)") }
+            let locks = git.clearLocksLeftByTurns(keys: items.map(\.key))
+            mended += locks.removed
+            stuck += locks.stuck
             // Only registered `item/<KEY>` worktrees; engine checkouts (".preview", ".merge", ...) are never listed. One
             // item that cannot be decided (busy lock, unreadable lease) is skipped; the others are still swept.
             for (key, _) in items {

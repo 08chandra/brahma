@@ -2567,6 +2567,30 @@ import Foundation
         #expect(!FileManager.default.fileExists(atPath: lock.path)); #expect(!FileManager.default.fileExists(atPath: branchLock.path))
     }
 
+    /// What keeps a left lock from being removed holds no merge: its date, its flags, its access list, the case of its name, or the
+    /// folder it lies in.
+    @Test func selfHealRemovesALeftLockWhateverKeepsIt() throws {
+        let b = try Behind()
+        let verified = try b.f.git(["rev-parse", "refs/heads/item/K-1"])
+        try b.f.git(["update-ref", "refs/heads/main", try b.f.git(["rev-parse", "\(verified)^"])])
+        try b.f.git(["reset", "-q", "--hard"])
+        let base = try b.f.git(["rev-parse", "refs/heads/main"])
+        func git(_ name: String) -> URL { b.f.root.appending(path: ".git/\(name)") }
+        let left: [(name: String, ago: TimeInterval)] = [("refs/heads/main.lock", -72 * 365 * 86400), ("HEAD.LOCK", 120), ("packed-refs.lock", 120), ("refs/heads/item/K-1.lock", 120)]
+        for (name, ago) in left { try Data().write(to: git(name)); Kept.date(git(name), ago: ago) }
+        Kept.flag(git("HEAD.LOCK"), UF_IMMUTABLE)
+        try Kept.deny(git("packed-refs.lock"), "delete,readattr")
+        #expect(chmod(git("refs/heads/item").path, 0o500) == 0)
+        defer { for name in left.map(\.name) + ["refs/heads/item"] { Kept.release(git(name)) } }
+        var reported: [String] = []
+        #expect(throws: Never.self) {
+            let outcome = try b.ws.landVerified(key: "K-1", verified: verified, expectedMain: base, recordPending: { _ in }, tamper: { reported += $0 })
+            #expect(outcome == .fastForwarded(mainHead: verified))
+        }
+        #expect(Set(reported) == Set(left.map(\.name) + ["refs/heads/item"]), "\(reported)")
+        for (name, _) in left { #expect(!Kept.isThere(git(name)), "\(name)") }
+    }
+
     /// H1: the merge queue's self-heal works on descriptors only. A directory its lock walk is about to enter, or `info` right
     /// before `info/grafts` goes, is swapped for a link to an outside directory: nothing there is removed.
     @Test func selfHealNeverFollowsADirectorySwappedForALink() throws {

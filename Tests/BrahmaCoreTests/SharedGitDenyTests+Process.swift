@@ -44,7 +44,8 @@ struct SharedGitDenyProcessTests {
     /// Every character a key (`SandboxScope.forTurn`) or a name of git's here can have, against every other one.
     @Test func aCharacterClassLeavesOutThatCharacterOnly() throws {
         let root = try SeatbeltRunnerTests.homeDir(); defer { SeatbeltRunnerTests.remove(root) }
-        let names = (0x21...0x7E).map { String(UnicodeScalar(UInt8($0))) }.filter { $0 != "/" } + ["码", "ж", "한", "ไ", "😀"]
+        // (Read line by line below.)
+        let names = (0x01...0x7F).map { String(UnicodeScalar(UInt8($0))) }.filter { $0 != "/" && $0 != "\n" } + ["码", "ж", "한", "ไ", "😀"]
         try Data(names.map { $0 + "~\n" }.joined().utf8).write(to: root.appending(path: "names"))
         let characters = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-.".utf8)
         var rules: [String] = []
@@ -120,7 +121,8 @@ struct SharedGitDenyProcessTests {
                       "gc.log", "MERGE_MSG", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge/x", "rebase-apply/x", "sequencer/x", "BISECT_LOG",
                       "refs/heads/main.lock", "refs/heads/develop.lock", "refs/heads/item/ACME-2.lock", "refs/heads/item/ACME-13.lock",
                       "refs/heads/item.lock", "refs/brahma/x", "refs/tags.lock", "logs/HEAD.lock", "logs/refs/heads/develop",
-                      "logs/refs/heads/item/ACME-13", "logs/refs/heads/main.lock", "worktrees/ACME-2/HEAD.lock"]
+                      "logs/refs/heads/item/ACME-13", "logs/refs/heads/main.lock", "worktrees/ACME-2/HEAD.lock", "rr-cache/x"]
+            + ["", "refs/", "refs/heads/", "refs/heads/i", "refs/heads/item/", "refs/heads/item/\(key)", "logs/"].flatMap { ["\($0)\u{1}", "\($0)\u{1F}x", "\($0)\u{7F}"] }
         let open = ["packed-refs.lock", "refs/heads/item/\(key).lock", "logs/refs/heads/item/\(key)", "worktrees/\(key)/index.lock", "objects/maintenance.lock"]
         let made = try run("""
             cd '\(common)' && for f in \(words(closed + open)); do case "$f" in */*) mkdir -p "${f%/*}" 2>/dev/null;; esac; true 2>/dev/null >> "$f" && echo "$f"; done; true
