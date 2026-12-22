@@ -21,10 +21,14 @@
 
 ## What was wrong before
 
-- **Git without input could report success.** This happened when the engine was at its limit of open files. Nothing was ever
-  committed or landed unverified. But in one place Brahma could take the main checkout for clean and reset it without first
-  saving uncommitted work, and a shared file could be pinned as an empty one. The engine had to be within one open file of its
-  limit at that very moment. We know of no case where it happened.
+- **Git without input could report success.** This happened when the engine was at its limit of open files. Through this,
+  nothing was ever committed or landed unverified. But in one place Brahma could take the main checkout for clean and reset it
+  without first saving uncommitted work, and a shared file could be pinned as an empty one. The engine had to be within one open
+  file of its limit at that very moment. We know of no case where it happened.
+- **A change could be judged by its own check scripts.** Before a change goes onto main, Brahma runs the company's main check
+  with the scripts that the check names as they are on main, so that a change cannot weaken what judges it. When git failed just
+  as Brahma read those scripts, the check ran with the change's own versions, and a weakened script could have let that change
+  onto main. We know of no case. Now the merge waits, and Brahma tries again.
 - **A restore after an interrupted one could miss entries.** When a restore was cut off, what it left beside its working copy
   could be read into the next one, which then came out with older content and still passed its check. A restore that did not
   finish also looked finished. Now Brahma stays stopped, says so, and shows the command that repeats it. `brahma resume`
@@ -34,17 +38,29 @@
 - **Deeply nested data from an agent could stop the engine.** Less than a kilobyte of it was enough. Brahma now refuses such
   data unread. A turn that sends it ends as failed, its session counts as one that read outside content, and after three failed
   turns in a row the agent waits for you.
-
 - **An agent's change could bring Brahma's own folder into main.** Files that an item committed under `.brahma` were landed with
   it, and git would have run a hook among them as you. Brahma now sends such a change back, and git's hooks are in
-  `.git/hooks/brahma`, where no change can bring a file. If your main has Brahma's folder already, Brahma tells you, and one
-  command takes it out: `brahma merge take-out <company>`. Your own work in the main checkout stays as it is. Work that you had
-  only staged is no longer lost when Brahma puts main back: the notice names the ref that keeps it.
+  `.git/hooks/brahma`, where no change can bring a file. If your main has Brahma's folder already, Brahma tells you, and other
+  changes are sent back until it is out. One command takes it out: `brahma merge take-out <company>`. Your own work in the main
+  checkout stays as it is. If the company lands its work by pull requests, the command moves nothing, and prints the line that
+  pushes the mended commit to a branch. Add a commit or a saved ref at the end only when Brahma's message names one:
+  `brahma merge take-out <company> <ref>`. When Brahma names files that it left in its folder, do not run them. Look at each, and
+  delete what neither you nor Brahma put there.
+- **Your own files in the main checkout could be deleted.** When Brahma found uncommitted work there, it saved it and reset the
+  checkout. That also deleted files it had not saved: one that it had no right to read, for instance, or one that only an
+  uncommitted `.gitignore` named. Work that you had only staged could be lost too. Brahma now deletes only what it has saved, and
+  tells you the ref. If it cannot save a file, it leaves the checkout as it is, the company's merges wait, and an alert names the
+  file and says what to do. Two cases are still open: see the known limits.
+- **Adopting another main could take merged work out without a word.** `brahma merge adopt-main <company> <commit>` sets main to
+  exactly that commit. Merged work that it does not contain then left main, and nothing said so. Brahma now keeps that work under
+  a ref, and tells you the ref and the way back.
 - **Putting main back could move another branch of yours.** After a commit on main that was not Brahma's, Brahma puts main back
   and resets the main checkout. Whoever switched branches in that second had the other branch reset too: its commits were only
   in `git reflog` then. Brahma no longer moves the branch you are on, and it leaves a checkout that is not on main alone.
 - **Approved work could wait without a word.** Something staged in the main checkout, a half-done merge, or a file that was only
   touched stopped it from landing, and nothing said so. A touched file no longer matters, and Brahma tells you about the rest.
+- **A name in an alert could wake an agent.** A title or a file name with `@` and an agent's name in it, quoted in an alert or in
+  a question, also went to that agent as a message of Brahma's. Alerts and questions now reach only the one they are meant for.
 - **Uncommitted work could leave the main checkout without a word.** Brahma saves what is not committed there under a ref, puts the
   checkout back to main and asks you about it. With a hundred new files or more the question could be too long to be filed, and
   when git could not write one of the files it was not asked either: the work was saved, but nothing named the place. Brahma now
@@ -60,9 +76,16 @@
   `--latest` takes the newest copy that the older Brahma can open. Restored data comes back stopped: no agent runs until that
   `resume`. The restore also sets the machine-wide lab mark, so no new lab commit counts as clean until you have checked the
   labs and run the same with `lab clear-taint --machine-wide`. What was done since the update is not in it. Nothing is
-  deleted: the newer data is kept beside it as `brahma.sqlite.pre-restore-<time>`. The older Brahma has git run the hooks in a
-  company's `.brahma/hooks` again, so look there first and delete what you did not put there. It may also say once that a
-  repository has settings it does not run git with (`core.hookspath`); its own start puts that right.
+  deleted: the newer data is kept beside it as `brahma.sqlite.pre-restore-<time>`. The older Brahma follows its older
+  rules again: nothing under "What was wrong before" is corrected there, so return to the newer one when you can. It has git run
+  the hooks in a company's `.brahma/hooks` again: look there before you start it, and delete what you did not put there. It may
+  also say once that a repository has settings it does not run git with (`core.hookspath`); its own start puts that right.
+- **Edits in the main checkout.** An edit to a file there that you save just while Brahma is moving uncommitted work out can be
+  lost. Do your own work in a folder of its own (`git worktree add <folder> <branch>`). If an edit is missing, save it from your
+  editor again.
+- **Files that git ignores in the main checkout,** such as `.env`. When main brings a file of the same name, that one replaces
+  yours: as approved work lands, and as Brahma resets the checkout to main. Brahma keeps no copy of yours, so keep one outside
+  that folder.
 - **Two copies of Brahma.** When the login service names another copy of Brahma, is turned off, and no engine is running,
   opening this app starts this app's engine before you have answered which one to use. The copy of your data made before the
   update is the way back (see above).
@@ -70,10 +93,12 @@
 - **A locked or sleeping Mac:** agents stop while it sleeps. On your own Claude subscription they also wait after 30 minutes
   without you, unless you allowed it for the company.
 - **The cost of a turn stopped for deeply nested data is not booked.** It is missing from the company's spending.
+  Only an Ultra turn is charged all the same: its full cap.
 - **A turn that keeps failing for another reason** is tried again without end, at most half an hour apart, and without
   a notice.
 - **Not yet seen on a real Mac by us:** the steps in your checklist, above all the Keychain's questions and the logout.
 
 ## Tests
 
-The engine service's tests were run ten times in a row on the final version: **[to be filled in] of 10 passed**.
+The engine service's tests were run ten times in a row: **10 of 10 passed**. Corrections followed in other parts of Brahma, none
+in the engine service's own code. On the final version they were run again: **[to be filled in] passed**.

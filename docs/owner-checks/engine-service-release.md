@@ -27,12 +27,14 @@ Remove**, or `brahma engine uninstall`), quit Brahma and stop its engine, put th
 `--latest` takes the newest copy that the older Brahma can open. Restored data comes back stopped: no agent runs until that
 `resume`. The restore also sets the machine-wide lab mark, so no new lab commit counts as clean until you have checked the
 labs and run the same with `lab clear-taint --machine-wide`. What was done since the update is not in it. Nothing is deleted:
-the newer data is kept beside it as `brahma.sqlite.pre-restore-<time>`.
+the newer data is kept beside it as `brahma.sqlite.pre-restore-<time>`. The older Brahma follows its older rules again: read
+"Going back to an older version" in the [release notes](../release-notes/engine-service.md) before you start it.
 
 ## B. Two test runs you will notice
 
-They use made-up data in a temporary folder and a stand-in for Claude. They do not touch your data, your Keychain or your
-Claude plan. Open Terminal, go to the Brahma source folder of this release, and leave the Mac alone while the first one runs.
+They use made-up data in a temporary folder and a stand-in for Claude. They do not touch your data, your stored secrets or your
+Claude plan. Brahma's sandbox check may run by itself meanwhile, with its dummy files (step 11). Open Terminal, go to the Brahma
+source folder of this release, and leave the Mac alone while the first one runs.
 
 | | Do this | You should see |
 | --- | --- | --- |
@@ -53,15 +55,16 @@ engine and `Brahma` is the app.
 | 8 | Press **Load secrets**, and **Allow** each time. | One question for each secret and each phone-alert credential for `brahma`, then one for each secret for `Brahma`. The message goes away. |
 | 9 | In **Settings › Engine** press **Install**, if it is offered. | It says that the engine is running. macOS may say that a background item was added. |
 | 10 | In a new Terminal window enter the line below this table. Keep this window open until the end. Then enter `brahma engine status`. | `installed: loaded (dev.brahma.engine)` and `running: pid` with a number. |
-| 11 | Enter `brahma engine restart`, then give an agent something to do. | No question, and the agent works. |
-| 12 | In the app save a new secret, for instance `CHECK_KEY` with any text. If you use phone alerts, press **Send test** there. | No question, nothing on hold. The test alert arrives. |
-| 13 | Enter `brahma canary run`. It uses a little of your Claude plan. | Every line passes, and no window asks you anything. Companies with the Sandboxed profile wait until this has passed once. |
+| 11 | Enter `brahma canary run`. It uses a little of your Claude plan. For the check it puts small dummy files into your home folder and into folders such as `~/.ssh`, and takes them away again. | The last line begins with `sandbox canary passed`, and no window asks you anything. Companies with the Sandboxed profile (the default) wait until this has passed once. |
+| 12 | Enter `brahma engine restart`, then give an agent something to do. If you have no company yet, make one first. | No question, and the agent works. |
+| 13 | In the app save a new secret, for instance `CHECK_KEY` with any text. If you use phone alerts, press **Send test** there. | No question, nothing on hold. The test alert arrives. |
 
 ```
 brahma() { /Applications/Brahma.app/Contents/Helpers/brahma "$@"; }
 ```
 
-If step 13 says that there is no probe file, or no probes, write some with `brahma canary edit` and run it again.
+If step 11 says `did not pass`, enter it once more. If it says so again, send all of its lines. That there is no owner probe file
+is fine: the file is optional.
 
 ## D. Quitting, crashing and sleeping
 
@@ -72,30 +75,33 @@ agent does, `brahma engine status` whether the engine runs. If an agent does not
 | --- | --- | --- |
 | 14 | Press **⌘Q**. Open Brahma again, then right-click its Dock icon and choose **Quit**. | Both times it closes at once and asks nothing. The engine keeps its number (`pid`), and the agent goes on. |
 | 15 | Open Brahma. Open the **Brahma** menu at the top left, hold **⌥** and click **Quit Brahma**. Then click **Cancel**. | The question "Stop the engine and quit?", with what is running. After Cancel the agent goes on. |
-| 16 | Click Brahma's icon in the menu bar, choose **Stop Engine and Quit**, and click **Stop and Quit**. After a minute enter `brahma engine status`. | Brahma closes within about 15 seconds. The status says `running: no`, and the agent's last turn says `interrupted`. |
+| 16 | Click Brahma's icon in the menu bar, choose **Stop Engine and Quit**, and click **Stop and Quit**. After a minute enter `brahma engine status` and `brahma status`. | Brahma closes within about 15 seconds. The first says `running: no`, the second `last turn: interrupted` for the agent. |
 | 17 | Open Brahma. | The engine starts and the agent takes up its work. The app may offer **Load secrets**; you can leave it. |
 | 18 | Enter `brahma engine stop`. Leave the app open for a minute. Then press **Start** in **Settings › Engine**. | The engine stays stopped until you press Start. |
 | 19 | Enter `brahma engine status` and then `kill -9` with the number it shows after `pid`. Use that number only. | Within about 15 seconds the engine runs again with another number, and the app says so. |
 | 20 | With the agent busy, press **Restart** in **Settings › Engine** and choose **Wait**. Close the lid for ten minutes. | After you open it, Brahma still waits for the agent, or the agent has finished and the engine has restarted. The wait must not have run out while the Mac slept. |
-| 21 | Quit Brahma. Copy `Brahma.app` from Applications into your workspaces folder `~/Brahma` and open that copy. Then quit it, put **that copy** in the Trash, and open the one in Applications. | The copy says that Brahma must be opened from Applications. The engine keeps its number the whole time. |
+| 21 | With no agent busy, quit Brahma. Copy `Brahma.app` from Applications into your workspaces folder `~/Brahma` and open that copy. There, in **Settings › Engine**, press **Use this app's engine**. Then quit it, put **that copy** in the Trash, and open the one in Applications. | After the press a red line says that the program is inside the workspaces folder, and to copy Brahma.app to /Applications and open it from there. The engine keeps its number the whole time. |
 
 ## E. Two unusual situations
 
 | | Do this | You should see |
 | --- | --- | --- |
-| 22 | Only if you have a file `~/.zshrc`, and with no agent busy. Enter the first line below. Then enter the second line **in the same window**: it puts your file back. | The status says `tools PATH: saved from an earlier start`, and the engine runs. The last line of the second command is `file is back`. |
+| 22 | Only if you have a file `~/.zshrc`, and with no agent busy. Enter the first line below and wait about 20 seconds. Then, whatever it printed, enter the second line **in the same window**: it puts your file back. | The status says `engine: running`, and a line begins with `tools PATH: saved from an earlier start`. The second line prints `file is back`. |
 | 23 | Enter `security lock-keychain login.keychain-db`, then `brahma engine status`. Then enter `security unlock-keychain login.keychain-db` and your login password. | The status answers, and says so if there is something it cannot read. Brahma opens no window. Other apps may ask for your password while it is locked. |
 
-First line of step 22 (it keeps a copy of your file, puts a line that fails at the top, and restarts the engine):
+First line of step 22 (it keeps a copy of your file, puts a line that fails at the top, restarts the engine, and asks for the
+status once the engine is up). If it prints nothing at all, there is a copy from an earlier try: enter the second line, then this
+one again.
 
 ```
-cp -p ~/.zshrc ~/.zshrc.brahma-check && { echo 'exit 1'; cat ~/.zshrc.brahma-check; } > ~/.zshrc && brahma engine restart; brahma engine status
+test ! -e ~/.zshrc.brahma-check && cp -p ~/.zshrc ~/.zshrc.brahma-check && { echo 'exit 1'; cat ~/.zshrc.brahma-check; } > ~/.zshrc && brahma engine restart && sleep 15 && brahma engine status
 ```
 
-Second line. Do not open a new Terminal window before you have run it, because it would close at once:
+Second line. Do not open a new Terminal window before you have run it, because it would close at once. If it says
+`No such file or directory`, your file was put back before, and that is fine:
 
 ```
-cat ~/.zshrc.brahma-check > ~/.zshrc && cmp ~/.zshrc ~/.zshrc.brahma-check && echo 'file is back'
+cp -p ~/.zshrc.brahma-check ~/.zshrc && rm ~/.zshrc.brahma-check && echo 'file is back'
 ```
 
 ## F. The one logout
