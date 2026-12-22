@@ -800,6 +800,9 @@ public actor MergeQueue: EmergencyStopObserver {
                     requeueUnsettled(counting: landIds)
                     return finish()
                 case .blocked:
+                    // (It asks git what `main` tracks.)
+                    let now = clock()
+                    await blocking.run { store.tellMergeBlocked(company: company, now: now) }
                     ledger.batchError = "the workspace root has local changes in the way"
                     requeueUnsettled()
                     return finish()

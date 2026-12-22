@@ -38,6 +38,7 @@ extension Store {
 
     static func mainHeadAlertReason(_ companyId: String) -> String { "mainhead:\(companyId)" }
     static func rootFilesAlertReason(_ companyId: String) -> String { "rootfiles:\(companyId)" }
+    static func mergeBlockedAlertReason(_ companyId: String) -> String { "mergeblocked:\(companyId)" }
     static func mergeFailureAlertReason(_ itemId: String) -> String { "mergefail:\(itemId)" }
     static func mergeHoldAlertReason(_ companyId: String) -> String { "mergehold:\(companyId)" }
     static func mergeTamperAlertReason(_ companyId: String) -> String { "mergetamper:\(companyId)" }
@@ -276,6 +277,23 @@ extension Store {
             now: now, reason: Self.rootFilesAlertReason(company.id), scope: .company(company.id))
     }
 
+    /// Approved work did not land because git would not move the files of the root (`FastForwardResult.blockedByLocalChanges`). What only the
+    /// index has, or a half-done merge whose files are as `main` has them, no look at the files shows: nothing is quarantined, and every
+    /// later try ends the same way. So the owner reads it, once while the alert is open. The next landing closes it (`finishMerge`).
+    /// Never throws: the next try tells it again.
+    func tellMergeBlocked(company: Company, now: Date) {
+        bestEffort("telling the owner what is in the way of a landing") {
+            try alertOwnerWhilePending(
+                companyId: company.id, reason: Self.mergeBlockedAlertReason(company.id),
+                text: "\(company.name): approved work cannot land, because something in the main checkout is in its way: most often a staged change, or a merge, "
+                    + "cherry-pick or revert that is half done. Brahma leaves it as it is, and the work waits. Run git status in "
+                    + "\(Self.flat(company.workspacePath, max: 200)) to see it. \(takeOutFirst(company))Keep what you need with git stash, or unstage a file with "
+                    + "git restore --staged <file>; call a half-done merge off with git merge --abort. Do not commit it on main, because Brahma takes back "
+                    + "what it did not land there. Brahma tries again by itself, and this alert ends with the next landing.",
+                now: now)
+        }
+    }
+
     // MARK: Recording
 
     /// Applies a merge result (the queue's `recordLanded`, `bounceMerge` and 3a's conflict and leak hand-offs). Runs git (the
@@ -328,7 +346,8 @@ extension Store {
                     WHERE itemId = ? AND status IN ('queued', 'running', 'landing', 'handedToPR')
                     """, arguments: [head, now, itemId])
                 if triggerAfterLanding { try finalizeMainCommit(db, companyId: company.id, commit: head) }
-                try resolveEngineAlerts(db, reasons: [Self.mergeFailureAlertReason(itemId), Self.mergeHoldAlertReason(company.id)], now: now)
+                try resolveEngineAlerts(db, reasons: [Self.mergeFailureAlertReason(itemId), Self.mergeHoldAlertReason(company.id),
+                                                      Self.mergeBlockedAlertReason(company.id)], now: now)
                 return true
             }
             guard landed else { return }

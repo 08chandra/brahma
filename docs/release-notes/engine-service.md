@@ -43,6 +43,8 @@
 - **Putting main back could move another branch of yours.** After a commit on main that was not Brahma's, Brahma puts main back
   and resets the main checkout. Whoever switched branches in that second had the other branch reset too: its commits were only
   in `git reflog` then. Brahma no longer moves the branch you are on, and it leaves a checkout that is not on main alone.
+- **Approved work could wait without a word.** Something staged in the main checkout, a half-done merge, or a file that was only
+  touched stopped it from landing, and nothing said so. A touched file no longer matters, and Brahma tells you about the rest.
 
 ## Known limits
 

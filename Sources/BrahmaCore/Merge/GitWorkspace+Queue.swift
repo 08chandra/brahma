@@ -322,6 +322,8 @@ extension GitWorkspace {
             // edit or an untracked file), then `main` moves by compare-and-swap, then the root follows (3a's `moveMainLocked`).
             try refuseEngineNames(in: commit, infrastructure: true)
             let from = try MergeInfrastructureError.wrapping { try leaveEngineFolders(of: current, for: commit, rootFollows: true) }
+            // `read-tree` goes by the times in the index: a file that was only touched, or unstaged again, would block every landing on it.
+            bestEffort("refreshing the root checkout's index") { try main.run(["update-index", "-q", "--refresh"], allowFailure: true) }
             guard try main.run(["read-tree", "-m", "-u", "-n", from, commit], allowFailure: true).status == 0 else {
                 return .blockedByLocalChanges
             }
