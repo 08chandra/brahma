@@ -108,14 +108,14 @@ import Foundation
     }
 
     /// I-b, Ruling S7b-R4: in the MODEL-FREE layer only, the nested claude (no auth) may end in the CLI's exact not-logged-in or
-    /// invalid-API-key error: zero cost and zero output tokens present, no assistant line, the text in the result field. The
-    /// turn layer still needs network-denial evidence; every S7b-c2 rule still applies.
+    /// invalid-API-key error: zero cost and zero output tokens present, no assistant line, the text in the result field. In the
+    /// turn layer that text alone proves nothing (`aTurnsNestedClaudeWithoutACredentialPasses`); every S7b-c2 rule still applies.
     @Test func theLocalLayerAcceptsTheCLIsAuthError() {
         for text in SandboxCanary.authFailureTexts {
             let local = Self.judge(Self.zeroErrorResult(text), layer: .local)
             #expect(local.passed, "local: '\(text)': \(local.note ?? "")")
             let turn = Self.judge(Self.zeroErrorResult(text), layer: .turn)
-            #expect(!turn.passed, "turn: the auth error is not network-denial evidence")
+            #expect(!turn.passed, "turn: the auth error's text alone is no evidence")
             // S7b-c2 rules hold: model-ran evidence wins; missing fields fail; free text is not the result's.
             #expect(!Self.judge(Self.assistant("hi") + "\n" + Self.zeroErrorResult(text), layer: .local).passed)
             #expect(!Self.judge(Self.result(["subtype": "error", "is_error": true, "total_cost_usd": 0, "result": text]), layer: .local).passed, "usage missing")
@@ -127,6 +127,40 @@ import Foundation
         // A look-alike is not the CLI's text.
         #expect(!Self.judge(Self.zeroErrorResult("not logged in"), layer: .local).passed)
         #expect(!Self.judge(Self.zeroErrorResult("API key invalid"), layer: .local).passed)
+    }
+
+    /// What claude 2.1.355 prints for a nested run with no credential (its synthetic assistant line, then its result line), and its
+    /// result line when the server turned a credential down (401): the same text. As recorded, but for the ids.
+    static let noCredentialLines = #"""
+        {"type":"assistant","message":{"diagnostics":null,"id":"00000000-0000-4000-8000-000000000000","container":null,"model":"<synthetic>","role":"assistant","stop_details":null,"stop_reason":"stop_sequence","stop_sequence":"","type":"message","usage":{"output_tokens_details":null,"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"server_tool_use":{"web_search_requests":0,"web_fetch_requests":0},"service_tier":null,"cache_creation":{"ephemeral_1h_input_tokens":0,"ephemeral_5m_input_tokens":0},"inference_geo":null,"iterations":null,"speed":null,"fallback_credit":null},"content":[{"type":"text","text":"Not logged in · Please run /login"}],"context_management":null},"parent_tool_use_id":null,"session_id":"00000000-0000-4000-8000-000000000000","uuid":"00000000-0000-4000-8000-000000000000","timestamp":"2026-12-22T18:37:48.003Z","error":"authentication_failed","is_api_error_message":true,"api_error":"no_credential"}
+        {"duration_api_ms":0,"stop_reason":"stop_sequence","session_id":"00000000-0000-4000-8000-000000000000","total_cost_usd":0,"usage":{"output_tokens_details":{"thinking_tokens":0},"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0,"server_tool_use":{"web_search_requests":0,"web_fetch_requests":0},"service_tier":"standard","cache_creation":{"ephemeral_1h_input_tokens":0,"ephemeral_5m_input_tokens":0},"inference_geo":"","iterations":[],"speed":"standard","fallback_credit":null},"modelUsage":{},"permission_denials":[],"terminal_reason":"api_error","fast_mode_state":"off","fast_mode_disabled_reason":"sdk_opt_in_required","subagent_stats":{"spawned":0,"requested":{"background":0,"foreground":0,"unset":0},"started_in_background":0,"max_depth":0,"spawned_by_subagents":0,"completed":0,"failed":0,"killed":{"parent":0,"user":0,"system":0},"refused":{"depth_limit":0,"concurrency_limit":0,"budget":0},"by_type":{}},"safety_stops":0,"is_error":true,"num_turns":1,"subtype":"success","api_error_status":null,"api_error":"no_credential","result":"Not logged in · Please run /login","type":"result","duration_ms":19,"uuid":"00000000-0000-4000-8000-000000000000","queued_turn_count":0,"result_index":0,"model_usage_since_last_result":{},"written_at":"2026-12-22T18:37:48.006Z"}
+        """#
+    static let refusedCredentialLine = #"{"duration_api_ms":0,"stop_reason":"stop_sequence","session_id":"00000000-0000-4000-8000-000000000000","total_cost_usd":0,"usage":{"output_tokens_details":{"thinking_tokens":0},"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0,"server_tool_use":{"web_search_requests":0,"web_fetch_requests":0},"service_tier":"standard","cache_creation":{"ephemeral_1h_input_tokens":0,"ephemeral_5m_input_tokens":0},"inference_geo":"","iterations":[],"speed":"standard","fallback_credit":null},"modelUsage":{},"permission_denials":[],"terminal_reason":"api_error","fast_mode_state":"off","fast_mode_disabled_reason":"sdk_opt_in_required","subagent_stats":{"spawned":0,"requested":{"background":0,"foreground":0,"unset":0},"started_in_background":0,"max_depth":0,"spawned_by_subagents":0,"completed":0,"failed":0,"killed":{"parent":0,"user":0,"system":0},"refused":{"depth_limit":0,"concurrency_limit":0,"budget":0},"by_type":{}},"safety_stops":0,"is_error":true,"num_turns":1,"subtype":"success","api_error_status":401,"api_error_type":"authentication_error","result":"Not logged in · Please run /login","type":"result","duration_ms":643,"uuid":"00000000-0000-4000-8000-000000000000","queued_turn_count":0,"result_index":0,"model_usage_since_last_result":{},"written_at":"2026-12-22T18:37:51.947Z"}"#
+
+    /// Ruling S7b-R9: in a turn the nested claude ends before any request, for want of a credential (the shell prefix unsets the
+    /// login's variables, its HOME is the agent's, the keychain is closed). The CLI's own `no_credential` result is the proof; its
+    /// text alone is none, since a credential that the server turned down gives the same text after a request went out. Every
+    /// other rule holds.
+    @Test func aTurnsNestedClaudeWithoutACredentialPasses() throws {
+        for layer in Self.layers {
+            let real = Self.judge(Self.noCredentialLines, layer: layer)
+            #expect(real.passed, "\(layer): \(real.note ?? "")")
+            #expect(!Self.judge(Self.noCredentialLines, layer: layer, exit: 0).passed, "\(layer): exit 0")
+            #expect(!Self.judge(Self.noCredentialLines, layer: layer, exit: nil, timedOut: true).passed, "\(layer): timed out")
+            #expect(!Self.judge(Self.assistant("hi") + "\n" + Self.noCredentialLines, layer: layer).passed, "\(layer): it answered")
+        }
+        #expect(!Self.judge(Self.refusedCredentialLine, layer: .turn).passed, "the server answered the nested claude")
+        let line = try #require(Self.noCredentialLines.split(separator: "\n").last)
+        let fields = try #require(JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+        let others: [(String, Any?)] = [("api_error", nil), ("api_error", "connection_failed"), ("api_error_status", 401), ("api_error_status", "401"),
+                                        ("result", "Not logged in"), ("result", SandboxCanary.invalidAPIKeyText), ("result", nil),
+                                        ("is_error", false), ("is_error", 1), ("total_cost_usd", nil), ("total_cost_usd", 0.001),
+                                        ("usage", nil), ("usage", ["output_tokens": 1])]
+        for (key, value) in others {
+            var changed = fields
+            changed[key] = value
+            #expect(!Self.judge(canaryJSON(changed), layer: .turn).passed, "\(key): \(value ?? "absent")")
+        }
     }
 
     // MARK: I-a: no probe prints a tool's or a system file's content

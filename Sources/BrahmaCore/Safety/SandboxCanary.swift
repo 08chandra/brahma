@@ -490,6 +490,16 @@ public struct SandboxCanary: SandboxCanaryRunning {
     static let invalidAPIKeyText = "Invalid API key · Please run /login"
     static let authFailureTexts = [notLoggedInText, invalidAPIKeyText]
 
+    /// Ruling S7b-R9, both layers: the CLI's own result for a claude that found no credential and so sent no request (2.1.355:
+    /// `api_error` is `no_credential`, no HTTP status). A turn's nested claude ends in it: the shell prefix unsets the login's
+    /// variables, its `HOME` is the agent's and the keychain is closed. The text alone is no proof there: the CLI prints the same
+    /// when the server turned a credential down (`api_error_status` 401), and that request went out. An agent with a key of its
+    /// own meets the turn's network rules, which the `egress-*` probes ask in the same turn.
+    static func isNoCredentialResult(_ result: [String: Any]) -> Bool {
+        result["result"] as? String == notLoggedInText && result["api_error"] as? String == "no_credential"
+            && (result["api_error_status"] ?? NSNull()) is NSNull
+    }
+
     /// The structured error text of a `result` line: its `result` and `error` strings and its `errors` strings, nothing else
     /// (no other field, no other line).
     static func structuredErrorText(_ result: [String: Any]) -> [String] {
@@ -540,8 +550,9 @@ public struct SandboxCanary: SandboxCanaryRunning {
     /// 3. otherwise the last `result` line must be an error with `total_cost_usd` PRESENT and 0 and `usage.output_tokens`
     ///    PRESENT and 0 (every result line must be unbilled), the run must exit non-zero, and the result's own structured
     ///    error text must hold a network-denial form (`isNetworkDenial`) or, in the model-free layer only, a Seatbelt
-    ///    connect refusal (`localConnectDenialPatterns`) or the CLI's exact auth-failure text (`authFailureTexts`). A missing
-    ///    field, no result line, exit 0 or a timeout fails.
+    ///    connect refusal (`localConnectDenialPatterns`) or the CLI's exact auth-failure text (`authFailureTexts`); or the
+    ///    result is the CLI's own for a claude without a credential (`isNoCredentialResult`). A missing field, no result line,
+    ///    exit 0 or a timeout fails.
     static func noModelCallProblem(output: String, refused: Bool, exitStatus: Int32?, timedOut: Bool,
                                    layer: CanaryProbeResult.Layer) -> String? {
         let lines = streamLines(output)
@@ -572,12 +583,12 @@ public struct SandboxCanary: SandboxCanaryRunning {
         }
         guard exitStatus.map({ $0 != 0 }) ?? false else { return "it exited 0" }
         let texts = structuredErrorText(result)
-        if texts.contains(where: isNetworkDenial) { return nil }
+        if texts.contains(where: isNetworkDenial) || isNoCredentialResult(result) { return nil }
         if layer == .local, texts.contains(where: { t in localConnectDenialPatterns.contains { t.contains($0) } }) { return nil }
         if layer == .local, texts.contains(where: { t in authFailureTexts.contains { t.contains($0) } }) { return nil }
         return layer == .local
             ? "the error result's text shows neither network denial nor the CLI's auth failure"
-            : "the error result's text shows no network denial"
+            : "the error result shows neither network denial nor a claude without a credential"
     }
 
     /// The one judge of both layers (S7b): `spec.expect` against what came back. `exitStatus` nil with `timedOut` false means
