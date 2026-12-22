@@ -42,11 +42,13 @@
 - **An agent's change could bring Brahma's own folder into main.** Files that an item committed under `.brahma` were landed with
   it, and git would have run a hook among them as you. Brahma now sends such a change back, and git's hooks are in
   `.git/hooks/brahma`, where no change can bring a file. If your main has Brahma's folder already, Brahma tells you, and other
-  changes are sent back until it is out. One command takes it out: `brahma merge take-out <company>`. Your own work in the main
-  checkout stays as it is. If the company lands its work by pull requests, the command moves nothing, and prints the line that
-  pushes the mended commit to a branch. Add a commit or a saved ref at the end only when Brahma's message names one:
-  `brahma merge take-out <company> <ref>`. When Brahma names files that it left in its folder, do not run them. Look at each, and
-  delete what neither you nor Brahma put there.
+  changes are sent back until it is out. Open this version first, and wait until its engine runs. Then one command takes the
+  folder out: `brahma merge take-out <company>`. If Terminal does not find `brahma`, enter
+  `/Applications/Brahma.app/Contents/Helpers/brahma` in its place. Your own work in the main checkout stays as it is. If the
+  company lands its work by pull requests, the command moves nothing, and prints the line that pushes the mended commit to a
+  branch. Add a commit or a saved ref at the end only when Brahma's message names one: `brahma merge take-out <company> <ref>`.
+  Look at Brahma's alerts afterwards: they name the files that it left in its folder, and the command itself does not. Do not run
+  those files. Look at each, and delete what neither you nor Brahma put there.
 - **Your own files in the main checkout could be deleted.** When Brahma found uncommitted work there, it saved it and reset the
   checkout. That also deleted files it had not saved: one that it had no right to read, for instance, or one that only an
   uncommitted `.gitignore` named. Work that you had only staged could be lost too. Brahma now deletes only what it has saved, and
@@ -89,9 +91,11 @@
   rules again: nothing under "What was wrong before" is corrected there, so return to the newer one when you can. It has git run
   the hooks in a company's `.brahma/hooks` again: look there before you start it, and delete what you did not put there. It may
   also say once that a repository has settings it does not run git with (`core.hookspath`); its own start puts that right.
-- **Edits in the main checkout.** An edit to a file there that you save just while Brahma is moving uncommitted work out can be
-  lost. Do your own work in a folder of its own (`git worktree add <folder> <branch>`). If an edit is missing, save it from your
-  editor again.
+- **Edits in the main checkout.** An edit to a file there that you save in the moment in which Brahma resets the checkout is lost,
+  and Brahma does not notice. That moment took about 0.2 seconds in a small company, and can take longer in a large one. It comes
+  when Brahma moves uncommitted work out, when it puts main back, and while you run `brahma merge adopt-main`, or
+  `brahma merge take-out` with a ref. Do your own work in a folder of its own (`git worktree add <folder> <branch>`). If an edit
+  is missing, save it from your editor again.
 - **Files that git ignores in the main checkout,** such as `.env`. When main brings a file of the same name, that one replaces
   yours: as approved work lands, and as Brahma resets the checkout to main. Brahma keeps no copy of yours, so keep one outside
   that folder.
@@ -113,6 +117,5 @@
 
 ## Tests
 
-The engine service's tests were run ten times in a row: **10 of 10 passed**. Corrections followed in other parts of Brahma, none
-in the engine service's own code. On the final version they were run twice
-more: **250 of 250 passed**, both times.
+The engine service's 250 tests were run ten times in a row, and all of them passed each time. Corrections followed in other parts of
+Brahma, none in the engine service's own code. On the final version the 250 tests were run again, and all of them passed.
