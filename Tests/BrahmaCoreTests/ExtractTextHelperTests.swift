@@ -219,8 +219,9 @@ import Testing
 
     /// (2) A deflated docx near the ratio cap whose one member is 30 MiB of text: the helper streams it (one member buffered,
     /// the strip stopped at 8 MiB) and grows by far less than the member's size several times over.
+    /// Measured in a process of its own: here the suites beside it would count too, and what they freed could hide a growth.
     @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: "/usr/bin/zip"), "no /usr/bin/zip"))
-    func nearRatioCapDocxStaysUnderMemoryBound() throws {
+    func nearRatioCapDocxStaysUnderMemoryBound() async throws {
         let paragraph = "<w:p><w:t>" + String(repeating: "a", count: 1000) + "</w:t></w:p>"
         var xml = Data("<w:document><w:body>".utf8)
         let one = Data(paragraph.utf8)
@@ -234,15 +235,19 @@ import Testing
         try docx.write(to: probe)
         let stats = try ArchiveRatio.stats(url: probe)
         #expect(stats.ratio > 50 && stats.ratio < Double(ArchiveCaps.maxRatio), "ratio \(stats.ratio)")
-        let peak = PeakResident()
-        let before = Self.residentBytes()
-        peak.start()
-        let (result, _) = try Self.op(docx)
-        peak.stop()
-        guard case .ok(let r) = result else { Issue.record("\(result)"); return }
-        #expect(r.truncated)
-        let grown = peak.max - before
-        #expect(grown < 80 << 20, "the op grew by \(grown >> 20) MiB for a 30 MiB member")
+        let held = try tempDir().appending(path: "held.docx"), call = try tempDir().appending(path: "call", directoryHint: .isDirectory)
+        try docx.write(to: held)
+        try FileManager.default.createDirectory(at: call.appending(path: "out"), withIntermediateDirectories: true)
+        await #expect(processExitsWith: .success) { [held = SandboxPath.resolve(held.path) as String, call = SandboxPath.resolve(call.path) as String] in
+            let peak = ExtractTextHelperTests.PeakResident(), before = ExtractTextHelperTests.residentBytes()
+            peak.start()
+            let (result, _) = ExtractTextOp.run(ExtractTextArgs(held: held, kind: "document", ext: "docx"), callDir: call)
+            peak.stop()
+            guard case .ok(let r) = result else { Issue.record("\(result)"); return }
+            #expect(r.truncated)
+            let grown = peak.max - before
+            #expect(before > 0 && grown < 80 << 20, "the op grew by \(grown >> 20) MiB for a 30 MiB member")
+        }
     }
 
     /// About 5 MB of deflated docx (words of random letters), and its XML's size (S12b: `HelperBenchTests` too).

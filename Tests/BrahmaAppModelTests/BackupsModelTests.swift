@@ -4,9 +4,11 @@ import BrahmaCore
 @testable import BrahmaAppModel
 
 /// Tool lookups are injected: an empty directory plays "nothing installed", a directory with an executable `litestream` plays an
-/// install. No real litestream or rclone is ever run.
+/// install. No real litestream or rclone is ever run. The install lies outside the user temp folder: once another test of this
+/// process installed the engine's tools (`StartupRestore` does), none is taken from there.
 private func toolbox(litestream: Bool) throws -> BackupTools {
-    let dir = litestream ? try FakeTools.bin(["litestream": "exit 0"]) : try tempDir()
+    let dir = litestream ? try Scratch.homeDir() : try tempDir()
+    if litestream { try FakeTools.install(at: dir.appending(path: "litestream"), "exit 0") }
     return BackupTools(searchPath: dir.path, environment: [:])
 }
 
