@@ -328,13 +328,15 @@ public enum Doctor {
         }
     }
 
-    /// `tools-present`: the probe's init `tools` hold every name the Sandboxed profile's `--tools` uses (`BuiltinTools.sandboxed`).
+    /// `tools-present`: the probe's init `tools` hold every name the Sandboxed profile's `--tools` uses (`BuiltinTools.sandboxed`),
+    /// but for `Skill`: the probe mounts no extension parts, so it runs with `--disable-slash-commands` (F10) as every such turn
+    /// does, and Claude Code then lists no `Skill` (seen from 2.1.322 to 2.1.356).
     static func toolsItem(_ tools: [String]?) -> DoctorItem {
         guard let tools, !tools.isEmpty else {
             // Nothing proves the tools are there (fix round 1, M2).
             return DoctorItem(name: "tools-present", status: .fail, detail: "the probe's init event listed no tools; the sandboxed --tools cannot be checked")
         }
-        let missing = BuiltinTools.sandboxed.filter { !tools.contains($0) }
+        let missing = BuiltinTools.sandboxed.filter { $0 != "Skill" && !tools.contains($0) }
         return missing.isEmpty
             ? DoctorItem(name: "tools-present", status: .pass, detail: "every tool the sandboxed profile names is present")
             : DoctorItem(name: "tools-present", status: .fail,

@@ -201,6 +201,12 @@ private func item(_ r: DoctorReport, _ name: String) -> DoctorItem? { r.items.fi
         let tp = item(r, "tools-present")
         #expect(tp?.status == .fail); #expect(tp?.detail.contains("NotebookEdit") == true); #expect(tp?.detail.contains("ToolSearch") == true)
         #expect(tp?.detail.contains("Bash") == false)
+        // What Claude Code 2.1.356 lists for the probe, whose `--disable-slash-commands` takes `Skill` away: nothing is missing.
+        let real = StreamEvent.initInfo(InitInfo(sessionId: "s", model: "haiku", tools: BuiltinTools.sandboxed.filter { $0 != "Skill" }, agents: []))
+        let without = await Doctor.run(claudePath: "claude", runner: ProbeRunner([[initEvent, real, limit(), result("OK")],
+                                                                                  [initEvent, result("BRAHMA-PROBE-7")]]),
+                                       exec: exec(), now: t0)
+        #expect(item(without, "tools-present")?.status == .pass)
         // No tools list in the init event: nothing proves the tools are there (fix round 1, M2: fail).
         let none = await Doctor.run(claudePath: "claude", runner: ProbeRunner([[initEvent, limit(), result("OK")],
                                                                                [initEvent, result("BRAHMA-PROBE-7")]]),
