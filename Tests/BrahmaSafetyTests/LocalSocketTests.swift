@@ -149,13 +149,14 @@ import Darwin
                 == .notListening(path: dir + "/engine.sock"))
         close(try LocalSocket.listen(runDir: dir, name: "engine.sock"))   // bound, then closed: a socket nobody accepts on
         // A child that another test starts at this very moment holds the listener too, until its exec closes it. While it does, a
-        // connect still gets through, so it is asked again for a moment.
+        // connect still gets through, so it is asked again. Each of those keeps a place in the backlog, and a full backlog refuses
+        // in the same words: only half as many tries as it has places, so a listener that stays open is still told.
         var refused: LocalSocketError?
-        let deadline = ContinuousClock.now + .seconds(10)
-        repeat {
+        for _ in 1...Int(LocalSocket.backlog) / 2 {
             refused = refusal { () throws(LocalSocketError) in try LocalSocket.connect(runDir: dir, name: "engine.sock", expectedServerPid: getpid()) }
-            if refused == nil { usleep(20_000) }
-        } while refused == nil && ContinuousClock.now < deadline
+            if refused == .notAccepting(path: dir + "/engine.sock") { break }
+            usleep(250_000)
+        }
         #expect(refused == .notAccepting(path: dir + "/engine.sock"))
         #expect(FileManager.default.fileExists(atPath: dir + "/engine.sock"), "a refusing socket is left where it is")
     }
