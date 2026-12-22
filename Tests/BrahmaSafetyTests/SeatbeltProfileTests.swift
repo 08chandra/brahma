@@ -75,6 +75,26 @@ import Foundation
 
     static func lines(_ profile: String) -> [String] { profile.split(separator: "\n").map(String.init) }
 
+    /// xcrun's lookup cache in the owner's temp folder: a run with the toolchain may read it and never write it, under any name
+    /// that begins like it; one without the toolchain has neither. What Foundation stages there for a build stays writable.
+    @Test func lookupCacheIsReadOnly() throws {
+        let cache = #"(regex #"^/private/var/folders/zz/q/T/xcrun_db")"#
+        for shape in Self.everyShape() {
+            let lines = SeatbeltProfile.render(shape.policy, baseline: Self.baseline(), proxyPort: shape.proxy, marker: shape.marker)
+                .split(separator: "\n").map(String.init)
+            let naming = lines.filter { $0.contains("xcrun_db") }
+            guard shape.policy.toolchain else {
+                #expect(naming.isEmpty, "\(shape.name)")
+                continue
+            }
+            // The read allowance, and the clone rule that names what may be read as its exceptions.
+            #expect(naming.count == 2 && naming.allSatisfy { $0.contains(cache) }, "\(shape.name): \(naming)")
+            #expect(naming.first?.hasPrefix("(allow file-read-data ") == true && naming.last?.hasPrefix("(deny file-clone (require-not ") == true, "\(shape.name): \(naming)")
+            let write = try #require(lines.first { $0.hasPrefix("(deny file-write* (require-not ") })
+            #expect(write.contains("/T/TemporaryItems/NSIRD_"), "\(shape.name): \(write)")
+        }
+    }
+
     @Test func rendersSocketDeny() {
         let policy = ValidatedPolicy(writable: ["/private/tmp/brahma-svc8/co"], readable: [], network: .none, toolchain: false,
                                      memoryLimit: nil, confined: nil)

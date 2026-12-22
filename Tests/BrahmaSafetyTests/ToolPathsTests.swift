@@ -284,6 +284,34 @@ import Foundation
     }
     #endif
 
+    #if os(macOS)
+    /// The engine never goes by an answer xcrun kept: where an ordinary lookup repeats the kept one, the engine's gives what is
+    /// found now. (The cache of this test is a scratch file, named by the environment.)
+    @Test func xcrunIsAskedWithoutItsCache() throws {
+        let scratch = try tempDir()
+        let first = try Self.bin(scratch.appending(path: "first", directoryHint: .isDirectory), ["brahma-made-tool"])
+        let second = try Self.bin(scratch.appending(path: "second", directoryHint: .isDirectory), ["brahma-made-tool"])
+        func environment(_ dir: URL) -> [String: String] {
+            var env = ["PATH": "\(dir.path):/usr/bin:/bin", ToolPaths.xcrunCacheName: scratch.appending(path: "lookups").path]
+            if let dev = ProcessInfo.processInfo.environment["DEVELOPER_DIR"] { env["DEVELOPER_DIR"] = dev }
+            return env
+        }
+        func ordinary(_ dir: URL) throws -> String {
+            let out = try Spawn.run("/usr/bin/xcrun", ["--find", "brahma-made-tool"], cwd: URL(fileURLWithPath: "/"), env: environment(dir),
+                                    timeout: .seconds(60), outputCap: 4096)
+            return String(decoding: out.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let kept = first.appending(path: "brahma-made-tool").path
+        #expect(try ordinary(first) == kept)
+        #expect(try ordinary(second) == kept, "the control: an ordinary lookup repeats the kept answer")
+        #expect(ToolPaths.askXcrun("brahma-made-tool", environment: environment(second)) == second.appending(path: "brahma-made-tool").path)
+        // Apple's own git is found the same way, and a name nobody has is no answer.
+        let git = try #require(ToolPaths.askXcrun("git", environment: environment(first)))
+        #expect(git.hasSuffix("/usr/bin/git") && !ToolPaths.isShim(git), "\(git)")
+        #expect(ToolPaths.askXcrun("brahma-no-such-tool", environment: environment(first)) == nil)
+    }
+    #endif
+
     /// Ruling S-c1: before this process installed its tools with the real forbidden roots, nothing is resolved and nothing is
     /// looked up on PATH: `engine()` and `engineTool` refuse (`notInstalled`). An install replaces the last one (the app's
     /// post-login-shell PATH wins), and its forbidden roots hold for every later lookup.
