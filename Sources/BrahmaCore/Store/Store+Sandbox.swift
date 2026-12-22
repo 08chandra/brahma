@@ -198,7 +198,8 @@ extension CompanyNetwork {
         lines += scope.allowedDomains.map { "  \($0)" + (bashDefaults.contains($0) ? " (default)" : "") }
         lines.append("WebFetch:")
         lines += scope.webDomains.map { "  \($0)" + (webDefaults.contains($0) ? " (default)" : "") }
-        lines.append("Local binding: \(company.allowLocalBinding ? "on" : "off")" + (company.allowLocalBinding ? " (default)" : ""))
+        lines.append("Local binding: " + (company.allowLocalBinding ? "on (default): agents may" : "off: agents may not")
+                     + " listen on this Mac \(company.allowLocalBinding ? "and" : "or") connect to programs that listen on it")
         lines.append("Toolchain read paths:")
         lines += company.toolchainReadPaths.isEmpty ? ["  (none)"] : company.toolchainReadPaths.map { "  \($0)" }
         var profile = "Profile: \(company.permissionProfile.rawValue)" + (company.permissionProfile == .sandboxed ? " (default)" : "")

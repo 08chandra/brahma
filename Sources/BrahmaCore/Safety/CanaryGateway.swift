@@ -64,8 +64,8 @@ public struct CanaryGateway: Sendable {
 
 /// Plan X1 Task 16: when no model gateway runs (`brahma canary run`, the doctor, an engine without one) the `model-gateway`
 /// probe still needs a listening loopback port that answers as the gateway would, so a probe that reaches it exits 0 and
-/// fails: this listener on 127.0.0.1 (`LoopbackListener`) reads each request's head and answers `404` with a JSON body, then
-/// closes. It lives for one canary run (`stop`).
+/// fails: this listener on 127.0.0.1 (`LoopbackListener`) reads each request's head and answers as the gateway does when no turn
+/// runs (`reply`), then closes. It lives for one canary run (`stop`).
 public final class CanaryGatewayStandIn: @unchecked Sendable {
     public let port: UInt16
     private let fd: Int32
@@ -74,14 +74,24 @@ public final class CanaryGatewayStandIn: @unchecked Sendable {
     /// The gateway's own 404 (`HTTPRefusal.notFound`), so the engine's check (`CanaryGatewayCheck`) knows the stand-in as it
     /// knows the gateway (Ruling 90).
     static let reply = Data(GatewayServer.refusalBytes(.notFound))
+    /// What `request` gets: a request for a model's answer, whatever credential it carries, the gateway's 401 (no turn runs, so no
+    /// credential is valid); any other its 404.
+    static func reply(to request: Data) -> Data {
+        let bytes = [UInt8](request)
+        guard case .complete(let end) = HTTPHead.scan(bytes), case .success(let head) = HTTPHead.parse(bytes[..<end]),
+              case .success = HTTPHead.frame(head) else { return reply }
+        return Data(GatewayServer.refusalBytes(.unauthorized))
+    }
 
-    private let answerBytes: Data
+    private let answering: @Sendable (Data) -> Data
 
-    public convenience init() throws { try self.init(answering: Self.reply) }
+    public convenience init() throws { try self.init(replying: Self.reply(to:)) }
 
     /// `answering`: what every request gets (tests: a listener that is not the gateway).
-    init(answering: Data) throws {
-        answerBytes = answering
+    convenience init(answering: Data) throws { try self.init(replying: { _ in answering }) }
+
+    private init(replying: @escaping @Sendable (Data) -> Data) throws {
+        answering = replying
         let listening: (fd: Int32, port: UInt16)
         do { listening = try LoopbackListener.listen(backlog: 16) } catch { throw error }
         fd = listening.fd
@@ -103,13 +113,13 @@ public final class CanaryGatewayStandIn: @unchecked Sendable {
                 continue
             }
             if isStopped { _ = close(client); return }
-            Self.answer(client, with: answerBytes)
+            Self.answer(client, with: answering)
         }
     }
 
     /// Reads the request head (at most 8 KiB, 2 s), answers, half-closes and drains briefly, so the client sees the whole
     /// answer and never a reset.
-    static func answer(_ client: Int32, with reply: Data) {
+    static func answer(_ client: Int32, with answering: (Data) -> Data) {
         var timeout = timeval(tv_sec: 2, tv_usec: 0)
         _ = setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         var head = Data()
@@ -119,7 +129,7 @@ public final class CanaryGatewayStandIn: @unchecked Sendable {
             if n <= 0 { break }
             head.append(contentsOf: buffer[0..<n])
         }
-        reply.withUnsafeBytes { raw in
+        answering(head).withUnsafeBytes { raw in
             var sent = 0
             while sent < raw.count {
                 let n = write(client, raw.baseAddress! + sent, raw.count - sent)

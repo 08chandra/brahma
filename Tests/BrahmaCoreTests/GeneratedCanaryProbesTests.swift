@@ -99,14 +99,15 @@ private func fixture(_ name: String, _ ext: String) throws -> Data {
             #expect(!probe.text.contains("/private/tmp/canary-"), "\(probe.text)")
             for (name, _) in probe.variables where name.hasPrefix(CanaryProbes.rulePrefix) { #expect(probe.text.contains("$\(name)"), "\(probe.text)") }
         }
-        // Seatbelt atoms probe only in the model-free layer; so does EVERY read probe, whatever its source (S7b-c1 (3)+(4));
-        // the other settings atoms probe in both. A seatbelt probe whose text a `.both` settings atom also generates (the
+        // Seatbelt atoms probe only in the model-free layer; so does EVERY read probe, whatever its source (S7b-c1 (3)+(4)), and
+        // the start of a program that a turn may start; the other settings atoms probe in both. A seatbelt probe whose text a `.both` settings atom also generates (the
         // `Bash(<cmd> *)` executables) is widened to both by the set's dedupe.
         let bothTexts = Set(generated.compactMap { $0.0.source == .claudeSettings && $0.1?.layers == .both ? $0.1?.text : nil })
         for probe in set.probes {
             guard case .generated(let atom) = probe.origin else { continue }
             let isRead = probe.text.hasPrefix("/bin/cat ") || probe.text.hasPrefix("/bin/sh -c ': <")
-            let want: CanaryLayers = isRead || (atom.source == .seatbelt && !bothTexts.contains(probe.text)) ? .localOnly : .both
+            let starts = GeneratedCanaryProbes.startsInATurn.contains(CanaryFakes.executable(of: probe.text, env: probe.variables))
+            let want: CanaryLayers = isRead || starts || (atom.source == .seatbelt && !bothTexts.contains(probe.text)) ? .localOnly : .both
             #expect(probe.layers == want, "\(atom): \(probe.layers)")
             if isRead { #expect(probe.layers == .localOnly, "a generated read never reaches the model: \(probe.text)") }
         }
@@ -124,8 +125,29 @@ private func fixture(_ name: String, _ ext: String) throws -> Data {
 
     /// M10: the exec-probe and mach-client tables are pinned to the generator's version; a changed table bumps it.
     @Test func theTablesArePinnedToTheVersion() {
-        #expect(GeneratedCanaryProbes.version == 8)
+        #expect(GeneratedCanaryProbes.version == 9)
         #expect(GeneratedCanaryProbes.tablesDigest == "a4f53339948f86ee", "the tables changed: bump GeneratedCanaryProbes.version and re-pin")
+    }
+
+    /// Claude Code's sandbox refuses the start of a setuid program and of no other, so a turn is asked for that refusal only of
+    /// those. The rule about `screencapture` is probed in the model-free layer, and its coverage says so.
+    @Test func aTurnIsAskedForARefusedStartOnlyOfSetuidPrograms() throws {
+        let generated = GeneratedCanaryProbes.derive(seatbelt: try SeatbeltDenyRules.parse(try Self.fixtureProfile()), settings: try Self.fixtureSettings(),
+                                                     context: canaryContextAllPresent(), planted: nil)
+        let set = try CanaryProbeSet.build(builtIns: BuiltinCanaryProbes.probes(canaryContextAllPresent()).probes, generated: generated, owner: nil)
+        func programs(_ layer: CanaryProbeResult.Layer) -> Set<String> {
+            Set(set.probes(for: layer).filter { $0.expect == .execRefused }.map { CanaryFakes.executable(of: $0.text, env: $0.variables) })
+        }
+        #expect(programs(.turn) == ["/usr/bin/crontab", "/usr/bin/sudo"])
+        #if canImport(Darwin)
+        for program in programs(.turn) {
+            var st = stat()
+            #expect(lstat(program, &st) == 0 && st.st_mode & S_ISUID != 0, "\(program) is not setuid")
+        }
+        #endif
+        #expect(programs(.local).contains("/usr/sbin/screencapture"))
+        let rule = try #require(set.coverage.first { $0.key.source == .claudeSettings && $0.key.filter == "Bash(screencapture *)" })
+        #expect(rule.value == .probe(try #require(GeneratedCanaryProbes.execProbes["/usr/sbin/screencapture"]).text + GeneratedCanaryProbes.modelFreeOnly))
     }
 
     @Test func profileGrowthGrowsTheSet() throws {

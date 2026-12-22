@@ -22,7 +22,7 @@ Engine-run checks, previews and the canary run under a second policy, Brahma's o
 - read `/Volumes`;
 - read or delete your backup targets and the WAL replica folder;
 - write outside its own places in the workspace: the item turn's worktree, or the agent's lab, plus its home (with its own cache inside) and its notes file. `.brahma/cache` and the other engine-owned parts of `.brahma`, and git's config, hooks, `info/` and `main` ref, are write-denied;
-- reach hosts outside its allowlist. Bash's network is limited by the `claude` CLI's own sandbox network allowlist (`sandbox.network.allowedDomains`), set from the company's Bash list plus the agent's granted domains. WebFetch has its own list. The model provider's own domains are never on the Bash list. Listening on loopback is off unless you turn it on;
+- reach hosts outside its allowlist. Bash's network is limited by the `claude` CLI's own sandbox network allowlist (`sandbox.network.allowedDomains`), set from the company's Bash list plus the agent's granted domains. WebFetch has its own list. The model provider's own domains are never on the Bash list. Unless you turn it off (`local off`), agents may also listen on this Mac, for test servers, and connect to programs that listen on it;
 - use helper programs that act outside the sandbox: the Keychain, the pasteboard, screen capture, `open` (LaunchServices), `osascript` (Apple events), accessibility, privacy (TCC) services, preference writes (cfprefsd) and disk mounting (DiskArbitration and `mount_*`).
 
 **The network allowlist.** The default Bash list is the package registries: npm, Yarn, PyPI, crates.io, Go, RubyGems, Maven and GitHub. WebFetch also gets a few documentation sites (Apple, Swift, MDN, Node, Python, docs.rs, pkg.go.dev). You change the lists per company:
@@ -30,7 +30,7 @@ Engine-run checks, previews and the canary run under a second policy, Brahma's o
 ```text
 brahma network <company>                          the effective lists (defaults marked)
 brahma network <company> add|rm <domain> [--web]  a Bash egress domain (--web: a WebFetch domain)
-brahma network <company> local on|off             whether agents may listen on loopback
+brahma network <company> local on|off             whether agents may listen on this Mac and connect to programs that listen on it
 brahma network <company> toolchain add|rm <path>  an extra read-only toolchain path
 ```
 

@@ -121,6 +121,7 @@ case CadenceKind.milestone
 case CadenceKind.sprint
 case CanaryExpect.denied
 case CanaryExpect.execRefused
+case CanaryExpect.gatewayRefused
 case CanaryExpect.noModelCall
 case CanaryExpect.processDenied
 case CanaryExpect.succeeds

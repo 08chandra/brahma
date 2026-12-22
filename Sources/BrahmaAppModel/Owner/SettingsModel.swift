@@ -11,6 +11,8 @@ public final class SettingsModel {
     /// Under the Workspace and Full options of the profile chooser (5L-3).
     /// Plan G12a: engine text, drawn as `Shown`.
     public static let workspaceCaveat: Shown = .engine("Resource scopes and lab privacy are enforced only by Brahma's tools; an agent's shell can read them.")
+    /// The local binding switch: Claude Code's sandbox gives the second half with the first.
+    public static let localBindingText: Shown = .engine("Agents may listen on this Mac (dev servers, test fixtures) and connect to programs that listen on it")
     /// The confirmation shown before Full is applied.
     public static let fullWarning = "Full lets agents do anything your account can, including installing software and reading your files."
 

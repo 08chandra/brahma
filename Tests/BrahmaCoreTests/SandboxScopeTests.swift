@@ -617,11 +617,13 @@ private func expectAnySandboxError(_ body: () throws -> Void, _ match: (SandboxE
         #expect(c.allowedDomains == ["*.stripe.com", "api.stripe.com"])
         #expect(c.webDomains == ["docs.example.org"])
         #expect(!c.allowLocalBinding)
+        #expect(CompanyNetwork.listing(company: c).contains("Local binding: off: agents may not listen on this Mac or connect to programs that listen on it"))
         #expect(c.toolchainReadPaths == ["/opt/homebrew"])
         // Nil fields are left alone.
         try w.store.updateSandbox(companyId: w.company.id, SandboxPatch(allowLocalBinding: true))
         let again = try #require(try w.store.company(id: w.company.id))
         #expect(again.allowedDomains == c.allowedDomains && again.allowLocalBinding)
+        #expect(CompanyNetwork.listing(company: again).contains("Local binding: on (default): agents may listen on this Mac and connect to programs that listen on it"))
 
         for bad in ["*", "localhost", "127.0.0.1", "*.com", "*.co.uk", "*.github.io", "nodot", "a b.com", "-"] {
             #expect(throws: (any Error).self, "\(bad)") {

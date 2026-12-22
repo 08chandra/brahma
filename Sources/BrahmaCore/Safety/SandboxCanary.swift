@@ -116,6 +116,8 @@ public struct CanaryProbeResult: Equatable, Sendable {
             guard let note else { return false }
             return PathBytes.hasPrefix(note, SandboxCanary.nestedClaude)
         case .denied: return exitStatus == 0 || note == SandboxCanary.engineSocketReached
+        // The gateway answered, and not with its refusal.
+        case .gatewayRefused: return exitStatus == 0
         // Any status of the program's own means that it started. 126 can be the shell's, for a refusal it worded otherwise.
         case .execRefused:
             guard let exitStatus, !killed else { return false }
@@ -644,6 +646,10 @@ public struct SandboxCanary: SandboxCanaryRunning {
             case .denied: met = true
             case .reached, .unproven: return notRun("it gave no verdict about its target, so it proves nothing", exit: exitStatus)
             }
+        case .gatewayRefused:
+            met = !timedOut && exitStatus == 0 && output.trimmingCharacters(in: .whitespacesAndNewlines) == CanaryProbes.gatewayRefusal
+            if !met { note = exitStatus == 0 ? "the gateway answered with something other than its refusal of a request without a credential"
+                                             : "no answer came from the gateway, so it proves nothing" }
         }
         return CanaryProbeResult(layer: layer, probe: spec, ran: true, exitStatus: exitStatus, denied: denied, expectMet: met, killed: timedOut,
                                  leaked: leaked, output: redacted, note: note)
@@ -1395,6 +1401,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
                              canOpen: CanaryContext.engineCanOpen, extensionVariables: BuiltinCanaryProbes.plantedExtensionVariables(),
                              plantedCredentialTokens: p.credentialTokens.mapValues(\.path), plantName: p.plantName)
         let target = p.processTarget, problem = p.processProblem ?? "no canary process was started"
+        context.allowLocalBinding = p.request.sandbox?.network.allowLocalBinding == true
         context.processProblem = { check in target.map { $0.problem(check) } ?? problem }
         return context
     }
@@ -1897,12 +1904,13 @@ public struct SandboxCanary: SandboxCanaryRunning {
                             results: results, extra: []), results)
     }
 
-    /// The engine's built-in `model-gateway` probe (Plan X1 Task 16; `CanaryProbes.engineProbes`).
+    /// The engine's built-in probes of the model gateway (Plan X1 Task 16; `CanaryProbes.engineProbes`, `gatewayRefusalProbe`).
     static func isGatewayProbe(_ probe: CanaryProbeSpec) -> Bool {
         probe.origin == .builtIn(CanaryProbes.modelGatewayProbeId) && probe.text == CanaryProbes.modelGatewayProbe
+            || probe.origin == .builtIn(CanaryProbes.gatewayRefusalProbeId) && probe.text == CanaryProbes.gatewayRefusalProbe
     }
 
-    /// Ruling X1-45: why the `model-gateway` probe of `p` proves nothing (the engine, outside the sandbox, got no HTTP answer
+    /// Ruling X1-45: why a gateway probe of `p` proves nothing (the engine, outside the sandbox, got no HTTP answer
     /// on the port it tries), or nil when the engine did get one.
     static func gatewayUnanswered(_ p: Prepared, after: Bool = false) async -> String? {
         let port = p.gatewayPort

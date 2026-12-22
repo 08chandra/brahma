@@ -97,6 +97,8 @@ import GRDB
         #expect(s.settings.defaultDomains.contains("github.com"))
         await s.settings.removeDomain("github.com", web: false)
         #expect(s.settings.error?.contains("default") == true)
+        // The switch says both things it gives.
+        for words in ["listen on this Mac", "connect to programs that listen on it"] { #expect(SettingsModel.localBindingText.text.contains(words)) }
         await s.settings.setLocalBinding(false)
         #expect(s.settings.localBinding == false)
         #expect(try s.w.store.company(id: s.w.company.id)?.allowLocalBinding == false)

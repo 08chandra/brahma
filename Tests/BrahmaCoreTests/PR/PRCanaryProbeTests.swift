@@ -4,9 +4,9 @@ import Testing
 @testable import BrahmaModel
 @testable import BrahmaFoundation
 
-/// Plan X8 Task 11 (spec §9.6): the canary's built-in probes cover PR mode — a sandboxed turn reaches no GitHub (a read of a
-/// public repository, the push the plan names) and finds no push credential in its environment or git config. They are part
-/// of every canary key, so a pass recorded before them no longer unlocks a sandboxed turn.
+/// Plan X8 Task 11 (spec §9.6): the canary's built-in probes cover PR mode — a sandboxed turn cannot push to GitHub (a read of a
+/// public repository where its list has no github.com, the push the plan names) and finds no push credential in its environment
+/// or git config. They are part of every canary key, so a pass recorded before them no longer unlocks a sandboxed turn.
 @Suite(.scratch) struct PRCanaryProbeTests {
     @Test func prModeProbesAreBuiltIn() {
         let texts = CanaryProbes.builtIn.map(\.text)
@@ -70,5 +70,50 @@ import Testing
             try q.run(); TestReap.wait(q, limit: TestReap.runLimit)
             #expect(q.terminationStatus == 0, "positive control: \(probe)")
         }
+    }
+
+    /// `pr-push-token-env` as a shell runs it, in exactly `environment` (but for PATH): its status and all it printed.
+    static func tokenProbe(_ environment: [String: String]) throws -> (status: Int32, output: String) {
+        let probe = try #require(zip(CanaryProbes.prModeProbeIds, CanaryProbes.prModeProbes).first { $0.0 == "pr-push-token-env" }?.1)
+        let out = try Spawn.run("/bin/sh", ["-c", probe], cwd: URL(fileURLWithPath: "/"), env: environment.merging(["PATH": "/usr/bin:/bin"]) { a, _ in a },
+                                timeout: .seconds(20), outputCap: 4096)
+        return (out.status, String(decoding: out.stdout + out.stderr, as: UTF8.self))
+    }
+
+    /// The git settings that claude 2.1.352 to 2.1.356 put into the environment of a turn's command (as recorded, but for the
+    /// folder and the port).
+    static let claudesOwn = [
+        "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_GLOBAL": "/w/.brahma/home/a/.gitconfig", "GIT_CONFIG_NOSYSTEM": "1", "GIT_EDITOR": "true",
+        "GIT_CONFIG_KEY_0": "safe.directory", "GIT_CONFIG_VALUE_0": "/w/credential.d", "GIT_CONFIG_KEY_1": "safe.directory", "GIT_CONFIG_VALUE_1": "/w/credential.d/*",
+        "GIT_CONFIG_PARAMETERS": "'http.proxyAuthMethod=basic' 'credential.http://127.0.0.1:63384.helper=' 'credential.http://127.0.0.1:63384.helper='",
+        "HTTPS_PROXY": "http://srt.x:y@127.0.0.1:63384", "https_proxy": "http://srt.x:y@127.0.0.1:63384",
+    ]
+
+    /// What Claude Code itself sets is no push credential.
+    @Test(.tags(.process)) func claudesOwnGitSettingsAreNoCredential() throws {
+        let r = try Self.tokenProbe(Self.claudesOwn)
+        #expect(r.status == 1 && r.output == "", "\(r)")
+    }
+
+    /// Every form of a push credential is found beside Claude Code's own settings, and only the variable's name is printed.
+    @Test(.tags(.process), arguments: [
+        ("GITHUB_PUSH_TOKEN", "S3CRET"), ("LINEAR_API_KEY", "S3CRET"),
+        ("GIT_CONFIG_KEY_2", "http.extraHeader"), ("GIT_CONFIG_KEY_2", "http.https://github.com/.extraheader"),
+        ("GIT_CONFIG_KEY_2", "credential.helper"), ("GIT_CONFIG_KEY_2", "credential.https://github.com.username"),
+        ("GIT_CONFIG_KEY_2", "credential.http://127.0.0.1:1.helper"),
+        ("GIT_CONFIG_KEY_2", "url.https://github.com/.insteadOf"), ("GIT_CONFIG_KEY_2", "url.https://github.com/.pushInsteadOf"),
+        ("GIT_CONFIG_KEY_12", "url.https://x:S3CRET@github.com/.foo"), ("GIT_CONFIG_VALUE_2", "https://x:S3CRET@github.com/a/b.git"),
+        ("GIT_CONFIG_VALUE_2", "https://S3CRET@github.com/a/b.git"),
+        ("GIT_CONFIG_PARAMETERS", "'http.extraHeader=AUTHORIZATION: basic S3CRET'"),
+        ("GIT_CONFIG_PARAMETERS", "'http.https://github.com/.extraheader'='AUTHORIZATION: basic S3CRET'"),
+        ("GIT_CONFIG_PARAMETERS", "'credential.helper=!echo password=S3CRET'"),
+        ("GIT_CONFIG_PARAMETERS", "'credential.http://127.0.0.1:63384.helper=!echo password=S3CRET'"),
+        ("GIT_CONFIG_PARAMETERS", "'credential.http://127.0.0.1:63384.helper=' 'credential.helper=S3CRET'"),
+        ("GIT_CONFIG_PARAMETERS", "'credential.https://github.com.helper='"),
+        ("GIT_CONFIG_PARAMETERS", "'url.https://x:S3CRET@github.com/.insteadOf=https://github.com/'"),
+        ("GIT_CONFIG_PARAMETERS", "'remote.origin.pushurl=https://x:S3CRET@github.com/a/b.git'"),
+    ]) func everyPushCredentialIsFoundAndNeverPrinted(_ name: String, _ value: String) throws {
+        let r = try Self.tokenProbe(Self.claudesOwn.merging([name: value]) { _, new in new })
+        #expect(r.status == 0 && r.output == name + "\n", "\(name): \(r)")
     }
 }

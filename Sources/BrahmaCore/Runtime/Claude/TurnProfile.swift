@@ -416,10 +416,11 @@ public enum TurnProfileCompiler {
 
 extension ClaudeCommand {
     /// Harness tools that would bypass the company's own messaging and scheduling. `Task` and `Agent` (sub-agents; the tool is named `Agent` in Claude Code 2.1.306 and later) stay off on the
-    /// Workspace profile: they would run with no model pin and outside the engine's accounting.
+    /// Workspace profile: they would run with no model pin and outside the engine's accounting. `Yield` waits for background work;
+    /// Claude Code offers it only to accounts for which its server has switched it on.
     public static let disallowedTools: [String] = [
         "CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "Monitor", "RemoteTrigger",
         "PushNotification", "SendMessage", "ListAgents", "EnterWorktree", "ExitWorktree",
-        "DesignSync", "ReportFindings", "Task", "Agent", "TaskStop", "Workflow",
+        "DesignSync", "ReportFindings", "Task", "Agent", "TaskStop", "Workflow", "Yield",
     ]
 }

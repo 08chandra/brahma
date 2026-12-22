@@ -49,7 +49,8 @@ public struct Company: Codable, Equatable, Sendable, FetchableRecord, Persistabl
     public var allowedDomains: [String] = []
     /// Owner-added WebFetch domains (on top of the registries and `CompanyNetwork.defaultDocs`).
     public var webDomains: [String] = []
-    /// Whether agent processes may listen on loopback (dev servers, test fixtures).
+    /// Whether agent processes may listen on loopback (dev servers, test fixtures). In a sandboxed turn they may then connect to
+    /// whatever listens on it, too.
     public var allowLocalBinding: Bool = true
     /// Extra read-only toolchain paths (absolute or `~/…`), readable on every turn when they exist.
     public var toolchainReadPaths: [String] = []

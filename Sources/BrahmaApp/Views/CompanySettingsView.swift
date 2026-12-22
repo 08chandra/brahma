@@ -184,7 +184,7 @@ private struct NetworkPanel: View {
                 list(title: "WebFetch domains", owner: settings.gatedDomains(web: true), defaults: settings.gatedDefaultDomains(web: true), web: true, text: $webDomain)
                 Hairline()
                 Toggle(isOn: Binding(get: { settings.localBinding }, set: { on in Task { await settings.setLocalBinding(on) } })) {
-                    Text(verbatim: "Agents may listen on loopback (dev servers, test fixtures)").font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0)
+                    Text(shown: SettingsModel.localBindingText).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0)
                 }
                 .toggleStyle(.switch).tint(BrahmaTheme.accent).controlSize(.small)
                 Hairline()

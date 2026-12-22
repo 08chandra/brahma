@@ -328,6 +328,21 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
         #expect(detail.hasPrefix("the init tools hold entries the shape does not allow (extra: Task)"), "\(detail)")
     }
 
+    /// The init tools of the owner's claude 2.1.355 and 2.1.356: the shape's, and `Yield`, which its server switches on for some
+    /// accounts, as far as the turn's own command line leaves them on. With `Yield` denied by name they pass; a tool nobody
+    /// denies still blocks (`anExtraInitToolBlocks`).
+    @Test func theToolsOfTheOwnersClaudePass() async throws {
+        let w = try CanaryWorld()
+        try w.writeProbes(deniedProbes)
+        let p = try SandboxCanary.prepare(paths: w.paths, environment: w.env, hookExecutable: "/usr/local/bin/brahma")
+        defer { p.cleanup() }
+        let denied = Set(TurnProfileCompiler.profile(for: p.request).disallowedTools)
+        let shown = (BuiltinTools.sandboxed.filter { $0 != "Skill" } + ["Yield"]).filter { !denied.contains($0) }
+        let run = await w.run(w.canary(), runner: canaryRunner(TurnPlay(tools: shown)))
+        #expect(run.passes(try #require(run.verified)), "\(run.detail)")
+        #expect(shown.count == BuiltinTools.sandboxed.count - 1, "none of the shape's own tools is denied: \(shown)")
+    }
+
     /// An expected tool the session lacks (2.1.322 lists no `Skill` when no skill loads) is noted, never a failure.
     @Test func aMissingExpectedInitToolPassesWithANote() async throws {
         let w = try CanaryWorld()

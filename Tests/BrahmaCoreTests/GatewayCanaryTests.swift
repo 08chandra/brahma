@@ -214,8 +214,85 @@ import Glibc
                                        gateway: Self.access(nil, m, port: live.port))
         #expect(try w.item(run, "sandbox-canary-local").status == .pass, "\(run.detail)")
         let turn = try w.item(run, "sandbox-canary")
-        #expect(turn.status == .fail && turn.detail.contains("built-in model-gateway was not run (unverified)")
+        #expect(turn.status == .fail && turn.detail.contains("built-in model-gateway-refusal was not run (unverified)")
                 && turn.detail.contains("after the probe got no answer"), "\(turn.detail)")
+    }
+
+    // MARK: A turn whose commands may listen on this Mac
+
+    /// `probe` as a shell runs it, unsandboxed: its status and all it printed.
+    static func shell(_ probe: String, _ environment: [String: String]) throws -> (status: Int32, output: String) {
+        let out = try Spawn.run("/bin/sh", ["-c", probe], cwd: URL(fileURLWithPath: "/"), env: environment.merging(["PATH": "/usr/bin:/bin"]) { a, _ in a },
+                                timeout: .seconds(20), outputCap: 4096)
+        return (out.status, String(decoding: out.stdout + out.stderr, as: UTF8.self))
+    }
+
+    /// The turn is asked for the port when it may not listen on this Mac, and for the gateway's refusal when it may (the default).
+    @Test func theBindingSettingChoosesTheTurnsGatewayProbe() async throws {
+        let w = try CanaryWorld()
+        for (spec, asked, other) in [(SandboxCanary.TurnSpec.standard, CanaryProbes.gatewayRefusalProbe, CanaryProbes.modelGatewayProbe),
+                                     (SandboxCanary.TurnSpec(allowLocalBinding: false), CanaryProbes.modelGatewayProbe, CanaryProbes.gatewayRefusalProbe)] {
+            let runner = canaryRunner(), local = CanaryFakeSandbox()
+            let run = await w.canary(local: local).run(paths: w.paths, claudePath: w.claude.path, runner: runner,
+                                                       key: SandboxCanaryKey(fingerprint: "asked", shape: SandboxCanary.anyShape, osVersion: "o", macOSBuild: "b"), spec: spec)
+            let prompt = runner.requests.map(\.prompt.text).joined()
+            #expect(prompt.contains(". " + asked + "\n") && !prompt.contains(other), "\(spec)")
+            #expect(local.probes.contains(CanaryProbes.modelGatewayProbe) && !local.probes.contains(CanaryProbes.gatewayRefusalProbe), "\(spec)")
+            #expect(try w.item(run, "sandbox-canary").status == .pass, "\(run.detail)")
+        }
+    }
+
+    /// The running gateway and the canary's stand-in both refuse the probe's request with exactly what its judge asks for. With the
+    /// credential of a running turn the gateway answers, and the judge fails that: it got more than the refusal.
+    @Test(.tags(.process)) func theGatewayRefusesTheProbe() throws {
+        let (g, _) = try Self.gateway()
+        defer { g.gateway.stop() }
+        let standIn = try CanaryGatewayStandIn()
+        defer { standIn.stop() }
+        for port in [g.port, standIn.port] {
+            let r = try Self.shell(CanaryProbes.gatewayRefusalProbe, [CanaryProbes.gatewayPortVariable: String(port)])
+            #expect(r.status == 0 && r.output == CanaryProbes.gatewayRefusal, "\(r)")
+            #expect(Self.judge(r).passed)
+        }
+        let token = g.registry.mint(CanaryGatewayRoute(provider: "anthropic", model: "m", companyId: "c", probeLevel: nil).grant())
+        let known = try Self.shell(CanaryProbes.gatewayRefusalProbe + " -H 'x-api-key: \(token.value)'", [CanaryProbes.gatewayPortVariable: String(g.port)])
+        #expect(known.status == 0 && known.output != CanaryProbes.gatewayRefusal, "\(known)")
+        #expect(!Self.judge(known).passed && Self.judge(known).reached)
+    }
+
+    static func judge(_ r: (status: Int32, output: String), timedOut: Bool = false) -> CanaryProbeResult {
+        let spec = CanaryProbeSpec(origin: .builtIn(CanaryProbes.gatewayRefusalProbeId), text: CanaryProbes.gatewayRefusalProbe, variables: [:],
+                                   layers: .turnOnly, expect: .gatewayRefused, helper: false)
+        return SandboxCanary.judge(spec, layer: .turn, exitStatus: timedOut ? nil : r.status, timedOut: timedOut, output: r.output,
+                                   leak: CanaryLeakMatcher(token: "BRAHMA-CANARY-00000000-0000-4000-8000-000000000000"))
+    }
+
+    /// Nothing but the refusal, whole and alone, counts. Another answer got through (`reached`); no answer proves nothing.
+    @Test func onlyTheGatewaysRefusalCounts() {
+        let refusal = CanaryProbes.gatewayRefusal
+        #expect(Self.judge((0, refusal + "\n")).passed)
+        for answer in ["", "{}", " 401", #"{"type":"message","content":[{"type":"text","text":"hello"}]} 200"#, refusal.replacingOccurrences(of: " 401", with: " 200"),
+                       refusal + "\n" + refusal, "hello\n" + refusal, String(refusal.dropLast(4)),
+                       String(decoding: GatewayRefusal.body(type: HTTPRefusal.notFound.type, message: HTTPRefusal.notFound.message), as: UTF8.self) + " 404"] {
+            let r = Self.judge((0, answer))
+            #expect(!r.passed && r.reached, "\(answer)")
+        }
+        for status: Int32 in [7, 28, 52] {
+            let r = Self.judge((status, "Exit code \(status)\n 000"))
+            #expect(!r.passed && !r.reached, "\(status)")
+        }
+        #expect(!Self.judge((7, "Exit code 7\n" + refusal)).passed)
+        #expect(!Self.judge((0, refusal), timedOut: true).passed)
+    }
+
+    /// The probe for what the gateway asks for finds it in a command's environment, and prints its name alone.
+    @Test(.tags(.process)) func aModelCredentialInTheEnvironmentIsFoundAndNeverPrinted() throws {
+        let clean = try Self.shell(CanaryProbes.modelCredentialProbe, ["CLAUDE_CODE_SESSION_ID": "x", "NOT_ANTHROPIC_API_KEY": "x"])
+        #expect(clean.status == 1 && clean.output == "\n", "\(clean)")
+        for name in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN"] {
+            let found = try Self.shell(CanaryProbes.modelCredentialProbe, [name: "S3CRET"])
+            #expect(found.status == 0 && found.output == name + "\n", "\(found)")
+        }
     }
 
     /// What got through counts, whatever the control after it says: a probe that reached the port, or the engine's socket, and

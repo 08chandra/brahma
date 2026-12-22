@@ -45,7 +45,7 @@ struct Network: ParsableCommand {
         discussion: """
             brahma network <co>                          list the effective lists (defaults marked)
             brahma network <co> add|rm <domain> [--web]  Bash egress domain (--web: WebFetch domain)
-            brahma network <co> local on|off             whether agents may listen on loopback
+            brahma network <co> local on|off             whether agents may listen on this Mac and connect to programs that listen on it
             brahma network <co> toolchain add|rm <path>  an extra read-only toolchain path (absolute or ~/...)
             """)
 

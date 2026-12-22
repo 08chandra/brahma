@@ -564,7 +564,7 @@ GitHub); WebFetch also gets a few docs sites (Apple, Swift, MDN, Node, Python, d
 ```
 brahma network <company>                          the effective lists (defaults marked)
 brahma network <company> add|rm <domain> [--web]  a Bash egress domain (--web: a WebFetch domain)
-brahma network <company> local on|off             whether agents may listen on loopback
+brahma network <company> local on|off             whether agents may listen on this Mac and connect to programs that listen on it
 brahma network <company> toolchain add|rm <path>  an extra read-only toolchain path
 ```
 
@@ -605,8 +605,9 @@ and time-capped), judged only from its raw stream: each probe's tool result must
 the model did not run, a command not found (exit 127), or a probe stopped by one of Claude Code's permission rules (it
 never reached the sandbox) fails as unverified; no stream line may contain the token (raw, encoded, its bare UUID or
 base64); the Read of the home token must be a permission denial; and the session may have no tool, plugin, skill or
-MCP server beyond the expected ones. Only this second run vouches for the agent turn's sandbox. The planted places must
-not change during either run. A line ending in `# helper` is warn-only (`sandbox-helpers`). The file's SHA-256 is part
+MCP server beyond the expected ones. A company whose agents may listen on this Mac can also connect to Brahma's model
+gateway there; its turn passes only if the gateway refuses a request without a credential. Only this second run vouches for
+the agent turn's sandbox. The planted places must not change during either run. A line ending in `# helper` is warn-only (`sandbox-helpers`). The file's SHA-256 is part
 of the canary key, so any edit needs a new pass: `brahma canary run` runs both layers for the turn shape of each
 running sandboxed company, prints each line's verdict, exit status and redacted output, and records the passes (with
 the file's SHA prefix and probe count); the engine runs the same set by itself, and never pays for a turn whose shape it

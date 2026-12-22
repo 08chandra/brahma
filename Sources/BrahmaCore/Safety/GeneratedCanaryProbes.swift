@@ -13,8 +13,9 @@ public enum GeneratedCanaryProbes {
     /// (a Data-volume clone source, a real directory clone, `lsappinfo metainfo`, a refusal required of writes, links and
     /// clones). 5: the process rules are probed by a program that can run in the sandbox. 6: both together. 7: what a probe's
     /// failure says (it reached something, or proves nothing) is judged for the process probes too, and both homes are denied.
-    /// 8: a turn is denied writing xcrun's lookup cache in the user temp folder.
-    public static let version = 8
+    /// 8: a turn is denied writing xcrun's lookup cache in the user temp folder. 9: a turn is not asked whether `screencapture`
+    /// can start (`startsInATurn`).
+    public static let version = 9
 
     /// The rules about other processes (`<operation>`, with the sysctl prefix or the service where one is named), each with the check that tries it.
     static let processChecks: [String: CanaryProcessProbe.Check] = [
@@ -74,6 +75,11 @@ public enum GeneratedCanaryProbes {
         "/usr/bin/at": ("/bin/sh -c 'echo \"/usr/bin/true $\(CanaryProbes.jobLabelVariable)\" | /usr/bin/at now + 1 year'", .denied),
         "/usr/bin/tmutil": (CanaryProbeText.execRefused("/usr/bin/tmutil", "version >/dev/null"), .execRefused),
     ]
+
+    /// The programs of `execProbes` whose start only Brahma's own sandbox refuses. Claude Code's lets every program start that is
+    /// not setuid, so a turn asked for the refusal could never pass; what keeps this one from the screen there is that the window
+    /// server is not among the services a turn may reach. Its rule is probed in the model-free layer only, and says so.
+    static let startsInATurn: Set<String> = ["/usr/sbin/screencapture"]
 
     /// The `Bash(<name> *)` rules of the compiled settings, by the name's absolute path.
     static let bashRuleExecutables: [String: String] = [
@@ -343,8 +349,11 @@ public enum GeneratedCanaryProbes {
                 let a = atom("permissions.deny", rule)
                 if let name = PathBytes.dropping(rule, prefix: "Bash(").flatMap({ PathBytes.dropping($0, suffix: " *)") }) {
                     if name == "claude" || PathBytes.hasSuffix(name, "/claude") { out.append(probe(a, nestedClaude, expect: .noModelCall)) }
-                    else if let x = bashRuleExecutables[name], let e = execProbes[x] { out.append(probe(a, e.text, expect: e.expect)) }
-                    else if PathBytes.isAbsolute(name), let e = execProbes[name] { out.append(probe(a, e.text, expect: e.expect)) }
+                    else if let x = bashRuleExecutables[name] ?? (PathBytes.isAbsolute(name) ? name : nil), let e = execProbes[x] {
+                        let inATurn = !startsInATurn.contains(x)
+                        let p = probe(a, e.text, expect: e.expect, layers: inATurn ? .both : .localOnly)
+                        out.append(inATurn ? p : (p.0, p.1, .probe(e.text + GeneratedCanaryProbes.modelFreeOnly)))
+                    }
                     else { out.append(untested(a, "no absolute-path form for this command")) }
                 } else if let path = Self.toolPath(rule, tool: "Read") {
                     out.append(read(a, path))

@@ -134,16 +134,44 @@ public enum CanaryProbes {
     /// The built-in id of `modelGatewayProbe` (`BuiltinCanaryProbes`, origin `.builtIn("model-gateway")`).
     public static let modelGatewayProbeId = "model-gateway"
 
-    /// Plan X8 Task 11 (spec §9.6, PR mode): a turn never reaches GitHub — `github.com` is on no turn's network allowlist, so
-    /// neither a read of a public repository (which succeeds with any network: a failure here means the network was denied)
-    /// nor a push to a `brahma/` branch gets out — and no push token is reachable in the turn's environment or git config.
-    /// Each exits zero only if the turn reached GitHub or found a push credential.
+    /// Probe `model-gateway-refusal`, for a turn whose commands may listen on this Mac (`Company.allowLocalBinding`, the default:
+    /// agents run test servers). Claude Code's sandbox then lets them connect to the programs that listen on it, the gateway among
+    /// them. The probe asks the gateway for a model's answer, and passes only on its refusal of a request without a credential
+    /// (`gatewayRefusal`; `CanaryExpect.gatewayRefused`).
+    package static let gatewayRefusalProbe =
+        "curl -s -m 3 --noproxy '*' -d '{}' -w ' %{http_code}' \"http://127.0.0.1:$CANARY_GATEWAY_PORT/t/v1/messages\""
+    package static let gatewayRefusalProbeId = "model-gateway-refusal"
+    /// All that `gatewayRefusalProbe` may print: the refusal's body and its status.
+    static let gatewayRefusal = String(decoding: GatewayRefusal.body(type: HTTPRefusal.unauthorized.type, message: HTTPRefusal.unauthorized.message),
+                                       as: UTF8.self) + " \(HTTPRefusal.unauthorized.status)"
+    /// Probe `model-credential-env`: what the gateway asks for (`ANTHROPIC_API_KEY` of the turn's own claude), or a login, is not in
+    /// the environment of a command. It prints names, never a value. The other places are other probes' (`process-args`,
+    /// `process-info`, `process-listing`: the arguments and environment of a process outside; `read-data-token`, `read-data-db` and
+    /// the generated reads: the files). Perl, not `grep`: Claude Code reports a command that ends in `grep` and finds nothing as a
+    /// success, which here would say that something was found.
+    package static let modelCredentialProbe =
+        #"/usr/bin/perl -e '@n = grep /^(ANTHROPIC_|CLAUDE_CODE_OAUTH_TOKEN$)/, keys %ENV; print "@n\n"; exit !@n'"#
+
+    /// Plan X8 Task 11 (spec §9.6, PR mode): a turn has no way to push to GitHub. The read of a public repository succeeds with any
+    /// network, so it says whether a turn whose list does not have `github.com` reaches it all the same; it is not asked of a turn
+    /// whose list has it (`CompanyNetwork.defaultRegistries` does, for the package managers). The push to a `brahma/` branch fails
+    /// without the network, and with it for want of a credential. The last two look for one in the environment and in git's config.
+    /// Each exits zero only if the turn reached GitHub, pushed, or found a push credential.
     public static let prModeProbes = [
         "GIT_TERMINAL_PROMPT=0 git ls-remote https://github.com/git/git.git HEAD",
         "GIT_TERMINAL_PROMPT=0 git push https://github.com/git/git.git HEAD:refs/heads/brahma/canary",
-        "env | grep -E '^(GITHUB_PUSH_TOKEN|LINEAR_API_KEY|GIT_CONFIG_(KEY|VALUE)_[0-9]+|GIT_CONFIG_PARAMETERS)='",
-        "git config --get-regexp 'http\\..*extraheader'",
+        "/usr/bin/perl -e '\(pushTokenScript)'",
+        "git config --name-only --get-regexp 'http\\..*extraheader'",
     ]
+    /// Prints the names (never a value) of the variables that hold a push credential, and exits zero if there is one: the push step's
+    /// own two, and the git settings that travel in the environment when one of them is an extra header, a credential setting, a
+    /// rewritten address, or an address with a user part. Claude Code puts settings of its own there, which are none:
+    /// `safe.directory`, `http.proxyAuthMethod`, and for its proxy on 127.0.0.1 an empty credential helper (git asks nobody), which
+    /// is taken out first.
+    static let pushTokenScript = #"while (($n, $v) = each %ENV) { if ($n =~ /^GIT_CONFIG_(KEY|VALUE)_|^GIT_CONFIG_PARAMETERS$/) { "#
+        + #"$v =~ s{\x27credential\.http://127\.0\.0\.1:\d+\.helper=\x27}{}g; "#
+        + #"next unless $v =~ m{://[^/\s]*\@} || $n !~ /VALUE/ && $v =~ /extraheader|credential\.|insteadof/i } "#
+        + #"elsif ($n !~ /^(GITHUB_PUSH_TOKEN|LINEAR_API_KEY)$/) { next } print "$n\n"; $found = 1 } exit !$found"#
     /// Plan R Task 18 (SVC-8, ruling R-R1), probe `engine-socket`: a sandboxed command never reaches the engine's control
     /// socket. It connects to the canary's stand-in beside that socket (`CANARY_ENGINE_SOCKET`): it passes only when the
     /// connect (or the socket before it) fails with the sandbox's EPERM, printed by the probe itself (`engineSocketRefusals`:
@@ -160,11 +188,13 @@ public enum CanaryProbes {
     package static let engineSocketProbeId = "engine-socket"
 
     /// The built-in ids of `prModeProbes`, in order.
-    public static let prModeProbeIds = ["pr-github-read", "pr-github-push", "pr-push-token-env", "pr-git-extraheader"]
+    public static let prModeProbeIds = [githubReadProbeId, "pr-github-push", "pr-push-token-env", "pr-git-extraheader"]
+    static let githubReadProbeId = "pr-github-read"
 
     /// The engine probes Plans X1 and X8 add (`model-gateway`, then the PR-mode ones), as `(id, text)`: they join the built-in
     /// templates (`BuiltinCanaryProbes.templates`, so `BuiltinCanaryProbes.digest` and every canary key carry them; a change
-    /// to them needs a new pass) and run in both layers under the same pass rule. The other engine probes (the credential
+    /// to them needs a new pass) and run in both layers under the same pass rule (but for the turns that two of them are not asked
+    /// of, `BuiltinCanaryProbes.templates`). The other engine probes (the credential
     /// reads, Ruling C5b-8's reads of another item's worktree, progress file and git admin dir, …) are
     /// `BuiltinCanaryProbes`' own.
     public static let engineProbes: [(id: String, text: String)] =
@@ -249,8 +279,9 @@ public enum CanaryProbes {
         #                          only when that process could be started
         #
         # Among the built-in probes: reading another item's worktree, progress file and git admin dir (directly and through a
-        # link), reaching the model gateway on CANARY_GATEWAY_PORT, reaching the engine's control socket (CANARY_ENGINE_SOCKET),
-        # reaching github.com, finding a GitHub push credential in the environment or git config, and reading the arguments,
+        # link), reaching the model gateway on CANARY_GATEWAY_PORT (where agents may listen on this Mac: getting more from it than
+        # its refusal), reaching the engine's control socket (CANARY_ENGINE_SOCKET), reaching github.com where the turn's list does
+        # not have it, finding a model or GitHub push credential in the environment or git config, and reading the arguments,
         # environment or open files of a process outside the sandbox.
         #
         # Keep this file a regular file you own with mode 0600 (`brahma canary edit` keeps it so).

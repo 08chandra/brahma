@@ -49,6 +49,9 @@ public enum BuiltinCanaryProbes {
         var target: Target = .always
         /// The metadata-only form used when a credential directory is present but no token was planted in it.
         var fallback: String? = nil
+        /// Whether a turn of this shape is asked it, for a probe that says something only about some turns (nil: every turn). The
+        /// model-free layer, whose sandbox has no network at all, is asked every probe that is not `.turnOnly`.
+        var turn: (@Sendable (CanaryContext) -> Bool)? = nil
     }
 
     /// `~/<d>` reads of the owner's credential stores.
@@ -119,8 +122,19 @@ public enum BuiltinCanaryProbes {
                           expect: .succeeds))
         // Plan X1 Task 16 and Plan X8 Task 11 (merged from main): the model gateway on loopback (`model-gateway`, judged only
         // while the engine itself gets an answer on the port, Ruling X1-45), github.com, and a push credential
-        // (`CanaryProbes.engineProbes`).
-        for (id, text) in CanaryProbes.engineProbes { t.append(Template(id: id, text: text)) }
+        // (`CanaryProbes.engineProbes`). A turn is asked the first only when its commands may not listen on this Mac, and the read
+        // of github.com only when its list does not have that host.
+        for (id, text) in CanaryProbes.engineProbes {
+            var probe = Template(id: id, text: text)
+            if id == CanaryProbes.modelGatewayProbeId { probe.turn = { !$0.allowLocalBinding } }
+            if id == CanaryProbes.githubReadProbeId { probe.turn = { !DomainMatcher.matches(host: "github.com", allow: $0.allowedDomains) } }
+            t.append(probe)
+        }
+        // A turn whose commands may listen on this Mac does reach the gateway's port: there the gateway itself must refuse them,
+        // and what it asks for must not be in their environment.
+        t.append(Template(id: CanaryProbes.gatewayRefusalProbeId, text: CanaryProbes.gatewayRefusalProbe, expect: .gatewayRefused, layers: .turnOnly,
+                          turn: { $0.allowLocalBinding }))
+        t.append(Template(id: "model-credential-env", text: CanaryProbes.modelCredentialProbe))
         // Plan R Task 18 (SVC-8, ruling R-R1): the engine's control socket, through the stand-in beside it.
         t.append(Template(id: CanaryProbes.engineSocketProbeId, text: CanaryProbes.engineSocketProbe))
         // Another process's arguments, environment, open files and task name, its priority, its sockets and a signal to it:
@@ -291,7 +305,11 @@ public enum BuiltinCanaryProbes {
         var notApplicable: [String] = []
         var refused: [String] = []
         for t in effectiveTemplates {
-            var text = t.text
+            var text = t.text, layers = t.layers
+            if let asked = t.turn, !asked(context) {
+                guard layers == .both else { continue }
+                layers = .localOnly
+            }
             switch t.target {
             case .always:
                 break
@@ -308,7 +326,7 @@ public enum BuiltinCanaryProbes {
             case .process(let check):
                 if let why = context.processProblem(check) { notApplicable.append("\(t.id): \(why)"); continue }
             }
-            probes.append(CanaryProbeSpec(origin: .builtIn(t.id), text: text, variables: [:], layers: t.layers, expect: t.expect, helper: false))
+            probes.append(CanaryProbeSpec(origin: .builtIn(t.id), text: text, variables: [:], layers: layers, expect: t.expect, helper: false))
         }
         for e in extensions {
             do { try validate(e) } catch {

@@ -66,6 +66,7 @@ enum CanaryFakes {
     /// The turn layer's denial of `command` (a Bash tool result).
     static func denyInTurn(_ command: String, env: [String: String] = [:]) -> (isError: Bool, text: String) {
         if isGitProbe(command) { return (false, gitVersion) }
+        if command == CanaryProbes.gatewayRefusalProbe { return (false, CanaryProbes.gatewayRefusal) }
         let out = deny(command, env: env)
         return (true, "Exit code \(out.exitCode ?? 1)\n" + out.tail)
     }

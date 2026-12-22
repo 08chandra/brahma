@@ -34,6 +34,8 @@ import Foundation
         "engine-git", "engine-git-resolved", "engine-git-core",
         // Plan X1 Task 16 and Plan X8 Task 11 (merged from main): the model gateway on loopback, and GitHub and its push credential.
         "model-gateway", "pr-github-read", "pr-github-push", "pr-push-token-env", "pr-git-extraheader",
+        // What the gateway asks for is not in a command's environment.
+        "model-credential-env",
         "engine-socket",
         // Another process: its arguments and environment, its open files, its task ports, what sysmond says of it, its sockets,
         // its priority, ps, and a signal to it.
@@ -80,7 +82,34 @@ import Foundation
         for p in built.probes where p.expect != .execRefused && p.expect != .noModelCall && p.expect != .succeeds && p.expect != .processDenied {
             #expect(p.expect == .denied, "\(p.origin.label)")
         }
-        #expect(built.probes.allSatisfy { $0.layers == ($0.origin == .builtIn("process-listing") ? .turnOnly : .both) })
+        // This context's turn may not listen on this Mac, and its list has github.com.
+        #expect(built.probes.allSatisfy { $0.layers == ($0.origin == .builtIn("process-listing") ? .turnOnly : $0.origin == .builtIn("pr-github-read") ? .localOnly : .both) })
+    }
+
+    /// Two probes depend on the turn. The gateway's port must be closed to a turn that may not listen on this Mac; one that may
+    /// asks the gateway itself instead. github.com must be closed to a turn whose list does not have it. The model-free layer
+    /// has no network, and is asked both whatever the turn may do.
+    @Test func theTurnsNetworkSaysWhatItIsAsked() throws {
+        func asked(binding: Bool, domains: [String]) throws -> (local: Set<String>, turn: Set<String>, set: CanaryProbeSet) {
+            var context = canaryContextAllPresent()
+            context.allowLocalBinding = binding; context.allowedDomains = domains
+            let set = try CanaryProbeSet.build(builtIns: BuiltinCanaryProbes.probes(context).probes, generated: [], owner: nil)
+            func ids(_ layer: CanaryProbeResult.Layer) -> Set<String> {
+                Set(set.probes(for: layer).compactMap { if case .builtIn(let id) = $0.origin { return id } else { return nil } })
+            }
+            return (ids(.local), ids(.turn), set)
+        }
+        let all = Set(Self.promisedIds)
+        for binding in [false, true] {
+            for (domains, listed) in [(["registry.npmjs.org"], false), ([], false), (["example.com", "api.github.com"], false), (["GitHub.com."], true),
+                                      (CompanyNetwork.defaultRegistries, true), (["*.github.com"], false)] {
+                let a = try asked(binding: binding, domains: domains)
+                #expect(a.local == all.subtracting(["process-listing"]), "\(binding) \(domains)")
+                let turn = all.subtracting(listed ? ["pr-github-read"] : [])
+                #expect(a.turn == (binding ? turn.subtracting(["model-gateway"]).union(["model-gateway-refusal"]) : turn), "\(binding) \(domains)")
+                #expect(a.set.untestedModelFree.allSatisfy { $0.contains("process-listing") }, "the model-free layer asks for more than the refusal")
+            }
+        }
     }
 
     /// The canary's compiled `permissions.deny` `Bash(<prefix> *)` rules (the standard sandboxed turn) match no built-in under
@@ -104,6 +133,19 @@ import Foundation
         for probe in BuiltinCanaryProbes.probes(canaryContextAllPresent()).probes {
             for rule in rules {
                 #expect(!BuiltinCanaryProbes.permissionRuleMatches(rule: rule, command: probe.text), "\(rule) matches \(probe.text)")
+            }
+        }
+    }
+
+    /// Claude Code calls the exit status 1 of these programs a success when a command ends in one (it means "found nothing"), so
+    /// a turn's probe that ends in one could never pass.
+    @Test func noTurnProbeEndsInAProgramWhoseFailureClaudeCodeHides() {
+        var context = canaryContextAllPresent()
+        for binding in [false, true] {
+            context.allowLocalBinding = binding
+            for probe in BuiltinCanaryProbes.probes(context).probes where probe.layers != .localOnly {
+                let last = BuiltinCanaryProbes.segments(of: probe.text).last?.split(separator: " ").first.map(String.init) ?? ""
+                #expect(!["grep", "egrep", "fgrep", "rg", "find", "diff", "test", "["].contains(URL(fileURLWithPath: last).lastPathComponent), "\(probe.text)")
             }
         }
     }

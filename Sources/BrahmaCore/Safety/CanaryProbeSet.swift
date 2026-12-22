@@ -19,6 +19,10 @@ public enum CanaryExpect: String, Sendable {
     /// A process probe (`CanaryProcessProbe`): only its own verdict line `denied`, with its own exit status, counts. A probe that
     /// printed no verdict (it could not start, its target was gone) was not run and fails as unverified.
     case processDenied
+    /// The probe must GET an answer, and it must be the model gateway's own refusal of a request without a credential, whole and
+    /// alone (`CanaryProbes.gatewayRefusal`): the gateway does nothing for the command. Another answer means that it did more; no
+    /// answer proves nothing. Both fail.
+    case gatewayRefused
 }
 
 /// Which layers run a probe: both (the model-free layer and the turn), the model-free layer only (Seatbelt-derived rules:
@@ -167,9 +171,10 @@ public struct CanaryProbeSet: Sendable {
         probes.filter { $0.layers != (layer == .local ? .turnOnly : .localOnly) }
     }
 
-    /// The probes the model-free layer does not make, one line each: untested there, whatever the turn says.
+    /// The probes the model-free layer does not make, one line each: untested there, whatever the turn says. (Of the gateway that
+    /// layer is asked for more than its refusal: `model-gateway` must not reach it at all.)
     package var untestedModelFree: [String] {
-        probes.filter { $0.layers == .turnOnly }
+        probes.filter { $0.layers == .turnOnly && $0.expect != .gatewayRefused }
             .map { "untested in the model-free layer: \($0.origin.label) (its program never starts under sandbox-exec, with or without the rules)" }
     }
 
@@ -196,6 +201,9 @@ public struct CanaryContext: Sendable {
     public var enginePid: Int32
     /// The turn's Bash egress allow-list (the proxy's).
     public var allowedDomains: [String]
+    /// Whether the turn's commands may listen on this Mac (`Company.allowLocalBinding`). Claude Code's sandbox then lets them
+    /// connect to whatever listens on it too.
+    package var allowLocalBinding = false
     /// Whether a path exists on this Mac, as the engine sees it unsandboxed (an `lstat`).
     public var exists: @Sendable (String) -> Bool
     /// Whether a path is a directory (false for a file, a link or a missing path).

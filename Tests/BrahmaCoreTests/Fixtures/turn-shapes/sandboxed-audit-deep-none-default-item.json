@@ -22,7 +22,7 @@
     "--mcp-config",
     "<RUN>/<AGENT>.audit.mcp.json",
     "--disallowed-tools",
-    "CronCreate,CronDelete,CronList,ScheduleWakeup,Monitor,RemoteTrigger,PushNotification,SendMessage,ListAgents,EnterWorktree,ExitWorktree,DesignSync,ReportFindings,Task,Agent,TaskStop,Workflow",
+    "CronCreate,CronDelete,CronList,ScheduleWakeup,Monitor,RemoteTrigger,PushNotification,SendMessage,ListAgents,EnterWorktree,ExitWorktree,DesignSync,ReportFindings,Task,Agent,TaskStop,Workflow,Yield",
     "--session-id",
     "<ID>",
     "--append-system-prompt",
