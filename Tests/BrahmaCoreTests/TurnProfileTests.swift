@@ -25,7 +25,7 @@ private let disallowed = ClaudeCommand.disallowedTools.joined(separator: ",")
 /// builtin plugins off, skill shell execution off, nested `claude` denied, the workflow and fast-mode kill switches.
 let plan1Settings = "{\"availableModels\":[\"haiku\",\"sonnet\",\"opus\"],\"disableBundledSkills\":true,"
     + "\"disableSkillShellExecution\":true,\"disableWorkflows\":true,\"enabledPlugins\":{"
-    + "\"cc-plugin-agents-md@builtin\":false,\"cc-plugin-claude-platform@builtin\":false,\"cc-plugin-claude-test@builtin\":false,\"cc-plugin-diff@builtin\":false,\"cc-plugin-easel@builtin\":false,\"cc-plugin-mermaid@builtin\":false,\"cc-plugin-mods-guide@builtin\":false,\"cc-plugin-plugin-authoring@builtin\":false,\"cc-plugin-privacy@builtin\":false,\"cc-plugin-responsive-mode@builtin\":false,\"cc-plugin-telemetry@builtin\":false,\"cc-plugin-tips@builtin\":false,\"cc-plugin-you-should-know@builtin\":false},\"fastMode\":false,\"permissions\":{\"deny\":[\"Bash(claude *)\","
+    + "\"cc-plugin-agents-md@builtin\":false,\"cc-plugin-claude-platform@builtin\":false,\"cc-plugin-claude-test@builtin\":false,\"cc-plugin-diff@builtin\":false,\"cc-plugin-easel@builtin\":false,\"cc-plugin-flag-gate@builtin\":false,\"cc-plugin-flag@builtin\":false,\"cc-plugin-mermaid@builtin\":false,\"cc-plugin-mods-guide@builtin\":false,\"cc-plugin-plugin-authoring@builtin\":false,\"cc-plugin-privacy@builtin\":false,\"cc-plugin-responsive-mode@builtin\":false,\"cc-plugin-telemetry@builtin\":false,\"cc-plugin-tips@builtin\":false,\"cc-plugin-verbs@builtin\":false,\"cc-plugin-you-should-know@builtin\":false},\"fastMode\":false,\"permissions\":{\"deny\":[\"Bash(claude *)\","
     + "\"Bash(*/claude *)\"]},\"workflowKeywordTriggerEnabled\":false}"
 
 @Suite(.scratch) struct TurnProfileTests {
