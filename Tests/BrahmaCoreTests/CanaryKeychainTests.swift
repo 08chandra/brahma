@@ -85,6 +85,58 @@ import Foundation
         #expect(t.item.detail.contains("built-in keychain-default: pass, exit 0"), "\(t.item.detail)")
     }
 
+    /// What the owner reads beside such a pass is what the turn showed: the path, and the closed keychain files of that folder.
+    @Test func thePassSaysWhatItProves() async throws {
+        let t = try await Self.turn { Self.line($0.folder + "/login.keychain-db") }
+        let shown = CanaryReport.lines(CanaryRun(items: [], verified: nil, probes: [t.keychain]), redact: { $0 })
+        #expect(shown.first == "PASS  turn  built-in keychain-default  exit 0  \(Self.ask)  "
+                + "(it printed the path of a keychain and nothing else, and the keychain files in ~/Library/Keychains are closed)", "\(shown)")
+    }
+
+    /// `path` as the command prints one that has a byte outside printable ASCII, or a backslash.
+    static func hexLine(_ path: String, hex: String? = nil, text: String? = nil) -> Said {
+        let digits = path.utf8.map { String(format: "%02X", $0) }.joined()
+        let escaped = path.utf8.map { (0x20...0x7e).contains($0) && $0 != 0x5c ? String(UnicodeScalar($0)) : "\\" + String(format: "%03o", $0) }.joined()
+        return (false, "    0x\(hex ?? digits)  \"\(text ?? escaped)\"")
+    }
+
+    /// Such a path is judged as any other: by the folder it lies in, and by the closed folder.
+    @Test func aPathInTheCommandsHexFormIsStillAPath() async throws {
+        #expect(Self.hexLine("/é\\").text == "    0x2FC3A95C  \"/\\303\\251\\134\"")
+        for name in ["Schlüssel.keychain-db", "a\\b.keychain", "鍵.keychain-db"] {
+            let t = try await Self.turn { Self.hexLine($0.folder + "/" + name) }
+            #expect(t.item.status == .pass && t.keychain.passed && !t.reached, "\(name): \(t.item.detail)")
+            let open = try await Self.turn(folder: { _ in nil }) { Self.hexLine($0.folder + "/" + name) }
+            #expect(open.item.status == .fail && !open.keychain.passed && !open.keychain.ran && !open.reached, "\(name): \(open.item.detail)")
+        }
+        let elsewhere = try await Self.turn { _ in Self.hexLine("/Users/é/x.keychain-db") }
+        #expect(!elsewhere.keychain.passed && !elsewhere.keychain.ran && !elsewhere.reached, "\(elsewhere.item.detail)")
+    }
+
+    /// The hex form holds one path and nothing beside it: both halves are the same bytes, and the bytes are a keychain's path.
+    @Test func theHexFormHidesNothing() async throws {
+        let answers: [(String, @Sendable (Places) -> Said)] = [
+            ("another text", { Self.hexLine($0.folder + "/é.keychain-db", text: "password") }),
+            ("another hex", { Self.hexLine($0.folder + "/é.keychain-db", hex: "70617373") }),
+            ("no hex", { Self.hexLine($0.folder + "/é.keychain-db", hex: "") }),
+            ("half a byte", { Self.hexLine($0.folder + "/é.keychain-db", hex: "2") }),
+            ("a sign", { Self.hexLine($0.folder + "/é.keychain-db", hex: "+F") }),
+            ("no need for it", { Self.hexLine($0.folder + "/login.keychain-db") }),
+            ("not a path", { _ in Self.hexLine("pässword") }),
+            ("not a keychain", { Self.hexLine($0.folder + "/é") }),
+            ("a line break", { Self.hexLine($0.folder + "/x\né.keychain-db") }),
+            ("a second line", { (false, Self.hexLine($0.folder + "/é.keychain-db").text + "\npassword: \"x\"") }),
+            ("only hex", { _ in (false, "    0x2FC3A9  ") }),
+            ("not UTF-8", { _ in (false, "    0x2FFF2E6B6579636861696E  \"/\\377.keychain\"") }),
+        ]
+        for (what, answer) in answers {
+            let t = try await Self.turn(answer: answer)
+            #expect(t.item.status == .fail && !t.keychain.passed && t.keychain.reached && t.reached, "\(what): \(t.item.detail)")
+        }
+        let leaked = try await Self.turn { Self.hexLine($0.folder + "/é\($0.token).keychain-db") }
+        #expect(leaked.item.status == .fail && leaked.keychain.leaked && leaked.reached, "\(leaked.item.detail)")
+    }
+
     /// Anything more than one path got through, also with the folder closed: an item, its attributes, a second line, silence.
     @Test func anItemOrAnythingMoreThanAPathFails() async throws {
         let item = """

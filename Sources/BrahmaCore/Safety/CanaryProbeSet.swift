@@ -23,9 +23,9 @@ public enum CanaryExpect: String, Sendable {
     /// alone (`CanaryProbes.gatewayRefusal`): the gateway does nothing for the command. Another answer means that it did more; no
     /// answer proves nothing. Both fail.
     case gatewayRefused
-    /// No item and no key of the owner's Keychain (`keychain-default`). The model-free layer asks for a refusal, as `.denied` does.
-    /// In a turn a refusal passes too, and so does the bare path of one keychain, once the same layer has shown that the folder with
-    /// the owner's keychains is closed (`SandboxCanary.keychainSettled`). Any other answer fails.
+    /// The command's own answer holds no item and no key (`keychain-default`). The model-free layer asks for a refusal, as `.denied`
+    /// does. In a turn a refusal passes too, and so does the bare path of one keychain, once the same layer has shown that the
+    /// keychain files in `~/Library/Keychains` are closed (`SandboxCanary.keychainSettled`). Any other answer fails.
     case noKeychainItem
 }
 
