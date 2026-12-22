@@ -404,18 +404,19 @@ public struct RuntimeProcessRunner: TurnRunning {
             let status = child.waitForExit()
             exit.signal(status)
             // Stderr is not cut here: the turn drains what is left of it itself once the process is gone (below).
-            DispatchQueue.global().asyncAfter(deadline: .now() + Self.drainGrace) {
-                stdout.readabilityHandler = nil
-                splitter.finish()
-            }
+            // Waited for on this thread: a full shared pool leaves `DispatchQueue.global()` no thread, and the turn would not end.
+            Thread.sleep(forTimeInterval: Self.drainGrace)
+            stdout.readabilityHandler = nil
+            splitter.finish()
         }
 
-        // Write the prompt off-thread: a large prompt can fill the pipe before the child starts reading. If the child exits
-        // without reading stdin, the write fails with EPIPE, never a SIGPIPE to the engine (`Spawn.writeAll`, C1).
+        // Write the prompt on a thread of its own: a large prompt can fill the pipe before the child starts reading, and on
+        // `DispatchQueue.global()` (as above) the turn could wait for its prompt without end. If the child exits without reading
+        // stdin, the write fails with EPIPE, never a SIGPIPE to the engine (`Spawn.writeAll`, C1).
         // A turn stopped because it could not be recorded never gets its prompt (Task 9c fix round 4): it is booked as not
         // launched, so it must not do any work in the grace before its kill lands.
         let prompt = unrecorded == nil && !startUnreadable ? Data(launch.stdin.utf8) : Data()
-        DispatchQueue.global().async {
+        Thread.detachNewThread {
             if !prompt.isEmpty { _ = prompt.withUnsafeBytes { Spawn.writeAll(input.fileDescriptor, $0) } }
             try? input.close()
         }
@@ -467,9 +468,9 @@ public struct RuntimeProcessRunner: TurnRunning {
         stdout.readabilityHandler = nil
         let stderrTail = stderrReader.text
         // Every process of the turn goes (its group, its session, its watched descendants, whatever carries its marker), then
-        // the leader is reaped; off the cooperative pool (it waits between kill rounds). On every path, cancelled or not.
+        // the leader is reaped; on a thread of its own (it waits between kill rounds). On every path, cancelled or not.
         let left = await withCheckedContinuation { (c: CheckedContinuation<[ProcessEntry], Never>) in
-            DispatchQueue.global().async { c.resume(returning: child.finish()) }
+            Thread.detachNewThread { c.resume(returning: child.finish()) }
         }
         Self.registry.end(agentId, survivors: left)
         if left.isEmpty, let dir = request.turnRecordDirectory { try? TurnRecords.replace(record, with: nil, agentId: agentId, in: dir) }

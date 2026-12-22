@@ -449,7 +449,7 @@ final class TurnChild: @unchecked Sendable {
         }
         guard first, !group.hasExited() else { return }
         group.signalGroup(SIGTERM)
-        DispatchQueue.global().asyncAfter(deadline: .now() + grace) { [group] in
+        LimitTimer.after(grace) { [group] in
             if !group.hasExited() { group.signalGroup(SIGKILL) }
         }
     }
