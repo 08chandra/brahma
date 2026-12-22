@@ -40,6 +40,9 @@
   `.git/hooks/brahma`, where no change can bring a file. If your main has Brahma's folder already, Brahma tells you, and one
   command takes it out: `brahma merge take-out <company>`. Your own work in the main checkout stays as it is. Work that you had
   only staged is no longer lost when Brahma puts main back: the notice names the ref that keeps it.
+- **Putting main back could move another branch of yours.** After a commit on main that was not Brahma's, Brahma puts main back
+  and resets the main checkout. Whoever switched branches in that second had the other branch reset too: its commits were only
+  in `git reflog` then. Brahma no longer moves the branch you are on, and it leaves a checkout that is not on main alone.
 
 ## Known limits
 

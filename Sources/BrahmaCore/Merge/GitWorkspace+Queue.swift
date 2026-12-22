@@ -147,7 +147,7 @@ extension GitWorkspace {
     /// The main guard's restore (Plan 4a Task 3), under main's lock: `main` must still be `foreignTip` and the record must still
     /// stand (`recordStillStands`, read under this lock: `adopt-main` and 3a's quarantine accept write the record, and the
     /// accept its pending head, under main's lock, so a move of theirs since the guard's read is seen here); nil when either
-    /// moved (the next tick looks at it afresh). Then
+    /// moved, or the root was switched while it was being saved (the next tick looks at it afresh). Then
     /// 1. with the root on `main` and dirty, its uncommitted edits are committed on top of `foreignTip` in a private index
     ///    (`quarantineRoot`'s way, `.brahma/` left out), and what only its index has is kept beside it (`stagedWork`), so the owner loses
     ///    nothing;
@@ -169,7 +169,7 @@ extension GitWorkspace {
         }
         return try withMainLock {
             guard try head(of: Self.mainRef) == foreignTip, try !mainIsSymbolic(), try recordStillStands() else { return nil }
-            let rootRef = try checkedOutRef()
+            var rootRef = try checkedOutRef()
             let onMain = rootRef == Self.mainRef
             // Re-review minor 3: the root is checked before any ref moves, so a refusal leaves `main` and the foreign refs alone.
             if onMain { try requireCompanyRoot(command: "reset the root checkout") }
@@ -193,6 +193,8 @@ extension GitWorkspace {
             }
             var resets = onMain && refused.isEmpty && behind == nil
             let leaving = try resets ? savedFiles(in: saved, notIn: recorded) : []
+            // What was saved is of a root that stands elsewhere by now. Nothing has moved yet, and nothing was kept or said.
+            guard try checkedOutRef() == rootRef else { return nil }
             let names = try leaveForeignEngineFiles(of: foreignTip, for: recorded, rootOnMain: onMain, .restored)
             let ref = try saveForeign(saved, stamp: stamp)
             if let work = staged { staged?.ref = try saveForeign(work.commit, stamp: stamp) }
@@ -211,7 +213,9 @@ extension GitWorkspace {
             case .unknown(let why): throw GitError.failed(command: "update-ref \(Self.mainRef)", status: -1, stderr: why)
             }
             if resets {
-                do { try resetRoot(to: recorded, leaving: leaving) } catch { resets = false; behind = "\(error)" }
+                do {
+                    if let left = try resetRoot(to: recorded, leaving: leaving) { resets = false; rootRef = left.ref }
+                } catch { resets = false; behind = "\(error)" }
             }
             return result()
         }
@@ -276,6 +280,9 @@ extension GitWorkspace {
         // The root is `current`, so what `current` has and `commit` does not may go; a file `commit` no longer ignores stays.
         let leaving = try follows ? savedFiles(in: current, notIn: commit) : []
         try refuseEngineNames(in: commit)
+        if follows, let left = try rootLeftMain() {
+            throw GitError.failed(command: "adopt main", status: -1, stderr: "\(left); nothing was changed, try again")
+        }
         try beforeMove()
         if recorded == current {
             _ = try leaveEngineFolders(of: current, for: commit, rootFollows: onMain)
@@ -291,7 +298,8 @@ extension GitWorkspace {
             throw GitError.failed(command: "update-ref \(Self.mainRef)", status: -1, stderr: "git does not say whether main moved to \(commit.prefix(12)); look at it, then try again (\(why))")
         }
         if follows {
-            do { try resetRoot(to: commit, leaving: leaving) } catch { rootBehind(error) }
+            // (On another branch by now it is left alone, like a root that was there from the start.)
+            do { _ = try resetRoot(to: commit, leaving: leaving) } catch { rootBehind(error) }
         }
         return true
     }

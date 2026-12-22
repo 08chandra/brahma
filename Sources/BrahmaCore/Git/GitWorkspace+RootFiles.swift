@@ -12,6 +12,19 @@ extension GitWorkspace {
         var files: [UnsafeEngineFile]
     }
 
+    /// The owner took the root checkout off `main` (to `ref`, nil: a detached `HEAD`) while the engine was at work. Nothing there was touched.
+    struct RootLeftMain: Error, Equatable, CustomStringConvertible {
+        var ref: String?
+        var description: String { "the main checkout was switched to \(ref.map { Store.flat($0, max: 200) } ?? "a detached HEAD") meanwhile" }
+    }
+
+    /// Asked right before `main` moves and right before the root is reset: the owner's git goes on while the engine saves what is there.
+    /// Nil while the root is on `main`.
+    func rootLeftMain() throws -> RootLeftMain? {
+        let ref = try checkedOutRef()
+        return ref == Self.mainRef ? nil : RootLeftMain(ref: ref)
+    }
+
     /// Each refused file with its reason, by its path in the checkout, at most `max` of them, on one line.
     func refusedNames(_ files: [UnsafeEngineFile], max: Int) -> String {
         let names = files.prefix(max).map { file in
@@ -77,18 +90,37 @@ extension GitWorkspace {
 
     /// Sets the index and the tracked files of the root checkout to `commit`, then takes out `leaving` (`savedFiles`). The caller
     /// holds main's lock and has checked the root (`requireCompanyRoot`) and saved what it held. The index goes first, by
-    /// itself: `reset --hard` deletes what the old index tracked and `commit` does not, unseen, and a file the owner added by
+    /// itself: writing the files deletes what the old index tracked and `commit` does not, unseen, and a file the owner added by
     /// force though it is ignored was never saved. So only `removeSaved` takes a file out, and it looks at each. What `commit`
     /// tracks in the engine's own folders (an older engine's `main`) is not written: it would come back on every reset.
-    func resetRoot(to commit: String, leaving: [SavedFile]) throws {
+    ///
+    /// No command here moves a ref. `reset --hard <commit>` moves the branch that `HEAD` names at that moment: an owner who had just switched
+    /// lost that branch's commits to the reflog, and one who had just committed on `main` that commit. A root that has left `main` by now is not
+    /// touched, and where it stands is returned; one that leaves it a moment later keeps its branch.
+    func resetRoot(to commit: String, leaving: [SavedFile]) throws -> RootLeftMain? {
         let tree = try treeWithoutEngineNames(commit)
+        if let left = try rootLeftMain() { return left }
         try main.run(["read-tree", "--reset", tree])
-        if tree == commit {
-            try main.run(["reset", "--hard", "--quiet", "--no-recurse-submodules", commit])
-        } else {
-            try main.run(["read-tree", "--reset", "-u", "--no-recurse-submodules", tree])
-        }
+        try endHalfDone()
+        try main.run(["read-tree", "--reset", "-u", "--no-recurse-submodules", tree])
         removeSaved(leaving)
+        return nil
+    }
+
+    /// What was half done in the root is over once its index is gone, as after `reset --hard`: with a `MERGE_HEAD` left there the owner's next
+    /// commit would be a merge without the other side's work. What a merge had put aside goes to the stash list. The list of a longer
+    /// cherry-pick or revert stays. Git is asked only when there is something: what the owner writes before the files are reset is saved nowhere,
+    /// so nothing else may take time here.
+    private func endHalfDone() throws {
+        let states = ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "MERGE_AUTOSTASH", "AUTO_MERGE", "SQUASH_MSG", "CHERRY_PICK_HEAD", "REVERT_HEAD"]
+        guard states.contains(where: { SandboxPath.kind(gitDir.appending(path: $0).path) != .missing }) else { return }
+        try main.run(["merge", "--quit"])
+        bestEffort("ending a half-done cherry-pick or revert in the root checkout") {
+            try main.run(["update-ref", "--no-deref", "--stdin"], stdin: .data(Data("delete CHERRY_PICK_HEAD\ndelete REVERT_HEAD\n".utf8)))
+        }
+        bestEffort("removing the message of a squash in the root checkout") {
+            _ = try EngineFiles.removeNoFollow(gitDir.appending(path: "SQUASH_MSG"), under: root)
+        }
     }
 
     // MARK: What only the root's index has

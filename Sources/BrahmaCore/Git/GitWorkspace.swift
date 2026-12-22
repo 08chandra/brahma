@@ -1988,6 +1988,8 @@ public struct GitWorkspace: Sendable {
             let refused = try stageRoot(staged)
             guard refused.isEmpty else { throw RootFilesRefused(files: refused) }
             let tree = try staged.run(["write-tree"]).text
+            // Nothing is kept or asked about a root that was switched meanwhile: the changes went along. (Never the item's fault.)
+            if let left = try MergeInfrastructureError.wrapping({ try rootLeftMain() }) { throw MergeInfrastructureError(underlying: left) }
             var found: Quarantine?
             var leaving: [SavedFile] = []
             if tree != mainTree {
@@ -2015,7 +2017,7 @@ public struct GitWorkspace: Sendable {
                 staged.ref = try saveForeign(staged.commit, stamp: stamp)
                 try keptStaged(staged)
             }
-            try resetRoot(to: expectedMain, leaving: leaving)
+            if let left = try resetRoot(to: expectedMain, leaving: leaving) { throw MergeInfrastructureError(underlying: left) }
             found?.stayed = visibleFiles()
             return found
         }

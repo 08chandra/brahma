@@ -8,8 +8,8 @@ public enum MainGuardResult: Equatable, Sendable {
     case restored(foreignRef: String, to: String)
     /// Nothing was moved: the owner's stop is up, a merge batch is open (its journal owns `main` until it is `done`), a restore
     /// the engine has not taken up names the company (the restore step decides first), the workspace has no `main` or no
-    /// record of it (the owner is alerted once and adopts: B6), `main` is a symbolic ref, or `main` or the record moved again
-    /// under the guard's hands (the next tick looks again).
+    /// record of it (the owner is alerted once and adopts: B6), `main` is a symbolic ref, or `main` or the record moved again, or the
+    /// root checkout was switched, under the guard's hands (the next tick looks again).
     case skipped
 }
 
