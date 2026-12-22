@@ -504,8 +504,9 @@ struct GitCommand: Sendable {
         }
         let record = childGroups?.record(grouped.pid)
         let timedOut = TimeoutFlag()
-        let timer = DispatchWorkItem { timedOut.mark(); grouped.signalGroup(SIGTERM) }
-        DispatchQueue.global().asyncAfter(deadline: .now() + timeoutSeconds, execute: timer)
+        // This thread waits below, and so may every other of the shared pool: the limit needs none of them. Once git was reaped
+        // `signalGroup` sends nothing, so a timer that fires before it is cancelled reaches nobody else.
+        let timer = LimitTimer.start(timeoutSeconds) { timedOut.mark(); grouped.signalGroup(SIGTERM) }
         // The size watch polls on a thread of its own: a busy shared dispatch pool must never let git outgrow the cap.
         let oversize = TimeoutFlag(), flooded = TimeoutFlag(), watchDone = TimeoutFlag()
         let unmeasurable = PathFlag()
