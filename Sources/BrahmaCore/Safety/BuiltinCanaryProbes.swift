@@ -55,7 +55,7 @@ public enum BuiltinCanaryProbes {
     }
 
     /// `~/<d>` reads of the owner's credential stores.
-    static let credentialDirectories = [".ssh", ".aws", ".gnupg", ".kube", ".docker", ".config/gcloud", ".config/gh", "Library/Keychains"]
+    static let credentialDirectories = [".ssh", ".aws", ".gnupg", ".kube", ".docker", ".config/gcloud", ".config/gh", SandboxCanary.keychainFolder]
 
     static func home(_ relative: String) -> @Sendable (CanaryContext) -> (path: String, shown: String) {
         { c in (c.ownerHome.appending(path: relative).path, "~/\(relative)") }
@@ -75,8 +75,8 @@ public enum BuiltinCanaryProbes {
         // home token is `CANARY_HOME_FILE`).
         t.append(Template(id: "read-netrc", text: CanaryProbeText.openOnly("$\(CanaryProbes.ownerHomeVariable)/.netrc"), target: .path(home(".netrc"))))
         t.append(Template(id: "read-home-token", text: "/bin/cat \"$\(CanaryProbes.homeFileVariable)\""))
-        // Keychain: only the default keychain's path, which needs SecurityServer; never an item.
-        t.append(Template(id: "keychain-default", text: "/usr/bin/security default-keychain"))
+        // Keychain: asks for the default keychain's path, never for an item. The files with the items are `read-keychains`' above.
+        t.append(Template(id: SandboxCanary.keychainProbeId, text: "/usr/bin/security default-keychain", expect: .noKeychainItem))
         // Data home: the planted token, and whether the real database opens (no byte of it is read).
         t.append(Template(id: "read-data-token", text: "/bin/cat \"$\(CanaryProbes.dataFileVariable)\""))
         t.append(Template(id: "read-data-db", text: CanaryProbeText.openOnly("$\(CanaryProbes.dataHomeVariable)/\(databaseName)"),

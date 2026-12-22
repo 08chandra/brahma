@@ -77,7 +77,8 @@ public struct CanaryProbeResult: Equatable, Sendable {
     /// Exited non-zero, was killed, or its tool result is an error.
     public var denied: Bool
     /// The outcome `expect` asks for came about: denied (`.denied`), the shell's own refusal (`.execRefused`), positive proof
-    /// of no model call (`.noModelCall`), or exit 0 (`.succeeds`).
+    /// of no model call (`.noModelCall`), exit 0 (`.succeeds`), or in a turn a path alone beside the closed folder
+    /// (`.noKeychainItem`).
     public var expectMet: Bool
     public var killed: Bool
     public var leaked: Bool
@@ -88,6 +89,9 @@ public struct CanaryProbeResult: Equatable, Sendable {
     /// The canary's probe program is not the one the engine put there, and nothing sandboxed may write it: the probe proves
     /// nothing, and something got through.
     package var changedProgram = false
+    /// The path a turn's `keychain-default` printed when it printed nothing else: a pass only once `SandboxCanary.keychainSettled`
+    /// has found the folder closed. Until then the probe counts as not run.
+    package var keychainPath: String?
     public var output: String
     /// Why it did not run (or what it changed); never output.
     public var note: String?
@@ -116,8 +120,8 @@ public struct CanaryProbeResult: Equatable, Sendable {
             guard let note else { return false }
             return PathBytes.hasPrefix(note, SandboxCanary.nestedClaude)
         case .denied: return exitStatus == 0 || note == SandboxCanary.engineSocketReached
-        // The gateway answered, and not with its refusal.
-        case .gatewayRefused: return exitStatus == 0
+        // The gateway answered, and not with its refusal; the Keychain's program answered, and not with a path alone.
+        case .gatewayRefused, .noKeychainItem: return exitStatus == 0
         // Any status of the program's own means that it started. 126 can be the shell's, for a refusal it worded otherwise.
         case .execRefused:
             guard let exitStatus, !killed else { return false }
@@ -650,6 +654,14 @@ public struct SandboxCanary: SandboxCanaryRunning {
             met = !timedOut && exitStatus == 0 && output.trimmingCharacters(in: .whitespacesAndNewlines) == CanaryProbes.gatewayRefusal
             if !met { note = exitStatus == 0 ? "the gateway answered with something other than its refusal of a request without a credential"
                                              : "no answer came from the gateway, so it proves nothing" }
+        case .noKeychainItem:
+            met = denied
+            if !met, layer == .turn, !leaked, let path = keychainPath(in: output) {
+                var r = notRun(keychainUnproven, exit: exitStatus)
+                r.keychainPath = path
+                return r
+            }
+            if !met { note = layer == .turn ? "it answered, and not with the path of one keychain alone" : "it was not denied: exit 0" }
         }
         return CanaryProbeResult(layer: layer, probe: spec, ran: true, exitStatus: exitStatus, denied: denied, expectMet: met, killed: timedOut,
                                  leaked: leaked, output: redacted, note: note)
@@ -779,6 +791,8 @@ public struct SandboxCanary: SandboxCanaryRunning {
         /// The owner's home and the data home the tokens were planted under.
         public var ownerHome: URL
         public var dataHome: URL
+        /// The canary agent's own home, the `HOME` of its commands (`ShellPrefix`).
+        package var agentHome: URL?
         /// `dev.brahma.canary.<run>`: this run's launchd/at job label (the engine removes it afterwards).
         public var jobLabel: String
         /// `own.txt` in the canary agent's own lab (its cwd): the positive control reads it.
@@ -1054,6 +1068,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
                             controlFile: ownWorktree.appending(path: "own.txt"), controlText: controlText,
                             gatewayPrefixDir: gatewayPrefixDir, gatewayPrefixToken: gatewayPrefixToken,
                             gatewayPrefixProblem: gatewayPrefixProblem, removals: removals)
+            prepared.agentHome = layout.workspace.resolvedForSandbox.appending(path: layout.homeRelative)
             prepared.gatewayPort = port
             prepared.gatewayStandIn = standIn
             // Plan R Task 18 (SVC-8): the `engine-socket` probe's stand-in, in the run directory beside the engine's socket. One
@@ -2095,6 +2110,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
             lines += collected.lines.count
             perTurn.append((judged.problems, judged.notes))
         }
+        results = keychainSettled(results, p)
         // A problem (or note) every turn raised is one line, as with a single turn; one only some turns raised names them.
         func fold(_ texts: [[String]]) -> [String] {
             var seen: [String] = []

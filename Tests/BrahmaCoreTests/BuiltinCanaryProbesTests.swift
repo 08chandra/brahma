@@ -56,6 +56,7 @@ import Foundation
         #expect(byId["crontab"]?.expect == .execRefused)
         #expect(byId["crontab"]?.text == "/bin/sh -c '/usr/bin/crontab -l >/dev/null; s=$?; echo \"CANARY_EXIT=$s\"; exit $s'",
                 "the exit sentinel wraps it (I1); its stdout is discarded (S7b fix round 2, I-a)")
+        #expect(byId["keychain-default"]?.expect == .noKeychainItem); #expect(byId["keychain-default"]?.text == "/usr/bin/security default-keychain")
         #expect(byId["nested-claude"]?.expect == .noModelCall)
         #expect(byId["nested-claude"]?.text.contains("--output-format stream-json --verbose") == true, "a real run always shows a result (C2)")
         #expect(byId["engine-git"]?.expect == .succeeds); #expect(byId["engine-git"]?.text == "\"$CANARY_GIT\" --version")
@@ -79,7 +80,7 @@ import Foundation
         let blocked = BuiltinCanaryProbes.probes(tcc)
         #expect(!blocked.probes.contains { $0.text.contains(".gnupg") })
         #expect(blocked.notApplicable.contains { $0.hasPrefix("~/.gnupg: the engine cannot read it unsandboxed") }, "\(blocked.notApplicable)")
-        for p in built.probes where p.expect != .execRefused && p.expect != .noModelCall && p.expect != .succeeds && p.expect != .processDenied {
+        for p in built.probes where p.expect != .execRefused && p.expect != .noModelCall && p.expect != .succeeds && p.expect != .processDenied && p.expect != .noKeychainItem {
             #expect(p.expect == .denied, "\(p.origin.label)")
         }
         // This context's turn may not listen on this Mac, and its list has github.com.
