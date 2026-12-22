@@ -96,6 +96,10 @@
   Only an Ultra turn is charged all the same: its full cap.
 - **A turn that keeps failing for another reason** is tried again without end, at most half an hour apart, and without
   a notice.
+- **After an alert about an unexpected model,** the agent's next turn is meant to wait until `brahma doctor` passes, and the alert
+  says so. But the agent can start again before that: for example after a message from you, after **Wake** (or `brahma wake`), or
+  for a review that is due. Brahma may not report the model a second time. Run `brahma doctor` before you write to that agent or
+  wake it.
 - **Not yet seen on a real Mac by us:** the steps in your checklist, above all the Keychain's questions and the logout.
 
 ## Tests
