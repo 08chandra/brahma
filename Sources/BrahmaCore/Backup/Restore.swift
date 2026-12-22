@@ -267,10 +267,13 @@ public struct RepoAhead: Equatable, Sendable {
     public let company: String
     public let commitsAfterSnapshot: Int
     /// The commits stay in git, but a restore re-adopts only the snapshot's own record of `main` (Task 12 fix 1): the owner reviews
-    /// and accepts the newer head (`brahma main accept`), as for any move of `main` outside Brahma.
+    /// and accepts the newer head, as for any move of `main` outside Brahma. `brahma main accept` takes `main` as it stands, which is the
+    /// newer head only until the main guard has put `main` back; from then on it is the saved ref that has to be adopted.
     public var warning: String {
         "\(company): repo has \(commitsAfterSnapshot) commits after the snapshot; they are kept, but Brahma will not adopt them "
-            + "until you review main and accept it (brahma main accept)"
+            + "until you review main and accept it. Once it runs, it puts main back to the snapshot's commit and saves the newer one under a "
+            + "refs/brahma/foreign/ ref; its notice \"main restored\" has the command that takes that one (brahma merge adopt-main <company> <ref>). "
+            + "brahma main accept takes it only while main still stands there"
     }
 }
 
@@ -772,7 +775,8 @@ extension BackupService {
             }
         } catch {
             throw failing("restored, but the restore could not be recorded (\(error)); repositories are not re-adopted: "
-                + "review each company's main and accept it (brahma main accept)")
+                + "review each company's main and accept it: brahma main accept while main stands where you want it, or the command in the notice "
+                + "\"main restored\" if Brahma has already put main back")
         }
 
         // 7.

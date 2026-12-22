@@ -18,7 +18,8 @@ struct MainGroup: ParsableCommand {
             let (store, _) = try openStore()
             let c = try resolveCompany(store, company)
             let accepted: MainAcceptance
-            do { accepted = try store.acceptMainCommit(companyId: c.id, ref: ref, owner: owner) } catch let e as WorkError { throw fail(text: e.message) }
+            var left: [String] = []
+            do { accepted = try store.acceptMainCommit(companyId: c.id, ref: ref, owner: owner, told: { left.append($0) }) } catch let e as WorkError { throw fail(text: e.message) }
             let head = accepted.head.prefix(7)
             if let ref {
                 // How Brahma's quarantine ask stands (A2): merged before, decided earlier, or settled by this accept.
@@ -30,6 +31,7 @@ struct MainGroup: ParsableCommand {
                 }
             } else {
                 print(shownLine("\(c.name): main accepted at \(head)"))
+                for line in left.flatMap({ $0.split(separator: "\n") }) { print(shownLine("\(line)")) }
             }
         }
     }

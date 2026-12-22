@@ -74,13 +74,17 @@ extension Store {
     /// (a commit id or any revision the owner names, a `refs/brahma/foreign/...` tip the guard saved, say) that is not `main`'s
     /// head, `main` is first moved there by compare-and-swap with the root checkout following (refused while the root has
     /// uncommitted edits). Writes activity `main adopted at <sha7> by the owner|the engine`, closes 3a's "main changed
-    /// outside Brahma" alert, and returns the recorded commit. Runs git: call it off the actor.
+    /// outside Brahma" alert, and returns the recorded commit. The recorded head and `main` as it stands may hold commits that the
+    /// new `main` does not: each such head is kept under a ref of its own before anything moves (`GitWorkspace.keepLeaving`; no ref,
+    /// no adopt), and an alert that names the ref is written with the record. `told` gets the same words, for the command's
+    /// output. Runs git: call it off the actor.
     /// FW-B1 re-review I-1: the owner's adoption takes the owner principal (never from an agent process); the engine's own
     /// re-affirmation is `adoptMainAsEngine` (internal, the orchestrator's alone).
     @discardableResult
-    public func adoptMain(companyId: String, commit: String? = nil, expecting: String? = nil, now: Date = Store.now(), owner: OwnerPrincipal) throws -> String {
+    public func adoptMain(companyId: String, commit: String? = nil, expecting: String? = nil, now: Date = Store.now(), owner: OwnerPrincipal,
+                          told: (String) -> Void = { _ in }) throws -> String {
         try ProcessRole.refuseInAgentProcess()
-        return try adoptMain(companyId: companyId, by: .owner, commit: commit, expecting: expecting, now: now, command: "adopt")
+        return try adoptMain(companyId: companyId, by: .owner, commit: commit, expecting: expecting, now: now, command: "adopt", told: told)
     }
 
     /// The engine's re-affirmation of the live head (`by: .system`: never a move; see `adoptMain`). Internal: the orchestrator's
@@ -95,58 +99,142 @@ extension Store {
     /// `brahma main accept`): the rules are the same, only the verb differs (N5).
     /// `expecting` (Ruling X8-42, fix round 1): the head `main` must still have under the lock for the move to happen — the
     /// check and the swap are one compare-and-set; another head is `conflict`.
-    func adoptMain(companyId: String, by sender: Sender, commit: String?, expecting: String? = nil, now: Date, command: String) throws -> String {
+    func adoptMain(companyId: String, by sender: Sender, commit: String?, expecting: String? = nil, now: Date, command: String,
+                   told: (String) -> Void = { _ in }) throws -> String {
+        switch try changeMain(companyId: companyId, by: sender, commit: commit, expecting: expecting, takesOut: false, now: now, command: command, told: told) {
+        case .adopted(let head), .nothing(let head), .kept(_, let head): head
+        }
+    }
+
+    /// The one path of the owner's `adopt-main`, `main accept` and `take-out` (`takesOut`), under main's lock: what is adopted is `main` as it
+    /// stands or `commit`, and for a take-out that commit without the engine's folders, made here, so no landing can come in between.
+    ///
+    /// The owner is told of every head that leaves `main` before it moves, in a transaction of its own: no word, no move. When `main` surely
+    /// did not move the words are taken back. After it moved nothing is lost without a word: the root's files may not have followed (the
+    /// queue is held then, and the words say it), and a record that the database refuses throws, with where `main` stands and what the guard
+    /// makes of it.
+    func changeMain(companyId: String, by sender: Sender, commit: String?, expecting: String?, takesOut: Bool, now: Date, command: String,
+                    told: (String) -> Void) throws -> MainTakeOut {
         if case .agent = sender { throw WorkError.forbidden("only the owner can adopt main") }
         guard let company = try company(id: companyId) else { throw WorkError.notFound("no such company") }
         let git = gitWorkspace(root: URL(fileURLWithPath: company.workspacePath, isDirectory: true), companyId: company.id)
         let name = Self.flat(company.name, max: 100)
         do {
-            return try git.withMainLock { () throws -> String in
+            return try git.withMainLock { () throws -> MainTakeOut in
                 let head = try adoptableMainHead(companyId: companyId, name: name, git: git, command: command)
                 if let expecting, head != expecting {
                     throw WorkError.conflict("main of \(name) is at \(head.prefix(12)), not \(expecting.prefix(12)); it moved since")
                 }
                 var target = head
-                // The owner's word never makes the engine's own folder part of `main` (`GitWorkspace.moveMainRef` refuses the move;
-                // this is the head as it stands). The engine only re-affirms what is recorded.
-                if case .owner = sender, commit == nil || commit == head {
-                    let names = try git.engineNames(trackedBy: head)
-                    guard names.isEmpty else { throw WorkError.conflict("could not \(command) main of \(name): it \(GitWorkspace.engineNamesRefusal(names))") }
-                    // The owner took the folder out on `main` itself: nothing moves here, and the recorded head is the last that names
-                    // the files.
-                    if let recorded = company.mainCommit, recorded != head, try git.head(of: recorded) != nil {
-                        try git.takeEngineFilesOut(of: recorded, for: head)
-                    }
-                }
+                let recorded = try self.company(id: companyId)?.mainCommit
+                let heads = [recorded, head].compactMap { $0 }
+                var words: [(reason: String, text: String)] = [], behind: String?
                 if case .system = sender {
-                    guard try self.company(id: companyId)?.mainCommit == head, commit == nil || commit == head else {
+                    guard recorded == head, commit == nil || commit == head else {
                         throw WorkError.conflict("main of \(name) is not the recorded head; the engine adopts nothing by itself (the main guard restores it)")
                     }
-                } else if let commit {
-                    guard let wanted = try git.revParse(commit) else { throw WorkError.invalid("\(Self.flat(commit, max: 80)) names no commit in the workspace of \(name)") }
-                    if wanted != head {
-                        // `setMain` takes main's lock itself: a nested take would wait on this one, so the swap runs here.
-                        guard try git.swapMainLocked(to: wanted, expecting: head) else {
-                            throw WorkError.conflict("main of \(name) moved while it was being adopted; look at it and try again")
-                        }
+                } else {
+                    if let commit {
+                        guard let wanted = try git.revParse(commit) else { throw WorkError.invalid("\(Self.flat(commit, max: 80)) names no commit in the workspace of \(name)") }
                         target = wanted
                     }
+                    if takesOut {
+                        let base = target
+                        guard let made = try git.commitWithoutEngineNames(base) else { return .nothing(head: base) }
+                        // The same line pasted again, after work landed on what it made: going back to that commit would take the work out.
+                        if base != head, try git.engineNames(trackedBy: head).isEmpty, try git.strictlyIsAncestor(base, of: head) {
+                            told("main has \(base.prefix(7)) in it already, without that folder.")
+                            return .nothing(head: head)
+                        }
+                        if company.landing == .pr { return try keepTakeOut(made, of: base, company: company, git: git, now: now, told: told) }
+                        target = made
+                    } else {
+                        // The owner's word never makes the engine's own folder part of `main` (`GitWorkspace.moveMainRef` refuses the
+                        // move; this is any commit, the head as it stands by whatever name too). The engine only re-affirms what is recorded.
+                        let names = try git.engineNames(trackedBy: target)
+                        guard names.isEmpty else {
+                            throw WorkError.conflict("could not \(command) main of \(name): \(target.prefix(7)) \(GitWorkspace.engineNamesFault(names)). "
+                                + "To have it taken out: \(Self.takeOutCommand(company, target == head ? nil : target))")
+                        }
+                    }
+                    let new = target, stamp = MainGuard.stamp(now)
+                    let tell = {
+                        let left = try git.keepLeaving(heads, for: new, stamp: stamp)
+                        words = left.map { ("main-left:\(companyId)@\($0.ref)", Self.leftMainText($0, now: new, company: company)) }
+                        if takesOut, let text = Self.branchesText(company, git: git) { words.append(("main-engine-branches:\(companyId)@\(new)", text)) }
+                        // Keyed by the ref, so that one which is still open does not swallow the next.
+                        try self.writer.write { db in
+                            for word in words { try EngineAlerts.raise(store: self, db: db, text: word.text, now: now, reason: word.reason, scope: .company(companyId)) }
+                        }
+                    }
+                    do {
+                        if new == head {
+                            try tell()
+                            // The owner took the folder out on `main` itself: nothing moves here.
+                            if let recorded, recorded != head { try git.takeRecordedEngineFilesOut(of: recorded, for: head) }
+                        } else {
+                            // `setMain` takes main's lock itself: a nested take would wait on this one, so the swap runs here.
+                            guard try git.swapMainLocked(to: new, expecting: head, recorded: recorded, beforeMove: tell, rootBehind: { behind = "\($0)" }) else {
+                                throw WorkError.conflict("main of \(name) moved while it was being adopted; look at it and try again")
+                            }
+                        }
+                    } catch {
+                        // Only when git says where `main` is: a word that proves untrue harms nobody, one that is missing may.
+                        if let at = try? git.surely(headOf: GitWorkspace.mainRef), at != new || new == head {
+                            bestEffort("taking back what was said of a main that did not move") {
+                                try writer.write { db in try resolveEngineAlerts(db, reasons: words.map(\.reason), now: now) }
+                            }
+                        }
+                        throw error
+                    }
                 }
+                if let behind { words.append((Self.rootFilesAlertReason(companyId), rootBehindText(company, at: target, why: behind, git: git))) }
                 let who = sender == .owner ? "the owner" : "the engine"
-                try writer.write { db in
-                    try finalizeMainCommit(db, companyId: companyId, commit: target)
-                    try resolveEngineAlerts(db, reasons: [Self.mainAlertReason(companyId)], now: now)
-                    try ActivityEvent(companyId: companyId, agentId: nil, turnId: nil, kind: .merge,
-                                      text: "main adopted at \(target.prefix(7)) by \(who)", createdAt: now).insert(db)
-                    try Self.recordMainAcceptance(db, companyId: companyId, commit: target, kind: "adopted",
-                                                  actor: sender == .owner ? "owner" : "engine", now: now)
+                do {
+                    try writer.write { db in
+                        try finalizeMainCommit(db, companyId: companyId, commit: target)
+                        try resolveEngineAlerts(db, reasons: [Self.mainAlertReason(companyId)] + heads.filter { $0 != target }.map { Self.mainEngineNamesReason(companyId, $0) }, now: now)
+                        try ActivityEvent(companyId: companyId, agentId: nil, turnId: nil, kind: .merge,
+                                          text: "main adopted at \(target.prefix(7)) by \(who)", createdAt: now).insert(db)
+                        try Self.recordMainAcceptance(db, companyId: companyId, commit: target, kind: "adopted",
+                                                      actor: sender == .owner ? "owner" : "engine", now: now)
+                        if behind != nil, let word = words.last {
+                            try setMergeHold(db, companyId: companyId, reason: "\(Self.rootBehindHoldPrefix) when main was adopted at \(target.prefix(7))")
+                            try resolveEngineAlerts(db, reasons: [word.reason], now: now)
+                            try EngineAlerts.raise(store: self, db: db, text: word.text, now: now, reason: word.reason, scope: .company(companyId))
+                        }
+                    }
+                } catch {
+                    throw WorkError.conflict("main of \(name) is at \(target.prefix(7)) now, but Brahma could not record that (\(Self.flat("\(error)", max: 200))). "
+                        + "It takes that main for one it does not know: it puts the recorded one back, and its notice names the ref that keeps this one. Then run this again.")
                 }
-                return target
+                for word in words { told(word.text) }
+                return .adopted(head: target)
             }
         } catch let error as GitError {
             if case .failed(_, _, let stderr) = error { throw WorkError.conflict("could not \(command) main of \(name): \(Self.flat(stderr, max: 300))") }
             throw error
         }
+    }
+
+    /// What the owner reads when an adopt took a head out of `main`: how much, the ref that keeps it, and the way back. A head that tracks one
+    /// of the engine's own folders cannot be adopted as it is: its way back is the take-out of that ref.
+    static func leftMainText(_ left: GitWorkspace.LeftMain, now head: String, company: Company) -> String {
+        let one = left.commits == 1, them = one ? "it" : "them", ref = left.ref, pr = company.landing == .pr
+        let text = "\(flat(company.name, max: 100)): \(left.commits) commit\(one ? "" : "s") left main when it was adopted at \(head.prefix(7)): "
+            + "main was at \(left.head.prefix(7)). \(one ? "It is" : "They are") kept under \(ref). "
+        let again = "(that is an adopt too, and what then leaves main is kept the same way)"
+        guard left.engineNames.isEmpty else {
+            let shown = left.engineNames.prefix(3).map { flat($0, max: 40) }.joined(separator: " and ")
+            return text + "\(one ? "It has" : "They have") \(shown) among \(one ? "its" : "their") files, which is Brahma's own folder and never part of main. "
+                + "To bring \(them) back without it, run \(takeOutCommand(company, ref)) "
+                + (pr ? "(it prints the line that pushes \(them) for a pull request)." : "\(again).")
+        }
+        if pr {
+            return text + "The local main of this company follows the remote's, so to bring \(them) back make a branch in the main checkout "
+                + "(git branch <name> \(ref)), push it and open a pull request."
+        }
+        return text + "To bring \(them) back, run brahma merge adopt-main \(SecretGate.shellQuoted(company.slug)) \(ref) \(again)."
     }
 
     /// The one guard for making `main`'s head the record, shared by `adoptMain` and 3a's `acceptMainCommit` (round 2): refused
@@ -195,34 +283,60 @@ extension Store {
             now: now, reason: reason, scope: .company(company.id))
     }
 
-    /// The main guard put `main` back (`MainGuard.check`): the company's feed, one owner notice, and, with the root checkout off
-    /// `main`, 3a's one self-resolving alert that it is on another ref. A root on `main` that could not be reset, for files in
-    /// it that cannot be saved, holds the queue (its other files would be quarantined as the owner's) and the alert names them.
-    /// 3a's "main changed outside Brahma" alert, if open, is
-    /// closed: `main` is the record again. Nothing here throws (the restore is done; a failed report is logged by the caller's
-    /// activity being absent, not by undoing anything).
-    func reportMainRestored(company: Company, restore: GitWorkspace.ForeignRestore, recorded: String, now: Date) {
+    /// The main guard is about to put `main` back (`GitWorkspace.restoreMain`, `say`): the company's feed and one owner notice, written before
+    /// `main` moves, because from then on nothing else names the refs that keep the other tip. Returns what takes them back when `main` stayed.
+    func sayMainRestored(company: Company, restore: GitWorkspace.ForeignRestore, recorded: String, now: Date) throws -> () -> Void {
         let name = Self.flat(company.name, max: 100)
         let text = "main was changed outside the merge queue; restored to \(recorded.prefix(7)), the other tip is saved as \(restore.ref)"
-        try? writer.write { db in
+        let back = restore.engineNames.isEmpty ? "brahma merge adopt-main \(SecretGate.shellQuoted(company.slug)) \(restore.ref)" : Self.takeOutCommand(company, restore.ref)
+        let (event, notice) = try writer.write { db -> (Int64, Int64) in
             try ActivityEvent(companyId: company.id, agentId: nil, turnId: nil, kind: .merge, text: text, createdAt: now).insert(db)
-            try resolveEngineAlerts(db, reasons: [Self.mainAlertReason(company.id)], now: now)
+            let event = db.lastInsertedRowID
             try notifyOwner(db: db, companyId: company.id, kind: .system, urgency: .normal, title: "main restored",
-                            body: "\(name): \(text) (\(restore.ref) is \(restore.savedCommit)). Run brahma merge adopt-main \(name) if that change was yours.",
+                            body: "\(name): \(text) (\(restore.ref) is \(restore.savedCommit)). \(restore.staged.map { Self.stagedText($0) + " " } ?? "")"
+                                + "If that change was yours, run \(back)",
                             now: now)
+            return (event, db.lastInsertedRowID)
         }
-        if !restore.refused.isEmpty {
-            let root = gitWorkspace(root: URL(fileURLWithPath: company.workspacePath, isDirectory: true), companyId: company.id)
-            bestEffort("holding the merge queue while the root has not followed main") {
-                try setMergeHold(companyId: company.id, reason: "\(Self.rootBehindHoldPrefix) when main was restored to \(recorded.prefix(7)); "
-                    + "its files still hold the other tip", now: now)
+        return { [self] in
+            bestEffort("taking back the notice of a restore that did not happen") {
+                try writer.write { db in
+                    try db.execute(sql: "DELETE FROM activityEvent WHERE id = ?", arguments: [event])
+                    try db.execute(sql: "DELETE FROM ownerNotice WHERE id = ?", arguments: [notice])
+                }
             }
-            bestEffort("telling the owner which root files cannot be saved") {
-                try raiseRootFilesAlert(company: company, names: root.refusedNames(restore.refused, max: 20), restoredTo: recorded,
-                                        savedAs: restore.ref, now: now)
+        }
+    }
+
+    /// The rest, once `main` is back: with the root checkout off
+    /// `main`, 3a's one self-resolving alert that it is on another ref. A root on `main` that could not be reset, for files in
+    /// it that cannot be saved or because git failed there, holds the queue (its other files would be quarantined as the owner's) and the
+    /// alert says which and what to do. 3a's "main changed outside Brahma" alert, if open, is
+    /// closed: `main` is the record again. Nothing here throws: the restore is done and told.
+    func reportMainRestored(company: Company, restore: GitWorkspace.ForeignRestore, recorded: String, now: Date) {
+        bestEffort("closing the alert about a main that is restored") {
+            try writer.write { db in try resolveEngineAlerts(db, reasons: [Self.mainAlertReason(company.id)], now: now) }
+        }
+        guard !restore.refused.isEmpty || restore.behind != nil else {
+            if !restore.rootReset { bestEffort("telling that the root is not on main") { try raiseMainHeadAlert(company: company, ref: restore.rootRef.map { Self.flat($0, max: 200) }, now: now) } }
+            return
+        }
+        let git = gitWorkspace(root: URL(fileURLWithPath: company.workspacePath, isDirectory: true), companyId: company.id)
+        bestEffort("holding the merge queue while the root has not followed main") {
+            try setMergeHold(companyId: company.id, reason: "\(Self.rootBehindHoldPrefix) when main was restored to \(recorded.prefix(7)); "
+                + "its files still hold the other tip", now: now)
+        }
+        bestEffort("telling the owner why the root did not follow main") {
+            guard restore.refused.isEmpty else {
+                return try raiseRootFilesAlert(company: company, names: git.refusedNames(restore.refused, max: 20), restoredTo: recorded, savedAs: restore.ref, now: now)
             }
-        } else if !restore.rootReset {
-            try? raiseMainHeadAlert(company: company, ref: restore.rootRef.map { Self.flat($0, max: 200) }, now: now)
+            let saved = restore.stagedUnsaved ? " (the files are in \(restore.ref), but what you staged and have in no file, or were merging, is saved nowhere: commit it and give that commit a branch before anything else)"
+                : " (your changes are in \(restore.ref))"
+            let text = rootBehindText(company, at: recorded, why: restore.behind ?? "", saved: saved, git: git)
+            try writer.write { db in
+                try resolveEngineAlerts(db, reasons: [Self.rootFilesAlertReason(company.id)], now: now)
+                try EngineAlerts.raise(store: self, db: db, text: text, now: now, reason: Self.rootFilesAlertReason(company.id), scope: .company(company.id))
+            }
         }
     }
 
@@ -239,13 +353,14 @@ extension Store {
     ///   refused and flagged to the owner (an engine alert): what the owner was shown is not what the ref holds. Accepting a
     ///   quarantine that is already merged changes nothing (`alreadyMerged`).
     @discardableResult
-    public func acceptMainCommit(companyId: String, ref: String? = nil, note: String? = nil, owner: OwnerPrincipal) throws -> MainAcceptance {
+    public func acceptMainCommit(companyId: String, ref: String? = nil, note: String? = nil, owner: OwnerPrincipal,
+                                 told: (String) -> Void = { _ in }) throws -> MainAcceptance {
         try ProcessRole.refuseInAgentProcess()  // FW-B1 re-review I-1: the owner principal (it bypasses ownerDecide otherwise)
         guard let company = try company(id: companyId) else { throw WorkError.notFound("no such company") }
         let git = gitWorkspace(root: URL(fileURLWithPath: company.workspacePath, isDirectory: true), companyId: company.id)
         guard let ref else {
             // Round 2: the same guarded path as `brahma merge adopt-main` (one copy of the rules: `adoptableMainHead`).
-            return MainAcceptance(head: try adoptMain(companyId: companyId, by: .owner, commit: nil, now: Store.now(), command: "accept"), ask: nil, alreadyMerged: false)
+            return MainAcceptance(head: try adoptMain(companyId: companyId, by: .owner, commit: nil, now: Store.now(), command: "accept", told: told), ask: nil, alreadyMerged: false)
         }
         let raw = ref.trimmingCharacters(in: .whitespacesAndNewlines)
         let full = PathBytes.hasPrefix(raw, GitWorkspace.quarantinePrefix) ? raw : GitWorkspace.quarantinePrefix + raw

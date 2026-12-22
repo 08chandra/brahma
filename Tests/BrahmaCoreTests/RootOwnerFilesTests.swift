@@ -86,7 +86,7 @@ import GRDB
         let (earlier, tip) = try foreign(f, [".gitignore": "notes.txt\n", "later.txt": "later"])
         try f.write("notes.txt", "the owner's notes")
         let ws = f.ws
-        #expect(try ws.withMainLock { try ws.swapMainLocked(to: earlier, expecting: tip) })
+        #expect(try ws.withMainLock { try ws.swapMainLocked(to: earlier, expecting: tip, recorded: tip) })
         #expect(try f.git(["rev-parse", "refs/heads/main"]) == earlier)
         #expect(text(f, ".gitignore") == nil && text(f, "later.txt") == nil)
         #expect(text(f, "notes.txt") == "the owner's notes")

@@ -83,6 +83,7 @@ public final class Store: Sendable {
         dataHome.map { BrahmaPaths.ExtensionDirs(root: $0.appending(path: "extensions", directoryHint: .isDirectory)).staging }
             ?? inMemoryExtensionStaging.url
     }
+    let headsLookedAt = HeadsLookedAt()
     let mergeRefProbe = MergeRefProbe()
     let journalProbe = JournalProbe()
     /// The raw tokens of the credentials this engine issued, in memory only: what proves and seals gate requests (gate proof).

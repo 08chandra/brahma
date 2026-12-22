@@ -23,7 +23,7 @@ import GRDB
                                           "setAutonomy",
                                           // Re-review I-1.
                                           "trustImport", "clearCompanyLabTaint", "clearLabTaint", "clearMachineLabTaint", "acceptMainCommit",
-                                          "adoptMain", "completeHumanTask", "declineHumanTask",
+                                          "adoptMain", "takeOutOfMain", "completeHumanTask", "declineHumanTask",
                                           // Final wave B3 (item 28, FW-B1 re-review Named risk 3): the interim guard on every remaining
                                           // owner mutator that takes a plain `.owner` sender or no sender at all (Plan S threads the principal).
                                           "updateCompany(row)", "updateCompany(closure)", "setAutoMerge", "setAutoMergeSmall", "setMergeSettings",
@@ -148,6 +148,7 @@ import GRDB
             case "clearMachineLabTaint": _ = try s.clearMachineLabTaint(now: now, owner: owner)
             case "acceptMainCommit": _ = try s.acceptMainCommit(companyId: "nope", ref: "nope", owner: owner)
             case "adoptMain": _ = try s.adoptMain(companyId: "nope", now: now, owner: owner)
+            case "takeOutOfMain": _ = try s.takeOutOfMain(companyId: "nope", now: now, owner: owner)
             case "completeHumanTask": _ = try s.completeHumanTask(companyId: cId, askId: "nope", values: [:], vault: MemoryVault(), now: now, owner: owner)
             case "declineHumanTask": _ = try s.declineHumanTask(companyId: cId, askId: "nope", note: "", now: now, owner: owner)
             case "extensionApprove": try ExtensionLibrary.approve(askId: "nope", roles: nil, store: s, paths: paths, now: now, owner: owner)

@@ -210,7 +210,7 @@ import BrahmaTestSupport
         #expect(try mergeActivity(m).contains(text))
         let notice = try #require(try m.store.allNotices().last { $0.title == "main restored" })
         #expect(notice.body.contains(text))
-        #expect(notice.body.contains("Run brahma merge adopt-main Acme if that change was yours."))
+        #expect(notice.body.contains("If that change was yours, run brahma merge adopt-main \(m.company.slug) \(ref)"), "\(notice.body)")
         #expect(notice.body.contains("(\(ref) is \(foreign))"), "the notice names the saved commit: \(notice.body)")
         // 3a's "main changed outside Brahma" alert, if any, is gone with the restore; nothing else is open.
         #expect(try openAlerts(m, reason: Store.mainAlertReason(m.company.id)).isEmpty)

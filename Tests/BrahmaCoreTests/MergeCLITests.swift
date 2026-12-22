@@ -6,12 +6,13 @@ import GRDB
 @testable import BrahmaFoundation
 
 /// Runs the built `brahma` binary against a throwaway data home.
-private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) throws -> (status: Int32, stdout: String, stderr: String) {
+private func brahma(_ args: [String], home: URL, env: [String: String] = [:], cwd: URL? = nil) throws -> (status: Int32, stdout: String, stderr: String) {
     let url = brahmaExecutableURL()
     try #require(FileManager.default.isExecutableFile(atPath: url.path), "build the brahma product first")
     let p = Process()
     p.executableURL = url
     p.arguments = args
+    if let cwd { p.currentDirectoryURL = cwd }
     var e = cliEnvironment(home: home)
     e.merge(env) { _, new in new }
     p.environment = e
@@ -229,11 +230,49 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         #expect(try f.git(["rev-parse", "refs/heads/main"]) == head)
         #expect(try rig.store.company(id: rig.company.id)?.mainCommit == head)
         #expect(FileManager.default.fileExists(atPath: root.appending(path: "owner.txt").path))
+        // An older commit: the output names the ref that keeps what left main, and the way back.
+        let older = try brahma(["merge", "adopt-main", "Acme", before], home: rig.home)
+        let kept = try f.git(["for-each-ref", "--format=%(refname)", "--points-at", head, "refs/brahma/foreign/"]).split(separator: "\n").map(String.init)
+        let ref = try #require(kept.first { $0 != saved })
+        #expect(older.status == 0 && older.stdout.contains("1 commit left main") && older.stdout.contains("brahma merge adopt-main \(rig.company.slug) \(ref)"), "\(older)")
+        let back = try brahma(["merge", "adopt-main", "Acme", ref], home: rig.home)
+        #expect(try back.status == 0 && !back.stdout.contains("left main") && rig.store.company(id: rig.company.id)?.mainCommit == head, "\(back)")
+        // Main as it stands, after a reset by hand: the same.
+        try f.git(["reset", "--hard", "--quiet", before])
+        let accepted = try brahma(["main", "accept", "Acme"], home: rig.home)
+        #expect(accepted.status == 0 && accepted.stdout.contains("1 commit left main") && accepted.stdout.contains("refs/brahma/foreign/"), "\(accepted)")
+        #expect(try brahma(["merge", "adopt-main", "Acme", head], home: rig.home).status == 0)
         // Something that names no commit is refused; nothing changes.
         let bad = try brahma(["merge", "adopt-main", "Acme", "refs/brahma/foreign/none"], home: rig.home)
         #expect(bad.status == 1 && bad.stderr.contains("names no commit"), "\(bad.stderr)")
         #expect(try rig.store.company(id: rig.company.id)?.mainCommit == head)
         #expect(!bad.stderr.contains(Self.esc) && !adopted.stdout.contains(Self.esc))
+    }
+
+    /// `brahma merge take-out`, from a subfolder: what an older engine landed goes, the owner's staged work stays, a second run has nothing to
+    /// do, and an agent's shell is refused.
+    @Test(.enabled(if: LiveHelperPlace.outsideClaudeTemp, LiveHelperPlace.skip)) func mergeTakeOut() throws {
+        let rig = try Rig()
+        let root = URL(fileURLWithPath: rig.company.workspacePath, isDirectory: true), f = GitFixture(existing: root), hook = ".brahma/hooks/post-checkout"
+        try f.write(hook, "#!/bin/sh\n")
+        try f.git(["add", "-f", "--", hook]); try f.git(["commit", "--quiet", "-m", "an older engine's"])
+        let old = try f.git(["rev-parse", "refs/heads/main"])
+        try rig.store.recordMainCommit(companyId: rig.company.id, commit: old)
+        try f.write("sub/mine.txt", "staged"); try f.git(["add", "sub/mine.txt"])
+        let refused = try brahma(["merge", "take-out", "Acme"], home: rig.home, env: ["BRAHMA_AGENT_ID": rig.agent.id])
+        #expect(try refused.status == 1 && refused.stderr.contains("owner commands can't run inside an agent turn") && f.git(["rev-parse", "main"]) == old, "\(refused)")
+        let adopt = try brahma(["merge", "adopt-main", "Acme"], home: rig.home)
+        #expect(adopt.status == 1 && adopt.stderr.contains("brahma merge take-out \(rig.company.slug)"), "\(adopt)")
+        let done = try brahma(["merge", "take-out", "Acme"], home: rig.home, cwd: root.appending(path: "sub")), head = try f.git(["rev-parse", "main"])
+        #expect(done.status == 0 && done.stdout.contains("Acme: main is at \(head.prefix(7)) now, without Brahma's own folder (\(head))"), "\(done)")
+        #expect(try head != old && f.git(["rev-parse", "main^"]) == old && rig.store.company(id: rig.company.id)?.mainCommit == head)
+        #expect(try f.git(["status", "--porcelain"]) == "A  sub/mine.txt" && !FileManager.default.fileExists(atPath: root.appending(path: hook).path))
+        let again = try brahma(["merge", "take-out", "Acme"], home: rig.home)
+        #expect(try again.status == 0 && again.stdout.contains("there is nothing to take out: \(head.prefix(7))") && f.git(["rev-parse", "main"]) == head, "\(again)")
+        let named = try brahma(["merge", "take-out", "Acme", old], home: rig.home)
+        #expect(try named.status == 0 && named.stdout.contains("main has \(old.prefix(7)) in it already") && f.git(["rev-parse", "main"]) == head, "\(named)")
+        let bad = try brahma(["merge", "take-out", "Acme", "refs/brahma/foreign/none"], home: rig.home)
+        #expect(bad.status == 1 && bad.stderr.contains("names no commit"), "\(bad.stderr)")
     }
 
     @Test(.enabled(if: LiveHelperPlace.outsideClaudeTemp, LiveHelperPlace.skip)) func mergeResumeClearsHold() throws {

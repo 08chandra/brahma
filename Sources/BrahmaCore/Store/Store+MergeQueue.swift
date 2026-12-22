@@ -531,10 +531,13 @@ extension Store {
 
     /// Holds the merge queue with an engine-written reason, or releases it (nil).
     func setMergeHold(companyId: String, reason: String?, now: Date = Store.now()) throws {
+        try writer.write { db in try setMergeHold(db, companyId: companyId, reason: reason) }
+    }
+
+    /// The same in the caller's transaction.
+    func setMergeHold(_ db: Database, companyId: String, reason: String?) throws {
         let value = try reason.map { try redact(Self.flat($0, max: 300)) }
-        try writer.write { db in
-            try db.execute(sql: "UPDATE company SET mergeHold = ? WHERE id = ?", arguments: [value, companyId])
-        }
+        try db.execute(sql: "UPDATE company SET mergeHold = ? WHERE id = ?", arguments: [value, companyId])
     }
 
     /// The item is leaving review (released, moved or reassigned): its `queued` request is withdrawn. A request that is

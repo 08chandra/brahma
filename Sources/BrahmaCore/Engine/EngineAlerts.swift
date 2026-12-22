@@ -85,39 +85,32 @@ extension Store {
 
 extension Store {
     /// `main` at `commit` tracks one of Brahma's own folders (an older engine landed it), so every change that keeps it is sent
-    /// back: where and how the owner has it taken out. One alert per such commit while it is open; it is not closed by the mend, so it
-    /// names the commit it speaks of. Never throws.
-    ///
-    /// The owner's lines are written out whole. Each git runs without hooks, since what `main` brought may be one. The adopt comes
-    /// before the switch back: until then `main` still tracks the files, and git would write them over what stands there now, the
-    /// planted pre-commit over the engine's own.
+    /// back: the owner reads what to do, one command (`takeOutOfMain`). One alert per such commit while it is open; the owner's take-out or
+    /// adopt closes it. With landing by pull requests the local `main` only follows the remote's, so it is mended there, and the
+    /// command, which moves nothing local then, names the commit.
+    func tellMainTracksEngineNames(_ names: [String], commit: String, company: Company, now: Date) throws {
+        let pr = company.landing == .pr
+        try alertOwnerWhilePending(
+            companyId: company.id, reason: Self.mainEngineNamesReason(company.id, commit),
+            text: "\(Store.flat(company.name, max: 100)): main at \(commit.prefix(7)) \(GitWorkspace.engineNamesFault(names)). Until it is taken out, every other change is "
+                + "sent back. Run \(Self.takeOutCommand(company, pr ? commit : nil)): "
+                + (pr ? "it prints the line that pushes the mended commit for a pull request. Leave the local main as it is: it follows by itself at the next fetch."
+                      : "it takes out that folder and nothing else, and leaves your own work in the main checkout as it is. Or give an agent a work item for it."),
+            now: now)
+    }
+
+    /// The same for the queue, which goes on whatever becomes of it. Never throws.
     func alertMainTracksEngineNames(_ names: [String], commit: String, company: Company, now: Date) {
-        bestEffort("telling the owner that main tracks an engine folder") {
-            let name = Store.flat(company.name, max: 100), shown = names.prefix(3).map { Store.flat($0, max: 40) }.joined(separator: " ")
-            let git = "git -c core.hooksPath=/dev/null", branch = "take-out"
-            try alertOwnerWhilePending(
-                companyId: company.id, reason: "main-engine-names:\(company.id)@\(commit)",
-                text: """
-                    \(name): main at \(commit.prefix(7)) has \(shown) among its files, which is Brahma's own folder and never part of main. \
-                    Until it is taken out, every other change is sent back. Give an agent a work item for it, or do it yourself with these \
-                    lines, in this order, in the main checkout (\(Store.quoted(company.workspacePath, max: 200))):
-                    \(git) switch -c \(branch)
-                    \(git) rm -r --cached -- \(names.map(SecretGate.shellQuoted).joined(separator: " "))
-                    \(git) commit -m "Take \(shown) out"
-                    brahma merge adopt-main \(SecretGate.shellQuoted(company.slug)) \(branch)
-                    \(git) switch main
-                    """, now: now)
-        }
+        bestEffort("telling the owner that main tracks an engine folder") { try tellMainTracksEngineNames(names, commit: commit, company: company, now: now) }
     }
 
     /// Files in Brahma's own folders that `main` at `commit` tracked, and that `main` goes on (or back) without. Those removed are
     /// an event in the activity; for those that stay, one alert per such `main` and set of paths while it is open. Hooks come
-    /// first, twenty paths at most. Never throws.
+    /// first (`GitWorkspace.whatRunsFirst`), twenty paths at most. Never throws.
     func tellOfEngineFolderFiles(_ what: GitWorkspace.EngineFolderFiles, paths: [String], commit: String, companyId: String, now: Date = Store.now()) {
         bestEffort("telling what became of files in the engine's folder") {
             let name = Store.flat(try company(id: companyId)?.name ?? companyId, max: 100), at = commit.prefix(7)
-            let sorted = paths.filter { PathBytes.contains($0, "/hooks/") } + paths.filter { !PathBytes.contains($0, "/hooks/") }
-            let shown = sorted.prefix(20).map { Store.quoted($0, max: 200) }.joined(separator: ", ") + (sorted.count > 20 ? " and \(sorted.count - 20) more" : "")
+            let shown = paths.prefix(20).map { Store.quoted($0, max: 200) }.joined(separator: ", ") + (paths.count > 20 ? " and \(paths.count - 20) more" : "")
             let text: String
             switch what {
             case .removed:
@@ -128,14 +121,34 @@ extension Store {
                 return
             case .changed:
                 text = "\(name): main at \(at) had files in Brahma's own folder. These are no longer what main had, so Brahma did not "
-                    + "remove them: \(shown). Each may still run as you (git runs the hooks in .brahma/hooks). Look at it and delete it."
-            case .foreign:
+                    + "remove them: \(shown). Do not run any of them. Look at each and delete it."
+            case .replaced:
+                text = "\(name): main was at \(at), a commit that is not Brahma's, with files in Brahma's own folder. main goes on without them, and "
+                    + "Brahma removes none of them, because some may be its own: \(shown). Do not run any of them. Look at each, and "
+                    + "delete what neither you nor Brahma put there."
+            case .restored:
                 text = "\(name): main was moved to \(at) outside Brahma, and that commit has files in Brahma's own folder. Brahma puts main "
-                    + "back and removes none of them, because some may be its own: \(shown). Each may still run as you (git runs the hooks in "
-                    + ".brahma/hooks). Look at each, and delete what neither you nor Brahma put there."
+                    + "back and removes none of them, because some may be its own: \(shown). Do not run any of them. Look at each, and "
+                    + "delete what neither you nor Brahma put there."
             }
             try alertOwnerWhilePending(companyId: companyId, reason: "engine-folder:\(companyId)@\(commit):\(StableHash.fnv1a64(paths.joined(separator: "\n")))",
                                        text: text, now: now)
+        }
+    }
+
+    /// `CompanyHooks.install` failed. Where git may still look at the folder an older engine used, what is planted there still runs
+    /// as the owner, who is told, once while that alert is open. Never throws. Blocking (engine git).
+    func tellIfOlderHooksRun(git: GitWorkspace, layout: SandboxLayout, company: Company, error: any Error, now: Date) {
+        bestEffort("telling the owner that git still looks at the older hooks folder") {
+            let older = layout.workspace.appending(path: CompanyHooks.olderFolder).path
+            var named: String?   // one that cannot be read may be the older folder
+            bestEffort("reading core.hooksPath") { named = try git.hooksPath() }
+            guard SandboxPath.kind(older) != .missing, named != layout.hooksDir.path, named != CompanyHooks.noHooks else { return }
+            try alertOwnerWhilePending(companyId: company.id, reason: "hooks-folder:\(company.id)", text: """
+                \(Store.flat(company.name, max: 100)): Brahma could not move git's hooks to their new folder (\(Store.flat("\(error)", max: 300))). \
+                Until it can, git may still run what is in \(Store.quoted(older, max: 400)) as you. Look there, and delete what is not Brahma's. Brahma tries \
+                again each time it starts.
+                """, now: now)
         }
     }
 

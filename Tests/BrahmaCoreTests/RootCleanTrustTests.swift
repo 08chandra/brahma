@@ -39,7 +39,7 @@ import Foundation
 
     @Test func adoptRefusesWhenTheHelperLiesClean() throws {
         let (m, recorded, foreign, lying) = try Self.dirtyRoot()
-        #expect(throws: GitError.self) { _ = try lying.swapMainLocked(to: recorded, expecting: foreign) }
+        #expect(throws: GitError.self) { _ = try lying.swapMainLocked(to: recorded, expecting: foreign, recorded: foreign) }
         let f = GitFixture(existing: m.root)
         #expect(try f.git(["rev-parse", "refs/heads/main"]) == foreign, "main did not move")
         #expect(try String(contentsOf: m.root.appending(path: "foreign.txt"), encoding: .utf8) == "the owner's edit, not committed")

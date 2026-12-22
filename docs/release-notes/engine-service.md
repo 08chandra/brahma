@@ -35,6 +35,22 @@
   data unread. A turn that sends it ends as failed, its session counts as one that read outside content, and after three failed
   turns in a row the agent waits for you.
 
+- **An agent's change could bring Brahma's own folder into main.** Files that an item committed under `.brahma` were landed with
+  it, and git would have run a hook among them as you. Brahma now sends such a change back, and git's hooks are in
+  `.git/hooks/brahma`, where no change can bring a file. If your main has Brahma's folder already, Brahma tells you, and one
+  command takes it out: `brahma merge take-out <company>`. Your own work in the main checkout stays as it is. Work that you had
+  only staged is no longer lost when Brahma puts main back: the notice names the ref that keeps it.
+- **Putting main back could move another branch of yours.** After a commit on main that was not Brahma's, Brahma puts main back
+  and resets the main checkout. Whoever switched branches in that second had the other branch reset too: its commits were only
+  in `git reflog` then. Brahma no longer moves the branch you are on, and it leaves a checkout that is not on main alone.
+- **Approved work could wait without a word.** Something staged in the main checkout, a half-done merge, or a file that was only
+  touched stopped it from landing, and nothing said so. A touched file no longer matters, and Brahma tells you about the rest.
+- **Uncommitted work could leave the main checkout without a word.** Brahma saves what is not committed there under a ref, puts the
+  checkout back to main and asks you about it. With a hundred new files or more the question could be too long to be filed, and
+  when git could not write one of the files it was not asked either: the work was saved, but nothing named the place. Brahma now
+  asks first, and takes nothing out when it cannot ask. If you miss files from before, `git for-each-ref refs/brahma/quarantine/`
+  in the company's folder lists all that was saved.
+
 ## Known limits
 
 - **Going back to an older version.** An older Brahma does not open data that a newer one has updated. Before it updates your data, the newer Brahma saves a copy in
@@ -44,7 +60,9 @@
   `--latest` takes the newest copy that the older Brahma can open. Restored data comes back stopped: no agent runs until that
   `resume`. The restore also sets the machine-wide lab mark, so no new lab commit counts as clean until you have checked the
   labs and run the same with `lab clear-taint --machine-wide`. What was done since the update is not in it. Nothing is
-  deleted: the newer data is kept beside it as `brahma.sqlite.pre-restore-<time>`.
+  deleted: the newer data is kept beside it as `brahma.sqlite.pre-restore-<time>`. The older Brahma has git run the hooks in a
+  company's `.brahma/hooks` again, so look there first and delete what you did not put there. It may also say once that a
+  repository has settings it does not run git with (`core.hookspath`); its own start puts that right.
 - **Two copies of Brahma.** When the login service names another copy of Brahma, is turned off, and no engine is running,
   opening this app starts this app's engine before you have answered which one to use. The copy of your data made before the
   update is the way back (see above).

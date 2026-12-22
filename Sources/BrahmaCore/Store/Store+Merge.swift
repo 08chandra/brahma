@@ -38,6 +38,7 @@ extension Store {
 
     static func mainHeadAlertReason(_ companyId: String) -> String { "mainhead:\(companyId)" }
     static func rootFilesAlertReason(_ companyId: String) -> String { "rootfiles:\(companyId)" }
+    static func mergeBlockedAlertReason(_ companyId: String) -> String { "mergeblocked:\(companyId)" }
     static func mergeFailureAlertReason(_ itemId: String) -> String { "mergefail:\(itemId)" }
     static func mergeHoldAlertReason(_ companyId: String) -> String { "mergehold:\(companyId)" }
     static func mergeTamperAlertReason(_ companyId: String) -> String { "mergetamper:\(companyId)" }
@@ -141,58 +142,136 @@ extension Store {
     /// owner gets one ask (reserved category `engine-code`) naming the ref, pinning the quarantine commit's full SHA (subject
     /// and payload) and quoting what changed. Throws `GitWorkspace.RootFilesRefused`, with nothing done, when a file there
     /// cannot be saved.
+    ///
+    /// The ask is filed before anything leaves the checkout: no ask, no reset. When the reset stops, the queue is held and an alert says why
+    /// the files did not follow, as after a restore of `main` (`reportMainRestored`); it is not the fault of the item that was to land.
     func quarantineRoot(company: Company, git: GitWorkspace, expectedMain: String, now: Date) throws {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.timeZone = TimeZone(identifier: "UTC")
         f.dateFormat = "yyyyMMdd-HHmmss"
-        guard let q = try git.quarantineRoot(expectedMain: expectedMain, stamp: f.string(from: now)) else { return }
-        // `<status>\t<path>`, each part one cleaned line (paths are whatever was in the checkout).
-        var files = q.nameStatus.prefix(200).map { line -> String in
-            let parts = line.split(separator: "\t", maxSplits: 1).map(String.init)
-            let status = parts.count == 2 ? ReviewDigest.flat(parts[0], max: 8) : "?"
-            return ReviewDigest.quotePrefix + status + "\t" + ReviewDigest.flat(parts.last ?? line, max: 300)
+        var asked: Ask?, kept: GitWorkspace.StagedWork?, behind: (any Error)?
+        let found = try git.quarantineRoot(expectedMain: expectedMain, stamp: f.string(from: now), say: { found, staged in
+            let ask = try sayQuarantined(company: company, found: found, staged: staged, expectedMain: expectedMain, now: now)
+            (asked, kept) = (ask, staged)
+            return { [self] in
+                guard let ask else { return }
+                bestEffort("taking back the ask of a quarantine that did not happen") {
+                    try writer.write { db in
+                        guard var open = try Ask.fetchOne(db, key: ask.id), open.status.isPending else { return }
+                        open.internalNote = "voided: the main checkout was switched away from main meanwhile, and nothing was taken out of it"
+                        try settle(db, ask: &open, status: .superseded, decidedBy: "system", tellRequesterToo: false, now: now)
+                    }
+                }
+            }
+        }, rootBehind: { behind = $0 })
+
+        // The files are gone from the checkout, or some of them, and the ask names the ref already: nothing throws any more.
+        func retell(_ db: Database, _ root: QuarantinedRoot) throws {
+            guard let found, let id = asked?.id, var ask = try Ask.fetchOne(db, key: id) else { return }
+            ask.summary = try quarantineSummary(found, company: company, main: expectedMain, root: root)
+            try ask.update(db)
         }
-        if q.nameStatus.count > 200 { files.append(ReviewDigest.quotePrefix + "… and \(q.nameStatus.count - 200) more") }
-        var stayed = q.stayed.prefix(50).map { ReviewDigest.quotePrefix + ReviewDigest.flat($0, max: 300) }
-        if q.stayed.count > 50 { stayed.append(ReviewDigest.quotePrefix + "… and \(q.stayed.count - 50) more") }
-        let still = stayed.isEmpty ? "" : """
+        guard let behind else {
+            return bestEffort("saying in the ask that the main checkout is restored") { try writer.write { db in try retell(db, .restored) } }
+        }
+        let saved = [found.map { "your changes are in \($0.ref)" }, kept.map { "what you had only staged is in \($0.ref)" }].compactMap { $0 }
+        let text = rootBehindText(company, at: expectedMain, why: "\(behind)", saved: saved.isEmpty ? "" : " (\(saved.joined(separator: ", and ")))", git: git)
+        bestEffort("telling the owner why the main checkout was not restored") {
+            try writer.write { db in
+                try setMergeHold(db, companyId: company.id, reason: "\(Self.rootBehindHoldPrefix) when what was uncommitted there was saved")
+                try resolveEngineAlerts(db, reasons: [Self.rootFilesAlertReason(company.id)], now: now)
+                try EngineAlerts.raise(store: self, db: db, text: text, now: now, reason: Self.rootFilesAlertReason(company.id), scope: .company(company.id))
+                try retell(db, .behind)
+            }
+        }
+    }
+
+    /// What the owner is told of a quarantine before the checkout is reset, in one transaction: the ask, and where what was only staged is (no
+    /// file has it, so no ask shows it).
+    private func sayQuarantined(company: Company, found: GitWorkspace.Quarantine?, staged: GitWorkspace.StagedWork?, expectedMain: String, now: Date) throws -> Ask? {
+        try writer.write { db in
+            if let staged {
+                let text = Self.stagedText(staged)
+                try ActivityEvent(companyId: company.id, agentId: nil, turnId: nil, kind: .error, text: text, createdAt: now).insert(db)
+                try notifyOwner(db: db, companyId: company.id, kind: .system, urgency: .normal, title: "staged work kept",
+                                body: "\(Self.flat(company.name, max: 100)): \(text)", now: now)
+            }
+            guard let q = found else { return nil }
+            let ask = try propose(db: db, companyId: company.id, by: .system, kind: .other, risk: .high, category: Self.quarantineCategory,
+                                  title: Self.quarantineTitle, summary: quarantineSummary(q, company: company, main: expectedMain, root: .goingBack),
+                                  payload: AskPayload(proposal: "Merge \(q.commit) (\(q.ref)) into main at \(expectedMain)"), document: nil,
+                                  itemId: nil, subjectId: Self.quarantineSubject(q.ref, commit: q.commit), supersedes: nil, requestId: nil,
+                                  decisionClass: .goalChanging,
+                                  viaOwner: true, now: now)
+            try ActivityEvent(companyId: company.id, agentId: nil, turnId: nil, kind: .error,
+                              text: "the main checkout had uncommitted changes; they are saved as \(q.ref) and merges wait for the owner",
+                              createdAt: now).insert(db)
+            return ask
+        }
+    }
+
+    /// How the main checkout stands while the owner reads the ask of its quarantine. `goingBack` is what an engine that dies in the reset leaves.
+    private enum QuarantinedRoot { case goingBack, restored, behind }
+
+    /// The ask's text, never longer than an ask may be (`maxAskText`), so that it is never refused for what is in the checkout: the refs and
+    /// what to do come first, each list has a limit in characters and says how many more there are, and the end is cut if all that is not enough.
+    private func quarantineSummary(_ q: GitWorkspace.Quarantine, company: Company, main: String, root: QuarantinedRoot) throws -> String {
+        func list(_ lines: [String], max: Int, chars: Int, _ show: (String) -> String) -> String {
+            var shown: [String] = [], left = chars
+            for line in lines.prefix(max) {
+                let text = ReviewDigest.quotePrefix + show(line)
+                left -= text.count + 1
+                guard left >= 0 else { break }
+                shown.append(text)
+            }
+            if shown.count < lines.count { shown.append(ReviewDigest.quotePrefix + "… and \(lines.count - shown.count) more") }
+            return shown.joined(separator: "\n")
+        }
+        let name = Self.flat(company.name, max: 100), checkout = switch root {
+        case .restored: " and the checkout was restored to main (\(main.prefix(7)))"
+        case .goingBack: ", and Brahma is putting the checkout back to main (\(main.prefix(7)))"
+        case .behind: ". The checkout could not be put back to main (\(main.prefix(7))): an alert says why, and what to do before you approve this"
+        }
+        let interrupted = root != .goingBack ? "" : """
+
+
+            If this still says a minute from now that Brahma is putting the checkout back, Brahma was stopped meanwhile: some of the changes \
+            may be in the checkout still, and an approval is refused while they are. If you reject then, Brahma saves what is there and asks about it next.
+            """
+        let still = q.stayed.isEmpty ? "" : """
 
 
             These files are still in the checkout and are saved nowhere: only the .gitignore that was moved aside named them, or they \
             changed while Brahma was saving. Before you approve, move them out of the checkout or name them in .git/info/exclude; \
             until then an approval is refused. If you reject, Brahma saves them and asks about them next.
-            \(stayed.joined(separator: "\n"))
+            \(list(q.stayed, max: 50, chars: 3000) { ReviewDigest.flat($0, max: 300) })
             """
         let takesOut = q.takesOut.isEmpty ? "" : "\nMerging them also takes \(q.takesOut.prefix(3).map { Self.flat($0, max: 40) }.joined(separator: " and ")) "
             + "out of main: it is Brahma's own folder, which main should not have."
+        // `<status>\t<path>`, each part one cleaned line (paths are whatever was in the checkout).
+        let files = list(q.nameStatus, max: 200, chars: 8000) { line in
+            let parts = line.split(separator: "\t", maxSplits: 1).map(String.init)
+            return (parts.count == 2 ? ReviewDigest.flat(parts[0], max: 8) : "?") + "\t" + ReviewDigest.flat(parts.last ?? line, max: 300)
+        }
         let summary = """
-            Brahma found uncommitted changes in the main checkout of \(Self.flat(company.name, max: 100)). They were not committed to main: \
-            they are saved as \(q.ref) (\(q.commit.prefix(7))) and the checkout was restored to main (\(expectedMain.prefix(7))). \
+            Brahma found uncommitted changes in the main checkout of \(name). They were not committed to main: \
+            they are saved as \(q.ref) (\(q.commit.prefix(7)))\(checkout). \
             Merges into main wait until you decide.
 
-            Review exactly what would be merged with: git --no-replace-objects diff \(expectedMain) \(q.commit)
-            Merge them into main by approving this ask, or with: brahma main accept \(Self.flat(company.name, max: 100)) \(q.ref)
+            Review exactly what would be merged with: git --no-replace-objects diff \(main) \(q.commit)
+            Merge them into main by approving this ask, or with: brahma main accept \(name) \(q.ref)
             Only commit \(q.commit) is merged; if \(q.ref) points anywhere else by then, the accept is refused.\(takesOut)
-            Rejecting this ask leaves main as it is; the changes stay on \(q.ref).\(still)
+            Rejecting this ask leaves main as it is; the changes stay on \(q.ref).\(interrupted)\(still)
 
             Changed files:
-            \(files.joined(separator: "\n"))
+            \(files)
 
             Summary:
             \(ReviewDigest.quote(q.stat, maxChars: 4000))
             """
-        try writer.write { db in
-            _ = try propose(db: db, companyId: company.id, by: .system, kind: .other, risk: .high, category: Self.quarantineCategory,
-                            title: Self.quarantineTitle, summary: summary,
-                            payload: AskPayload(proposal: "Merge \(q.commit) (\(q.ref)) into main at \(expectedMain)"), document: nil,
-                            itemId: nil, subjectId: Self.quarantineSubject(q.ref, commit: q.commit), supersedes: nil, requestId: nil,
-                            decisionClass: .goalChanging,
-                            viaOwner: true, now: now)
-            try ActivityEvent(companyId: company.id, agentId: nil, turnId: nil, kind: .error,
-                              text: "the main checkout had uncommitted changes; they were moved to \(q.ref) and merges wait for the owner",
-                              createdAt: now).insert(db)
-        }
+        // Redacted first: that can make it longer.
+        return String(try redact(summary).prefix(Self.maxAskText))
     }
 
     // MARK: Git side
@@ -221,8 +300,9 @@ extension Store {
                            && Column("subjectId") == Store.engineAlertKey(reason) && Column("companyId") == company.id).fetchCount(db)
         }
         guard open == 0 else { return }
+        let first = takeOutFirst(company)
         try EngineAlerts.raise(
-            store: self, text: "\(company.name): main checkout is on \(ref ?? "a detached HEAD"); switch it back to main. "
+            store: self, text: "\(company.name): main checkout is on \(ref ?? "a detached HEAD"); \(first.isEmpty ? "" : "do not switch it yet. \(first)")switch it back to main. "
                 + "Brahma merges nothing there until you do.", now: now, reason: reason, scope: .company(company.id))
     }
 
@@ -241,11 +321,12 @@ extension Store {
     /// the owner resumes it, and the reset that the resume asks for overwrites the very files that could not be saved. So the
     /// order is told: move them, reset, resume. It takes the place of an open alert of the other kind, which promises more.
     func raiseRootFilesAlert(company: Company, names: String, restoredTo recorded: String, savedAs ref: String, now: Date) throws {
+        let first = takeOutFirst(company)
         try writer.write { db in
             try resolveEngineAlerts(db, reasons: [Self.rootFilesAlertReason(company.id)], now: now)
             try EngineAlerts.raise(
                 store: self, db: db, text: "\(company.name): main is back at \(recorded.prefix(7)), but \(Self.rootFilesWait), so the checkout still holds "
-                    + "the other files and merges are held: \(names). Do this in this order. 1. Move each of these files out of the checkout: "
+                    + "the other files and merges are held: \(names). \(first)Do this in this order. 1. Move each of these files out of the checkout: "
                     + "Brahma has no copy of them, and the reset can overwrite them. 2. Save what else you need (your other changes are in \(ref)), "
                     + "then reset the checkout to main (git reset --hard main) and take out untracked files that are left. "
                     + "3. Run brahma merge resume \(company.name).",
@@ -263,6 +344,23 @@ extension Store {
                 + "or give yourself the right to read it; or, if it has another hard link, replace it by a copy of itself. "
                 + "Brahma looks again before the next merge and goes on by itself.",
             now: now, reason: Self.rootFilesAlertReason(company.id), scope: .company(company.id))
+    }
+
+    /// Approved work did not land because git would not move the files of the root (`FastForwardResult.blockedByLocalChanges`). What only the
+    /// index has, or a half-done merge whose files are as `main` has them, no look at the files shows: nothing is quarantined, and every
+    /// later try ends the same way. So the owner reads it, once while the alert is open. The next landing closes it (`finishMerge`).
+    /// Never throws: the next try tells it again.
+    func tellMergeBlocked(company: Company, now: Date) {
+        bestEffort("telling the owner what is in the way of a landing") {
+            try alertOwnerWhilePending(
+                companyId: company.id, reason: Self.mergeBlockedAlertReason(company.id),
+                text: "\(company.name): approved work cannot land, because something in the main checkout is in its way: most often a staged change, or a merge, "
+                    + "cherry-pick or revert that is half done. Brahma leaves it as it is, and the work waits. Run git status in "
+                    + "\(Self.flat(company.workspacePath, max: 200)) to see it. \(takeOutFirst(company))Keep what you need with git stash, or unstage a file with "
+                    + "git restore --staged <file>; call a half-done merge off with git merge --abort. Do not commit it on main, because Brahma takes back "
+                    + "what it did not land there. Brahma tries again by itself, and this alert ends with the next landing.",
+                now: now)
+        }
     }
 
     // MARK: Recording
@@ -317,7 +415,8 @@ extension Store {
                     WHERE itemId = ? AND status IN ('queued', 'running', 'landing', 'handedToPR')
                     """, arguments: [head, now, itemId])
                 if triggerAfterLanding { try finalizeMainCommit(db, companyId: company.id, commit: head) }
-                try resolveEngineAlerts(db, reasons: [Self.mergeFailureAlertReason(itemId), Self.mergeHoldAlertReason(company.id)], now: now)
+                try resolveEngineAlerts(db, reasons: [Self.mergeFailureAlertReason(itemId), Self.mergeHoldAlertReason(company.id),
+                                                      Self.mergeBlockedAlertReason(company.id)], now: now)
                 return true
             }
             guard landed else { return }

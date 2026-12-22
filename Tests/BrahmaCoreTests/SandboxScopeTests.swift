@@ -922,7 +922,7 @@ private func expectAnySandboxError(_ body: () throws -> Void, _ match: (SandboxE
         #expect(l.lab.path == ws + "/.brahma/labs/eng-1")
         #expect(l.agentCache.path == ws + "/.brahma/home/eng-1/cache")
         #expect(l.extLib.path == ws + "/.brahma/ext")
-        #expect(l.hooksDir.path == ws + "/.brahma/hooks")
+        #expect(l.hooksDir.path == ws + "/.git/hooks/brahma")
         #expect(l.shellPrefix.path == ws + "/.brahma/bin/shell-eng-1.sh")
         #expect(l.notes.path == ws + "/.brahma/notes/agents/eng-1.md")
         #expect(!FileManager.default.fileExists(atPath: ws + "/.brahma/notes/eng-1.md"))
