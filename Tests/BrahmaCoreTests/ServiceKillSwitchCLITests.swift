@@ -39,7 +39,7 @@ import Foundation
         return try LocalSocket.listen(runDir: paths.runDir.path, name: paths.serviceSocket.lastPathComponent)
     }
 
-    @Test func stopReturnsPromptlyWithWedgedSocket() throws {
+    @Test(.ownThread) func stopReturnsPromptlyWithWedgedSocket() throws {
         let home = try Scratch.homeDir()
         try #require(try initOwnerKey(home: home) == 0, "brahma owner init failed under script")
         let paths = ownerPaths(home)

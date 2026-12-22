@@ -59,11 +59,13 @@ final class PollSteps: @unchecked Sendable {
 struct World {
     let store: Store
     let router: MessageRouter
-    let clock = TestClock()
+    let clock: TestClock
     let fake = FakeTurnRunner()
     let checks = FakeCheckRunner()
     /// The in-turn stop poll: parked until a test steps it (I2).
     let stopPoll = PollSteps()
+    /// Holds the data home, the workspaces and the owner's home: a scratch folder.
+    let root: URL
     let paths: BrahmaPaths
     let orchestrator: Orchestrator
 
@@ -81,12 +83,14 @@ struct World {
          releaseDeps: ReleaseDependencies = .fake(), mcpEnvironment: [String: String]? = nil,
          modelProbe: ModelProbeGate? = nil, gateway: EngineGateway? = nil, gatewayProblem: String? = nil,
          ownerPresence: OwnerPresence = .present, runner: (any TurnRunning)? = nil, claudeTmpRoot: URL? = nil,
-         otherHome: URL? = nil) throws {
+         otherHome: URL? = nil, root: URL? = nil, clock: TestClock = TestClock()) throws {
+        self.clock = clock
         self.store = try store ?? Store.inMemory()
         try self.store.setPlanTier(.max20x)   // Plan 1 tests assume the 2/6/16 mode caps
         try self.store.setPacingPreset(.standard)   // and today's pacing (X1 Task 15's default is conservative: PacingStepTests)
         router = MessageRouter(store: self.store)
-        let root = try tempDir()
+        let root = try root ?? tempDir()
+        self.root = root
         let worldPaths = BrahmaPaths(home: root.appending(path: "home"), workspaces: root.appending(path: "ws"))
         paths = worldPaths
         // An in-memory store has no data home: the world's paths name its extension staging area.

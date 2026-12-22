@@ -12,18 +12,19 @@ import Foundation
     enum Mode: String, CaseIterable, Sendable { case fails, killedAfter, deadFrom }
     enum Scene: String, CaseIterable, Sendable { case mend, mendOnABranch, savedHead, restore }
 
-    /// The engine's git, which misbehaves at its `k`th call and counts them in `dir`.
-    static func standIn(_ mode: Mode, _ k: Int, _ dir: URL) throws -> String {
+    /// The engine's git, which misbehaves at the call that `dir/k` names and counts them in `dir/n`: one script for all of a walk (macOS
+    /// examines every new executable), with no process of its own beside git.
+    static func standIn(_ mode: Mode, _ dir: URL) throws -> String {
         let real = try ToolPaths.engine().get().git
         let act = switch mode {
-        case .fails: "[ \"$n\" -eq \(k) ] && { echo 'fatal: stand-in' >&2; exit 128; }"
-        case .killedAfter: "[ \"$n\" -eq \(k) ] && { '\(real)' \"$@\"; echo 'fatal: stand-in, killed after its work' >&2; exit 143; }"
-        case .deadFrom: "[ \"$n\" -ge \(k) ] && { echo 'fatal: dead' >&2; exit 128; }"
+        case .fails: "[ \"$n\" -eq \"$k\" ] && { echo 'fatal: stand-in' >&2; exit 128; }"
+        case .killedAfter: "[ \"$n\" -eq \"$k\" ] && { '\(real)' \"$@\"; echo 'fatal: stand-in, killed after its work' >&2; exit 143; }"
+        case .deadFrom: "[ \"$n\" -ge \"$k\" ] && { echo 'fatal: dead' >&2; exit 128; }"
         }
         return try FakeTools.bin(["git": """
             case " $* " in *" --version "*|*" version "*) exec '\(real)' "$@";; esac
-            c='\(dir.path)/n'; n=$(( $(/bin/cat "$c" 2>/dev/null || echo 0) + 1 )); echo $n > "$c"; echo "$n $*" >> '\(dir.path)/log'
-            \(act)
+            read -r n < '\(dir.path)/n'; read -r k < '\(dir.path)/k'; n=$((n + 1)); echo $n > '\(dir.path)/n'; echo "$n $*" >> '\(dir.path)/log'
+            \(act.replacing("&& {", with: "&& { : > '\(dir.path)/hit';"))
             exec '\(real)' "$@"
             """]).path
     }
@@ -33,43 +34,50 @@ import Foundation
     }
 
     /// A place, what is done there, and the texts that may not get lost by it.
-    func place(_ scene: Scene) throws -> (p: Place, own: [String], act: () throws -> Void) {
+    func place(_ scene: Scene) throws -> (p: Place, own: [String], act: (Place) throws -> Void) {
         func commit(_ p: Place) throws { try p.m.write("own.txt", "the owner's\n", in: p.root); try p.git("add", "own.txt"); try p.git("commit", "-q", "-m", "own") }
         switch scene {
         case .mend, .mendOnABranch:
             let p = try Place(.hook, scene == .mend ? .editedAfterStaging : .onABranch)
-            return (p, p.own, { try p.takeOut() })
+            return (p, p.own, { try $0.takeOut() })
         case .savedHead:
             // The owner's commit stands on `main`, not recorded; the saved head comes back over it.
             let p = try Place(.hook)
             try p.adopt(p.base)
             let ref = try #require(try p.refs("refs/brahma/foreign/").first { $0.value == p.old }?.key)
             try commit(p)
-            return (p, ["the owner's\n", "main's\n"], { try p.takeOut(ref) })
+            return (p, ["the owner's\n", "main's\n"], { try $0.takeOut(ref) })
         case .restore:
             var p = try Place(.hook)
             try commit(p)
             try p.stand(.halfDoneMerge)
             try p.store.recordMainCommit(companyId: p.m.company.id, commit: p.landed)
-            return (p, p.own + ["the owner's\n"], { _ = try MainGuardTests().check(p.m) })
+            return (p, p.own + ["the owner's\n"], { _ = try MainGuardTests().check($0.m) })
         }
     }
 
     /// Whatever git call fails: nothing of the owner's is lost or gone without a word, no planted file stays untold, `main` and its record come
     /// together again, no root that did not follow is taken for the owner's edits, and the same command goes through afterwards.
-    @Test(arguments: Mode.allCases, Scene.allCases) func everyGitCallMayFail(_ mode: Mode, _ scene: Scene) throws {
+    @Test(.ownThread, arguments: Mode.allCases, Scene.allCases) func everyGitCallMayFail(_ mode: Mode, _ scene: Scene) throws {
+        let (place, own, act) = try place(scene), saved = try Place.Saved(place), dir = try tempDir()
         var k = 0
         // (Each round lets go of its fixture's descriptors: a pool that lives as long as the case would gather thousands.)
-        while try autoreleasepool(invoking: { try aFault(mode, scene, at: k + 1) }) { k += 1 }
+        while try autoreleasepool(invoking: { try aFault(mode, scene, at: k + 1, saved.again(), own, act, dir) }) { k += 1 }
         #expect(k > 10, "the walk went through the calls: \(k)")
     }
 
     /// One round, with the fault at the `k`th call. False when there are fewer calls.
-    private func aFault(_ mode: Mode, _ scene: Scene, at k: Int) throws -> Bool {
-        let (p, own, act) = try place(scene), dir = try tempDir(), bin = try Self.standIn(mode, k, dir)
+    private func aFault(_ mode: Mode, _ scene: Scene, at k: Int, _ p: Place, _ own: [String], _ act: (Place) throws -> Void, _ dir: URL) throws -> Bool {
+        let bin = try Self.standIn(mode, dir)
+        for (name, text) in ["n": "0\n", "k": "\(k)\n", "log": ""] { try text.write(to: dir.appending(path: name), atomically: false, encoding: .utf8) }
+        // (The adopt before it left the engine with git's settings read.)
+        if scene == .savedHead { _ = try p.main }
         var thrown = ""
-        do { try CheckPinTests().with(git: bin, p.m, act) } catch { thrown = "\(error)" }
-        let calls = Int(try String(contentsOf: dir.appending(path: "n"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+        do { try CheckPinTests().with(git: bin, p.m) { try act(p) } } catch { thrown = "\(error)" }
+        let calls = try #require(Int(try String(contentsOf: dir.appending(path: "n"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
+        let hit = dir.appending(path: "hit"), struck = FileManager.default.fileExists(atPath: hit.path)
+        try? FileManager.default.removeItem(at: hit)
+        try #require(struck == (calls >= k), "the stand-in failed at the call it was told to")
         guard calls >= k else { #expect(thrown.isEmpty, "without a fault: \(thrown)"); return false }
         let at: Comment = "\(mode) \(scene) at \(k), \(Self.called(dir, k)): \(thrown)"
         func lost() throws -> [String] { try p.lost(own) }
@@ -95,8 +103,8 @@ import Foundation
             try p.store.resumeMergeQueue(companyId: p.m.company.id, by: .owner, now: p.m.now)
         }
         // The owner does it again.
-        if scene == .mend || scene == .mendOnABranch { try act(); try p.expectMended(from: p.old, at) }
-        if scene == .savedHead, try p.company.mainCommit == p.base || p.main == p.base { try act() }
+        if scene == .mend || scene == .mendOnABranch { try act(p); try p.expectMended(from: p.old, at) }
+        if scene == .savedHead, try p.company.mainCommit == p.base || p.main == p.base { try act(p) }
         #expect(try p.m.ws.engineNames(trackedBy: p.main).isEmpty && p.main == p.company.mainCommit && lost().isEmpty, at)
         return true
     }
@@ -129,7 +137,7 @@ import Foundation
     }
 
     /// git that fails or hangs says nothing about where the root stands: it is not "detached", and no item is to blame.
-    @Test(arguments: CheckPinTests.Fault.allCases) func whereTheRootStandsIsNeverGuessed(_ fault: CheckPinTests.Fault) throws {
+    @Test(.ownThread, arguments: CheckPinTests.Fault.allCases) func whereTheRootStandsIsNeverGuessed(_ fault: CheckPinTests.Fault) throws {
         let p = try Place(.hook), next = try GitFixture(existing: p.root).plantCommit(parent: p.old, path: "n.txt", text: "n", message: "n")
         let act = fault == .hang ? "exec /bin/sleep 600" : "echo 'fatal: stand-in' >&2; exit 128"
         let dir = try CheckPinTests.standIn(cases: "*\" symbolic-ref --quiet HEAD \"*) \(act);;")

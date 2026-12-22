@@ -85,7 +85,7 @@ import GRDB
     }
 
     /// The claim is undone and leaves no baseline, which would be kept for good; the next one takes the real one.
-    @Test(arguments: Fault.allCases) func aClaimWithoutTheScriptsIsUndone(_ fault: Fault) throws {
+    @Test(.ownThread, arguments: Fault.allCases) func aClaimWithoutTheScriptsIsUndone(_ fault: Fault) throws {
         let m = try MergeFixture()
         let i = try item(m)
         expectNamed(fault, try with(fault, m) { refusal { try claim(m, i) } })
@@ -123,7 +123,7 @@ import GRDB
     }
 
     /// The submit is refused and records nothing: no flag (the script is not gone), no run. The next one finds the change.
-    @Test(arguments: Fault.allCases) func aSubmitWithoutTheScriptsRecordsNothing(_ fault: Fault) throws {
+    @Test(.ownThread, arguments: Fault.allCases) func aSubmitWithoutTheScriptsRecordsNothing(_ fault: Fault) throws {
         let m = try MergeFixture()
         let i = try item(m)
         try claim(m, i)

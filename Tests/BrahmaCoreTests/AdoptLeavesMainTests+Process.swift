@@ -10,7 +10,7 @@ import Foundation
     enum Broken: String, CaseIterable, Sendable { case ref = "update-ref", contains = "merge-base", count = "rev-list" }
 
     /// git that cannot save the head, or cannot say whether it leaves: nothing is adopted and nothing moves.
-    @Test(arguments: Broken.allCases, CheckPinTests.Fault.allCases) func noRefNoAdopt(_ what: Broken, _ fault: CheckPinTests.Fault) throws {
+    @Test(.ownThread, arguments: Broken.allCases, CheckPinTests.Fault.allCases) func noRefNoAdopt(_ what: Broken, _ fault: CheckPinTests.Fault) throws {
         for asItStands in [false, true] {
             let m = try MergeFixture(), base = try t.main(m), landed = try a.commit(m, "landed.txt")
             try m.store.recordMainCommit(companyId: m.company.id, commit: landed)

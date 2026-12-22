@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import CryptoKit
 import GRDB
 @testable import BrahmaCore
 @testable import BrahmaModel
@@ -18,7 +19,7 @@ struct TakeOutPlace {
         var hasEdits: Bool { ![.clean, .onABranch, .detached, .tagNamedMain, .tagNamedTakeOut].contains(self) }
     }
 
-    let m: MergeFixture
+    private(set) var m: MergeFixture
     /// `main` as the older engine left it and recorded it; `landed` is its parent, without the folder; `base` that one's.
     let old: String, landed: String, base: String
     /// Written by a planted hook that runs.
@@ -103,6 +104,36 @@ struct TakeOutPlace {
         }
     }
 
+    /// A place as it stands, to start from it many times without making it anew (some forty git runs).
+    struct Saved {
+        private let place: TakeOutPlace, copy: URL, database: DatabaseQueue
+        /// All that the place has on the disk: the data home, the workspaces, the owner's home.
+        private var there: URL { place.m.world.root }
+
+        init(_ place: TakeOutPlace) throws {
+            self.place = place
+            copy = try tempDir().appending(path: "saved")
+            database = try DatabaseQueue()
+            try FileManager.default.copyItem(at: place.m.world.root, to: copy)
+            try place.store.writer.backup(to: database)
+        }
+
+        /// The place as it was saved, where it was (its git and its database name that folder), with a store and an engine that never saw
+        /// what was done there since.
+        func again() throws -> TakeOutPlace {
+            try #require(Scratch.mayRemove(there))
+            try FileManager.default.removeItem(at: there)
+            try FileManager.default.copyItem(at: copy, to: there)
+            let store = try Store.inMemory()
+            try database.backup(to: store.writer)
+            var p = place
+            p.m = try MergeFixture(place.m, store: store)
+            // The files are other ones for git, which has only looked at the old ones: it looks again, as it had when the place was made.
+            try p.git("update-index", "-q", "--refresh", allowFailure: true)
+            return p
+        }
+    }
+
     // MARK: What is there
 
     private static func isEngines(_ path: Substring) -> Bool { GitWorkspace.isEngineName(Array((path.split(separator: "/").first ?? "").utf8)) }
@@ -124,9 +155,9 @@ struct TakeOutPlace {
     func alerts(open: Bool = true) throws -> [String] {
         try store.asks(companyId: m.company.id).filter { $0.kind == .engineAlert && (!open || $0.status == .pendingOwner) }.map(\.summary)
     }
-    /// The commits under `prefix`, by ref.
-    func refs(_ prefix: String) throws -> [String: String] {
-        Dictionary(uniqueKeysWithValues: try git("for-each-ref", "--format=%(refname) %(objectname)", prefix).split(separator: "\n").map {
+    /// The commits under `prefixes`, by ref.
+    func refs(_ prefixes: String...) throws -> [String: String] {
+        Dictionary(uniqueKeysWithValues: try git("for-each-ref", arguments: ["--format=%(refname) %(objectname)"] + prefixes).split(separator: "\n").map {
             let word = $0.split(separator: " "); return (String(word[0]), String(word[1]))
         })
     }
@@ -134,15 +165,18 @@ struct TakeOutPlace {
     /// Those of `texts` that are lost to the owner: in no file of the root, not in its index, in no ref of the owner's, and in none of the
     /// engine's that the owner was told of. The reflog does not count.
     func lost(_ texts: [String]? = nil) throws -> [String] {
-        let words = try said(), told = try refs("refs/brahma/").keys.filter(words.contains)
-        let stash = try refs("refs/stash").keys.map { $0 }  // (`--glob` takes what is below a name, not the name itself.)
-        let reach = try git("rev-list", "--objects", "--branches", "--tags", arguments: told + stash), index = try git("ls-files", "--stage")
+        // (The stash by its name: `--glob` takes what is below a name, not the name itself.)
+        let words = try said(), told = try refs("refs/brahma/", "refs/stash").keys.filter { $0 == "refs/stash" || words.contains($0) }
+        let reach = try git("rev-list", "--objects", "--branches", "--tags", arguments: told), index = try git("ls-files", "--stage")
         let files = try FileManager.default.subpathsOfDirectory(atPath: root.path).filter { $0 != ".git" && !$0.hasPrefix(".git/") }.compactMap(text)
         return try (texts ?? own).filter { text in
-            let file = try tempDir().appending(path: "blob"); try text.write(to: file, atomically: true, encoding: .utf8)
-            let id = try git("hash-object", file.path)
+            let id = Self.blobId(text)
             return !files.contains(text) && !index.contains(id) && !reach.contains(id)
         }
+    }
+    /// What git calls a file with this text.
+    static func blobId(_ text: String) -> String {
+        Insecure.SHA1.hash(data: Data("blob \(text.utf8.count)\0\(text)".utf8)).map { String(format: "%02x", $0) }.joined()
     }
     private func git(_ first: String..., arguments: [String]) throws -> String {
         try GitFixture.plainGit(["-c", "core.hooksPath=/dev/null"] + first + arguments, in: root)

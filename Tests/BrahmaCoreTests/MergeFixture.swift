@@ -30,6 +30,12 @@ struct MergeFixture {
         rev = try w.store.hire(companyId: c.id, name: "rev", role: "engineer", model: "sonnet", managerId: lead.id)
     }
 
+    /// The company of `m` once more, in the same folder and at the same time, with `store` (a copy of its database) and an engine of its own.
+    init(_ m: MergeFixture, store: Store) throws {
+        world = try World(store: store, vault: vault, root: m.world.root, clock: TestClock(m.now))
+        (company, eng, eng2, eng3, rev) = (m.company, m.eng, m.eng2, m.eng3, m.rev)
+    }
+
     func tools(_ a: Agent) -> CompanyTools { CompanyTools(store: store, companyId: company.id, agentId: a.id) }
     func reviewTools(_ a: Agent, _ i: WorkItem) -> CompanyTools {
         CompanyTools(store: store, companyId: company.id, agentId: a.id, reviewItemId: i.id)
