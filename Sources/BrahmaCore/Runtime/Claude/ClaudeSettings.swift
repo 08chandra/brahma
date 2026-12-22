@@ -220,7 +220,7 @@ public enum ClaudeSettingsCompiler {
                                        + (scope.claudeTmp.map { [$0] } ?? [])),
                     // A read-only place may also be an `--add-dir`, which can carry a write grant of the CLI's own.
                     denyWrite: dedupe(scope.denyWrite + scope.readOnlyDirs) + lookups,
-                    denyRead: dedupe(scope.denyRead),
+                    denyRead: deniedReads(scope),
                     allowRead: dedupe(scope.readable + scope.readOnlyDirs + [scope.cwd] + (scope.claudeTmp.map { [$0] } ?? [])))
                 s.sandbox = ClaudeSettings.Sandbox(
                     enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false,
@@ -270,6 +270,19 @@ public enum ClaudeSettingsCompiler {
         }
         return s
     }
+
+    /// `scope.denyRead` as Claude Code is given it. Its sandbox makes the admin folders of a repository's worktrees unwritable,
+    /// except the turn's own, and leaves that exception out when `denyRead` names the folder that holds them, whatever
+    /// `allowWrite` says (seen on 2.1.352 to 2.1.355): git then cannot commit in the turn's worktree. As a pattern the same
+    /// folder is just as unreadable and the exception stays, so a hidden folder the turn writes in (`.git/worktrees`, on an
+    /// item turn) is named by one. `allowRead` re-opens the turn's own folder in it either way.
+    static func deniedReads(_ scope: SandboxScope) -> [String] {
+        let shared = scope.hiddenReads.filter { hidden in scope.writable.contains { SandboxPath.isInside($0.path, hidden.path) } }
+        return dedupe(scope.denyRead).map { rule in shared.contains { SandboxPath.key($0.path) == SandboxPath.key(rule) } ? rule + "*" : rule }
+    }
+
+    /// The place a deny rule names: a pattern's (`deniedReads`) without its `*`.
+    static func deniedPlace(_ rule: String) -> String { PathBytes.dropping(rule, suffix: "*") ?? rule }
 
     static func unique(_ items: [String]) -> [String] {
         var seen: Set<String> = []

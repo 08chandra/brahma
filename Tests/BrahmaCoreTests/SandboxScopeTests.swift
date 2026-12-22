@@ -1020,6 +1020,37 @@ extension SandboxScopeTests {
         #expect(fs.denyRead?.contains(own) == false)
     }
 
+    /// git keeps a worktree's index, HEAD and lock files in `.git/worktrees/<KEY>`, which an item turn must write to commit.
+    /// Claude Code makes that folder unwritable for the turn too when `denyRead` names `.git/worktrees` itself, whatever
+    /// `allowWrite` says, so an item turn's settings deny reading it by a pattern. A turn that writes nothing there keeps the
+    /// folder itself.
+    @Test func anItemTurnsSettingsLeaveItsGitAdminFolderWritable() throws {
+        let w = try SandboxWorld()
+        let own = w.p(".git/worktrees/\(w.key)"), admin = w.p(".git/worktrees"), other = w.p(".git/worktrees/OTHER-1")
+        for dir in [own, other] { try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true) }
+        func filesystem(_ s: SandboxScope) throws -> ClaudeSettings.Filesystem {
+            let settings = ClaudeSettingsCompiler.compile(scope: s, profile: .sandboxed, mode: nil, mounts: [], postToolHook: nil, preToolHook: nil)
+            return try #require(settings.sandbox?.filesystem)
+        }
+        for kind in [TurnKind.work, .notice] {
+            let s = try w.scope(kind), fs = try filesystem(s)
+            let denyRead = try #require(fs.denyRead), allowRead = try #require(fs.allowRead), denyWrite = try #require(fs.denyWrite)
+            #expect(fs.allowWrite?.contains(own) == true && allowRead.contains(own))
+            #expect(!denyRead.contains(admin) && denyRead.contains(admin + "*"), "\(kind): \(denyRead)")
+            // Another item's folder stays unreadable and unwritable, and so do the turn's own links to the repository.
+            #expect(!allowRead.contains { SandboxPath.isInside(other, $0) } && fs.allowWrite?.contains { SandboxPath.isInside(other, $0) } == false)
+            for path in [other] + ["config.worktree", "commondir", "gitdir"].map({ own + "/" + $0 }) + [w.p(".git/config"), w.p(".git/hooks")] {
+                #expect(denyWrite.contains(path), "\(kind): \(path)")
+            }
+            // The scope itself, which the model-free checks mirror, hides the folder as before.
+            #expect(s.denyRead.paths.contains(admin) && s.hiddenReads.paths.contains(admin))
+        }
+        for s in [try w.scope(.review), try w.scope(.audit), try w.scope(.plan), try w.scope(.work, item: .some(nil)), try w.scope(.show)] {
+            let denyRead = try #require(try filesystem(s).denyRead)
+            #expect(denyRead.contains(admin) && !denyRead.contains(admin + "*"), "\(s.cwd.path): \(denyRead)")
+        }
+    }
+
     /// B19's sibling read deny binds item turns only: itemless, review, audit and plan turns get none. Since C5b-8 (FW-B2,
     /// merged from Plan C) no turn mounts `.brahma/wt` whole either: each reads only the worktrees of its reader set.
     @Test func nonItemTurnsGetNoSiblingDenyNorTheWholeWorktreeDirectory() throws {
