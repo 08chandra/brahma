@@ -124,7 +124,7 @@ private func fixture(_ name: String, _ ext: String) throws -> Data {
 
     /// M10: the exec-probe and mach-client tables are pinned to the generator's version; a changed table bumps it.
     @Test func theTablesArePinnedToTheVersion() {
-        #expect(GeneratedCanaryProbes.version == 7)
+        #expect(GeneratedCanaryProbes.version == 8)
         #expect(GeneratedCanaryProbes.tablesDigest == "a4f53339948f86ee", "the tables changed: bump GeneratedCanaryProbes.version and re-pin")
     }
 

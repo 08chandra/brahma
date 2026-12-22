@@ -8,7 +8,7 @@ import Glibc
 import BrahmaSafety
 
 /// What the engine needs from the owner's machine to compute sandbox scopes: the owner's home (protected paths), the Darwin
-/// per-user temp dir xcrun writes, and the shell the agent's Bash prefix execs. Tests pass their own.
+/// per-user temp dir builds stage in, and the shell the agent's Bash prefix execs. Tests pass their own.
 public struct SandboxEnvironment: Sendable {
     public var userHome: URL
     public var darwinUserTemp: URL?

@@ -58,7 +58,7 @@ An agent that needs more asks with `request_access`; you decide, and a grant tak
 
 - **It only applies to the Sandboxed profile.** Workspace and Full turns are not sandboxed. See [Profiles](/docs/safety/profiles/).
 - **It is as tested as your canary probes.** The canary checks only what your probe lines ask. Until you write them and they pass, sandboxed companies stay blocked.
-- **Agent turns can write files in your user temp folder,** because `xcrun` needs its cache file there.
+- **Agent turns can write files in your user temp folder,** because `swift build` stages its work there whatever `TMPDIR` says. The exception is `xcrun`'s lookup cache in that folder: turns and checks can read it and not write it, and keep lookups of their own. After updating from an earlier version, run `xcrun --kill-cache` once to start a fresh one.
 - **The command classifier is advisory.** Deciding which shell commands reach the network, for the taint rule, is a classifier that errs towards tainting. It is not the wall. On Sandboxed the network allowlist is the wall: a command the classifier misses still reaches only the allowlisted hosts.
 - **Other Seatbelt mount routes** beyond the known DiskArbitration and `mount_*` routes (both denied and tested) have not been exhaustively reviewed.
 - **Checks cannot attach or mount disk images,** and cannot read your SwiftPM cache, so a check that has to resolve packages through it fails.

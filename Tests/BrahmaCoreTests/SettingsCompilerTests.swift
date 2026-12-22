@@ -260,7 +260,23 @@ private func pretty(_ settings: ClaudeSettings) throws -> String {
             let fs = try #require(settings(w.request(scope, kind: kind)).sandbox?.filesystem)
             #expect(fs.allowWrite?.first == scope.cwd.path, "\(kind): never rely on the CLI's own grant for its cwd")
             #expect(fs.allowRead?.contains(scope.cwd.path) == true)
-            #expect(fs.allowWrite?.contains(w.userTemp.path) == true, "the xcrun temp dir (documented residual)")
+            #expect(fs.allowWrite?.contains(w.userTemp.path) == true, "builds stage in the user temp dir (documented residual)")
+        }
+    }
+
+    /// xcrun's lookup cache in the owner's temp folder is no turn's to write, by a command or by an edit tool: the file, and
+    /// (as a pattern) every name beginning like it, under which xcrun stages a new one. A turn still reads it.
+    @Test func ownerToolLookupsAreWriteDenied() throws {
+        let w = try CompileWorld()
+        let cache = w.userTemp.path + "/xcrun_db"
+        for kind in TurnKind.allCases {
+            let s = settings(w.request(try w.scope(kind), kind: kind))
+            let fs = try #require(s.sandbox?.filesystem), deny = try #require(s.permissions?.deny)
+            for denied in [cache, cache + "*"] {
+                #expect(fs.denyWrite?.contains(denied) == true, "\(kind) \(denied)")
+                #expect(deny.contains("Edit(/\(denied))") && deny.contains("Write(/\(denied))"), "\(kind) \(denied)")
+            }
+            #expect(fs.allowRead?.contains(cache) == true)
         }
     }
 

@@ -287,7 +287,7 @@ struct EngineShutdownTests {
     @Test func hungLitestreamStopStaysInsideTheBound() async throws {
         let env = try BackupEnv()
         // The script says when its trap is in place (`<script>.trapped`): a SIGTERM before that would just end it.
-        let bin = try FakeTools.bin(["litestream": "trap '' TERM\n: > \"$0.trapped\"\ni=0\nwhile [ $i -lt 6000 ]; do sleep 0.1; i=$((i+1)); done"])
+        let bin = try engineToolBin(["litestream": "trap '' TERM\n: > \"$0.trapped\"\ni=0\nwhile [ $i -lt 6000 ]; do sleep 0.1; i=$((i+1)); done"])
         let trapped = bin.appending(path: "litestream.trapped")
         try? FileManager.default.removeItem(at: trapped)
         let tools = BackupTools(searchPath: bin.path + ":/usr/bin:/bin", environment: [:])

@@ -728,7 +728,10 @@ next turn until it releases the item or the item is done. Every other secret is 
 - Resource scopes and lab privacy are enforced only by Brahma's tools on the Workspace and Full profiles; an agent's shell can read them.
 - Extensions run inside the agent's sandbox. Brahma refuses hooks, MCP servers, LSP servers, monitors, plugin settings and install scripts in any extension.
 - The git pre-commit hook is advisory; the engine's submit- and merge-time scans are the real check.
-- Agent turns can write files in your user temp folder, because xcrun needs its cache file there.
+- Agent turns can write files in your user temp folder, because `swift build` stages its work there whatever `TMPDIR` says.
+  xcrun's lookup cache in that folder is the exception: turns and checks can read it and not write it, and keep lookups of
+  their own (with Xcode selected, the first use of a tool in a check takes half a second to a second and a half longer).
+  After updating from an earlier version, run `xcrun --kill-cache` once to start a fresh one.
 - The Keychain asks once per secret after each rebuild or update. Choose Allow.
 - **The sandbox canary checks what its probes ask.** The built-in and generated probes run by themselves; a deny rule no probe can test is listed by `sandbox-rules`, never dropped.
   Ultra's V-9 gate is still pending.

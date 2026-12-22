@@ -211,12 +211,15 @@ public enum ClaudeSettingsCompiler {
         switch profile {
         case .sandboxed:
             if let scope {
+                // `scope.denyWrite` names xcrun's lookup cache in the temp dir granted here; the pattern covers every name that
+                // begins like it, under which xcrun stages a new cache beside the old one.
+                let lookups = scope.toolchainTempWrite.map { [$0.appending(path: ToolPaths.xcrunCacheName).path + "*"] } ?? []
                 let fs = ClaudeSettings.Filesystem(
                     // The cwd is granted literally: never rely on the CLI's own write grant for its physical cwd.
                     allowWrite: dedupe([scope.cwd] + scope.writable + (scope.toolchainTempWrite.map { [$0] } ?? [])
                                        + (scope.claudeTmp.map { [$0] } ?? [])),
                     // A read-only place may also be an `--add-dir`, which can carry a write grant of the CLI's own.
-                    denyWrite: dedupe(scope.denyWrite + scope.readOnlyDirs),
+                    denyWrite: dedupe(scope.denyWrite + scope.readOnlyDirs) + lookups,
                     denyRead: dedupe(scope.denyRead),
                     allowRead: dedupe(scope.readable + scope.readOnlyDirs + [scope.cwd] + (scope.claudeTmp.map { [$0] } ?? [])))
                 s.sandbox = ClaudeSettings.Sandbox(
@@ -227,7 +230,7 @@ public enum ClaudeSettingsCompiler {
                                                     allowMachLookup: machMarker.map { [$0] }))
                 allow = ["Bash", "mcp__company"] + scope.network.webDomains.map { "WebFetch(domain:\($0))" }
                 for p in unique(scope.protected.map(\.path)) { deny += rules("Read", p) + rules("Edit", p) }
-                for d in unique((scope.readOnlyDirs + scope.denyWrite).map(\.path)) { deny += rules("Edit", d) + rules("Write", d) }
+                for d in unique((scope.readOnlyDirs + scope.denyWrite).map(\.path) + lookups) { deny += rules("Edit", d) + rules("Write", d) }
                 deny += sandboxedBashDenies
             }
         case .workspace:

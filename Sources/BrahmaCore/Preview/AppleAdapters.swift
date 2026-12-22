@@ -366,8 +366,8 @@ public struct SimctlController: SimulatorControlling {
     let exec: Exec
     let available: @Sendable () -> Bool
 
-    /// The real `xcrun simctl`.
-    public init() { self.init(exec: Self.xcrunSimctl, available: Self.findSimctl) }
+    /// The real simctl.
+    public init() { self.init(exec: Self.directSimctl, available: Self.findSimctl) }
 
     init(exec: @escaping Exec, available: @escaping @Sendable () -> Bool) { self.exec = exec; self.available = available }
 
@@ -402,18 +402,17 @@ public struct SimctlController: SimulatorControlling {
         #endif
     }
 
-    /// Whether `xcrun --find simctl` succeeds.
-    static let findSimctl: @Sendable () -> Bool = {
-        #if os(macOS)
-        return runProcess("/usr/bin/xcrun", ["--find", "simctl"], timeout: 30)?.status == 0
-        #else
-        return false
-        #endif
-    }
+    /// The selected Xcode's simctl, which every call starts directly: Apple's tool is asked once per process, and not through
+    /// its lookup cache in the user temp folder (`ToolPaths.systemXcrunFind`). Nil without Xcode. Blocking.
+    package static func tool() -> String? { ToolPaths.systemXcrunFind("simctl") }
 
-    /// `xcrun simctl <argv>`.
-    static let xcrunSimctl: Exec = { argv in
-        runProcess("/usr/bin/xcrun", ["simctl"] + argv, timeout: callTimeout) ?? (status: -1, stdout: "", stderr: "could not run xcrun")
+    /// Whether there is a simctl.
+    static let findSimctl: @Sendable () -> Bool = { tool() != nil }
+
+    /// `simctl <argv>`.
+    static let directSimctl: Exec = { argv in
+        guard let tool = tool() else { return (status: -1, stdout: "", stderr: "no simctl: is Xcode selected?") }
+        return runProcess(tool, argv, timeout: callTimeout) ?? (status: -1, stdout: "", stderr: "could not run simctl")
     }
 
     /// How many bytes of each stream a simctl call keeps (`Spawn.run`); far above any device or runtime listing.

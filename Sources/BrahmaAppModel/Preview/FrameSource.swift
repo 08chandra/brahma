@@ -1,4 +1,5 @@
 import Foundation
+import BrahmaCore
 
 /// A stream of encoded frames (PNG bytes) for a live preview (Plan 4a Task 8a). Used from the view's appear and
 /// disappear, so on the main actor; frames are delivered there too.
@@ -12,7 +13,7 @@ public protocol FrameSource: AnyObject {
 /// Frames of an iOS Simulator device, taken with `xcrun simctl io <udid> screenshot <file>` every `interval` once the
 /// previous capture has finished: one sequential loop, so two captures never overlap however slow simctl is. The udid
 /// is the engine's (a Simulator device id: hex and dashes); anything else never reaches the shell. The default shell runs
-/// `/usr/bin/xcrun` with a fixed argv and kills a capture that outlives `captureTimeout`.
+/// the selected Xcode's simctl with a fixed argv and kills a capture that outlives `captureTimeout`.
 @MainActor
 public final class SimulatorScreenshotSource: FrameSource {
     /// Runs `argv` (`["xcrun", "simctl", "io", udid, "screenshot", path]`) to completion; throws when it fails.
@@ -67,13 +68,16 @@ public final class SimulatorScreenshotSource: FrameSource {
         var status: Int32
     }
 
-    /// `/usr/bin/xcrun` with `argv` after its first element; no stdin, no output. A capture past `captureTimeout` is killed.
+    /// What `xcrun simctl <rest>` would run, started directly (`SimctlController.tool()`: found once, not through xcrun's lookup
+    /// cache); no stdin, no output. A capture past `captureTimeout` is killed.
     public static let xcrun: Shell = { argv in
-        guard argv.first == "xcrun" else { throw ShellFailure(status: -1) }
+        guard argv.prefix(2) == ["xcrun", "simctl"], let tool = await Task.detached(operation: { SimctlController.tool() }).value else {
+            throw ShellFailure(status: -1)
+        }
         final class Box: @unchecked Sendable { let process = Process() }
         let box = Box()
-        box.process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
-        box.process.arguments = Array(argv.dropFirst())
+        box.process.executableURL = URL(fileURLWithPath: tool)
+        box.process.arguments = Array(argv.dropFirst(2))
         box.process.standardInput = FileHandle.nullDevice
         box.process.standardOutput = FileHandle.nullDevice
         box.process.standardError = FileHandle.nullDevice

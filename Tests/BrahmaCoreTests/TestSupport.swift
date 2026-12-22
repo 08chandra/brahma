@@ -35,6 +35,14 @@ func tempDir() throws -> URL {
     return try Scratch.dir()
 }
 
+/// A directory of fake executables (a PATH entry) for a test whose engine or CLI installs its own tools (`installForEngine`):
+/// outside the user temp folder, where the engine takes no tool from. Removed when the case ends.
+func engineToolBin(_ scripts: [String: String]) throws -> URL {
+    let dir = try Scratch.homeDir().appending(path: "bin", directoryHint: .isDirectory)
+    for (name, body) in scripts { try FakeTools.install(at: dir.appending(path: name), body) }
+    return dir
+}
+
 /// S5 fix C1: writes `data` to a child's standard input and closes it. A child that exited without reading it fails its own
 /// test (its status, its output), never the whole test process with SIGPIPE (`Spawn.writeAll`: EPIPE instead).
 func feedChildInput(_ pipe: Pipe, _ data: Data) {

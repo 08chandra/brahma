@@ -77,7 +77,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
     /// `BRAHMA_CLAUDE` must be absolute.
     @Test func cliClaudeComesFromToolPaths() throws {
         let owner = try OwnerTestHome()
-        let scratch = try tempDir()
+        let scratch = try Scratch.homeDir()   // not the user temp folder: no tool is taken from there
         func dir(_ name: String, mode: Int) throws -> URL {
             let d = scratch.appending(path: name, directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)

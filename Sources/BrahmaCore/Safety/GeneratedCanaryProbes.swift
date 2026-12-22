@@ -13,7 +13,8 @@ public enum GeneratedCanaryProbes {
     /// (a Data-volume clone source, a real directory clone, `lsappinfo metainfo`, a refusal required of writes, links and
     /// clones). 5: the process rules are probed by a program that can run in the sandbox. 6: both together. 7: what a probe's
     /// failure says (it reached something, or proves nothing) is judged for the process probes too, and both homes are denied.
-    public static let version = 7
+    /// 8: a turn is denied writing xcrun's lookup cache in the user temp folder.
+    public static let version = 8
 
     /// The rules about other processes (`<operation>`, with the sysctl prefix or the service where one is named), each with the check that tries it.
     static let processChecks: [String: CanaryProcessProbe.Check] = [

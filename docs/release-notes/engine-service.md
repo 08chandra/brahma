@@ -45,6 +45,9 @@
   in `git reflog` then. Brahma no longer moves the branch you are on, and it leaves a checkout that is not on main alone.
 - **Approved work could wait without a word.** Something staged in the main checkout, a half-done merge, or a file that was only
   touched stopped it from landing, and nothing said so. A touched file no longer matters, and Brahma tells you about the rest.
+- **Sandboxed tests and agents now keep a lookup cache of their own for command line tools,** and leave yours alone. The
+  engine takes no answer from yours either, and no git or backup tool from your temporary folder. With Xcode, the first use of
+  a tool in a test takes half a second to a second and a half longer. After the update, run `xcrun --kill-cache` once in Terminal.
 
 ## Known limits
 
