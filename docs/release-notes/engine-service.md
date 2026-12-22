@@ -57,6 +57,11 @@
 - **Putting main back could move another branch of yours.** After a commit on main that was not Brahma's, Brahma puts main back
   and resets the main checkout. Whoever switched branches in that second had the other branch reset too: its commits were only
   in `git reflog` then. Brahma no longer moves the branch you are on, and it leaves a checkout that is not on main alone.
+- **Some time limits could fail when Brahma was very busy.** Brahma ends a git command that takes too long, and an agent that does
+  not react to a stop. The timers for this shared their threads with other work, and did not run while that work held all of them.
+  A turn could also start or end late then. We saw this only in our own tests. The engine runs its git commands in a way that left
+  these timers room, so we do not think that hung git commands alone could stop it. The two timers no longer depend on the shared
+  threads. The time limit of a whole turn still does, and can come late when Brahma is very busy.
 - **Approved work could wait without a word.** Something staged in the main checkout, a half-done merge, or a file that was only
   touched stopped it from landing, and nothing said so. A touched file no longer matters, and Brahma tells you about the rest.
 - **A name in an alert could wake an agent.** A title or a file name with `@` and an agent's name in it, quoted in an alert or in
