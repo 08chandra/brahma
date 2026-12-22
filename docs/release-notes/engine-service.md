@@ -16,6 +16,7 @@
 2. Put Brahma in **Applications** and open it there. The engine does not run from inside the data or the workspaces folder.
 3. Choose **Allow** for the owner key (`dev.brahma.owner`), then press **Load secrets** and choose **Allow** for each secret.
 4. Run `brahma canary run`. Sandboxed companies wait until the new check has passed.
+5. After it has passed, run `xcrun --kill-cache` once in Terminal, so that your command line tools start a fresh lookup cache.
 
 [Your checks for this release](../owner-checks/engine-service-release.md) goes through all of it in order.
 
