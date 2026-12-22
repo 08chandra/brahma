@@ -6,10 +6,10 @@ import GRDB
 @testable import BrahmaFoundation
 
 @Suite(.scratch) struct BackupTargetTests {
-    /// The shared directory of fake executables (shell scripts) for these bodies, used as the tools' search path. A script that
+    /// A directory of fake executables (shell scripts) for these bodies, used as the tools' search path. A script that
     /// has to write somewhere test-specific gets the place through `env` (`TMPDIR` passes through to both tools).
     func fakeBin(_ scripts: [String: String], env: [String: String] = [:]) throws -> (dir: URL, tools: BackupTools) {
-        let dir = try FakeTools.bin(scripts)
+        let dir = try engineToolBin(scripts)
         return (dir, BackupTools(searchPath: dir.path + ":/usr/bin:/bin", environment: env))
     }
 

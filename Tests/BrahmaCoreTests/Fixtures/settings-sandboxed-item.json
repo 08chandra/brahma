@@ -640,6 +640,14 @@
       "Edit(//tmp/claude/**)",
       "Write(//tmp/claude)",
       "Write(//tmp/claude/**)",
+      "Edit(/$TMP/xcrun_db)",
+      "Edit(/$TMP/xcrun_db/**)",
+      "Write(/$TMP/xcrun_db)",
+      "Write(/$TMP/xcrun_db/**)",
+      "Edit(/$TMP/xcrun_db*)",
+      "Edit(/$TMP/xcrun_db*/**)",
+      "Write(/$TMP/xcrun_db*)",
+      "Write(/$TMP/xcrun_db*/**)",
       "Bash(launchctl *)",
       "Bash(security *)",
       "Bash(osascript *)",
@@ -890,7 +898,9 @@
         "/private/tmp/claude-tool-results",
         "/tmp/claude-tool-results",
         "/private/tmp/claude",
-        "/tmp/claude"
+        "/tmp/claude",
+        "$TMP/xcrun_db",
+        "$TMP/xcrun_db*"
       ]
     },
     "network" : {

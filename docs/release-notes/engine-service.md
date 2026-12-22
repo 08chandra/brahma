@@ -50,6 +50,9 @@
   when git could not write one of the files it was not asked either: the work was saved, but nothing named the place. Brahma now
   asks first, and takes nothing out when it cannot ask. If you miss files from before, `git for-each-ref refs/brahma/quarantine/`
   in the company's folder lists all that was saved.
+- **Sandboxed tests and agents now keep a lookup cache of their own for command line tools,** and leave yours alone. The
+  engine takes no answer from yours either, and no git or backup tool from your temporary folder. With Xcode, the first use of
+  a tool in a test takes half a second to a second and a half longer. After the update, run `xcrun --kill-cache` once in Terminal.
 
 ## Known limits
 

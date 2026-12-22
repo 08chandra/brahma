@@ -70,7 +70,7 @@ import Foundation
     /// not a crash).
     @MainActor @Test func reinstallAfterTheLoginShellPathFindsClaude() async throws {
         let (store, paths) = try makeHome()
-        let scratch = try tempDir()
+        let scratch = try Scratch.homeDir()   // not the user temp folder: no tool is taken from there
         let finder = scratch.appending(path: "finder", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: finder, withIntermediateDirectories: true)
         let login = scratch.appending(path: "login", directoryHint: .isDirectory)

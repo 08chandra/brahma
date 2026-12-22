@@ -752,23 +752,56 @@ struct SeatbeltRunnerTests {
     /// B-I3: each run gets its own HOME, CARGO_HOME and XDG_CACHE_HOME under its TMPDIR (thrown away with it), so config a
     /// check plants there cannot run in a later check; only the npm cache is shared, and only when the policy gives a shared
     /// cache. A merge check (one writable entry) gets no shared cache: its npm cache is per-run too.
-    /// Round 2: every toolchain cache is per-run under TMPDIR — HOME, CARGO_HOME, XDG_CACHE_HOME, the npm cache and the clang
-    /// module cache. A check gets no writable shared cache at all, so nothing it plants can run in a later check.
+    /// Round 2: every toolchain cache is per-run under TMPDIR — HOME, CARGO_HOME, XDG_CACHE_HOME, the npm cache, the clang
+    /// module cache and xcrun's lookups. A check gets no writable shared cache at all, so nothing it plants can run in a later check.
     @Test func toolchainCachesAreAllPerRun() async throws {
         let h = try Self.homeDir(); defer { Self.remove(h) }
         let w = try Self.mkdir(h.appending(path: "w"))
-        let show = "for v in HOME CARGO_HOME XDG_CACHE_HOME npm_config_cache CLANG_MODULE_CACHE_PATH; do eval \"echo $v=\\$$v\"; done"
+        let show = "for v in HOME CARGO_HOME XDG_CACHE_HOME npm_config_cache CLANG_MODULE_CACHE_PATH xcrun_db; do eval \"echo $v=\\$$v\"; done"
         let (submit, s) = try await Self.run(show, Self.policy(writable: [w], readable: [h], toolchain: true))
         #expect(submit.exitCode == 0, "\(s)")
         let tmp = w.appending(path: ".brahma-tmp")
         #expect(s.contains("HOME=\(tmp.path)/home")); #expect(s.contains("CARGO_HOME=\(tmp.path)/cargo"))
         #expect(s.contains("XDG_CACHE_HOME=\(tmp.path)/xdg")); #expect(s.contains("npm_config_cache=\(tmp.path)/npm"))
-        #expect(s.contains("CLANG_MODULE_CACHE_PATH=\(tmp.path)/clang-modules"))
+        #expect(s.contains("CLANG_MODULE_CACHE_PATH=\(tmp.path)/clang-modules")); #expect(s.contains("xcrun_db=\(tmp.path)/xcrun_db"))
         // Even with a second writable entry, nothing goes to it: the npm cache stays per-run under TMPDIR.
         let other = try Self.mkdir(h.appending(path: "other"))
         let (two, t) = try await Self.run(show, Self.policy(writable: [w, other], readable: [h], toolchain: true))
         #expect(two.exitCode == 0)
         #expect(t.contains("npm_config_cache=\(tmp.path)/npm"), "npm must stay per-run, never a shared entry: \(t)")
+    }
+
+    /// A run with the toolchain reads the lookup cache in the owner's temp folder and never changes it. The run keeps lookups
+    /// of its own, thrown away with it. (The temp folder of this test is a scratch one.)
+    @Test func userTempLookupCacheIsNeverChanged() async throws {
+        let h = try Self.homeDir(); defer { Self.remove(h) }
+        let w = try Self.mkdir(h.appending(path: "w")), temp = try Self.mkdir(h.appending(path: "T"))
+        let cache = temp.appending(path: "xcrun_db")
+        try Self.file(cache, "the owner's lookups")
+        var b = Self.baseline()
+        b.darwinUserTemp = temp
+        let t = temp.path
+        let tries: [(String, String)] = [
+            ("write", "echo x > '\(t)/xcrun_db'"), ("append", "echo x >> '\(t)/xcrun_db'"), ("other spelling", "echo x >> '\(t)/XCRUN_DB'"),
+            ("staged sibling", "echo x > '\(t)/xcrun_db-AbCdEf'"), ("rename onto", "echo x > f && mv -f f '\(t)/xcrun_db'"),
+            ("remove", "rm -f '\(t)/xcrun_db'"), ("rename away", "mv '\(t)/xcrun_db' '\(t)/TemporaryItems/NSIRD_swift-build_a/x'"),
+            ("staged rename", "echo x > '\(t)/TemporaryItems/NSIRD_swift-build_a/y' && mv -f '\(t)/TemporaryItems/NSIRD_swift-build_a/y' '\(t)/xcrun_db'"),
+            ("link", "ln -s /etc/hosts '\(t)/xcrun_db-link'"), ("mode", "chmod 666 '\(t)/xcrun_db'"), ("move the folder", "mv '\(t)' '\(t)2'"),
+        ]
+        let script = "mkdir -p '\(t)/TemporaryItems/NSIRD_swift-build_a' && echo STAGED; cat '\(t)/xcrun_db' && echo ' READ'; "
+            + tries.map { "if ( \($0.1) ) >/dev/null 2>&1; then echo 'CHANGED BY \($0.0)'; fi; " }.joined()
+            + "/usr/bin/git --version 2>&1; ls -d \"$TMPDIR/xcrun_db\""
+        _ = try Self.mkdir(temp.appending(path: "TemporaryItems"))
+        let (outcome, text) = try await Self.run(script, Self.policy(writable: [w], toolchain: true), runner: Self.runner(b))
+        #expect(text.contains("STAGED"), "a build stages its writes there: \(text)")
+        #expect(text.contains("the owner's lookups READ"), "\(text)")
+        #expect(!text.contains("CHANGED"), "\(text)")
+        #expect((try? String(contentsOf: cache, encoding: .utf8)) == "the owner's lookups")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: t).sorted() == ["TemporaryItems", "xcrun_db"])
+        // The run's own lookups: git answers without a warning, and its cache lies under the run's TMPDIR.
+        #expect(outcome.exitCode == 0 && text.contains("git version ") && !text.contains("cache file"), "\(text)")
+        #expect(text.contains("\(w.path)/.brahma-tmp/xcrun_db"), "\(text)")
+        #expect(!FileManager.default.fileExists(atPath: w.appending(path: ".brahma-tmp").path), "thrown away with the run")
     }
 
     /// B-I2: the engine never follows a link a check planted at its own writable root. `removeTemp`, anchored at the root's
@@ -841,7 +874,7 @@ struct SeatbeltRunnerTests {
         defer { try? FileManager.default.removeItem(at: secret) }
         let (outcome, text) = try await Self.run("cat '\(secret.path)'", Self.policy(writable: [w]))
         #expect(outcome.exitCode != 0); #expect(!text.contains("top-secret"))
-        // Even under the toolchain profile (which re-allows only xcrun_db and the NSIRD staging), the file is unreadable.
+        // Even under the toolchain profile (which re-allows only reading xcrun_db, and the NSIRD staging), the file is unreadable.
         let (tc, tcText) = try await Self.run("cat '\(secret.path)'", Self.policy(writable: [w], readable: [h], toolchain: true))
         #expect(tc.exitCode != 0); #expect(!tcText.contains("top-secret"))
     }
@@ -1324,6 +1357,8 @@ struct SeatbeltRunnerTests {
         let tdir = "(regex #\"^/private/var/folders/x\\+y/T/TemporaryDirectory\\.[A-Za-z0-9]+(/\\.keep-directory)?$\")"
         let readLine = try #require(text.split(separator: "\n").first { $0.hasPrefix("(allow file-read-data ") })
         let writeLine = try #require(text.split(separator: "\n").first { $0.hasPrefix("(deny file-write* ") })
+        // xcrun's lookup cache is read and never written.
+        #expect(readLine.contains("/T/xcrun_db") && !writeLine.contains("xcrun_db"), "\(writeLine)")
         // Not in the write allowance (create-only, fix round 2) nor any read allowance.
         #expect(!writeLine.contains("TemporaryDirectory"), "\(writeLine)"); #expect(!readLine.contains("TemporaryDirectory"), "\(readLine)")
         // …only for creation, right after the write rule (security reviews of e05e4846 and 92ce3ba5).

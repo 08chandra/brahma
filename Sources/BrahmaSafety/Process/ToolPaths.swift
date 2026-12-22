@@ -44,7 +44,7 @@ public enum ToolPathsError: Error, Equatable, Sendable, CustomStringConvertible 
 ///   the directory it lies in is a candidate directory too (so a link out of a safe directory into a workspace or a shared
 ///   writable directory is skipped).
 /// - The macOS `/usr/bin/git` shim (any spelling that resolves to it) is replaced by its real target (`xcrun --find git`,
-///   asked once per process), which must pass the same rules; inside a sandbox the shim would need xcrun's cache writes.
+///   asked once per process), which must pass the same rules; inside a sandbox the shim would need a lookup of its own.
 /// - `sandbox-exec`, `/bin/sh`, `unzip` and `tar` are fixed absolute paths.
 /// - rclone, litestream and zstd are found by `engineTool(named:path:preferring:)` under the same rules (Ruling S5-7); no
 ///   caller walks `PATH` itself.
@@ -271,28 +271,40 @@ public struct ToolPaths: Sendable, Equatable {
         return answer
     }
 
-    /// `xcrun --find <name>` (macOS), asked once per name per process; nil elsewhere or when it cannot answer. As above, a
-    /// failure is not memoized.
+    /// `xcrun --find <name>` (macOS), asked once per name per process, and again once the answer is no longer an executable
+    /// (another Xcode); nil elsewhere or when it cannot answer. As above, a failure is not memoized.
     public static func systemXcrunFind(_ name: String) -> String? {
         #if os(macOS)
-        if let known = memo.lock.withLock({ memo.found[name] }) { return known }
+        if let known = memo.lock.withLock({ memo.found[name] }), let known, access(known, X_OK) == 0 { return known }
         var env = ["PATH": "/usr/bin:/bin"]
         for key in ["DEVELOPER_DIR", "HOME", "TMPDIR"] { if let v = ProcessInfo.processInfo.environment[key] { env[key] = v } }
-        var answer: String?
-        do {
-            let out = try Spawn.run("/usr/bin/xcrun", ["--find", name], cwd: URL(fileURLWithPath: "/", isDirectory: true), env: env,
-                                    timeout: probeTimeout, outputCap: 4096)
-            let text = String(decoding: out.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            if out.status == 0, PathBytes.isAbsolute(text), !text.contains("\n") { answer = text }
-        } catch {
-            answer = nil
-        }
+        let answer = askXcrun(name, environment: env)
         if let answer { memo.lock.withLock { memo.found[name] = .some(answer) } }
         return answer
         #else
         return nil
         #endif
     }
+
+    #if os(macOS)
+    /// One lookup that does not go by xcrun's cache (`--no-cache`; the fresh answer is still kept there): what the engine starts
+    /// comes from Apple's tool itself, never from a file in the per-user temp dir. About half a second with Xcode selected, hence
+    /// the memo above.
+    static func askXcrun(_ name: String, environment: [String: String]) -> String? {
+        do {
+            let out = try Spawn.run("/usr/bin/xcrun", ["--no-cache", "--find", name], cwd: URL(fileURLWithPath: "/", isDirectory: true),
+                                    env: environment, timeout: probeTimeout, outputCap: 4096)
+            let text = String(decoding: out.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            return out.status == 0 && PathBytes.isAbsolute(text) && !text.contains("\n") ? text : nil
+        } catch {
+            return nil
+        }
+    }
+    #endif
+
+    /// xcrun's lookup cache: the name of the file in the per-user temp dir, and of the environment variable (an absolute path)
+    /// that puts it elsewhere.
+    package static let xcrunCacheName = "xcrun_db"
 
     // MARK: The engine's tools (one per process)
 

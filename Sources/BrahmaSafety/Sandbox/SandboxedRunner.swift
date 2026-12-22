@@ -144,7 +144,7 @@ public struct SandboxBaseline: Equatable, Sendable {
     /// Never readable or writable, whatever the policy says (`ProtectedPaths`, other companies' workspaces, backup targets);
     /// each as given and resolved (both spellings kept, the given ones first). A policy entry overlapping one is refused.
     public var protected: [URL] { didSet { protected = Self.bothSpellings(protected) } }
-    /// `confstr(_CS_DARWIN_USER_TEMP_DIR)`, resolved (`/private/var/folders/…/T`): xcrun's cache lives there.
+    /// `confstr(_CS_DARWIN_USER_TEMP_DIR)`, resolved (`/private/var/folders/…/T`): xcrun's lookup cache lives there.
     public var darwinUserTemp: URL? { didSet { darwinUserTemp = darwinUserTemp.map(Self.resolved) } }
     /// `confstr(_CS_DARWIN_USER_CACHE_DIR)`, resolved (`/private/var/folders/…/C`): clang's and SwiftPM's caches.
     public var darwinUserCache: URL? { didSet { darwinUserCache = darwinUserCache.map(Self.resolved) } }

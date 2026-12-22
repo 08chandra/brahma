@@ -133,12 +133,17 @@ public enum SeatbeltProfile {
     /// ("resolving a package needs a cache the sandbox denies").
     static let toolchainHomeReads = ["Library/Developer", "Library/org.swift.swiftpm", ".npm"]
 
-    /// Entries of the per-user temp dir the toolchain reads and writes (regexes after `^<T>/`, already escaped): xcrun's cache
-    /// (the brief), and the item-replacement directories Foundation stages atomic writes in for the SwiftPM front ends,
+    /// Entries of the per-user temp dir the toolchain reads and writes (regexes after `^<T>/`, already escaped): the
+    /// item-replacement directories Foundation stages atomic writes in for the SwiftPM front ends,
     /// xcodebuild and its build service (`TemporaryItems/NSIRD_<process>_<random>`, whatever TMPDIR says). Found from the
     /// sandbox's violation log: without them `swift build` fails reading back `output-file-map.json` and xcodebuild cannot
     /// save its PIF cache. Residual: the owner's own builds by the same tools stage there too.
-    static let toolchainTempEntries = ["xcrun_db", "TemporaryItems/NSIRD_(swift-(build|package|test|run)|xcodebuild|SWBBuildService)_"]
+    static let toolchainTempEntries = ["TemporaryItems/NSIRD_(swift-(build|package|test|run)|xcodebuild|SWBBuildService)_"]
+
+    /// Entries of the per-user temp dir the toolchain reads and never writes: the owner's xcrun lookup cache. A run keeps its
+    /// lookups in a cache of its own (`SeatbeltRunner`); a tool that starts without that variable still finds the owner's
+    /// answers, and only cannot add to them.
+    static let toolchainTempReads = [ToolPaths.xcrunCacheName]
 
     /// SwiftBuild's per-link scratch directory (fix rounds 1 and 2 of the Xcode toolchain fix, security reviews of e05e4846
     /// and 92ce3ba5). Swift 6.4's build system (behind the SwiftPM front ends and xcodebuild, under CLT and Xcode alike) runs
@@ -221,11 +226,12 @@ public enum SeatbeltProfile {
                 reads += toolchainCacheReads.map { subpath(cache + "/" + $0) }
             }
             if let temp = baseline.darwinUserTemp?.path {
-                // xcrun's cache, read and written; SwiftPM's atomic writes, which Foundation stages in the per-user temp
-                // dir whatever TMPDIR says (`<T>/TemporaryItems/NSIRD_<process>_<random>`): only SwiftPM's own.
-                let temps = toolchainTempEntries.map { "(regex #\"^\(regexEscape(temp))/\($0)\")" }
+                // SwiftPM's atomic writes, which Foundation stages in the per-user temp dir whatever TMPDIR says
+                // (`<T>/TemporaryItems/NSIRD_<process>_<random>`): only SwiftPM's own. xcrun's cache: read only.
+                func inTemp(_ entry: String) -> String { "(regex #\"^\(regexEscape(temp))/\(entry)\")" }
+                let temps = toolchainTempEntries.map(inTemp)
                 writes.insert(contentsOf: temps, at: 0)
-                reads += temps
+                reads += toolchainTempReads.map(inTemp) + temps
                 // SwiftBuild's per-link `TemporaryDirectory.<random>`: created only, never read, never changed (the
                 // rules after the write rule).
                 tempCreateRules = toolchainTempCreateRules(regexEscape(temp))

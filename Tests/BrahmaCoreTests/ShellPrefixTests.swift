@@ -70,6 +70,18 @@ private struct PrefixWorld {
         #expect((try FileManager.default.attributesOfItem(atPath: prefix.path)[.posixPermissions] as? Int) == 0o755)
     }
 
+    /// xcrun keeps what it looked up for the turn's `git`, `swift` and `clang` in the agent's own cache, whatever the turn
+    /// inherited, and never in the owner's.
+    @Test func toolLookupsAreTheAgentsOwn() throws {
+        let w = try PrefixWorld()
+        try w.unreadableSentinel()
+        let prefix = try ShellPrefix.write(layout: w.layout, paths: w.paths, shell: "/bin/zsh", keepNames: [])
+        for inherited in [[:], ["xcrun_db": "/private/tmp/elsewhere"]] {
+            let r = try w.run(prefix, "echo $xcrun_db; /usr/bin/env | /usr/bin/grep -c ^xcrun_db=", environment: ["PATH": "/usr/bin:/bin"].merging(inherited) { a, _ in a })
+            #expect(r.out == "\(w.cache)/xcrun_db\n1\n", "\(r.err)")
+        }
+    }
+
     @Test func sentinelReadableRefuses() throws {
         let w = try PrefixWorld()
         try FileManager.default.createDirectory(at: w.paths.runDir, withIntermediateDirectories: true)
@@ -140,6 +152,7 @@ private struct PrefixWorld {
             export HOME='\(w.home)' XDG_CONFIG_HOME='\(w.home)/.config' XDG_CACHE_HOME='\(w.cache)/xdg'
             export GIT_CONFIG_GLOBAL='\(w.home)/.gitconfig' GIT_CONFIG_NOSYSTEM=1
             export npm_config_cache='\(w.cache)/npm' PIP_CACHE_DIR='\(w.cache)/pip' CARGO_HOME='\(w.cache)/cargo' GOMODCACHE='\(w.cache)/go/mod' GOPATH='\(w.home)/go'
+            export xcrun_db='\(w.cache)/xcrun_db'
             exec '/bin/bash' -c "$1"
 
             """)

@@ -142,7 +142,8 @@ import BrahmaService
         // `git` answers its version with a fixed one and hands every other call to the system git (`company create` makes a
         // real repository).
         let git = "if [ \"$1\" = --version ]; then echo 'git version 2.50.0'; else exec /usr/bin/git \"$@\"; fi"
-        let tools = try FakeTools.bin(["git": git, "unzip": "exit 0", "tar": "exit 0"])
+        let tools = try Scratch.homeDir().appending(path: "bin")   // not the user temp folder: no tool is taken from there
+        for (name, body) in ["git": git, "unzip": "exit 0", "tar": "exit 0"] { try FakeTools.install(at: tools.appending(path: name), body) }
         env["PATH"] = tools.path
         #expect(env["BRAHMA_HOME"]?.hasPrefix(owner.url.path) == true && env["BRAHMA_WORKSPACES"]?.hasPrefix(owner.url.path) == true)
         var text = ""

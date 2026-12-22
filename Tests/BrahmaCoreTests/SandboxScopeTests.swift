@@ -117,6 +117,19 @@ private func expectAnySandboxError(_ body: () throws -> Void, _ match: (SandboxE
         try s.validate()
     }
 
+    /// The owner's temp folder is writable to a turn (builds stage there), xcrun's lookup cache in it is not, on every kind of
+    /// turn and however the folder is spelled.
+    @Test func ownerToolLookupsAreWriteDenied() throws {
+        let w = try SandboxWorld()
+        let link = w.root.appending(path: "tlink")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: w.userTemp)
+        for kind in TurnKind.allCases {
+            #expect(try w.scope(kind).denyWrite.paths.contains(w.userTemp.path + "/xcrun_db"), "\(kind)")
+        }
+        let linked = try w.scope(.work, temp: link)
+        #expect(linked.denyWrite.paths.contains(link.path + "/xcrun_db") && linked.denyWrite.paths.contains(w.userTemp.path + "/xcrun_db"))
+    }
+
     /// S4 fix round 1 (M1): a directory the scope must list but cannot (the workspace's top level, a sibling-deny directory)
     /// refuses the turn as an `UnsafeEngineFile` naming it ("cannot be listed"), so `sandboxRefusal` alerts the owner once
     /// with the path, never with a raw Cocoa error.

@@ -183,8 +183,8 @@ public struct SandboxScope: Equatable, Sendable {
     public var denyWrite: [URL]
     public var protected: [URL]
     public var network: NetworkScope
-    /// The per-user Darwin temp dir xcrun writes (`confstr(_CS_DARWIN_USER_TEMP_DIR)`): the one writable place outside the
-    /// workspace, a documented residual.
+    /// The per-user Darwin temp dir (`confstr(_CS_DARWIN_USER_TEMP_DIR)`), where `swift build` stages its work whatever `TMPDIR`
+    /// says: the one writable place outside the workspace, a documented residual. xcrun's lookup cache in it is in `denyWrite`.
     public var toolchainTempWrite: URL?
     /// Top-level workspace entries left out of `readable` because their names hold characters no sandbox profile may carry;
     /// the caller logs them (one activity line), the turn still runs.
@@ -300,7 +300,7 @@ public struct SandboxScope: Equatable, Sendable {
     }
 
     /// The scope of one turn of the agent `layout` describes. `otherWorkspaces` is every other company's workspace;
-    /// `backupTargets` the owner's backup folders and WAL replica (`BackupTargets.protectedFolders`); `darwinUserTemp` the xcrun temp dir.
+    /// `backupTargets` the owner's backup folders and WAL replica (`BackupTargets.protectedFolders`); `darwinUserTemp` the user temp dir.
     /// `userHome` is the owner's home (the process's by default; tests pass a temp dir). `otherHome` is the owner's other home,
     /// when there are two (`EngineUserHome.otherHome`): denied and protected as `userHome` is, and what may be mounted from
     /// inside `userHome` may be from inside it; only `~` in a toolchain path means `userHome` alone. `reviewPages` are the extension review
@@ -587,6 +587,9 @@ public struct SandboxScope: Equatable, Sendable {
         // Claude Code's shared temp places (its default write grant has them): never written by a turn either, so it cannot
         // plant files the owner's own sessions later read (fix round 2, B-N3).
         denyWrite += claudeShared + ["/private/tmp/claude", "/tmp/claude"].map { URL(fileURLWithPath: $0, isDirectory: false) }
+        // xcrun's lookup cache in the user temp dir (`toolchainTempWrite`) is the owner's: a turn only reads it, and keeps its
+        // own lookups in the agent's cache (`ShellPrefix`).
+        if let darwinUserTemp { denyWrite += both(darwinUserTemp.appending(path: ToolPaths.xcrunCacheName)) }
         denyWrite = dedupe(denyWrite)
 
         let network = CompanyNetwork.scope(company: company, grantDomains: grants.domains, grantWebDomains: grants.webDomains)

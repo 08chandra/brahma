@@ -12,8 +12,9 @@ import Glibc
 ///
 /// The environment is `environment` plus:
 /// - `TMPDIR=<writable[0]>/.brahma-tmp` (created before the run, removed after `run`);
-/// - with `toolchain`, `HOME`, `CARGO_HOME`, `XDG_CACHE_HOME`, `npm_config_cache` and `CLANG_MODULE_CACHE_PATH`, all per-run
-///   under TMPDIR (no writable shared cache: nothing a check plants outlives its run);
+/// - with `toolchain`, `HOME`, `CARGO_HOME`, `XDG_CACHE_HOME`, `npm_config_cache`, `CLANG_MODULE_CACHE_PATH` and `xcrun_db`
+///   (the file xcrun keeps its lookups in), all per-run under TMPDIR (no writable shared cache: nothing a check plants
+///   outlives its run);
 /// - with outbound or loopback network, `HTTPS_PROXY`, `HTTP_PROXY`, `https_proxy`, `http_proxy`, `ALL_PROXY` =
 ///   `http://127.0.0.1:<proxy port>` and `NO_PROXY=localhost,127.0.0.1`.
 /// A policy that is not safe to render (`SandboxPolicyCheck`) is refused: `run` returns "could not run", `spawn` throws.
@@ -95,6 +96,9 @@ public struct SeatbeltRunner: SandboxedRunner {
                 try Self.ensureUnder(first, "\(Self.tmpName)/\(dir)", mode: 0o700)
                 env[name] = first.appending(path: "\(Self.tmpName)/\(dir)").path
             }
+            // xcrun's lookups too (a file, which xcrun makes itself): a run keeps its own, and only reads the owner's in the
+            // per-user temp dir (`SeatbeltProfile.toolchainTempReads`).
+            env[ToolPaths.xcrunCacheName] = first.appending(path: "\(Self.tmpName)/\(ToolPaths.xcrunCacheName)").path
         }
         if policy.allowedDomains != nil, let proxyPort {
             let url = "http://127.0.0.1:\(proxyPort)"

@@ -131,4 +131,55 @@ struct SeatbeltRunnerProcessTests {
         #expect(text.contains("hello from the check"))
     }
 
+    /// The commands a check runs most work with lookups of their own, under the real baseline and with either toolchain: git,
+    /// clang, make, a Swift package's build and (with Xcode) its tests, none of them with a warning about xcrun's cache; and the
+    /// lookups they kept lie under the run's own TMPDIR. `swift test` runs with SwiftPM's native build system: the newer one
+    /// makes a folder of its own in the user temp folder for a test bundle (`swbuild.tmp.*`), which no check may write, and
+    /// with the Command Line Tools alone the native one finds no Testing module.
+    @Test(.timeLimit(.minutes(8)), arguments: ["/Library/Developer/CommandLineTools", Toolchain.developerDir])
+    func toolchainCommandsWorkWithTheirOwnLookups(developerDir: String) async throws {
+        guard FileManager.default.isExecutableFile(atPath: developerDir + "/usr/bin/git") else { return }
+        let h = try SeatbeltRunnerTests.homeDir(); defer { SeatbeltRunnerTests.remove(h) }
+        let pkg = h.appending(path: "pkg")
+        try Self.helloPackage(in: pkg)
+        var env = SeatbeltRunnerTests.env
+        env["DEVELOPER_DIR"] = developerDir
+        let policy = SeatbeltRunnerTests.policy(writable: [pkg], readable: [h], toolchain: true)
+        let tests = developerDir == Toolchain.developerDir
+            ? [("swift test", "swift test --disable-sandbox --cache-path .build/cache --build-system native")] : []
+        let (script, names) = Self.steps(tests)
+        let (outcome, text) = try await SeatbeltRunnerTests.run(script + "ls -d \"$TMPDIR/xcrun_db\"\n", policy, timeout: .seconds(420), env: env)
+        for name in names { #expect(text.contains("STEP \(name): 0,"), "\(name) failed under \(developerDir):\n\(text.suffix(4000))") }
+        #expect(!text.lowercased().contains("couldn't create cache file"), "\(text.suffix(4000))")
+        #expect(outcome.exitCode == 0 && text.contains("\(pkg.path)/.brahma-tmp/xcrun_db"), "\(text.suffix(4000))")
+        if ProcessInfo.processInfo.environment["BRAHMA_TEST_TIMES"] == "1" { print("LOOKUPS \(developerDir)\n\(text)") }
+    }
+
+    /// A Swift package with a target and a test, a C file and a Makefile in `pkg`.
+    static func helloPackage(in pkg: URL) throws {
+        try SeatbeltRunnerTests.file(pkg.appending(path: "Package.swift"), """
+        // swift-tools-version: 5.9
+        import PackageDescription
+        let package = Package(name: "Hello", platforms: [.macOS(.v14)], targets: [.target(name: "Hello"), .testTarget(name: "HelloTests", dependencies: ["Hello"])])
+        """)
+        try SeatbeltRunnerTests.file(pkg.appending(path: "Sources/Hello/Hello.swift"), "public func hello() -> String { \"hello\" }\n")
+        try SeatbeltRunnerTests.file(pkg.appending(path: "Tests/HelloTests/HelloTests.swift"),
+                                     "import Testing\nimport Hello\n@Test func says() { #expect(hello() == \"hello\") }\n")
+        try SeatbeltRunnerTests.file(pkg.appending(path: "main.c"), "#include <stdio.h>\nint main(void) { puts(\"c hello\"); return 0; }\n")
+        try SeatbeltRunnerTests.file(pkg.appending(path: "Makefile"), "made: main.c\n\tcc main.c -o made\n")
+        ScratchScope.current?.allowExecutable(named: "made")   // the products of the builds under test
+        ScratchScope.current?.allowExecutable(named: "byclang")
+    }
+
+    /// A script that runs git, clang, make, `swift build` and `more` in the current folder, each reported as
+    /// `STEP <name>: <status>, <ms> ms` with the end of its output when it failed; and their names.
+    static func steps(_ more: [(String, String)]) -> (script: String, names: [String]) {
+        let steps = [("git", "git init -q . && git add main.c && git -c user.name=a -c user.email=a@b.c commit -q -m one && git status --short"),
+                     ("clang", "clang main.c -o byclang && ./byclang"), ("make", "make made && ./made"),
+                     ("swift build", "swift build --disable-sandbox --cache-path .build/cache")] + more
+        let script = "ms() { /usr/bin/perl -MTime::HiRes=time -e 'printf \"%d\", time()*1000'; }\n"
+            + steps.map { "a=$(ms); ( \($0.1) ) > step.log 2>&1; s=$?; b=$(ms); echo \"STEP \($0.0): $s, $((b-a)) ms\"; "
+                + "[ $s -eq 0 ] || tail -30 step.log; grep -i 'xcrun\\|cache file' step.log\n" }.joined()
+        return (script, steps.map(\.0))
+    }
 }
