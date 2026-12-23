@@ -177,7 +177,7 @@
 ## Tests
 
 The engine service's 250 tests were run ten times in a row, and all of them passed each time. Corrections followed in other parts of
-Brahma, among them the doctor, which the engine runs as it starts. After them the 250 tests were run again, in a home folder made for
-that run: 249 passed, and one cannot pass there, because it asks for the real home folder of the account. A sandboxed agent's turn
-was also run with the real Claude Code and scripted answers: the agent committed, amended and rebased its work, and handed it in. Turns
-on a provider key, the check of another provider's model, the check of an extension, Ask Brahma and What next? were run in the same way.
+Brahma, among them the doctor, which the engine runs as it starts. On the final version the whole test suite was run once, some 7,200
+tests with these 250 among them, and all of them passed. A sandboxed agent's turn was also run with the real Claude Code and scripted
+answers: the agent committed, amended and rebased its work, and handed it in. Turns on a provider key, the check of another provider's
+model, the check of an extension, Ask Brahma and What next? were run in the same way.
