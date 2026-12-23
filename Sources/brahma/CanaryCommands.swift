@@ -56,7 +56,7 @@ struct CanaryGroup: ParsableCommand {
     struct RunNow: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "run",
-            abstract: "Run the sandbox canary now for the turn shape(s) your sandboxed companies use: model-free, then a few small haiku turns of at most \(SandboxCanary.maxProbesPerTurn) probes each (uses a little of your plan). Records each pass.")
+            abstract: "Run the sandbox canary now for the turn shape(s) your sandboxed companies use: model-free, then in a few turns of the claude program that Brahma itself answers (no model, no login, no cost). Records each pass.")
 
         func run() async throws {
             try requireOwnerShell()

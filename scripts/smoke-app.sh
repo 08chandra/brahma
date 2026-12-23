@@ -111,8 +111,8 @@ APP="$HARNESS_APP"
 # The copy's own CLI: the engine runs from the temp folder, so nothing registered or running names the checkout.
 CLI="$HARNESS_BUNDLE/Contents/Helpers/brahma"
 # The lifecycle cases need @ceo's fake turn to run. A Sandboxed turn starts only after the sandbox canary passed for the claude
-# that runs it (its fingerprint is in the canary key), and the canary's turn layer needs a real model to run the owner's
-# probes: scripts/fake-claude.sh runs none, so it can never pass and a Sandboxed Acme would never take a turn here. Acme runs
+# that runs it (its fingerprint is in the canary key), and the canary's turn layer needs the real claude program to run
+# the probes: scripts/fake-claude.sh runs none, so it can never pass and a Sandboxed Acme would never take a turn here. Acme runs
 # Workspace: this smoke checks the app; `brahma canary run` with a real claude checks the sandbox.
 "$CLI" company profile Acme workspace >/dev/null
 # On a Mac nobody has touched for 30 minutes, a company on the subscription takes no turn without this opt-in, and every case

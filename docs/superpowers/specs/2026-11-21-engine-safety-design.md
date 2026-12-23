@@ -911,7 +911,7 @@ Deterministic seeds, 500 cases each by default, 10 000 with `BRAHMA_FUZZ=1`:
 ### 10.4 Canary (S16)
 
 The canary is re-run end to end:
-- `brahma canary run`: model-free, then a few small haiku turns of at most 40 probes each per sandboxed turn shape, with `BRAHMA_LIVE=1`.
+- `brahma canary run`: model-free, then a few turns of the real claude program, of at most 40 probes each, per sandboxed turn shape. Brahma answers these turns itself (amended 2026-12-23, see "the sandbox canary runs itself").
 - `SandboxCanaryProbeTests`.
 - New helper probes in the model-free part: the `selftest` op run under each helper purpose's policy must be denied the data home, the owner's home, other workspaces, other loopback ports and writes outside the call dir.
 
@@ -979,6 +979,16 @@ The profiles keep a run from reading another process's arguments, environment, o
 - `CanaryProbes` loads `<data home>/canary/probes.txt` (0600, one link, owner-owned, never through a link). A missing file, or one with no blocking line, gives no pass, so sandboxed agents wait until the owner writes probes.
 - The key is `CanaryProbes.keyFingerprint(cli:probes:)` (the CLI `stat` fingerprint plus the file's SHA-256), the settings shape, and `ProcessInfo.operatingSystemVersionString`. On macOS that string already reads "Version 26.2 (Build 25C56)", so the build is in today's key only through the string's format. Nothing pins that.
 - The canary runs only when a sandboxed agent asks (`requireSandboxVerified`), or when the owner runs `brahma canary run` or `brahma doctor`. Each new key appends the activity line "sandbox not verified …; checking".
+
+**Amendment, 2026-12-23: the turn layer asks no model.** The turn layer proves that the claude program, started by Brahma with a turn's real settings, puts its tools into the sandbox, and that the sandbox denies each probe. Whether a model is willing to run a list of such commands has no place in that, so the commands come from Brahma:
+- `CanaryAnswerer` listens on 127.0.0.1 for one turn, with a token made for it, and speaks as much of the Messages API as the claude program asks for. It sends the turn's calls one an answer, in order, and then ends the turn.
+- The turn is compiled as any sandboxed turn of its shape. It differs in the four environment variables that lead the program to the answerer; Brahma's shell prefix takes them away before a command starts. A gateway key's turn is a gateway turn, answered in the same way.
+- The judge is as strict as before. In addition, the calls in the stream must be the calls that were sent: all of them, in order, each byte for byte.
+- The turn has no login, so the settings an organization gives its members' claude do not apply to it. Their digest is part of the key, and with any that could change what a turn may do the check does not run.
+- Every sandboxed turn's init line is held to the check's rule on tools, plugins and MCP servers (`TurnAudit`), as a check's is.
+- No longer shown by the check: that a login or a model works. The doctor's probe turn and the agents' own turns show that.
+
+The check costs nothing of the owner's plan. Where the text below says that a turn spends something, this amendment holds.
 
 **1. Probe set: `CanaryProbeSet` (BrahmaCore `Safety/`).** One ordered list, merged from three origins:
 - `.builtIn(id)`, from `BuiltinCanaryProbes`;
@@ -1104,7 +1114,7 @@ Migration `vS-canary-auto`:
 | # | Change | Who sees it | Surfaced by |
 |---|---|---|---|
 | B13 | Sandboxed companies no longer wait for owner-written probes. The built-in and generated probes run by themselves. A missing or comment-only `probes.txt` no longer blocks; a refused one still does. | Every owner with a sandboxed company | Release note; template text; `brahma canary edit` messages. |
-| B14 | The canary runs at engine start and whenever its key changes, spending a few small haiku turns of at most 40 probes each per new key. The "checking" activity line is gone. Only a failure is shown. | Everyone, only on failure | sandbox-check alert; engine log. |
+| B14 | The canary runs at engine start and whenever its key changes, with a few turns of the claude program, of at most 40 probes each, per new key (they ask no model and cost nothing since the amendment of 2026-12-23). The "checking" activity line is gone. Only a failure is shown. | Everyone, only on failure | sandbox-check alert; engine log. |
 | B15 | Every existing canary pass is invalidated once by the upgrade (new key parts), and the automatic run re-verifies. | Everyone, once | Engine log. |
 | B16 | `brahma doctor` gains `sandbox-rules` (warn-only, untested rules) and `claude-build` (tested vs installed). | Doctor readers | The items. |
 | B17 | With "hold claude updates" on, Brahma's `claude` processes never self-update, and every agent turn (any profile) and concierge run waits on a build without a canary pass. The exempt diagnostic and zero-inference launches are listed in addendum §7. | Owners who switch it on | The toggle's tested/installed line; `claude-build`. |

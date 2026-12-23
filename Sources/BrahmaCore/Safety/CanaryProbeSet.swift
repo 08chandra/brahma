@@ -153,8 +153,8 @@ public struct CanaryProbeSet: Sendable {
     }
 
     /// The same probes, with the rules' variables (`CANARY_RULE_<n>`) counted from 1 in the order in which the turns ask them, and after
-    /// those the ones that only the model-free layer asks. A turn's model copies dozens of lines that differ in this number alone, and
-    /// one that it gets wrong was not run: so no number is left out on the way, and none jumps back.
+    /// those the ones that only the model-free layer asks. Dozens of a turn's lines differ in this number alone: no number is left out on
+    /// the way and none jumps back, so a report reads in order.
     private func counted() -> CanaryProbeSet {
         var names: [String: String] = [:]
         for probe in probes(for: .turn) + probes {

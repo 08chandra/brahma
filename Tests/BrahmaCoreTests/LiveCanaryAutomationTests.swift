@@ -7,7 +7,7 @@ import Foundation
 
 // Plan S Task S7b, Step 5 (probe first, live, once): the production canary against the real sandbox and the real CLI, on a
 // throwaway BRAHMA_HOME. Owner-run (Ruling S7b-R1): `BRAHMA_LIVE=1 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
-// swift test --filter LiveCanaryAutomationTests`. It spends one canary run (one or more small haiku turns).
+// swift test --filter LiveCanaryAutomationTests`. It makes one canary run (a few turns of the real claude program that Brahma itself answers: no model).
 //
 // Read the result as the brief says: a built-in the real sandbox lets through is a sandbox hole or a promise to correct, and is
 // never demoted to `# helper` or dropped; a form that proves nothing on this Mac changes its form, never its category.

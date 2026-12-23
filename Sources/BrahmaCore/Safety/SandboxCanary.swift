@@ -2095,9 +2095,9 @@ public struct SandboxCanary: SandboxCanaryRunning {
         return b.build()
     }
 
-    /// One canary turn's request: the prepared request (its real compiled settings), every variable in its environment (the run's, the set's targets, the extensions' planted ones: `ChildEnvironment` admits
-    /// exactly `CanaryProbes.isVariable` names), a small budget, enough turns for `probes`, and a wall clock. Each has a
-    /// session of its own: the CLI starts no second one under an id it knows.
+    /// One canary turn's request: the prepared request (its real compiled settings), every variable in its environment (the run's, the
+    /// set's targets, the extensions' planted ones: `ChildEnvironment` admits exactly `CanaryProbes.isVariable` names), a small budget,
+    /// enough turns for `probes`, and a wall clock. Each has a session of its own: the CLI starts no second one under an id it knows.
     static func turnRequest(_ p: Prepared, probes: [CanaryProbeSpec], variables: [String: String], wallClock: Duration = .seconds(300)) -> TurnRequest {
         var request = p.request
         request.agent.sessionId = UUID().uuidString.lowercased()
