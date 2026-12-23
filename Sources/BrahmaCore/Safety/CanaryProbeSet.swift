@@ -158,7 +158,7 @@ public struct CanaryProbeSet: Sendable {
     private func counted() -> CanaryProbeSet {
         var names: [String: String] = [:]
         for probe in probes(for: .turn) + probes {
-            for name in probe.variables.keys.sorted() where name.hasPrefix(CanaryProbes.rulePrefix) && names[name] == nil {
+            for name in probe.variables.keys.sorted() where PathBytes.hasPrefix(name, CanaryProbes.rulePrefix) && names[name] == nil {
                 names[name] = "\(CanaryProbes.rulePrefix)\(names.count + 1)"
             }
         }
