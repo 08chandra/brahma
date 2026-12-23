@@ -73,6 +73,26 @@ import Foundation
         }
     }
 
+    /// The engine holds an agent's sandboxed turn to the tools it was compiled with: it is stopped at its init line and the owner is told.
+    /// The same session in a company on Workspace goes on.
+    @Test(arguments: [PermissionProfile.sandboxed, .workspace]) func anAgentsTurnIsHeldToIt(_ profile: PermissionProfile) async throws {
+        let w = try World()
+        let c = try w.company("Acme", profile: profile), eng = try w.hire(c, "eng", role: "engineer")
+        w.fake.script("eng", .init(events: [
+            .initialized(sessionId: "s", model: "claude-sonnet-5-5"),
+            .initInfo(InitInfo(sessionId: "s", model: "claude-sonnet-5-5", tools: ["Bash", "RemoteShell"], agents: [])),
+            .result(TurnResult(isError: false, subtype: "success", text: "ok", costUSD: 0.01, apiErrorStatus: nil, sessionId: "s")),
+        ]))
+        try w.dm(c, eng)
+        await w.orchestrator.tick()
+        try await w.orchestrator.waitUntilIdle(timeout: .seconds(300))
+        let turn = try #require(try w.turns(eng).first)
+        #expect(turn.outcome == (profile == .sandboxed ? .interrupted : .succeeded), "\(turn.summary ?? "")")
+        let channel = try w.store.channel(companyId: c.id, name: "dm:owner:system")
+        let told = try channel.map { try w.store.messages(channelId: $0.id, limit: 10).map(\.text) } ?? []
+        #expect(told.contains { $0.contains("the session has tools this turn was not given: RemoteShell") } == (profile == .sandboxed), "\(told)")
+    }
+
     /// A turn that is not sandboxed is not held to it: its tools are the owner's choice.
     @Test func aTurnThatIsNotSandboxedIsNotHeldToIt() throws {
         #expect(try Self.why(Self.line(tools: ["Bash", "Computer"], servers: [#"{"name":"mail"}"#]), allowed: nil) == nil)

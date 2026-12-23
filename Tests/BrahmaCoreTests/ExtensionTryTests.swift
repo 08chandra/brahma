@@ -185,6 +185,19 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         #expect(result.outcome == "succeeded", "\(ExtensionTry.summary(result))")
     }
 
+    /// A trial is held to the tools it was compiled with, as an agent's turn is: a session with another one is stopped at its init line.
+    @Test func tryIsStoppedOverAToolItWasNotGiven() async throws {
+        let w = try TryWorld(), session = "try-session"
+        w.world.fake.defaultScript = FakeTurnRunner.Script(events: [
+            .initialized(sessionId: session, model: "haiku"),
+            .initInfo(InitInfo(sessionId: session, model: "haiku", tools: ["Bash", "RemoteShell", "Skill"], agents: [], skills: ["demo:demo"])),
+            .result(TurnResult(isError: false, subtype: "success", text: "ok", costUSD: 0.01, apiErrorStatus: nil, sessionId: session)),
+        ])
+        let result = try await w.run(try PluginFixture())
+        #expect(result.outcome == "stopped" && result.problem == "stopped at start: the session has tools this turn was not given: RemoteShell",
+                "\(ExtensionTry.summary(result))")
+    }
+
     @Test func tryMountsDevCopyReadOnly() async throws {
         let w = try TryWorld()
         // An extension the role already mounts stays mounted next to the dev copy.

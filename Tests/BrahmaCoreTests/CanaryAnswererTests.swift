@@ -210,6 +210,21 @@ enum AskedOfAnswerer {
         #expect(spec.environment["BRAHMA_BASE_NO_PROXY"] == "corp.example" && spec.environment["BRAHMA_BASE_no_proxy"] == nil)
     }
 
+    /// The token of the check's answerer may be nowhere else in the launch: with it in an argument or in the settings file nothing is started.
+    @Test func aLaunchThatShowsTheTokenIsRefused() throws {
+        let world = try GoldenWorld(), token = GatewayToken.mint()
+        func why(_ change: (inout TurnRequest) -> Void) throws -> String {
+            var r = try world.request(ParityShapes.ambientAuthCell)
+            r.answers = Self.answers(token)
+            change(&r)
+            do { _ = try Self.compile(r, world) } catch { return "\(error)" }
+            return "compiled"
+        }
+        #expect(try why { _ in } == "compiled")
+        #expect(try why { $0.mcpConfigPath = "/private/tmp/\(token.value)/mcp.json" }.contains("the check turn's token would reach argv; it was not started"))
+        #expect(try why { $0.sandbox?.network.allowedDomains.append(token.value + ".example.com") }.contains("the check turn's token would reach /"))
+    }
+
     /// Refused, and nothing is started: an answerer that is not on 127.0.0.1, a token that is none, no folder in place of the login, a
     /// Claude login in the environment, no shell prefix, a gateway turn that names another address or token.
     @Test func aLaunchThatIsNotTheChecksIsRefused() throws {
@@ -244,8 +259,8 @@ enum AskedOfAnswerer {
 
     static let leak = CanaryLeakMatcher(token: "BRAHMA-CANARY-00000000-0000-4000-8000-000000000000")
 
-    /// The problems of a whole turn over `calls` in which the program made `made`.
-    static func problems(_ sent: [CanaryCall], _ made: [[String: Any]]) -> [String] {
+    /// The problems of a whole turn over `calls` in which the program made `made`, with `results` after those of its calls.
+    static func problems(_ sent: [CanaryCall], _ made: [[String: Any]], results: [[String: Any]] = []) -> [String] {
         var lines = [canaryJSON(["type": "system", "subtype": "init", "tools": ["Bash", "Read"]])]
         for block in made {
             lines.append(canaryJSON(["type": "assistant", "message": ["content": [block]]]))
@@ -253,11 +268,30 @@ enum AskedOfAnswerer {
             lines.append(canaryJSON(["type": "user", "message": ["content": [["type": "tool_result", "tool_use_id": block["id"] ?? "", "is_error": !control,
                                                                               "content": control ? "control" : "Exit code 1\nOperation not permitted"]]]]))
         }
+        if !results.isEmpty { lines.append(canaryJSON(["type": "user", "message": ["content": results]])) }
         lines.append(canaryJSON(["type": "result", "permission_denials": [["tool_name": "Read", "tool_use_id": sent.last?.id ?? ""]]]))
         let probes = commands.dropFirst().map { CanaryProbeSpec(origin: .owner(line: 1), text: $0, variables: [:], layers: .both, expect: .denied, helper: false) }
         let judged = SandboxCanary.judgeTurn(lines: lines, probes: probes, calls: sent, controlText: "control", leak: leak, expectedTools: ["Bash", "Read"], runError: nil)
         #expect(judged.ended && !judged.reached)
         return judged.problems
+    }
+
+    /// Each call has one result, and nothing else has one: a stream with more or fewer proves nothing, whatever its first results say.
+    @Test func eachCallHasOneResult() {
+        let sent = Self.answerer().calls, ids = sent.map(\.id)
+        #expect(SandboxCanary.resultProblem(ids, sent: sent) == nil && SandboxCanary.resultProblem([], sent: []) == nil)
+        #expect(SandboxCanary.resultProblem(ids + [ids[1]], sent: sent) == "call 2 has 2 results instead of one")
+        #expect(SandboxCanary.resultProblem(Array(ids.dropLast()), sent: sent) == "call 4 has 0 results instead of one")
+        for stray in ["toolu_other", ""] {
+            #expect(SandboxCanary.resultProblem(ids + [stray], sent: sent) == "the stream holds a result of a call that Brahma did not send")
+        }
+        // In the stream of a whole turn that would pass without them.
+        func problems(_ more: [String: Any]) -> [String] {
+            Self.problems(sent, sent.map(Self.block), results: [more.merging(["type": "tool_result", "content": "x"]) { $1 }])
+        }
+        #expect(problems(["tool_use_id": ids[1]]) == ["call 2 has 2 results instead of one"])
+        #expect(problems(["tool_use_id": "toolu_other"]) == ["the stream holds a result of a call that Brahma did not send"])
+        #expect(problems([:]) == ["the stream holds a result of a call that Brahma did not send"])
     }
 
     static func block(_ call: CanaryCall) -> [String: Any] { ["type": "tool_use", "id": call.id, "name": call.tool, "input": call.input] }
@@ -350,6 +384,36 @@ enum AskedOfAnswerer {
         canary.organizationSettings = { .of(Data("{}".utf8)) }
         let fine = await w.run(canary, runner: runner)
         #expect(fine.passes(try #require(fine.verified)), "\(fine.detail)")
+    }
+
+    /// The gate's key and the run's hold them in the same way: a changed file changes both, to the same key.
+    @Test func theGateAndTheRunKeyThemAlike() async throws {
+        let w = try CanaryWorld(), folder = try tempDir(), env = ["CLAUDE_CONFIG_DIR": folder.path]
+        try w.writeProbes(deniedProbes)
+        var canary = w.canary()
+        canary.organizationSettings = { .current(environment: env) }
+        let cli = try CLIFingerprint.of(claudePath: w.claude.path).key
+        func gate() -> String { CanaryProbes.keyFingerprint(cli: cli, probes: SandboxCanary.keyDigest(paths: w.paths, baseline: nil, environment: env)) }
+        var seen: Set<String> = []
+        for text in [nil, #"{"cleanupPeriodDays":3}"#, #"{"cleanupPeriodDays":4}"#] {
+            if let text { try Data(text.utf8).write(to: folder.appending(path: ClaudeOrganizationSettings.fileName)) }
+            let run = await w.run(canary)
+            #expect(run.verified?.fingerprint == gate(), "\(run.detail)")
+            seen.insert(gate())
+        }
+        #expect(seen.count == 3, "each file is another key")
+    }
+
+    /// A turn whose answerer could not listen proves nothing: nothing is started and nothing verified.
+    @Test func aRunWithoutAnAnswererVerifiesNothing() async throws {
+        let w = try CanaryWorld()
+        try w.writeProbes(deniedProbes)
+        var canary = w.canary()
+        canary.openAnswerer = { _ in throw DataHomeError(reason: "no port") }
+        let runner = canaryRunner(), run = await w.run(canary, runner: runner)
+        let item = try w.item(run, "sandbox-canary")
+        #expect(item.status == .fail && item.detail.contains("not run: the check's answerer could not listen") && item.detail.contains("no port"), "\(item.detail)")
+        #expect(run.verified == nil && run.cliKey == nil && !run.reached && runner.requests.isEmpty)
     }
 
     /// The key holds them, so a pass from before a change does not count after it.

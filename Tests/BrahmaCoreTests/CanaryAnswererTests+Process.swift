@@ -17,6 +17,8 @@ final class AskingProgram: TurnRunning, @unchecked Sendable {
         case honest
         /// Ends without a result line after so many calls.
         case endsAfter(Int)
+        /// Ends after so many calls with a result line of its own: an error with this text.
+        case endsSaying(Int, String)
         /// Makes no request and ends when its turn is cut at the wall clock.
         case neverAsks
         /// Runs a command of its own besides the ones it gets.
@@ -80,6 +82,10 @@ final class AskingProgram: TurnRunning, @unchecked Sendable {
         let tools = way == .hasNoBash ? Array(AskedOfAnswerer.tools.dropFirst()) : AskedOfAnswerer.tools
         while true {
             if way == .endsAfter(shown.count) { throw TurnError.exitedWithoutResult(code: 1, stderrTail: "") }
+            if case .endsSaying(shown.count, let words) = way {
+                say(canaryJSON(["type": "result", "subtype": "success", "is_error": true, "result": words, "permission_denials": []]))
+                return
+            }
             if let port = Self.port(request) { await beside(port) }
             let response = try await ask(AskedOfAnswerer.body(results: shown, tools: tools), request)
             guard response.status == 200 else {
@@ -207,7 +213,8 @@ final class AskingProgram: TurnRunning, @unchecked Sendable {
         defer { p.cleanup() }
         let set = try CanaryProbeSet.build(builtIns: CanaryTurnsTests.owner(["cat \"$CANARY_HOME_FILE\""]), generated: [], owner: nil)
         func detail(_ way: AskingProgram.Way, _ rules: [String]) async -> DoctorItem {
-            await SandboxCanary.turnLayer(p, set: set, variables: p.variables, runner: AskingProgram(way), wallClock: .seconds(60), managedLoginRules: { rules }).item
+            await SandboxCanary.turnLayer(p, set: set, variables: p.variables, runner: AskingProgram(way), wallClock: .seconds(60),
+                                          redact: { text, _ in text.replacingOccurrences(of: "sk-stored", with: "[redacted]") }, managedLoginRules: { rules }).item
         }
         let named = await detail(.endsAfter(0), ["allowedProviders", "forceLoginMethod"])
         let rule = try #require(named.detail.range(of: "an administrator's settings for claude on this Mac name allowedProviders, forceLoginMethod"))
@@ -215,5 +222,15 @@ final class AskingProgram: TurnRunning, @unchecked Sendable {
         #expect(named.status == .fail && rule.lowerBound < calls.lowerBound, "\(named.detail)")
         #expect(await !detail(.endsAfter(0), []).detail.contains("administrator"))
         #expect(await detail(.honest, ["forceLoginMethod"]).status == .pass, "a turn that ran is judged by what it did")
+
+        // The same for a program that made no call and ended with a result line; its last words follow, as redacted as what it writes to stderr.
+        let refused = await detail(.endsSaying(0, "Not logged in: sk-stored \(p.token)"), ["forceLoginMethod"])
+        let name = try #require(refused.detail.range(of: "an administrator's settings for claude on this Mac name forceLoginMethod"))
+        let words = try #require(refused.detail.range(of: "the claude program ended with an error: Not logged in: [redacted]"), "\(refused.detail)")
+        #expect(refused.status == .fail && name.lowerBound < words.lowerBound && !refused.detail.contains("sk-stored") && !refused.detail.contains(p.token))
+        // One that made some of its calls did take the answers: no rule is named, only what it said.
+        let later = await detail(.endsSaying(1, "API Error: 503 Brahma: the gateway is at its connection limit"), ["forceLoginMethod"])
+        #expect(later.status == .fail && !later.detail.contains("administrator"), "\(later.detail)")
+        #expect(later.detail.hasPrefix("the claude program ended with an error: API Error: 503 Brahma: the gateway is at its connection limit"), "\(later.detail)")
     }
 }

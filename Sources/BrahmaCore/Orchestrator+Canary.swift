@@ -197,6 +197,16 @@ extension Orchestrator {
             if passed { wanted[text] = nil }
         }
         canaryWanted = wanted
+        // Who waits for a key of another CLI build, probe set or macOS than now (an agent, a model probe) goes back to its gate, which
+        // asks for the current one: the old key would hold it until its back-off ends, up to hours after the current one passed.
+        let now = current
+        func outdated(_ key: SandboxCanaryKey) -> Bool {
+            guard let now else { return false }
+            return key.fingerprint != now.fingerprint || key.osVersion != now.osVersion || key.macOSBuild != now.macOSBuild
+        }
+        canaryWaiting = canaryWaiting.filter { !outdated($0.value) }
+        buildWaiting = buildWaiting.filter { canaryWaiting[$0.key] != nil }
+        if let key = modelProbeCanaryWait, outdated(key) { modelProbeCanaryWait = nil }
         let live = Set(canaryWaiting.values.map(\.text)).union(wanted.keys)
         canarySpecs = canarySpecs.filter { live.contains($0.key) }
         // A stale-shape record (I-new) of a spec no turn uses any more is dropped. The standard turn stays while the hold is on
@@ -207,11 +217,7 @@ extension Orchestrator {
         pruneCanaryFailures()
         // The look at the failures the Store remembers, also those of an earlier engine: of another CLI build, probe set or macOS
         // than now, nobody asks any more; a key `brahma canary run` passed is settled with no agent waiting for it.
-        if let now = current {
-            settleCanaryFailures(allVerified: allComputed && everyAskedKeyVerified()) { key in
-                key.fingerprint != now.fingerprint || key.osVersion != now.osVersion || key.macOSBuild != now.macOSBuild
-            }
-        }
+        if now != nil { settleCanaryFailures(allVerified: allComputed && everyAskedKeyVerified(), unasked: outdated) }
         let stopped: Bool
         do { stopped = try store.engineStopped() != nil } catch { stopped = true }
         guard !stopped, !engineStoppedNow else { return }
@@ -509,7 +515,11 @@ extension Orchestrator {
             pruneCanaryFailures()
         }
         var bad = run.items.filter { $0.status != .pass }.map { "\($0.name): \($0.detail)" }
-        if run.verified != key, !run.items.isEmpty { bad.append("canary shape differs from the turn's (nothing recorded)") }
+        if let verified = run.verified, verified.shape != key.shape {
+            bad.append("canary shape differs from the turn's (nothing recorded)")
+        } else if run.verified != key, !run.items.isEmpty, !run.items.contains(where: { $0.status == .fail }) {
+            bad.append("the check did not verify what was asked (nothing recorded)")
+        }
         // Redacted whole, before the alert below cuts it.
         let detail = store.redactedForDisplay(bad.isEmpty ? "the canary reported nothing" : bad.joined(separator: "; ")) ?? CanaryReport.withheld
         log("sandbox canary did not pass: \(detail)")

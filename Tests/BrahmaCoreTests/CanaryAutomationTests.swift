@@ -52,6 +52,11 @@ final class AutoCanary: SandboxCanaryRunning, @unchecked Sendable {
     }
 }
 
+extension Orchestrator {
+    /// As if a model probe's smoke turn waited for `key`.
+    func waitForSmoke(_ key: SandboxCanaryKey) { modelProbeCanaryWait = key }
+}
+
 /// A world whose gate reads a fake CLI fingerprint and macOS build the test can change.
 struct AutoWorld {
     let world: World
@@ -509,6 +514,51 @@ struct AutoWorld {
         }
         #expect(try await w.verdict("the current build passed")?.passed == true)
         #expect(try w.sandboxCheckAlerts(company, open: true).isEmpty)
+    }
+
+    /// An agent (and a model probe) that waits for a key which failed does not go on waiting for it once claude was updated: the engine's
+    /// next look sends it back to its gate, it starts with the pass of the new build, and the alert is answered.
+    @Test func nobodyWaitsForAKeyOfAnEarlierBuild() async throws {
+        let w = try AutoWorld(passes: false, watchSeconds: 0, retryAfter: 3600)
+        let company = try w.world.company("Vault", profile: .sandboxed)
+        let eng = try w.world.hire(company, "eng-1", role: "engineer")
+        try await w.start()
+        try w.world.dm(company, eng, "go")
+        try await w.world.cycle(); try await w.idle()
+        let old = try #require(await w.world.orchestrator.canaryWaiting[eng.id])
+        #expect(try w.requests(eng).isEmpty && !w.sandboxCheckAlerts(company, open: true).isEmpty)
+        await w.world.orchestrator.waitForSmoke(old)
+        try await w.look()
+        #expect(await w.world.orchestrator.canaryWaiting[eng.id] == old, "the same build: it waits on")
+        #expect(await w.world.orchestrator.modelProbeCanaryWait == old)
+        w.canary.passes = true
+        w.size.value += 1
+        try await w.look()
+        #expect(await w.world.orchestrator.canaryWaiting.isEmpty)
+        #expect(await w.world.orchestrator.modelProbeCanaryWait == nil)
+        for _ in 0..<3 { try await w.world.cycle(); try await w.idle() }
+        #expect(w.requests(eng).count == 1, "it starts, long before the old key would be tried again")
+        #expect(!w.canary.keys.dropFirst().contains(old), "the old key was not run again")
+        #expect(try await w.verdict("the current build passed")?.passed == true)
+        #expect(try w.sandboxCheckAlerts(company, open: true).isEmpty)
+    }
+
+    /// What the alert says of a run that verified nothing: its own reason alone. That its shape was another one is said only when it was.
+    @Test func theAlertSaysOnlyWhatIsSo() async throws {
+        func alert(_ change: (inout CanaryRun, SandboxCanaryKey) -> Void) async throws -> String {
+            let w = try AutoWorld(passes: true)
+            let company = try w.world.company("Vault", profile: .sandboxed), key = Self.key("standard")
+            var run = CanaryRun(items: [DoctorItem(name: "sandbox-canary", status: .fail, detail: "not run: no port")], verified: nil)
+            change(&run, key)
+            await w.world.orchestrator.canaryFinished(key, run: run)
+            return try #require(try w.sandboxCheckAlerts(company, open: true).first).summary
+        }
+        let nothing = try await alert { _, _ in }
+        #expect(nothing.contains("sandbox-canary: not run: no port") && !nothing.contains("shape") && !nothing.contains("nothing recorded"), "\(nothing)")
+        let other = try await alert { run, key in run.verified = key; run.verified?.shape = "another" }
+        #expect(other.contains("canary shape differs from the turn's (nothing recorded)"), "\(other)")
+        let unsaid = try await alert { run, _ in run.items = [DoctorItem(name: "sandbox-canary", status: .pass, detail: "fine")] }
+        #expect(unsaid.contains("the check did not verify what was asked (nothing recorded)"), "\(unsaid)")
     }
 
     /// The failing key's last agent leaves (its company is no longer sandboxed) after another key passed: nobody asks for it, so it

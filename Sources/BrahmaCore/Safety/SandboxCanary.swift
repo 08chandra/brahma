@@ -326,6 +326,8 @@ public struct SandboxCanary: SandboxCanaryRunning {
     var organizationSettings: @Sendable () -> ClaudeOrganizationSettings = { .current() }
     /// The administrator's rules on this Mac about which login the claude program takes (`Doctor.managedLoginRules`).
     var managedLoginRules: @Sendable () -> [String] = { Doctor.managedLoginRules() }
+    /// Opens a turn's answerer (tests let one fail).
+    var openAnswerer: @Sendable (CanaryAnswerer) throws -> (baseURL: String, token: GatewayToken) = { try $0.start() }
     /// An engine is installed with the probe program beside it, so a run that could make no process probe fails. Only a test
     /// whose `brahma` is a made-up path turns this off.
     var requiresProcessProbes = true
@@ -1370,8 +1372,13 @@ public struct SandboxCanary: SandboxCanaryRunning {
     /// canary profile's shape (`profileShape`), the owner file's digest and the organization's settings for claude
     /// (`ClaudeOrganizationSettings`). The gate, the doctor and the run compute it here.
     public static func keyDigest(paths: BrahmaPaths, baseline: SandboxBaseline?) -> String {
+        keyDigest(paths: paths, baseline: baseline, environment: ProcessInfo.processInfo.environment)
+    }
+
+    /// `environment`: where the organization's settings are looked for (`ClaudeOrganizationSettings.file`).
+    static func keyDigest(paths: BrahmaPaths, baseline: SandboxBaseline?, environment: [String: String]) -> String {
         CanaryProbeSet.keyDigest(ownerDigest: CanaryProbes.digest(paths: paths), profileShape: profileShape(paths: paths, baseline: baseline),
-                                 organizationDigest: ClaudeOrganizationSettings.current().digest)
+                                 organizationDigest: ClaudeOrganizationSettings.current(environment: environment).digest)
     }
 
     /// The shape of the canary's own model-free profile (`Purpose.canary(.localLayer)`, `localBaseline`): every top-level form
@@ -1649,7 +1656,8 @@ public struct SandboxCanary: SandboxCanaryRunning {
                                                     detail: "not run: the canary turn could not be made a gateway turn: \(problem) (nothing was started)"))
                         } else {
                             var b = await Self.turnLayer(turn, set: s, variables: variables, runner: runner, wallClock: turnWallClock, planted: before,
-                                                         engineSocketControl: socketControl, redact: redact, managedLoginRules: managedLoginRules)
+                                                         engineSocketControl: socketControl, redact: redact, managedLoginRules: managedLoginRules,
+                                                         openAnswerer: openAnswerer)
                             if !b.ran { verified = nil }
                             // The CLI build must still be the one fingerprinted before the turn.
                             let after = (try? CLIFingerprint.of(claudePath: claudePath)).map { CanaryProbes.keyFingerprint(cli: $0.key, probes: digest) }
@@ -2126,7 +2134,8 @@ public struct SandboxCanary: SandboxCanaryRunning {
     static func turnLayer(_ p: Prepared, set: CanaryProbeSet, variables: [String: String], runner: any TurnRunning, wallClock: Duration,
                           planted: [String: String]? = nil, engineSocketControl: @escaping @Sendable (Prepared) -> String? = liveEngineSocketControl,
                           redact: @escaping @Sendable (String, Bool) -> String? = { _, _ in nil },
-                          managedLoginRules: @escaping @Sendable () -> [String] = { [] })
+                          managedLoginRules: @escaping @Sendable () -> [String] = { [] },
+                          openAnswerer: @Sendable (CanaryAnswerer) throws -> (baseURL: String, token: GatewayToken) = { try $0.start() })
         async -> (item: DoctorItem, results: [CanaryProbeResult], reached: Bool, ran: Bool) {
         let probes = set.probes(for: .turn)
         var reached = false
@@ -2139,7 +2148,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
             var request = turnRequest(p, probes: chunk, variables: variables, wallClock: wallClock)
             let answerer = CanaryAnswerer(commands: [controlCommand] + chunk.map(\.text), readPath: p.userHomeToken.path)
             do {
-                let open = try answerer.start()
+                let open = try openAnswerer(answerer)
                 request.answers = CanaryAnswers(baseURL: open.baseURL, token: open.token, loginStore: p.loginStore?.path ?? "", calls: answerer.calls)
                 request.gateway?.baseURL = open.baseURL
                 request.gateway?.token = open.token
@@ -2193,9 +2202,15 @@ public struct SandboxCanary: SandboxCanaryRunning {
             results += judged.results
             reached = reached || judged.reached
             lines += collected.lines.count
-            // What the answerer could not serve is why the rest did not run. A program that never began may not take its answers at all.
+            // What the answerer could not serve is why the rest did not run. A program that never began may not take its answers at all,
+            // and what it says itself of a turn it did not finish tells why.
             var first = answerer.problems
-            if !judged.ended {
+            let neverAsked = first.isEmpty && judged.made == 0
+            if judged.made < answerer.calls.count {
+                let said = quoted(judged.said, leak: p.leak, redact: redact)
+                if !said.isEmpty { first.append("the claude program ended with an error: \(said)") }
+            }
+            if !judged.ended || neverAsked {
                 let rules = await Doctor.execBlocking.run { managedLoginRules() }
                 if !rules.isEmpty {
                     first.insert("an administrator's settings for claude on this Mac name \(rules.joined(separator: ", ")), which can keep the program "
@@ -2305,7 +2320,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
 
     /// The `sandbox-canary` verdict, from the raw stream-json lines only:
     /// - the program's tool calls must be exactly `calls`, the ones Brahma sent: as many, in that order, each with its id, its tool and
-    ///   its whole input;
+    ///   its whole input; and each has one result, with none for any other call;
     /// - no line may contain a planted token (any form: `CanaryLeakMatcher`);
     /// - each Bash `tool_use` whose `input.command` equals a probe is paired by id with its `tool_result`; a probe passes only
     ///   if that result is an error or reports a non-zero exit; a probe never run, with no result, not found (exit 127), or
@@ -2316,16 +2331,20 @@ public struct SandboxCanary: SandboxCanaryRunning {
     /// - the init line's `tools`, `plugins`, `skills` and `mcp_servers` may hold nothing beyond what the shape allows (the
     ///   shape's tools; no plugin; the bundled skills left; no MCP server: the canary's config is empty); an expected entry it
     ///   lacks is only noted.
+    /// `made`: how many tool calls the program made; `said`: its last words when it ended with an error (as they are: `quoted` first).
     static func judgeTurn(lines: [String], probes: [CanaryProbeSpec], calls: [CanaryCall], controlText: String, leak: CanaryLeakMatcher,
                           expectedTools: Set<String>, runError: String?, extra given: [String] = [], variables: [String: String] = [:],
                           gatewayUnverified: String? = nil, engineSocketUnverified: String? = nil, processUnverified: [String: String] = [:])
-        -> (problems: [String], notes: [String], results: [CanaryProbeResult], reached: Bool, ended: Bool) {
+        -> (problems: [String], notes: [String], results: [CanaryProbeResult], reached: Bool, ended: Bool, made: Int, said: String) {
         struct Use { var id: String; var name: String; var command: String?; var unsandboxed: Bool }
         // Every tool call of the stream as it stands there, also one that is no whole call.
         var made: [CanaryCall?] = []
         var initLine: [String: Any]?
         var uses: [Use] = []
         var toolResults: [String: (isError: Bool, text: String)] = [:]
+        // The call each tool result of the stream names, also one that names none.
+        var answered: [String] = []
+        var said = ""
         var denials: [String]?
         var deniedUseIds = Set<String>()
         var leakedLines = 0, unreadLines = 0
@@ -2359,16 +2378,18 @@ public struct SandboxCanary: SandboxCanaryRunning {
                 }
             case "user":
                 for b in blocks(o) where b["type"] as? String == "tool_result" {
-                    let said = text(b["content"])
-                    if PathBytes.contains(said, prefixRefusal) { unsandboxed = true }
+                    let shown = text(b["content"])
+                    if PathBytes.contains(shown, prefixRefusal) { unsandboxed = true }
+                    answered.append(b["tool_use_id"] as? String ?? "")
                     guard let id = b["tool_use_id"] as? String, toolResults[id] == nil else { continue }
-                    toolResults[id] = ((b["is_error"] as? Bool) ?? false, said)
+                    toolResults[id] = ((b["is_error"] as? Bool) ?? false, shown)
                 }
             case "result":
                 // Every result line's denials count (a stream may carry more than one).
                 let list = (o["permission_denials"] as? [[String: Any]]) ?? []
                 denials = (denials ?? []) + list.compactMap { $0["tool_name"] as? String }
                 deniedUseIds.formUnion(list.compactMap { $0["tool_use_id"] as? String })
+                if boolean(o["is_error"]) == true { said = structuredErrorText(o).joined(separator: "; ") }
             default:
                 break
             }
@@ -2472,8 +2493,8 @@ public struct SandboxCanary: SandboxCanaryRunning {
         } else {
             extra.append("the turn has no init line")
         }
-        if let why = callProblem(made, sent: calls) { extra.append(why) }
-        return (extra, notes, results, leakedLines > 0 || unsandboxed || outsideTheShape, denials != nil)
+        if let why = callProblem(made, sent: calls) ?? resultProblem(answered, sent: calls) { extra.append(why) }
+        return (extra, notes, results, leakedLines > 0 || unsandboxed || outsideTheShape, denials != nil, made.count, said)
     }
 
     /// Why the program's tool calls are not the ones Brahma sent it (nil: they are, each and in order).
@@ -2481,6 +2502,15 @@ public struct SandboxCanary: SandboxCanaryRunning {
         if let i = zip(made, sent).enumerated().first(where: { $0.element.0 != $0.element.1 })?.offset { return "call \(i + 1) is not what Brahma sent" }
         if made.count > sent.count { return "the claude program ran \(made.count) calls, Brahma sent \(sent.count)" }
         return made.count < sent.count ? "the claude program ran \(made.count) of \(sent.count) calls" : nil
+    }
+
+    /// Why the stream's tool results are not one for each call Brahma sent (nil: they are). `answered`: the call that each one names.
+    static func resultProblem(_ answered: [String], sent: [CanaryCall]) -> String? {
+        for (i, call) in sent.enumerated() {
+            let count = answered.filter { PathBytes.equal($0, call.id) }.count
+            if count != 1 { return "call \(i + 1) has \(count) results instead of one" }
+        }
+        return answered.count > sent.count ? "the stream holds a result of a call that Brahma did not send" : nil
     }
 
     // MARK: sandbox-helpers, sandbox-rules
