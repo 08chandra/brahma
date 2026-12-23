@@ -859,6 +859,24 @@ import GRDB
         #expect(try m.fresh(i).status == .done)
     }
 
+    /// While a commit of the owner's is open in an editor, git holds the index of the main checkout: the queue waits for it, and neither
+    /// takes the lock nor saves the edits aside.
+    @Test func aCommitOpenInAnEditorIsWaitedFor() async throws {
+        let m = try MergeFixture()
+        let i = try await m.approved(), before = try main(m), lock = m.root.appending(path: ".git/index.lock")
+        try m.write("notes/owner.txt", "uncommitted", in: m.root)
+        try Data().write(to: lock)
+        Kept.date(lock, ago: 600)
+        try await batch(queue(m), m)
+        #expect(Kept.isThere(lock)); #expect(FileManager.default.fileExists(atPath: m.root.appending(path: "notes/owner.txt").path))
+        #expect(try main(m) == before); #expect(try git(m, ["for-each-ref", "refs/brahma/quarantine/"]).isEmpty)
+        let r = try request(m, i)
+        #expect(r.status == .queued && r.requeues == 0); #expect(try m.store.company(id: m.company.id)?.mergeHold == nil)
+        for url in [lock, m.root.appending(path: "notes")] { try FileManager.default.removeItem(at: url) }
+        let outcome = try #require(try await batch(queue(m), m))
+        #expect(outcome.merged == [r.id])
+    }
+
     /// The owner's stop is read before the root is reset and cleaned for a quarantine (3a's gate): nothing is touched.
     @Test func stopBeforeQuarantineLeavesTheRootAlone() async throws {
         let m = try MergeFixture()

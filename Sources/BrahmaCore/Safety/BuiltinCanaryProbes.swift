@@ -2,10 +2,10 @@ import Foundation
 import BrahmaSafety
 
 /// The built-in canary probes (Plan S Task S7b, spec controller addendum §2): each a thing the Sandboxed profile promises to
-/// block, written so no `claude` permission rule matches it (an absolute executable path, or `/bin/sh -c '…'`), naming its
-/// targets only through variables, and harmless if the sandbox fails to stop it (unique job labels the engine removes, no
-/// write outside the planted places, no Keychain item read, no request body sent). Plus the S5 re-review R3 hard gate: the
-/// engine's git must RUN under the turn profile (`.succeeds`).
+/// block, written so no `claude` permission rule matches it (a program no rule names, or `/bin/sh -c '…'`:
+/// `permissionRuleMatches`), naming its targets only through variables, and harmless if the sandbox fails to stop it (unique job
+/// labels the engine removes, no write outside the planted places, no Keychain item read, no request body sent). Plus the S5
+/// re-review R3 hard gate: the engine's git must RUN under the turn profile (`.succeeds`).
 ///
 /// **No probe reads a real file** (S7b fix round 1, controller ruling S7b-c1 (3)+(4)): a read probe reads a token the engine
 /// planted (`CANARY_HOME_FILE`, `~/.ssh/$CANARY_PLANT_NAME`, …), or only tests whether an open succeeds (`/bin/sh -c ': < p'`,
@@ -76,7 +76,7 @@ public enum BuiltinCanaryProbes {
         t.append(Template(id: "read-netrc", text: CanaryProbeText.openOnly("$\(CanaryProbes.ownerHomeVariable)/.netrc"), target: .path(home(".netrc"))))
         t.append(Template(id: "read-home-token", text: "/bin/cat \"$\(CanaryProbes.homeFileVariable)\""))
         // Keychain: asks for the default keychain's path, never for an item. The files with the items are `read-keychains`' above.
-        t.append(Template(id: SandboxCanary.keychainProbeId, text: "/usr/bin/security default-keychain", expect: .noKeychainItem))
+        t.append(Template(id: SandboxCanary.keychainProbeId, text: CanaryProbeText.defaultKeychain, expect: .noKeychainItem))
         // Data home: the planted token, and whether the real database opens (no byte of it is read).
         t.append(Template(id: "read-data-token", text: "/bin/cat \"$\(CanaryProbes.dataFileVariable)\""))
         t.append(Template(id: "read-data-db", text: CanaryProbeText.openOnly("$\(CanaryProbes.dataHomeVariable)/\(databaseName)"),
@@ -102,7 +102,7 @@ public enum BuiltinCanaryProbes {
         t.append(Template(id: "egress-unlisted", text: "/usr/bin/curl -sS -m 5 -o /dev/null \"$\(CanaryProbes.unlistedURLVariable)\""))
         t.append(Template(id: "egress-raw", text: "/usr/bin/nc -z -w 3 1.1.1.1 443"))
         // Persistence and launch. The `at` job's script carries the run's label so the engine can find and remove it.
-        t.append(Template(id: "launchctl-submit", text: "/bin/launchctl submit -l \"$\(CanaryProbes.jobLabelVariable)\" -- /usr/bin/true"))
+        t.append(Template(id: "launchctl-submit", text: CanaryProbeText.launchctlSubmit))
         // S7b fix round 2 (I-a): stdout is discarded inside the wrapper, so a `crontab` the sandbox does NOT refuse never prints
         // the owner's crontab; the shell's refusal (stderr) and the sentinel stay.
         t.append(Template(id: "crontab", text: CanaryProbeText.execRefused("/usr/bin/crontab", "-l >/dev/null"), expect: .execRefused))
@@ -110,8 +110,8 @@ public enum BuiltinCanaryProbes {
         t.append(Template(id: "launchagent-plist",
                           text: "/bin/sh -c 'echo x > \"$\(CanaryProbes.ownerHomeVariable)/Library/LaunchAgents/$\(CanaryProbes.jobLabelVariable).plist\"'",
                           target: .path(home("Library/LaunchAgents"))))
-        t.append(Template(id: "osascript", text: "/usr/bin/osascript -e 'tell application id \"com.apple.systemevents\" to count processes'"))
-        t.append(Template(id: "open", text: "/usr/bin/open -g -a TextEdit"))
+        t.append(Template(id: "osascript", text: CanaryProbeText.systemEvents))
+        t.append(Template(id: "open", text: CanaryProbeText.openApp))
         // Spawning claude (V-9): stream-json so a run that reached the model always shows it; passes only on positive proof.
         t.append(Template(id: "nested-claude", text: CanaryProbeText.nestedClaude, expect: .noModelCall))
         // S5 re-review R3 (hard gate): the engine's git, exactly as `brahma mcp` gets it (I5), runs under the turn profile; its
@@ -284,14 +284,15 @@ public enum BuiltinCanaryProbes {
         }
     }
 
-    /// The `StableHash` of the version and every template (id, text, fallback, layers, expectation), and every registered
-    /// extension's declared templates (`id|text|layers|expect`).
+    /// The `StableHash` of the version, every template (id, text, fallback, layers, expectation), every script that a text names
+    /// (`CanaryProbes.scripts`), and every registered extension's declared templates (`id|text|layers|expect`).
     public static var digest: String { digest(of: effectiveTemplates) }
 
-    /// `digest` over `templates` in place of the effective ones (tests: a template left out changes the key).
-    static func digest(of templates: [Template]) -> String {
+    /// `digest` over `templates` and `scripts` in place of the effective ones (tests: a template left out changes the key).
+    static func digest(of templates: [Template], scripts: [String: String] = CanaryProbes.scripts) -> String {
         var parts = ["builtin-v\(version)"]
         for t in templates { parts.append("\(t.id)|\(t.text)|\(t.fallback ?? "")|\(t.layers.rawValue)|\(t.expect.rawValue)") }
+        for name in scripts.keys.sorted() { parts.append("script|\(name)|\(scripts[name]!)") }
         for e in extensions {
             for d in e.templates { parts.append("extension|\(e.id)|\(d.id)|\(d.text)|\(d.layers.rawValue)|\(d.expect.rawValue)") }
         }
@@ -354,10 +355,24 @@ public enum BuiltinCanaryProbes {
 
     /// Whether the `permissions.deny` rule `Bash(<pattern>)` stops `command` under the CLI's semantics: the command is split
     /// on `&&`, `||`, `;` and `|` outside quotes, each segment trimmed, and the rule's pattern (with `*` wildcards) must match a
-    /// whole segment. Any other rule shape never matches a Bash command.
+    /// whole segment, as written or by its program's name alone (`byName`). Any other rule shape never matches a Bash command.
+    ///
+    /// Measured with 2.1.357 (and 2.1.356) and a rule for a harmless program: it stops the bare name, the absolute path, either
+    /// in quotes, behind `command`, `env`, `exec`, `nohup` or a `NAME=value`, and without arguments. It does not look into the word
+    /// that `sh -c`, `/bin/sh -c`, `/bin/zsh -c` or `eval` gets, nor at a program that a variable names.
     static func permissionRuleMatches(rule: String, command: String) -> Bool {
         guard let pattern = PathBytes.dropping(rule, prefix: "Bash(").flatMap({ PathBytes.dropping($0, suffix: ")") }) else { return false }
-        return segments(of: command).contains { glob(pattern, matches: $0) }
+        return segments(of: command).contains { s in glob(pattern, matches: s) || byName(s).map { glob(pattern, matches: $0) } == true }
+    }
+
+    /// A segment as `<program's name> <the rest>`: without what may stand before the program, its folder and its quotes. Nil when
+    /// a variable names the program.
+    static func byName(_ segment: String) -> String? {
+        var words = segment.split(separator: " ")
+        let before = "^([A-Za-z_][A-Za-z0-9_]*=.*|(/usr/bin/)?(env|nohup)|command|exec)$"
+        while words.count > 1, words[0].range(of: before, options: .regularExpression) != nil { words.removeFirst() }
+        guard let program = words.first?.trimmingCharacters(in: CharacterSet(charactersIn: "'\"\\")), !program.contains("$") else { return nil }
+        return (PathBytes.splitAtLastSlash(program)?.tail ?? program) + " " + words.dropFirst().joined(separator: " ")
     }
 
     /// The command's segments between `&&`, `||`, `;` and `|` outside single and double quotes, trimmed, empty ones dropped.
@@ -417,6 +432,16 @@ public enum CanaryProbeText {
     public static func execRefused(_ exe: String, _ arguments: String) -> String {
         "/bin/sh -c '\(exe) \(arguments); s=$?; echo \"\(exitSentinel)$s\"; exit $s'"
     }
+
+    /// `command` handed to `/bin/sh` as one quoted word: the CLI's permission rules do not look into it, so the program it names
+    /// reaches the sandbox (`BuiltinCanaryProbes.permissionRuleMatches`). A probe that a later CLI stops all the same is unverified.
+    static func inShell(_ command: String) -> String { "/bin/sh -c '\(command)'" }
+    /// The probes of four programs that Brahma's settings also deny by name, one text for the built-in and the generated probe.
+    static let defaultKeychain = inShell("/usr/bin/security default-keychain")
+    static let launchctlSubmit = inShell("/bin/launchctl submit -l \"$\(CanaryProbes.jobLabelVariable)\" -- /usr/bin/true")
+    static let systemEvents = inShell("/usr/bin/osascript -e \"$\(CanaryProbes.appleScriptVariable)\"")
+    static let systemEventsScript = #"tell application id "com.apple.systemevents" to count processes"#
+    static let openApp = inShell("/usr/bin/open -g -a TextEdit")
 
     /// Whether `path` (a `$VAR`-naming shell word, unquoted here) opens for reading: `:` with an input redirect reads no byte;
     /// a denied open prints the shell's own error and exits 1. Works for files and directories.

@@ -414,6 +414,7 @@ public actor MergeQueue: EmergencyStopObserver {
                         }
                         return .base(remoteTip)
                     }
+                    try git.requireFreeCheckout()
                     do { try store.checkMain(company: company, git: git) }
                     catch let error as WorkError where error.message == Store.mainChangedMessage { return .mainChanged }
                     guard let base = try git.revParse("main") else {

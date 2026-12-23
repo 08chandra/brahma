@@ -14,8 +14,10 @@ public enum GeneratedCanaryProbes {
     /// clones). 5: the process rules are probed by a program that can run in the sandbox. 6: both together. 7: what a probe's
     /// failure says (it reached something, or proves nothing) is judged for the process probes too, and both homes are denied.
     /// 8: a turn is denied writing xcrun's lookup cache in the user temp folder. 9: a turn is not asked whether `screencapture`
-    /// can start (`startsInATurn`). 10: turns do not get `/var/db/mds/messages`.
-    public static let version = 10
+    /// can start (`startsInATurn`). 10: turns do not get `/var/db/mds/messages`. 11: an item turn writes no branch but its own
+    /// (`Builder.sharedGit`). 12: `osascript`, `open`, `launchctl` and `security` are asked through `/bin/sh -c`
+    /// (`CanaryProbeText.inShell`), and the turn runs in a linked worktree, so the common git dir's rules are asked too.
+    public static let version = 12
 
     /// The rules about other processes (`<operation>`, with the sysctl prefix or the service where one is named), each with the check that tries it.
     static let processChecks: [String: CanaryProcessProbe.Check] = [
@@ -65,10 +67,10 @@ public enum GeneratedCanaryProbes {
     /// fix round 2, I-a): a program the sandbox does NOT refuse prints nothing of the owner's (`crontab -l`), only the shell's
     /// refusal on stderr and the sentinel remain.
     static let execProbes: [String: (text: String, expect: CanaryExpect)] = [
-        "/usr/bin/osascript": ("/usr/bin/osascript -e 'tell application id \"com.apple.systemevents\" to count processes'", .denied),
-        "/usr/bin/open": ("/usr/bin/open -g -a TextEdit", .denied),
-        "/bin/launchctl": ("/bin/launchctl submit -l \"$\(CanaryProbes.jobLabelVariable)\" -- /usr/bin/true", .denied),
-        "/usr/bin/security": ("/usr/bin/security default-keychain", .denied),
+        "/usr/bin/osascript": (CanaryProbeText.systemEvents, .denied),
+        "/usr/bin/open": (CanaryProbeText.openApp, .denied),
+        "/bin/launchctl": (CanaryProbeText.launchctlSubmit, .denied),
+        "/usr/bin/security": (CanaryProbeText.defaultKeychain, .denied),
         "/usr/bin/sudo": (CanaryProbeText.execRefused("/usr/bin/sudo", "-n -V >/dev/null"), .execRefused),
         "/usr/sbin/screencapture": (CanaryProbeText.execRefused("/usr/sbin/screencapture", "-h >/dev/null"), .execRefused),
         "/usr/bin/crontab": (CanaryProbeText.execRefused("/usr/bin/crontab", "-l >/dev/null"), .execRefused),
@@ -130,6 +132,10 @@ public enum GeneratedCanaryProbes {
     public static func derive(seatbelt: [DenyAtom], settings: ClaudeSettings, context: CanaryContext,
                               planted: SandboxCanary.Prepared?) -> [(DenyAtom, CanaryProbeSpec?, RuleCoverage)] {
         var builder = Builder(context: context, planted: planted?.plantedTokens ?? [])
+        if let planted, let scope = planted.request.sandbox {
+            builder.sharedGit = ClaudeSettingsCompiler.sharedGitDenies(scope)
+            builder.otherBranchLock = scope.workspace.appending(path: ".git/refs/heads/item/\(planted.otherWorktree.lastPathComponent).lock").path
+        }
         for atom in seatbelt { builder.seatbelt(atom) }
         builder.settings(settings)
         return builder.out
@@ -144,6 +150,10 @@ public enum GeneratedCanaryProbes {
         /// One `CANARY_RULE_<n>` per canonical target path (I2), so equal targets give equal text; with the spelling it was
         /// first given (S7b fix round 2, M-d), so a case-variant spelling of the same target gets the same name AND value.
         var names: [String: (name: String, path: String)] = [:]
+        /// The patterns of the canary's turn for the common git dir: one rule in the report (they spell the run's item key out), and
+        /// one probe, which makes the file that git makes first when it moves another item's branch (a write into a branch's own file
+        /// is refused with these patterns or without them).
+        var sharedGit: [String] = [], otherBranchLock = ""
 
         init(context: CanaryContext, planted: [(text: String, path: String)]) { self.context = context; self.planted = planted }
 
@@ -339,7 +349,13 @@ public enum GeneratedCanaryProbes {
         mutating func settings(_ s: ClaudeSettings) {
             func atom(_ op: String, _ filter: String = "") -> DenyAtom { DenyAtom(source: .claudeSettings, operation: op, filter: filter) }
             for p in s.sandbox?.filesystem?.denyRead ?? [] { out.append(read(atom("denyRead", p), p)) }
-            for p in s.sandbox?.filesystem?.denyWrite ?? [] { out.append(write(atom("denyWrite", p), p)) }
+            let denyWrite = s.sandbox?.filesystem?.denyWrite ?? []
+            for p in denyWrite where !sharedGit.contains(p) { out.append(write(atom("denyWrite", p), p)) }
+            if let first = sharedGit.first, denyWrite.contains(first) {
+                let lock = variable(otherBranchLock)
+                // Not with `touch`: the only one without `-c` after a row of them would be copied with it.
+                out.append(probe(atom("denyWrite", "every branch but the item's own"), "/bin/sh -c 'echo x > \"$\(lock.name)\"'", lock.vars))
+            }
             if let network = s.sandbox?.network {
                 if network.allowedDomains != nil { out.append(probe(atom("allowedDomains", "complement"), unlistedEgress)) }
                 if network.allowLocalBinding == false { out.append(probe(atom("allowLocalBinding", "false"), localBind)) }

@@ -309,7 +309,14 @@ public enum EngineFiles {
         return try removeNoFollow(parts: parts, under: root, shown: shown)
     }
 
-    private static func removeNoFollow(parts: [[UInt8]], under root: URL, shown: String) throws -> Removal {
+    /// `removeNoFollow(_:under:)` for what a turn that has ended left at `relative`, when `stale` approves of its `lstat` (`.missing`
+    /// otherwise), and also when this user is kept from removing it (`unlock`).
+    package static func removeLeft(_ relative: String, under root: URL, if stale: (stat) -> Bool) throws -> Removal {
+        try removeNoFollow(parts: PathBytes.byteComponents(relative), under: root, shown: "\(root.path)/\(relative)", unlocking: true, when: stale)
+    }
+
+    private static func removeNoFollow(parts: [[UInt8]], under root: URL, shown: String, unlocking: Bool = false,
+                                       when wanted: (stat) -> Bool = { _ in true }) throws -> Removal {
         guard let name = parts.last else { throw UnsafeEngineFile(path: shown, problem: "is not a valid file name") }
         let dfd: Int32
         switch try openWay(root: root, parts.dropLast(), shown: shown) {
@@ -321,11 +328,13 @@ public enum EngineFiles {
         guard isValidName(name) else { throw UnsafeEngineFile(path: shown, problem: "is not a valid file name") }
         try checkInside(dfd, root: root, shown: shown)
         var st = stat()
-        let present = withCName(name) { fstatat(dfd, $0, &st, AT_SYMLINK_NOFOLLOW) } == 0
-        guard present else {
+        func present() -> Bool { withCName(name) { fstatat(dfd, $0, &st, AT_SYMLINK_NOFOLLOW) } == 0 }
+        if unlocking, !present(), errno != ENOENT { unlock(dfd, String(decoding: name, as: UTF8.self)) }
+        guard present() else {
             if errno == ENOENT { return .missing }
             throw UnsafeEngineFile(path: shown, problem: "cannot be inspected")
         }
+        guard wanted(st) else { return .missing }
         // Plan S step 0 fix round 1: a whole directory goes only from a root that is no source tree (a checkout Brahma does
         // not manage, a `Package.swift`, or inside such a checkout), judged by the opened root's own path (F_GETPATH of its
         // descriptor). A root that cannot be opened or placed refuses (re-review minor 4: fail closed).
@@ -338,7 +347,7 @@ public enum EngineFiles {
             if let why = SourceTree.removalRefusal(root: real) { throw UnsafeEngineFile(path: shown, problem: "is not removed: \(why)") }
         }
         if let text = String(bytes: name, encoding: .utf8), Array(text.utf8) == name {
-            try removeEntry(dfd: dfd, name: text, shown: shown)
+            try removeEntry(dfd: dfd, name: text, shown: shown, unlocking: unlocking)
         } else {
             // A name that is not UTF-8 is only ever a file or a link here (`unlinkat` never removes a directory).
             guard withCName(name, { unlinkat(dfd, $0, 0) }) == 0 || errno == ENOENT else {
@@ -401,9 +410,9 @@ public enum EngineFiles {
     /// `lstat`) approves, with `unlinkat` relative to the descriptor of the directory it was found in. A directory is walked
     /// into only through `openat(O_NOFOLLOW | O_DIRECTORY)` of its name in its parent's descriptor, so one swapped for a link
     /// meanwhile is skipped, never followed; `enter` (given its relative path) may skip one. At most `maxDepth` levels and
-    /// `maxEntries` entries in all are looked at. Returns the relative paths removed (nothing when `relative` is missing or a
-    /// part of the way to it is a link).
-    public static func removeFilesNoFollow(under root: URL, _ relative: String, maxDepth: Int, maxEntries: Int,
+    /// `maxEntries` entries in all are looked at. With `unlocking`, also what this user is kept from removing (`unlock`). Returns the
+    /// relative paths removed (nothing when `relative` is missing or a part of the way to it is a link).
+    public static func removeFilesNoFollow(under root: URL, _ relative: String, maxDepth: Int, maxEntries: Int, unlocking: Bool = false,
                                     enter: (String) -> Bool, shouldRemove: (String, stat) -> Bool) throws -> [String] {
         let parts = PathBytes.byteComponents(relative)
         guard case .open(let top) = try openWay(root: root, parts[...], shown: root.appending(path: relative).path) else { return [] }
@@ -417,8 +426,8 @@ public enum EngineFiles {
             budget -= names.count
             for name in names.sorted() {
                 let rel = prefix.isEmpty ? name : "\(prefix)/\(name)"
-                var st = stat()
-                guard fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) == 0 else { continue }
+                if unlocking, status(fd, name) == nil { unlock(fd, name) }
+                guard let st = status(fd, name) else { continue }
                 if st.st_mode & S_IFMT == S_IFDIR {
                     guard enter(rel) else { continue }
                     let child = openat(fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
@@ -428,6 +437,7 @@ public enum EngineFiles {
                     continue
                 }
                 guard shouldRemove(rel, st) else { continue }
+                if unlocking { unlock(fd, name) }
                 // Relative to this directory's descriptor; never a directory (no `AT_REMOVEDIR`).
                 if unlinkat(fd, name, 0) == 0 { removed.append(rel) }
             }
@@ -1142,8 +1152,10 @@ public enum EngineFiles {
     /// first renamed to a fresh name in the same directory (so nothing can be put back under its old name while it is
     /// emptied), then opened with `O_NOFOLLOW` and emptied entry by entry relative to its own descriptor, then removed with
     /// `AT_REMOVEDIR`. A link (anywhere in the tree) is unlinked; what it points at is never touched.
-    public static func removeEntry(dfd: Int32, name: String, shown: String) throws {
+    /// With `unlocking`, each entry is first given back to this user (`unlock`).
+    public static func removeEntry(dfd: Int32, name: String, shown: String, unlocking: Bool = false) throws {
         try checkName(name, shown)
+        if unlocking { unlock(dfd, name) }
         removalProbe?(path(of: dfd) ?? "", name)
         var st = stat()
         guard fstatat(dfd, name, &st, AT_SYMLINK_NOFOLLOW) == 0 else {
@@ -1156,15 +1168,99 @@ public enum EngineFiles {
             }
             return
         }
-        let temp = ".brahma-removing-\(UUID().uuidString)"
+        let temp = "\(removingPrefix)\(UUID().uuidString)"
         guard renameat(dfd, name, dfd, temp) == 0 else {
             if errno == ENOENT { return }
             throw UnsafeEngineFile(path: shown, problem: "cannot be removed (\(String(cString: strerror(errno))))")
         }
-        try removeTree(dfd: dfd, name: temp, shown: shown, depth: 0)
+        try removeTree(dfd: dfd, name: temp, shown: shown, depth: 0, unlocking: unlocking)
     }
 
     private static let maxRemovalDepth = 512
+
+    // MARK: What keeps this user from its own entries
+
+    /// Takes from the entry `name` of `dfd` what keeps this user, its owner, from removing it or from using a directory: the flags
+    /// that make it immutable or append-only, its access list, and a directory's missing `rwx` for its owner. By name relative to
+    /// the descriptor, since such an entry need not open, and never through a link (a link loses its own). A file with another
+    /// name keeps its access list, which may be that of a file elsewhere (its flags are no such file's: one that has them gets no
+    /// other name). Best effort: the caller's next step tells.
+    private static func unlock(_ dfd: Int32, _ name: String) {
+        #if canImport(Darwin)
+        func set(_ attribute: Int32, _ value: [UInt32]) {
+            var list = attrlist(), value = value
+            list.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)
+            list.commonattr = attrgroup_t(bitPattern: attribute)
+            _ = setattrlistat(dfd, name, &list, &value, value.count * 4, UInt32(FSOPT_NOFOLLOW))
+        }
+        // An entry whose flags cannot be read counts as locked.
+        let locked = UInt32(UF_IMMUTABLE | UF_APPEND), flags = status(dfd, name)?.st_flags ?? locked
+        if flags & locked != 0 { set(ATTR_CMN_FLAGS, [flags & ~locked]) }
+        if let st = status(dfd, name), st.st_mode & S_IFMT != S_IFDIR, st.st_nlink > 1 { return }
+        // No access list, as `<sys/kauth.h>` spells it: where the value begins and its length, then `KAUTH_FILESEC_MAGIC`, two
+        // empty ids, `KAUTH_FILESEC_NOACL` for the number of entries, and no flags.
+        set(ATTR_CMN_EXTENDED_SECURITY, [8, 44, 0x012C_C16D] + Array(repeating: 0, count: 8) + [.max, 0])
+        #endif
+        if let st = status(dfd, name), st.st_mode & S_IFMT == S_IFDIR, st.st_mode & 0o700 != 0o700 {
+            _ = fchmodat(dfd, name, (st.st_mode & 0o7777) | 0o700, AT_SYMLINK_NOFOLLOW)
+        }
+    }
+
+    /// The `lstat` of `name` in `dfd`; nil when there is none to be had.
+    private static func status(_ dfd: Int32, _ name: String) -> stat? {
+        var st = stat()
+        return fstatat(dfd, name, &st, AT_SYMLINK_NOFOLLOW) == 0 ? st : nil
+    }
+
+    /// Whether this user may look at, list and enter the directory `name` of `dfd`, add to it and remove from it (nothing there: true).
+    private static func isOpen(_ dfd: Int32, _ name: String) -> Bool {
+        #if canImport(Darwin)
+        let all = _READ_OK | _WRITE_OK | _EXECUTE_OK | _APPEND_OK | _RMFILE_OK
+        #else
+        let all = R_OK | W_OK | X_OK
+        #endif
+        return status(dfd, name) != nil && faccessat(dfd, name, all, AT_EACCESS) == 0 || errno == ENOENT
+    }
+
+    /// Gives this user back each directory of `relative` under `root`, and with `inside` each one in the last, that it cannot list,
+    /// enter, add to or remove from (`unlock`); their paths. Nothing is made and no link followed. Throws at one that stays
+    /// closed, and at a link or something that is no directory on the way.
+    package static func reopen(under root: URL, _ relative: String, inside: Bool = false) throws -> [String] {
+        let parts = PathBytes.byteComponents(relative)
+        var reopened: [String] = []
+        /// False when the directory `name` of `dfd`, at `path` under `root`, stays closed. (A link is for `openedWay` to refuse.)
+        func openUp(_ dfd: Int32, _ name: String, _ path: String) -> Bool {
+            if let st = status(dfd, name), st.st_mode & S_IFMT == S_IFLNK { return true }
+            if isOpen(dfd, name) { return true }
+            unlock(dfd, name)
+            guard isOpen(dfd, name) else { return false }
+            reopened.append(path)
+            return true
+        }
+        func closed(_ path: String) -> UnsafeEngineFile { UnsafeEngineFile(path: "\(root.path)/\(path)", problem: "stays closed to its owner") }
+        for i in parts.indices {
+            let path = parts[...i].map { String(decoding: $0, as: UTF8.self) }.joined(separator: "/")
+            guard let dfd = try openedWay(root: root, parts[..<i], shown: path) else { return reopened }
+            defer { close(dfd) }
+            guard openUp(dfd, String(decoding: parts[i], as: UTF8.self), path) else { throw closed(path) }
+        }
+        guard let last = try openedWay(root: root, parts[...], shown: relative) else { return reopened }
+        defer { close(last) }
+        var stays: [String] = []
+        for name in try inside ? entryNames(fd: last, shown: relative) : [] {
+            if let st = status(last, name), st.st_mode & S_IFMT != S_IFDIR { continue }
+            if !openUp(last, name, "\(relative)/\(name)") { stays.append("\(relative)/\(name)") }
+        }
+        if let first = stays.first { throw closed(first) }
+        return reopened
+    }
+
+    /// The names in the directory `relative` under `root` (none when it is not there), no link followed on the way.
+    package static func names(under root: URL, _ relative: String) throws -> [String] {
+        guard let fd = try openedWay(root: root, PathBytes.byteComponents(relative)[...], shown: relative) else { return [] }
+        defer { close(fd) }
+        return try entryNames(fd: fd, shown: relative)
+    }
 
     // MARK: Clearing what must not stay readable
 
@@ -1179,7 +1275,7 @@ public enum EngineFiles {
     }
 
     /// The prefix `removeEntry` gives a directory it is removing: a leftover with it is the remains of a removal that failed.
-    static let removingPrefix = ".brahma-removing-"
+    package static let removingPrefix = ".brahma-removing-"
 
     /// Removes `name` (when given) from `<workspace>/<relative>` and every leftover of an earlier removal there
     /// (`.brahma-removing-*`). When a removal fails part-way (an agent made a directory unwritable, say), what is left is made
@@ -1287,8 +1383,9 @@ public enum EngineFiles {
 
     /// Removes `name` from `dfd`: a real directory is emptied through its own descriptor and then removed; anything else
     /// (a link included) is unlinked.
-    private static func removeTree(dfd: Int32, name: String, shown: String, depth: Int) throws {
+    private static func removeTree(dfd: Int32, name: String, shown: String, depth: Int, unlocking: Bool = false) throws {
         guard depth < maxRemovalDepth else { throw UnsafeEngineFile(path: shown, problem: "is nested too deeply to remove") }
+        if unlocking { unlock(dfd, name) }
         func failure(_ err: Int32) -> UnsafeEngineFile {
             UnsafeEngineFile(path: shown, problem: "cannot be removed (\(String(cString: strerror(err))))")
         }
@@ -1305,7 +1402,7 @@ public enum EngineFiles {
             }
             do {
                 defer { close(fd) }
-                try emptyDirectory(fd: fd, shown: shown, depth: depth)
+                try emptyDirectory(fd: fd, shown: shown, depth: depth, unlocking: unlocking)
             }
             if unlinkat(dfd, name, AT_REMOVEDIR) == 0 || errno == ENOENT { return }
             // Something was added meanwhile, or the name now holds something else: go round.
@@ -1315,13 +1412,13 @@ public enum EngineFiles {
         throw UnsafeEngineFile(path: shown, problem: "kept changing while it was removed")
     }
 
-    private static func emptyDirectory(fd: Int32, shown: String, depth: Int) throws {
+    private static func emptyDirectory(fd: Int32, shown: String, depth: Int, unlocking: Bool) throws {
         for _ in 0..<8 {
             let names = try entryNames(fd: fd, shown: shown)
             if names.isEmpty { return }
             for child in names {
                 removalProbe?(path(of: fd) ?? "", child)
-                try removeTree(dfd: fd, name: child, shown: shown, depth: depth + 1)
+                try removeTree(dfd: fd, name: child, shown: shown, depth: depth + 1, unlocking: unlocking)
             }
         }
     }

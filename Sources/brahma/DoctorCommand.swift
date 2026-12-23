@@ -38,9 +38,8 @@ struct Doctor: AsyncParsableCommand {
             report = await BrahmaCore.Doctor.run(claudePath: claude, runner: ClaudeProcessRunner(),
                                                  exec: BrahmaCore.Doctor.exec(holdClaudeUpdates: held),
                                                  hookExecutable: hook, sandbox: sandbox,
-                                                 canary: SandboxCanary(environment: SandboxEnvironment.engine(paths: paths), sandbox: sandbox, hookExecutable: hook,
-                                                                       baseline: Orchestrator.ownerSandboxBaseline(store: store, paths: paths),
-                                                                       cleanup: .live, holdClaudeUpdates: { held }),
+                                                 canary: SandboxCanary.owners(store: store, paths: paths, sandbox: sandbox, hookExecutable: hook,
+                                                                              holdClaudeUpdates: { held }),
                                                  canaryPaths: paths, holdClaudeUpdates: held)
         } else {
             // The frozen version line stays as it was (CLI output is additive only); why claude was not found is a line of its
@@ -53,6 +52,7 @@ struct Doctor: AsyncParsableCommand {
         }
         // Plan X1 Task 15: the pacing preset joins the report, so the saved probe carries it (a warning on full; never a failure).
         report.items.append(BrahmaCore.Doctor.pacingItem(store.activePacing(), ownerReserve: 1 - store.weeklyShare()))
+        report = report.redacted { store.redactedForDisplay($0) }
         try? store.saveProbe(report)
         for item in report.items {
             print("\(item.status.rawValue.uppercased().padding(toLength: 4, withPad: " ", startingAt: 0))  \(item.name)  \(safe(item.detail))")

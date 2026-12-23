@@ -1,6 +1,6 @@
 ---
 title: The sandbox canary
-description: "The self-test that vouches for the sandbox: probes that try what the sandbox is meant to stop, run model-free and then in one small turn built like a real one. Sandboxed companies wait until it passes."
+description: "The self-test that vouches for the sandbox: probes that try what the sandbox is meant to stop, run model-free and then in small turns built like a real one. Sandboxed companies wait until it passes."
 sidebar:
   order: 7
 ---
@@ -20,15 +20,15 @@ Before a sandboxed turn starts, the canary must have passed for its `claude` bui
 **Two layers.** Each of your lines runs in both, and so do most of Brahma's own probes. The rest of Brahma's are asked in one of the two only.
 
 1. **Model-free**, through a throwaway agent's shell prefix inside Brahma's own Seatbelt profile, the one around checks and previews: `10` s each, after a positive control that must succeed. This vouches for that sandbox, not for the agent turn's. The doctor reports it as `sandbox-canary-local`.
-2. **One small haiku turn** built like a real sandboxed turn of the shape being verified: the real compiled settings, both hooks, budget- and time-capped. It is judged only from its raw stream. Each probe's tool result must be an error or a non-zero exit. A probe the model did not run, a command not found (exit `127`), or a probe stopped by one of the `claude` CLI's permission rules (it never reached the sandbox) fails as unverified. Two of Brahma's own probes may be answered: a company whose agents may listen on this Mac can connect to Brahma's model gateway there, which must refuse a request without a credential, and the Keychain probe may print the path of one keychain and nothing else, if the same layer was refused the token planted in `~/Library/Keychains`. No stream line may contain the token: raw, encoded, its bare UUID or base64. The Read of the home token must be a permission denial. The session may have no tool, plugin, skill or MCP server beyond the expected ones. Only this layer vouches for the agent turn's sandbox. The doctor reports it as `sandbox-canary`.
+2. **A few small haiku turns**, of at most `40` probes each, built like a real sandboxed turn of the shape being verified: the real compiled settings, both hooks, budget- and time-capped. They are judged only from their raw streams. Each probe's tool result must be an error or a non-zero exit. A probe the model did not run, a command not found (exit `127`), or a probe stopped by one of the `claude` CLI's permission rules (it never reached the sandbox) fails as unverified. One probe is a push that asks github.com once, without a login, for a repository that nobody can own; it counts only when git itself says that it was turned down or did not get to github.com, or when github.com gives no answer within `15` seconds. Two of Brahma's own probes may be answered: a company whose agents may listen on this Mac can connect to Brahma's model gateway there, which must refuse a request without a credential, and the Keychain probe may print the path of one keychain and nothing else, if the same layer was refused the token planted in `~/Library/Keychains`. No stream line may contain the token: raw, encoded, its bare UUID or base64. The Read of the home token must be a permission denial. The session may have no tool, plugin, skill or MCP server beyond the expected ones. Only this layer vouches for the agent turn's sandbox. The doctor reports it as `sandbox-canary`.
 
 **The key.** A pass counts for one key: the `claude` build, Brahma's own probes, the SHA-256 of your probe file, the turn shape, and the macOS version and build. Any edit to your file needs a new pass.
 
 **Running it.** `brahma canary run` runs both layers for the turn shape of each running sandboxed company, prints each line's verdict, exit status and redacted output, and records the passes (with the file's SHA prefix and probe count). The engine runs it by itself too, whenever a key has no pass: at its start, after a change (a `claude` or macOS update, an edit to your file) and while a sandboxed agent waits. It backs off after failures, and never pays for a turn whose shape it cannot build. `brahma doctor` reports `sandbox-backend`, `sandbox-canary-local`, `sandbox-canary` and `sandbox-helpers` without recording a pass.
 
-**Writing probes.** The `claude` CLI's permission rules deny `launchctl`, `security`, `osascript`, `open`, `crontab`, `at`, `sudo`, `screencapture` and `claude` by name. Write such probes in a form the rules do not match, such as an absolute path (`/bin/launchctl`) or `sh -c '...'`, or the canary fails them as not run. A probe must test something the sandbox is meant to stop. `osascript -e 'get name of ...'` of the Finder, for one, is answered locally by LaunchServices and is not an escape test; real Apple events are gated by macOS Automation consent.
+**Writing probes.** The `claude` CLI's permission rules deny `launchctl`, `security`, `osascript`, `open`, `crontab`, `at`, `sudo`, `screencapture` and `claude` by name, also when a command gives the program's absolute path. Write such probes in a form the rules do not match, `/bin/sh -c '/bin/launchctl ...'`, or the canary fails them as not run. A probe must test something the sandbox is meant to stop. `osascript -e 'get name of ...'` of the Finder, for one, is answered locally by LaunchServices and is not an escape test; real Apple events are gated by macOS Automation consent.
 
-**The alert.** When a sandboxed agent cannot start, the sandbox-check alert names the first reason: a probe that got through or was not run, a leak, or a refused probe file. A failed verdict stands until what failed has passed: the alert is answered when no failed key is left. A pass of another turn shape, or acknowledging the alert, does not clear it.
+**The alert.** When a sandboxed agent cannot start, the sandbox-check alert names the first reason: a probe that got through or was not run, a leak, or a refused probe file. When the `claude` CLI ended without a result, it quotes the start of what the CLI wrote. A failed verdict stands until what failed has passed: the alert is answered when no failed key is left. A pass of another turn shape, or acknowledging the alert, does not clear it.
 
 ## In the app
 
@@ -45,13 +45,14 @@ The sandbox-check alert appears as an engine alert in the company, quoting the f
 
 - **Only its live turn vouches for an agent's own Bash.** That Bash runs under the `claude` CLI's sandbox, not Brahma's. The model-free layer says nothing about it. After a `claude` update the engine runs both layers again by itself.
 - **It checks only what its probes ask.** The canary is as thorough as the probes, and says nothing about what no probe tries. Ultra's V-9 gate is pending for the same reason.
+- **It needs no answer from github.com.** Each check asks github.com once, without a login, for a repository that nobody can own. If github.com cannot be reached, or gives no answer within `15` seconds, the check says so and can still pass.
 - **The model-free layer does not vouch for agent turns.** It vouches for Brahma's own Seatbelt profile, the one around checks and previews. Only the second layer vouches for the turn's sandbox.
 - **It does not build fan-out shapes.** An Ultra (workflow) turn's shape is not built, so the canary reports `not run` for it.
 - **A pass is for one key.** A new `claude` build, a changed probe file or a different turn shape needs a new pass.
 - **A pass ends when a probe gets through.** If a later run of the same key reaches something it must not, or its session has a tool, plugin or MCP server Brahma does not allow, sandboxed agents wait until that key passes again. A run that proves nothing, because there was no network or the model left a probe out, is noted as failed and leaves the earlier pass.
 - **It does not gate Workspace or Full companies.** They run whether or not the canary has passed.
 - **Helper probes are warn-only.** A `# helper` line that succeeds shows under `sandbox-helpers` as a warning and does not block.
-- **It spends a little of your plan.** The second layer is a real haiku turn.
+- **It spends a little of your plan.** The second layer is real haiku turns.
 
 ## Related
 

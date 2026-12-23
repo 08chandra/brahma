@@ -27,7 +27,7 @@ public struct DoctorReport: Codable, Equatable, Sendable {
     public var checkedAt: Date
     /// `subscription_type` as the CLI reports it (`get_usage`, read by the mode-canary with no model call); nil until read.
     public var reportedSubscription: String? = nil
-    /// The built-in agent types this CLI version lists (`initialize`): every turn's init `agents` must equal them.
+    /// The built-in agent types this CLI version lists (`initialize`): what `TurnAudit.initViolation` compares a turn's init `agents` with.
     public var builtinAgents: [String]? = nil
     /// The sub-agent gate record for this CLI version and profile (design §3.9): always false on the workspace profile.
     public var subagentGate: Bool? = nil
@@ -43,6 +43,16 @@ public struct DoctorReport: Codable, Equatable, Sendable {
     }
 
     public var ok: Bool { !items.contains { $0.status == .fail } }
+
+    /// The report as `brahma doctor` prints and stores it: the stored values out of every item. While they are not loaded (`redact`
+    /// gives nil) the sandbox check's items, which can quote what the CLI wrote, are withheld; the others stay as they are.
+    package func redacted(by redact: (String) -> String?) -> DoctorReport {
+        var out = self
+        for i in out.items.indices {
+            out.items[i].detail = redact(items[i].detail) ?? (items[i].name.hasPrefix("sandbox-") ? CanaryReport.withheld : items[i].detail)
+        }
+        return out
+    }
 }
 
 /// Checks that the installed `claude` still behaves the way the engine's argv and parsing assume.

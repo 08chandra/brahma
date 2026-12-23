@@ -3,6 +3,7 @@ import Foundation
 @testable import BrahmaCore
 @testable import BrahmaModel
 @testable import BrahmaFoundation
+import BrahmaSafety
 
 // Plan S Task S7b: the probe set the canary runs (built-in, generated, owner extras) through both layers, with the sandboxes
 // and the model faked. Owner decision B13: a missing or comment-only probe file no longer blocks; a refused one still does.
@@ -101,6 +102,10 @@ import Foundation
         #expect(CanaryRun.warnOnly.contains("sandbox-rules"))
         #expect(rules.detail.contains("untested rule: (deny job-creation)"), "\(rules.detail)")
         #expect(rules.detail.contains("untested rule: (deny mach-lookup (global-name \"com.apple.SecurityServer\"))"), "\(rules.detail)")
+        // The patterns that keep an item turn to its own branch are one rule, and another item's branch is what a probe tries.
+        #expect(!rules.detail.contains("every branch but the item's own") && !rules.detail.contains("refs/heads/i["), "\(rules.detail)")
+        let other = run.probes.filter { $0.variables.values.contains { $0.hasSuffix("/.git/refs/heads/item/canary-other-item.lock") } }
+        #expect(Set(other.map(\.layer)) == [.local, .turn] && other.allSatisfy { $0.text.hasPrefix("/bin/sh -c 'echo x > \"$CANARY_RULE_") }, "\(other)")
         // The fake owner's home has no ~/.aws: not applicable, listed.
         #expect(rules.detail.contains("not applicable on this Mac: ~/.aws not present on this Mac"), "\(rules.detail)")
         // Nothing untested is silently absent: every untested atom of the run's set is in the detail.
@@ -114,6 +119,40 @@ import Foundation
         // directories, which the throwaway company never creates: `denyWrite <ws>/.brahma/<dir> (path not present)`).
         func normalized(_ s: String) -> String { s.replacingOccurrences(of: "canary-(other-)?[0-9a-f]{8}", with: "canary-$1<run>", options: .regularExpression) }
         #expect(normalized(doctorRules.detail) == normalized(rules.detail))
+    }
+
+    /// The turns count the rules' variables from 1, without a gap or a jump back: a model copies many lines that differ in this number
+    /// alone. Only the numbers change: every probe asks the same of the same path as before, and equal paths share a variable as before.
+    @Test func theTurnsCountTheRulesVariables() throws {
+        let context = canaryContextAllPresent()
+        let generated = GeneratedCanaryProbes.derive(seatbelt: try SeatbeltDenyRules.parse(try GeneratedCanaryProbesTests.fixtureProfile()),
+                                                     settings: try GeneratedCanaryProbesTests.fixtureSettings(), context: context, planted: nil)
+        let owner = CanaryProbeFile(path: "p", probes: [CanaryProbe(line: 1, text: "cat \"$CANARY_RULE_2\"")], sha256: "x")
+        let set = try CanaryProbeSet.build(builtIns: BuiltinCanaryProbes.probes(context).probes, generated: generated, owner: owner)
+        func numbers(_ probes: [CanaryProbeSpec]) -> [Int] {
+            probes.flatMap { $0.variables.keys.sorted() }.compactMap { PathBytes.dropping($0, prefix: CanaryProbes.rulePrefix).flatMap { Int($0) } }
+        }
+        let turn = numbers(set.probes(for: .turn)), all = Set(numbers(set.probes))
+        #expect(turn.count > 10 && turn == Array(1...turn.count), "\(turn)")
+        #expect(all == Set(1...all.count) && all.count > turn.count, "\(all.sorted())")
+        let given = generated.compactMap(\.1)
+        #expect(numbers(given) != Array(1...numbers(given).count))   // else this shows nothing
+        /// A probe with each rule's path where its variable was.
+        func asked(_ p: CanaryProbeSpec) -> String {
+            p.variables.reduce("\(p.origin.label) \(p.expect) \(p.text)") { $0.replacingOccurrences(of: "\"$\($1.key)\"", with: "<\($1.value)>") }
+        }
+        let before = Set(given.map(asked))
+        for probe in set.probes { if case .generated = probe.origin { #expect(before.contains(asked(probe)), "\(asked(probe))") } }
+        func shared(_ probes: [CanaryProbeSpec]) -> [String: Set<String>] {
+            probes.reduce(into: [:]) { out, p in for (name, path) in p.variables { out[path, default: []].insert(name) } }
+        }
+        #expect(shared(set.probes).mapValues(\.count) == shared(BuiltinCanaryProbes.probes(context).probes + given).mapValues(\.count))
+        for (atom, spec, _) in generated {
+            guard let spec, case .probe(let text)? = set.coverage[atom] else { continue }
+            #expect(set.probes.contains { text.hasPrefix($0.text) && $0.variables.values.sorted() == spec.variables.values.sorted() }, "\(atom): \(text)")
+        }
+        // A line of the owner's stays as it was written.
+        #expect(set.probes.last?.text == owner.probes[0].text)
     }
 
     /// The turn layer runs at most `maxProbesPerTurn` probes per turn: a large `.both` set splits into consecutive turns, each

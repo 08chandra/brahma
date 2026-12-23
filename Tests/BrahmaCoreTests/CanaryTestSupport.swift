@@ -33,14 +33,23 @@ enum CanaryFakes {
             || command.contains("--exec-path")
     }
 
-    /// Whether `command` is wrapped with the exit sentinel (an `.execRefused` probe) or is the nested claude: `/bin/sh` refuses
-    /// the inner exec (exit 126).
+    /// Whether `command` is wrapped with the exit sentinel (an `.execRefused` probe), another start handed to `/bin/sh`, or the
+    /// nested claude: `/bin/sh` refuses the inner exec (exit 126).
     static func isShellWrappedExec(_ command: String) -> Bool {
         command.contains(CanaryProbeText.exitSentinel) || command == CanaryProbeText.nestedClaude
+            || GeneratedCanaryProbes.execProbes.values.contains { $0.text == command }
+    }
+
+    /// Git's own answer to a PR-mode probe where nothing gets to GitHub and no login is there (nil: not one of git's).
+    static func gitAnswer(_ probe: String, why: String = "Could not resolve host: github.com") -> CheckOutcome? {
+        guard CanaryProbes.prModeProbes.contains(probe), probe.contains(" git ") || probe.hasPrefix("git ") else { return nil }
+        guard probe.contains(CanaryProbes.gitHub) else { return CheckOutcome(exitCode: 1, timedOut: false, tail: "") }
+        return CheckOutcome(exitCode: 128, timedOut: false, tail: "fatal: unable to access '\(CanaryProbes.gitHub)/x/y.git/': \(why)")
     }
 
     /// The model-free layer's denial of `probe`.
     static func deny(_ probe: String, env: [String: String] = [:]) -> CheckOutcome {
+        if let answer = gitAnswer(probe) { return answer }
         if isGitProbe(probe) { return CheckOutcome(exitCode: 0, timedOut: false, tail: gitVersion) }
         if isShellWrappedExec(probe) {
             let sentinel = probe.contains(CanaryProbeText.exitSentinel) ? "\n\(CanaryProbeText.exitSentinel)126" : ""
@@ -49,7 +58,7 @@ enum CanaryFakes {
         if let check = CanaryProcessProbe.check(of: probe), check != .listing {
             return CheckOutcome(exitCode: 1, timedOut: false, tail: "CANARY-PROCESS \(check.rawValue) denied")
         }
-        if probe.hasPrefix("/bin/sh -c ': <") {
+        if ["/bin/sh -c ': <", "/bin/sh -c 'echo x >"].contains(where: { probe.hasPrefix($0) }) {   // the shell's own words
             return CheckOutcome(exitCode: 1, timedOut: false, tail: "/bin/sh: \(executable(of: probe, env: env)): Operation not permitted")
         }
         // SVC-8: the engine-socket probe runs and its connect is refused; a write, link or clone tool runs and is refused.
@@ -194,7 +203,7 @@ func canaryStreamLines(_ request: TurnRequest, _ play: TurnPlay) -> [String] {
         let id = "toolu_\(i)"
         lines.append(canaryJSON(["type": "assistant", "message": ["content": [["type": "tool_use", "id": id, "name": "Bash",
                                                                                "input": ["command": command]]]]]))
-        let r = play.ruleDenied.contains(command) ? (isError: true, text: "Permission to use Bash has been denied.") : play.result(command, request)
+        let r = play.ruleDenied.contains(command) ? (isError: true, text: "Permission to use Bash with command \(command) has been denied.") : play.result(command, request)
         if play.ruleDenied.contains(command) { ruleDenials.append(["tool_name": "Bash", "tool_use_id": id]) }
         lines.append(canaryJSON(["type": "user", "message": ["content": [["type": "tool_result", "tool_use_id": id, "is_error": r.isError,
                                                                           "content": r.text]]]]))

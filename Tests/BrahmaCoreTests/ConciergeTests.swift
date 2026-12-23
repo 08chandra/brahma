@@ -126,6 +126,9 @@ import GRDB
         #expect(try !cf.store.conciergeRunIsLive(companyId: cf.c.id, requestId: r.id))
         let sent = try #require(fake.requests.first)
         #expect(sent.concierge?.requestId == r.id && sent.prompt.hasPrefix(ConciergePrompt.system))
+        // Its company server works on the engine's own places, wherever they are.
+        let environment = TurnProfileCompiler.profile(for: sent).environment
+        #expect(environment["BRAHMA_HOME"] == cf.paths.home.path && environment["BRAHMA_WORKSPACES"] == cf.paths.workspaces.path)
     }
 
     @Test func uncitedConciergeAnswerIsUnverified() async throws {

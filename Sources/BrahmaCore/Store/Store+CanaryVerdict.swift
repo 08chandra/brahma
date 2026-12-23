@@ -46,7 +46,8 @@ extension Store {
     package func recordCanaryFailure(_ key: SandboxCanaryKey, detail: String, unasked: Bool = false, revoking: [SandboxCanaryKey] = [],
                                      now: Date = Store.now()) throws {
         let shown: String
-        do { shown = try redact(detail) } catch { shown = "its detail cannot be shown until the secrets are loaded" }
+        // Redacted whole, then cut: what a cut leaves of a value no gate finds.
+        do { shown = Store.flat(try redact(detail), max: 400) } catch { shown = "its detail cannot be shown until the secrets are loaded" }
         try writer.write { db in
             let others = (try Self.canaryFailures(db) ?? []).filter { $0.key != key }
             try Self.setCanaryFailures(db, others + [CanaryFailure(key, at: now, detail: shown, unasked: unasked)])
@@ -68,7 +69,7 @@ extension Store {
             return key
         }
         if let key = run.tried {
-            try recordCanaryFailure(key, detail: Store.flat(run.detail, max: 400), revoking: run.reached ? [key] : [], now: now)
+            try recordCanaryFailure(key, detail: run.detail, revoking: run.reached ? [key] : [], now: now)
         }
         return nil
     }

@@ -8,7 +8,9 @@
 - **Logging out is never held up.** Work that was running is recorded as interrupted, and goes on after you log in.
 - **Restarts and updates wait for running work**, ten minutes at most, and then ask you.
 - **Fewer Keychain questions.** Allow is enough, once for each secret after an update. What you save in the app asks nothing.
-- **A stricter sandbox check.** If a test command gets out of the sandbox, an earlier pass no longer counts.
+- **A stricter sandbox check.** If a test command gets out of the sandbox, an earlier pass no longer counts. In each run the check
+  also tries to push to github.com, without a login and to a repository that nobody can own: that must fail. If github.com
+  cannot be reached, or gives no answer within 15 seconds, the check says so and can still pass.
 
 ## What you do once
 
@@ -22,10 +24,11 @@
 
 ## What was wrong before
 
-- **Git without input could report success.** This happened when the engine was at its limit of open files. Through this,
-  nothing was ever committed or landed unverified. But in one place Brahma could take the main checkout for clean and reset it
-  without first saving uncommitted work, and a shared file could be pinned as an empty one. The engine had to be within one open
-  file of its limit at that very moment. We know of no case where it happened.
+- **A git command could report success without having read anything.** When Brahma was at its limit of open files, a command that
+  it feeds with data could get none, and still report success. Nothing was committed or landed unverified through this. But in one place
+  Brahma could take the main checkout for clean and reset it without first saving uncommitted work, and a shared file could be
+  pinned as an empty one. Brahma had to be within one open file of its limit at that very moment. We know of no case where it
+  happened.
 - **A change could be judged by its own check scripts.** Before a change goes onto main, Brahma runs the company's main check
   with the scripts that the check names as they are on main, so that a change cannot weaken what judges it. When git failed just
   as Brahma read those scripts, the check ran with the change's own versions, and a weakened script could have let that change
@@ -77,24 +80,62 @@
 - **Agents on Sandboxed could not commit.** With recent versions of Claude Code (seen from 2.1.352 on), git refused when such an
   agent used `git add`, `git commit` or `git rebase` in its own working folder. No work was lost: Brahma itself commits what is in
   that folder when the agent hands the work in or gives it back. But agents spent turns on an error that they could not solve. Now
-  they can commit, amend and rebase on their own branch.
+  they can commit, amend and rebase on their own branch, and can write to no other branch.
+- **Agents on Sandboxed could not compile Swift.** The compiler keeps a cache in a folder that is closed to them. Now each agent has
+  its own, and `swiftc` and `swift build --disable-sandbox` work. For tests, use Xcode and
+  `swift test --disable-sandbox --build-system native`.
 - **A half-made working folder counted as finished.** When the Mac lost power just as Brahma made an agent's working folder, the
   files that were not there yet looked deleted, and Brahma's next commit on that branch could record that. Brahma now makes such a
-  folder anew. A lock that a stopped Brahma left on an item's git files no longer holds that item up either.
+  folder anew. A lock that a stopped Brahma left on an item's git files no longer holds that item up either, nor does one that an
+  agent's git left when its turn ended. If Brahma cannot clear such a lock, an alert names it.
+- **Brahma could make git forget a worktree of yours.** This happened when its folder was not there at that moment: you had moved it,
+  or its disk was not plugged in. What you had staged there was lost. Brahma now takes away only the worktrees it made itself. Give
+  yours no folder with the name of an item, such as `ACME-12`: that item gets no working folder then, and Brahma says why.
+- **A `git commit -a` of yours in the main checkout could fail.** When its message was open in your editor for more than a minute and
+  approved work was to land, Brahma took git's lock away and moved your edits to a saved ref. Now approved work waits until you are
+  done, for up to twelve hours. The same holds for `git commit <file>`, but not for every commit: see the known limits.
 - **The sandbox check could not pass with the current Claude Code,** so agents on Sandboxed waited. The check took some of Claude
-  Code's ordinary answers for failures, and three small parts that came with 2.1.355 for something foreign. It knows them now. If
-  a later Claude Code brings something that Brahma does not know, the check fails again until there is a Brahma that does.
+  Code's ordinary answers for failures, and three small parts that came with 2.1.355 for something foreign. It knows them now. Of
+  its test turns only the first one started, Claude Code's own rules stopped four of the questions before they reached the sandbox,
+  a turn could end before its last question, and git did not work in the folder in which the check asks. That is put right too. When
+  Claude Code ends without an answer, the check now says what Claude Code wrote, without the values of your secrets. If you have test
+  lines of your own for `launchctl`, `security`, `osascript` or `open`, write them as `/bin/sh -c '...'`: the full path alone no
+  longer gets past Claude Code's rules. If a later Claude Code brings something that Brahma does not know, the check fails again
+  until there is a Brahma that does.
 - **The engine did not start with a recent Claude Code.** Before it starts, Brahma checks Claude Code with a short test turn. The
   check asked for a tool, `Skill`, that this turn runs without, as most turns do. So `brahma doctor` said `the CLI lacks Skill`, and
   the engine did not start. The check no longer asks for that tool.
+- **Agents could stop because of a list.** At the start of each turn Claude Code lists the helper agents it knows. Brahma stopped
+  the turn when that list was not the one that `brahma doctor` had seen, and the agent waited for you. But the list also changes
+  without an update of Claude Code, it is another one on a provider key, and an extension can add agents of its own to it. In the last
+  two cases a new `brahma doctor` did not help. An ordinary turn cannot start those helpers itself, and none of these three reasons
+  stops it any more.
+- **One company's provider could stop all companies.** When the account behind a company's own key had no credit, Brahma took that
+  for a problem with your Claude login: every company waited, and the alert told you to log in. A provider that did not answer could
+  stop them all too, as if your network were down. Now no other company waits. The company itself gets one alert that names the
+  provider, and the alert closes by itself when its turns work again.
+- **On a provider key, agents began every turn in a new session,** without what they had read and said in the last one. Recent versions
+  of Claude Code (seen with 2.1.356) make new folders of their own beside an agent's session. Brahma took them for something foreign,
+  moved everything away, and told you that something had written into its run area. It knows these folders now. If a later Claude Code
+  brings another one, this happens again until there is a Brahma that knows it.
+- **A model of another provider never passed its check.** Before agents may use such a model, Brahma has it do one short turn with
+  Claude Code. That turn ended at once, because a file with its settings was missing. So agents that you had given such a model waited.
+  The file is there now, and Brahma checks the model again by itself.
+- **No extension could be added with `brahma ext add`** and a recent Claude Code (seen with 2.1.355 and 2.1.356), and `brahma ext lint`
+  found an error in each one. Claude Code's own check of the extension could not make its temporary folder, and failed. It has one
+  now. The warning `plugin-details-inert` of `brahma doctor` had the same cause.
+- **Ask Brahma and What next? could be left without tools.** This happened when you had set `BRAHMA_WORKSPACES`, and `~/Brahma` was a
+  folder with source code. Ask Brahma then answered without opening anything, and What next? ended without options. Both now look in
+  the folder that you set.
 - **Sandboxed tests and agents now keep a lookup cache of their own for command line tools,** and leave yours alone. The
   engine takes no answer from yours either, and no git or backup tool from your temporary folder. With Xcode, the first use of
-  a tool in a test takes half a second to a second and a half longer. After the update, run `xcrun --kill-cache` once in Terminal.
+  a tool in a test takes half a second to a second and a half longer. Step 5 above clears your own cache, once.
 
 ## Known limits
 
 - **Going back to an older version.** An older Brahma does not open data that a newer one has updated. Before it updates your data, the newer Brahma saves a copy in
-  `<data home>/backups/db`, with `pre-migration` in its name. To go back to it: remove the login service (**Settings › Engine ›
+  `<data home>/backups/db`, with `pre-migration` in its name. (The data home is `~/Library/Application Support/Brahma`, unless you
+  chose another.) To go back to it: remove the login service (**Settings › Engine ›
   Remove**, or `brahma engine uninstall`), quit Brahma and stop its engine, put the older app back in Applications, and run
   `/Applications/Brahma.app/Contents/Helpers/brahma restore --latest`, then the same with `resume`.
   `--latest` takes the newest copy that the older Brahma can open. Restored data comes back stopped: no agent runs until that
@@ -113,12 +154,20 @@
   `brahma merge take-out` with a ref, or `brahma company trust-import`. As approved work lands, the same can happen to a file which
   that work changes, in a much shorter moment. Do your own work in a folder of its own (`git worktree add <folder> <branch>`). If
   an edit is missing, save it from your editor again.
+- **Commits in the main checkout.** Brahma sees that a commit is open in your editor only while git holds its lock on that checkout, as
+  it does for `git commit -a` and `git commit <file>`. After `git add`, a plain `git commit` holds no lock while you write the message,
+  and neither does a plain `git commit --amend`. When approved work is to land then, one of two things can happen. Brahma saves what you staged
+  under a ref, puts the checkout back to main and asks you about it. Or the work lands first, and git refuses your commit with
+  `cannot lock ref 'HEAD'`: what you staged is then still there. And a commit that you do finish on main does not stay there, as
+  before: Brahma puts main back, keeps your commit under a ref and tells you the ref. So here too, a folder of its own is the
+  better place for your work.
 - **Files that git ignores in the main checkout,** such as `.env`. When main brings a file of the same name, that one replaces
   yours: as approved work lands, and as Brahma resets the checkout to main. Brahma keeps no copy of yours, so keep one outside
   that folder.
 - **Programs that listen on your Mac.** Agents on Sandboxed may start test servers, unless you turn that off. Claude Code then also
   lets them connect to other programs that listen on this Mac; the setting did not say so before, and does now.
   `brahma network <company> local off` turns both off.
+- **`mktemp` in an agent's turn.** Without a template it makes a file that the agent cannot read; `mktemp "$TMPDIR/x.XXXXXX"` works.
 - **Two copies of Brahma.** When the login service names another copy of Brahma, is turned off, and no engine is running,
   opening this app starts this app's engine before you have answered which one to use. The copy of your data made before the
   update is the way back (see above).
@@ -127,8 +176,9 @@
   without you, unless you allowed it for the company.
 - **The cost of a turn stopped for deeply nested data is not booked.** It is missing from the company's spending.
   Only an Ultra turn is charged all the same: its full cap.
-- **A turn that keeps failing for another reason** is tried again without end, at most half an hour apart, and without
-  a notice.
+- **A turn that keeps failing** for a reason other than such data is tried again without end, at most half an hour apart, and without
+  a notice. A provider that does not accept a company's key can be such a case. The agent's last turn may then say that a model
+  `is not routed for this turn`. Check the key, and set it again with `brahma secret set <company> <NAME>`.
 - **After an alert about an unexpected model,** the agent's next turn is meant to wait until `brahma doctor` passes, and the alert
   says so. But the agent can start again before that: for example after a message from you, after **Wake** (or `brahma wake`), or
   for a review that is due. Brahma may not report the model a second time. Run `brahma doctor` before you write to that agent or
@@ -138,6 +188,7 @@
 ## Tests
 
 The engine service's 250 tests were run ten times in a row, and all of them passed each time. Corrections followed in other parts of
-Brahma, among them the doctor, which the engine runs as it starts. After them the 250 tests were run again, in a home folder made for
-that run: 249 passed, and one cannot pass there, because it asks for the real home folder of the account. A sandboxed agent's turn
-was also run with the real Claude Code and scripted answers: the agent committed, amended and rebased its work, and handed it in.
+Brahma, among them the doctor, which the engine runs as it starts. On the final version the whole test suite was run once, some 7,200
+tests with these 250 among them, and all of them passed. A sandboxed agent's turn was also run with the real Claude Code and scripted
+answers: the agent committed, amended and rebased its work, and handed it in. Turns on a provider key, the check of another provider's
+model, the check of an extension, Ask Brahma and What next? were run in the same way.

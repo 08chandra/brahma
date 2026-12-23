@@ -171,6 +171,20 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
         #expect(try await plain.run(try PluginFixture()).taint == nil)
     }
 
+    /// The owner's trial of an extension that brings an agent of its own runs.
+    @Test func tryOfAnExtensionWithItsOwnAgent() async throws {
+        let w = try TryWorld()
+        let builtins = ["claude", "Explore", "general-purpose", "Plan", "statusline-setup"], session = "try-session"
+        try w.store.saveProbe(DoctorReport(cliVersion: "2.1.312", items: [], checkedAt: w.world.clock.now, builtinAgents: builtins))
+        w.world.fake.defaultScript = FakeTurnRunner.Script(events: [
+            .initialized(sessionId: session, model: "haiku"),
+            .initInfo(InitInfo(sessionId: session, model: "haiku", tools: ["Bash", "Skill"], agents: builtins + ["demo:helper"])),
+            .result(TurnResult(isError: false, subtype: "success", text: "ok", costUSD: 0.01, apiErrorStatus: nil, sessionId: session)),
+        ])
+        let result = try await w.run(try PluginFixture(files: ["agents/helper.md": PluginFixture.agentMD(name: "helper")]))
+        #expect(result.outcome == "succeeded", "\(ExtensionTry.summary(result))")
+    }
+
     @Test func tryMountsDevCopyReadOnly() async throws {
         let w = try TryWorld()
         // An extension the role already mounts stays mounted next to the dev copy.

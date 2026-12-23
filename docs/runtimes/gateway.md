@@ -240,6 +240,13 @@ brahma settings pacing conservative|standard|full
   `unavailable` (with the failed steps and scores), its provider has no cap or reached one, or (on `api-key`) no Anthropic cap
   is set.
 
+## When a provider fails
+
+A turn that fails at its provider never puts the engine on hold: companies on your own login, or on another provider, go on. The
+turn is tried again. When an agent's turns fail in a row because the provider does not answer (3 turns), or because the account
+there has no credit (2 turns), the company gets one alert that names the provider. The alert closes by itself when a turn of that
+company on that provider works again.
+
 ## What each refusal means
 
 Gateway refusals end the turn at once (most are HTTP 400, which `claude` does not retry) and appear in the engine log as

@@ -28,6 +28,18 @@ public struct SandboxCanaryGate: Sendable {
     }
 }
 
+extension SandboxCanary {
+    /// The canary on the owner's Mac, as the engine, `brahma canary run` and `brahma doctor` make it: with the Store's sandbox and
+    /// baseline, and the Store's redactor, without which none of them could say what the CLI wrote.
+    package static func owners(store: Store, paths: BrahmaPaths, environment: SandboxEnvironment? = nil, sandbox: (any SandboxedRunner)? = nil,
+                               hookExecutable: String, holdClaudeUpdates: @escaping @Sendable () -> Bool) -> SandboxCanary {
+        SandboxCanary(environment: environment ?? SandboxEnvironment.engine(paths: paths),
+                      sandbox: sandbox ?? Orchestrator.ownerSandboxRunner(store: store, paths: paths), hookExecutable: hookExecutable,
+                      baseline: Orchestrator.ownerSandboxBaseline(store: store, paths: paths), cleanup: .live,
+                      holdClaudeUpdates: holdClaudeUpdates, redact: { store.redactedForDisplay($0, cutAtStart: $1) })
+    }
+}
+
 /// A sandboxed turn that did not start because no canary passed for its key: nothing ran, the agent is ready again.
 struct SandboxNotVerified: Error, CustomStringConvertible {
     var key: SandboxCanaryKey
@@ -551,13 +563,14 @@ extension Orchestrator {
         }
         var bad = run.items.filter { $0.status != .pass }.map { "\($0.name): \($0.detail)" }
         if run.verified != key, !run.items.isEmpty { bad.append("canary shape differs from the turn's (nothing recorded)") }
-        let detail = bad.isEmpty ? "the canary reported nothing" : bad.joined(separator: "; ")
+        // Redacted whole, before the alert below cuts it.
+        let detail = store.redactedForDisplay(bad.isEmpty ? "the canary reported nothing" : bad.joined(separator: "; ")) ?? CanaryReport.withheld
         log("sandbox canary did not pass: \(detail)")
         // Shown first as it is, in case it cannot be recorded; then as the Store has it.
         gauges.set(canary: .init(passed: false, detail: "the last check failed", at: now))
         // A probe that got through says the sandbox does not hold for the key asked for and for the one the run had.
         let revoking = run.reached ? [key] + (run.tried.map { $0 == key ? [] : [$0] } ?? []) : []
-        attempt { try store.recordCanaryFailure(key, detail: Store.flat(detail, max: 400), unasked: unasked, revoking: revoking, now: now) }
+        attempt { try store.recordCanaryFailure(key, detail: detail, unasked: unasked, revoking: revoking, now: now) }
         showCanaryVerdict()
         attempt { try MeasureRecorder.recordCanary(store: store, passed: false, now: now) }
         attempt {

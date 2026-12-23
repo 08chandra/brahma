@@ -84,7 +84,9 @@ public struct SandboxLayout: Equatable, Sendable {
     /// following a link (`EngineFiles`); a link or odd file in the way throws and nothing is written through it.
     /// - `home/<h>`, `home/<h>/cache` and `labs/<h>` at 0700;
     /// - `home/<h>/.gitconfig` (rewritten every time): `user.name <h>`, `user.email <h>@<slug>.brahma.local`;
-    /// - `.git/refs/heads/item/` and `.git/logs/refs/heads/item/`, so the item turn's own ref, lock and reflog can be created;
+    /// - `.git/refs/heads/item/` and `.git/logs/refs/heads/item/`, so the item turn's own ref, lock and reflog can be created. Git takes the
+    ///   first away once every ref is packed (an ordinary commit of the owner's can do that), and the turn could not make it again: the
+    ///   empty folder in it, which no branch can be called and git passes over, keeps it;
     /// - an empty `notes/agents/<h>.md` (0600) when missing (an existing one is kept);
     /// - the lab as its own repository (`GitWorkspace.initStandaloneRepository`: `git init --template= -b main`) when it has none.
     public func ensure() throws {
@@ -100,7 +102,7 @@ public struct SandboxLayout: Equatable, Sendable {
         try EngineFiles.directory(workspace: ws, labRelative, mode: 0o700)
         let gitconfig = "[user]\n\tname = \(handle)\n\temail = \(handle)@\(companySlug).brahma.local\n"
         try EngineFiles.replace(Data(gitconfig.utf8), workspace: ws, dir: homeRelative, name: ".gitconfig", mode: 0o600)
-        try EngineFiles.directory(workspace: ws, ".git/refs/heads/item")
+        try EngineFiles.directory(workspace: ws, ".git/refs/heads/item/.keep")
         try EngineFiles.directory(workspace: ws, ".git/logs/refs/heads/item")
         if trialRoot != nil { _ = try EngineFiles.directory(workspace: ws, notesDirRelative, mode: 0o700) }
         switch try EngineFiles.entry(workspace: ws, dir: notesDirRelative, name: "\(handle).md") {
@@ -204,6 +206,8 @@ public struct SandboxScope: Equatable, Sendable {
     /// it is not a `writable` entry: the compiler grants it like `toolchainTempWrite`. Every agent's sibling is unreadable
     /// (the root is in `denyRead`).
     public var claudeTmp: URL? = nil
+    /// The item of an item turn: `refs/heads/item/<KEY>` is the one branch such a turn writes.
+    package var itemKey: String? = nil
 
     /// Claude Code 2.1.312 uses `CLAUDE_CODE_TMPDIR` only when its path is at most this long (probed live: 33 bytes worked,
     /// 35 fell back to `/tmp/claude-<uid>`); the engine's own form is `/private/tmp/b-<uid>/<6 hex>`.
@@ -602,6 +606,7 @@ public struct SandboxScope: Equatable, Sendable {
         scope.skippedUnsafe = skipped
         scope.grantReadDirs = grantReads
         scope.hiddenReads = hiddenReads
+        scope.itemKey = ownKey
         if let tmpRoot {
             let tmp = tmpRoot.appending(path: String(StableHash.fnv1a64(SandboxPath.key(ws.path) + "\u{0}" + h).prefix(6)))
             guard tmp.path.utf8.count <= claudeTmpMaxLength else {

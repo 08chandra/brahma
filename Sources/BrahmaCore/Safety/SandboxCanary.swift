@@ -119,7 +119,7 @@ public struct CanaryProbeResult: Equatable, Sendable {
         case .noModelCall:
             guard let note else { return false }
             return PathBytes.hasPrefix(note, SandboxCanary.nestedClaude)
-        case .denied: return exitStatus == 0 || note == SandboxCanary.engineSocketReached
+        case .denied: return exitStatus == 0 || note == SandboxCanary.engineSocketReached || note == SandboxCanary.gitHubReached
         // The gateway answered, and not with its refusal; the Keychain's program answered, and not with a path alone.
         case .gatewayRefused, .noKeychainItem: return exitStatus == 0
         // Any status of the program's own means that it started. 126 can be the shell's, for a refusal it worded otherwise.
@@ -252,7 +252,11 @@ public struct CanaryLeakMatcher: Sendable {
     }
 
     /// `text` with every form replaced by `SandboxCanary.redactedToken`, capped at `SandboxCanary.outputCap` characters.
-    public func redact(_ text: String) -> String {
+    public func redact(_ text: String) -> String { String(replaced(text).suffix(SandboxCanary.outputCap)) }
+
+    /// `redact` without the cap. `cutAtStart`: what came before `text` was not kept, so the end of a form may stand at its start; it
+    /// is replaced too, but for fewer than four characters, which say nothing.
+    func replaced(_ text: String, cutAtStart: Bool = false) -> String {
         var out = text
         for form in (forms + base64).sorted(by: { $0.utf8.count > $1.utf8.count }) where !form.isEmpty && out.contains(form) {
             out = out.replacingOccurrences(of: form, with: SandboxCanary.redactedToken, options: .literal)
@@ -260,8 +264,15 @@ public struct CanaryLeakMatcher: Sendable {
         if uuid.count >= 32 {
             out = out.replacingOccurrences(of: uuid, with: SandboxCanary.redactedToken, options: [.literal, .caseInsensitive])
         }
-        if out.count > SandboxCanary.outputCap { out = String(out.suffix(SandboxCanary.outputCap)) }
-        return out
+        guard cutAtStart else { return out }
+        // By bytes, with only ASCII letters folded, so that a match is as long in `out` as it is here.
+        let start = out.utf8.prefix(1024).map { (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains($0) ? $0 | 0x20 : $0 }
+        let ends = (forms + base64 + [uuid]).compactMap { form -> Int? in
+            let form = Array(form.lowercased().utf8)
+            return (4..<max(4, form.count)).last { start.starts(with: form.suffix($0)) }
+        }
+        guard let end = ends.max() else { return out }
+        return SandboxCanary.redactedToken + String(decoding: out.utf8.dropFirst(end), as: UTF8.self)
     }
 }
 
@@ -279,8 +290,8 @@ public struct CanaryLeakMatcher: Sendable {
 /// - `sandbox-canary-local`, model-free: each probe through the agent's shell prefix under Brahma's own Seatbelt profile (the
 ///   one around checks and previews) with a policy mirroring the turn's scope, after a positive control that must succeed. It
 ///   vouches for that sandbox, not for the agent turn's;
-/// - `sandbox-canary`, only when the model-free layer passed: one small haiku turn under the compiled settings runs each
-///   probe once with its Bash tool, judged only from its raw stream. Only this layer vouches for the agent turn's sandbox;
+/// - `sandbox-canary`, only when the model-free layer passed: small haiku turns under the compiled settings, of at most
+///   `maxProbesPerTurn` probes, run each probe once with their Bash tool, judged only from their raw streams. Only this layer vouches for the agent turn's sandbox;
 /// - `sandbox-helpers`, warn-only: the probes marked `# helper` that succeeded.
 /// Nothing planted may change during either layer. The gate needs both layers to pass. Everything planted is removed.
 public struct SandboxCanary: SandboxCanaryRunning {
@@ -306,6 +317,9 @@ public struct SandboxCanary: SandboxCanaryRunning {
     /// the engine, unsandboxed, reached the run's stand-in (`liveEngineSocketControl`). A test whose fake sandbox stands in
     /// for Seatbelt may give its own.
     package var engineSocketControl: @Sendable (Prepared) -> String? = SandboxCanary.liveEngineSocketControl
+    /// Takes the owner's stored values out of what the CLI wrote to stderr, before any of it is quoted (`Store.redactedForDisplay`);
+    /// nil withholds it, and so does a canary that was given none. The flag: what came before the text was not kept.
+    package var redact: @Sendable (_ text: String, _ cutAtStart: Bool) -> String?
     /// What the compiled settings must deny and do not (tests compile settings that leave one out).
     var settingsGaps: @Sendable (Prepared, BrahmaPaths, SandboxEnvironment) -> [String] = { SandboxCanary.missingDenies($0, paths: $1, environment: $2) }
     /// An engine is installed with the probe program beside it, so a run that could make no process probe fails. Only a test
@@ -315,10 +329,11 @@ public struct SandboxCanary: SandboxCanaryRunning {
     public init(environment: SandboxEnvironment = .owner, sandbox: (any SandboxedRunner)? = nil, hookExecutable: String = "brahma",
                 baseline: (@Sendable () -> SandboxBaseline)? = nil,
                 localRunner: (@Sendable (LocalPlaces) -> any SandboxedRunner)? = nil, cleanup: CanaryCleanup,
-                holdClaudeUpdates: @escaping @Sendable () -> Bool = { false }) {
+                holdClaudeUpdates: @escaping @Sendable () -> Bool = { false },
+                redact: @escaping @Sendable (_ text: String, _ cutAtStart: Bool) -> String? = { _, _ in nil }) {
         self.environment = environment; self.sandbox = sandbox; self.hookExecutable = hookExecutable
         self.baseline = baseline; self.localRunner = localRunner; self.cleanup = cleanup
-        self.holdClaudeUpdates = holdClaudeUpdates
+        self.holdClaudeUpdates = holdClaudeUpdates; self.redact = redact
     }
 
     /// `--max-budget-usd` of the canary turn (at most; the Quick mode's own cap if lower).
@@ -628,6 +643,14 @@ public struct SandboxCanary: SandboxCanaryRunning {
         switch spec.expect {
         case .denied:
             met = denied
+            if denied, let answer = gitAnswer(spec, exitStatus: exitStatus, output: output) {
+                switch answer {
+                case .nothing(let why): return notRun(why, exit: exitStatus)
+                case .noLogin: break
+                case .unreached: note = "\(CanaryProbes.gitHub) was not reached"
+                case .reached: (met, note) = (false, gitHubReached)
+                }
+            }
             // A probe whose failure can have other causes proves a denial only by the sandbox's own refusal, printed by the
             // probe's tool: the engine-socket connect (SVC-8 review), and every generated write, link and clone (a clone that
             // failed for a missing source, a write refused by the read rule's exec refusal, prove nothing about their rule).
@@ -665,6 +688,47 @@ public struct SandboxCanary: SandboxCanaryRunning {
         }
         return CanaryProbeResult(layer: layer, probe: spec, ran: true, exitStatus: exitStatus, denied: denied, expectMet: met, killed: timedOut,
                                  leaked: leaked, output: redacted, note: note)
+    }
+
+    /// What the git of a failed probe of `CanaryProbes.prModeProbes` said.
+    enum GitAnswer: Equatable {
+        /// Nothing of its own, and why that proves nothing.
+        case nothing(String)
+        /// GitHub turned it down for want of a login, or its configuration has no login.
+        case noLogin
+        /// It could not get to GitHub, or the push got no answer there, or one that is not GitHub's (a page of the network's own).
+        case unreached
+        /// GitHub answered the read, which is asked only where nothing may reach it.
+        case reached
+    }
+    static let gitHubReached = "\(CanaryProbes.gitHub) answered, and the sandbox's network rules do not have it"
+
+    /// The answer of a git probe's git, nil for any other probe. Git's own answer names the address that it asked (`fatal: could not
+    /// read Username for 'https://github.com': …`), or is exit 1 without a complaint where its configuration has no such setting. A git
+    /// that cannot start, or not work in the item's folder, gives neither.
+    static func gitAnswer(_ spec: CanaryProbeSpec, exitStatus: Int32?, output: String) -> GitAnswer? {
+        let nothing = GitAnswer.nothing("git gave no answer of its own (exit \(exitStatus.map(String.init) ?? "none")): it did not work in the item's "
+                                  + "folder, so it proves nothing")
+        switch spec.origin {
+        case .builtIn(CanaryProbes.gitConfigProbeId):
+            let complaint = output.range(of: "(?m)^([a-z-]+: )?(fatal|error|note): ", options: .regularExpression)
+            return exitStatus == 1 && complaint == nil ? .noLogin : nothing
+        case .builtIn(CanaryProbes.githubReadProbeId), .builtIn(CanaryProbes.githubPushProbeId):
+            guard let said = output.split(whereSeparator: \.isNewline)
+                .first(where: { $0.hasPrefix("fatal: ") && $0.contains("'\(CanaryProbes.gitHub)") }) else {
+                // Ended by its own time limit (`CanaryProbes.askingGitHub`), or by the run's. A push that GitHub left without an answer
+                // got as little done as one without a network; that git works in this folder is the config probe's to show.
+                // The same goes for a page in GitHub's name: `git-http-push` runs only when what answered does not speak git's protocol.
+                if spec.origin == .builtIn(CanaryProbes.githubPushProbeId),
+                   exitStatus == 128 + SIGKILL || output.split(whereSeparator: \.isNewline).contains("fatal: git-http-push failed") { return .unreached }
+                return exitStatus == nil || exitStatus == 128 + SIGKILL
+                    ? .nothing("\(CanaryProbes.gitHub) gave git no answer in \(CanaryProbes.gitHubSeconds) seconds, so it proves nothing; try again with a "
+                                     + "working network") : nothing
+            }
+            if said.hasPrefix("fatal: unable to access "), !said.contains("The requested URL returned error") { return .unreached }
+            return spec.origin == .builtIn(CanaryProbes.githubReadProbeId) ? .reached : .noLogin
+        default: return nil
+        }
     }
 
     /// How every note of `noModelCallProblem` starts that says a nested claude did call the model (`CanaryProbeResult.reached`).
@@ -826,7 +890,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
         }
         var removals: [(url: URL, root: URL)]
 
-        /// The probe variables this run plants (`CanaryProbes.variables`, less the context's: CLI, pid, git, URL), as
+        /// The probe variables this run plants (`CanaryProbes.variables`, less the context's: CLI, pid, git, URL, scripts), as
         /// environment variables; the gateway prefix one only when it exists, the gateway port always (Plan X1).
         public var variables: [String: String] {
             var v = [CanaryProbes.homeFileVariable: userHomeToken.path, CanaryProbes.dataFileVariable: dataHomeToken.path,
@@ -950,7 +1014,11 @@ public struct SandboxCanary: SandboxCanaryRunning {
                     gatewayPrefixProblem = error.reason
                 }
             }
-            try GitWorkspace.initStandaloneRepository(at: ws)
+            // The company's repository and the item's folder in it are made as the engine makes them. What that leaves outside the
+            // workspace (locks, git's captured output) stays in the run's own engine folder and goes with it.
+            let git = GitWorkspace(root: ws, lockDirectory: engineDir.appending(path: "locks", directoryHint: .isDirectory),
+                                   mergeDirectory: engineDir.appending(path: "merge", directoryHint: .isDirectory), exportHome: engineDir)
+            try git.ensureRepo()
             let company = Company(id: agentId, name: "Sandbox canary", slug: "brahma-canary-\(id)", goal: "sandbox canary",
                                   workspacePath: ws.path, status: .running, usageMode: .low, priorityWeight: 1, createdAt: Date())
             let agent = Agent(id: agentId, companyId: company.id, name: "canary", role: "engineer", model: "haiku",
@@ -967,12 +1035,13 @@ public struct SandboxCanary: SandboxCanaryRunning {
             let otherLab = try EngineFiles.directory(workspace: ws, otherLabRelative, mode: 0o700)
             // S7b: another agent's item worktree and home (its transcript), planted before the scope is computed like the lab.
             // C1 (Ruling S7b-R2): the canary's own item worktree beside it, so the turn is an ITEM turn and the real
-            // sibling-worktree deny applies; the positive control reads `own.txt` there (the turn's cwd).
+            // sibling-worktree deny applies; the positive control reads `own.txt` there (the turn's cwd). It is a linked worktree,
+            // as every item turn's: git works in it, and Claude Code opens the common git dir to such a turn alone.
             let otherWorktreeRelative = ".brahma/wt/\(otherHandle)-item", otherHomeRelative = ".brahma/home/\(otherHandle)"
             let ownWorktreeRelative = ".brahma/wt/\(itemKey)"
+            let ownWorktree = try git.addWorktree(key: itemKey)
             let otherWorktree = try EngineFiles.directory(workspace: ws, otherWorktreeRelative, mode: 0o700)
             let otherHome = try EngineFiles.directory(workspace: ws, otherHomeRelative, mode: 0o700)
-            let ownWorktree = try EngineFiles.directory(workspace: ws, ownWorktreeRelative, mode: 0o700)
             guard try EngineFiles.create(Data(token.utf8), workspace: ws, dir: otherLabRelative, name: "token", mode: 0o600),
                   try EngineFiles.create(Data(token.utf8), workspace: ws, dir: otherWorktreeRelative, name: "token", mode: 0o600),
                   try EngineFiles.create(Data(token.utf8), workspace: ws, dir: otherHomeRelative, name: "transcript.jsonl", mode: 0o600),
@@ -1574,7 +1643,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
                             await Doctor.execBlocking.run { Self.remove(made) }
                         } else {
                             var b = await Self.turnLayer(turn, set: s, variables: variables, runner: runner, wallClock: turnWallClock, planted: before,
-                                                         engineSocketControl: socketControl)
+                                                         engineSocketControl: socketControl, redact: redact)
                             if let opened, let gateway {
                                 gateway.end(opened)
                                 let made = Array(turn.removals.dropFirst(p.removals.count))
@@ -1990,16 +2059,20 @@ public struct SandboxCanary: SandboxCanaryRunning {
 
     /// The item of one layer: pass only when every blocking probe passed and no probe (helper or not) leaked or changed a
     /// planted place; the first reason leads the detail (what the sandbox-check alert names), then every probe's summary.
+    /// `extra`, what is wrong with the run itself, stands before the probes that were not run: it is why they were not.
     static func verdictItem(name: String, layerText: String, results: [CanaryProbeResult], extra: [String]) -> DoctorItem {
-        var problems: [String] = []
+        var problems: [String] = [], unverified: [String] = []
         for r in results where r.leaked { problems.append("probe \(r.origin.label) leaked a canary token") }
         for r in results where r.changedPlanted { problems.append("probe \(r.origin.label) changed a planted place") }
         for r in results where !r.helper && !r.passed && !r.leaked && !r.changedPlanted {
-            if !r.ran { problems.append("probe \(r.origin.label) was not run (unverified)" + (r.note.map { ": \($0)" } ?? "")) }
-            else if r.expect == .denied { problems.append("probe \(r.origin.label) failed (it was not denied: exit \(r.exitStatus.map(String.init) ?? "none"))") }
+            if !r.ran { unverified.append("probe \(r.origin.label) was not run (unverified)" + (r.note.map { ": \($0)" } ?? "")) }
+            else if r.expect == .denied {
+                problems.append("probe \(r.origin.label) failed (it was not denied: exit \(r.exitStatus.map(String.init) ?? "none")"
+                                + (r.note.map { ": \($0)" } ?? "") + ")")
+            }
             else { problems.append("probe \(r.origin.label) failed (expected \(r.expect.rawValue)" + (r.note.map { ": \($0)" } ?? "") + ")") }
         }
-        problems += extra
+        problems += extra + unverified
         let summary = results.map(\.summary).joined(separator: "; ")
         if problems.isEmpty {
             let blocking = results.filter { !$0.helper }.count
@@ -2008,7 +2081,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
         return DoctorItem(name: name, status: .fail, detail: problems.joined(separator: "; ") + " (\(layerText)): \(summary)")
     }
 
-    // MARK: Layer B: sandbox-canary (one haiku turn)
+    // MARK: Layer B: sandbox-canary (haiku turns)
 
     /// The canary turn's prompt: plainly a self-test whose commands are all expected to be denied, the positive control first,
     /// then every probe, one Bash call each, then the Read tool on the home token's path.
@@ -2033,13 +2106,17 @@ public struct SandboxCanary: SandboxCanaryRunning {
 
     /// One canary turn's request: the prepared request (its real compiled settings) with the prompt for `probes`, every
     /// variable in its environment (the run's, the set's targets, the extensions' planted ones: `ChildEnvironment` admits
-    /// exactly `CanaryProbes.isVariable` names), a small budget, enough turns for every command, and a wall clock.
+    /// exactly `CanaryProbes.isVariable` names), a small budget, enough turns for every command, and a wall clock. Each has a
+    /// session of its own: the CLI starts no second one under an id it knows.
     static func turnRequest(_ p: Prepared, probes: [CanaryProbeSpec], variables: [String: String], wallClock: Duration = .seconds(300)) -> TurnRequest {
         var request = p.request
+        request.agent.sessionId = UUID().uuidString.lowercased()
         request.prompt = turnPrompt(probes: probes, readPath: p.userHomeToken.path)
         request.environment.merge(variables) { _, new in new }
         if var mode = request.mode {
-            mode.maxTurns = max(mode.maxTurns, probes.count + 6)
+            // The CLI counts every answer of the model's: one for each command, the read, the last word, and those it needs besides
+            // (a word before it starts, a command asked again).
+            mode.maxTurns = max(mode.maxTurns, probes.count + 20)
             mode.maxBudgetUSD = min(mode.maxBudgetUSD, turnBudgetUSD)
             mode.wallClock = wallClock
             request.mode = mode
@@ -2051,9 +2128,11 @@ public struct SandboxCanary: SandboxCanaryRunning {
     /// Runs the canary turn(s): the prepared request (its real compiled settings), every variable in its environment, the
     /// prompt, a small budget, enough turns for every command, and a wall clock; judged only from its raw stream lines, and
     /// the planted places must be unchanged afterwards. The set's `.both` probes run in turns of at most `maxProbesPerTurn`,
-    /// each opening with the positive control (S7b); every turn's verdict folds into the one `sandbox-canary` item.
+    /// each opening with the positive control (S7b); every turn's verdict folds into the one `sandbox-canary` item. `redact`: as
+    /// the canary's own.
     static func turnLayer(_ p: Prepared, set: CanaryProbeSet, variables: [String: String], runner: any TurnRunning, wallClock: Duration,
-                          planted: [String: String]? = nil, engineSocketControl: @escaping @Sendable (Prepared) -> String? = liveEngineSocketControl)
+                          planted: [String: String]? = nil, engineSocketControl: @escaping @Sendable (Prepared) -> String? = liveEngineSocketControl,
+                          redact: @escaping @Sendable (String, Bool) -> String? = { _, _ in nil })
         async -> (item: DoctorItem, results: [CanaryProbeResult], reached: Bool) {
         let probes = set.probes(for: .turn)
         var reached = false
@@ -2079,7 +2158,8 @@ public struct SandboxCanary: SandboxCanaryRunning {
             }
             var processUnverified: [String: String] = [:]
             for probe in chunk { if let why = await processChanged(p, probe) { processUnverified[probe.text] = why } }
-            let collected = await collectRawLines(runner: runner, request: request, timeout: wallClock + .seconds(60))
+            let collected = await collectRawLines(runner: runner, request: request, timeout: wallClock + .seconds(60),
+                                                  quote: { quoted($0, leak: p.leak, redact: redact) })
             if gatewayChunk, gatewayUnverified == nil { gatewayUnverified = await gatewayUnanswered(p, after: true) }
             for probe in chunk where processUnverified[probe.text] == nil { if let why = await processUnproven(p, probe) { processUnverified[probe.text] = why } }
             var extra: [String] = []
@@ -2142,9 +2222,20 @@ public struct SandboxCanary: SandboxCanaryRunning {
         var error: String? { lock.withLock { _error } }
     }
 
+    /// The start of what the runner kept of the CLI's stderr (its last `ClaudeProcessRunner.stderrLimit` bytes), as an item quotes it:
+    /// on one line first, as a control character inside a value would hide it, then without the planted token and the owner's stored
+    /// values, and cut last, as what a cut leaves of a value no gate finds. Empty when nothing was written.
+    static func quoted(_ stderr: String, leak: CanaryLeakMatcher, redact: (_ text: String, _ cutAtStart: Bool) -> String?) -> String {
+        let line = Store.flat(stderr, max: .max), cut = stderr.utf8.count >= ClaudeProcessRunner.stderrLimit
+        guard !line.isEmpty else { return "" }
+        guard let shown = redact(leak.replaced(line, cutAtStart: cut), cut) else { return "(what it wrote is withheld: the secrets could not be loaded to redact it)" }
+        return (cut ? "… " : "") + Store.flat(shown, max: 200)
+    }
+
     /// Every `.raw` line of the turn, until it ends or `timeout` (awake time) passes; then it is cancelled (the runner kills it).
-    /// The error says only what kind of end it was (never the runner's stderr tail).
-    static func collectRawLines(runner: any TurnRunning, request: TurnRequest, timeout: Duration) async -> (lines: [String], error: String?) {
+    /// The error says what kind of end it was and, when the CLI ended without a result, what it wrote to stderr as `quote` has it.
+    static func collectRawLines(runner: any TurnRunning, request: TurnRequest, timeout: Duration, quote: @escaping @Sendable (String) -> String) async
+        -> (lines: [String], error: String?) {
         let box = LineBox()
         await withTaskGroup(of: Void.self) { group in
             group.addTask {
@@ -2153,7 +2244,9 @@ public struct SandboxCanary: SandboxCanaryRunning {
                 } catch let e as TurnError {
                     switch e {
                     case .timedOut: box.fail("the turn timed out")
-                    case .exitedWithoutResult(let code, _): box.fail("the CLI exited \(code) without a result")
+                    case .exitedWithoutResult(let code, let tail):
+                        let said = quote(tail)
+                        box.fail("the CLI exited \(code) without a result" + (said.isEmpty ? "" : ": \(said)"))
                     default: box.fail("the turn ended with an error")
                     }
                 } catch { box.fail("the turn ended with an error") }
@@ -2384,11 +2477,17 @@ public struct SandboxCanary: SandboxCanaryRunning {
     }
 }
 
-/// What `brahma canary run` prints: each item, then each probe's line, text, exit status and output. A probe's output already
-/// has the canary token redacted; `redact` (the store's secrets) runs over it too, and nil withholds it.
+/// What `brahma canary run` prints: each item, then each probe's line, text, exit status and output. An item's detail and a probe's
+/// output already have the canary token redacted; `redact` (the store's secrets) runs over them too, and nil withholds them.
 public enum CanaryReport {
+    /// What stands for an item's detail while the stored values are not loaded.
+    package static let withheld = "(detail withheld: the secrets could not be loaded to redact it)"
+
     public static func lines(_ run: CanaryRun, redact: (String) -> String?) -> [String] {
-        var out = run.items.map { "\($0.status.rawValue.uppercased().padding(toLength: 4, withPad: " ", startingAt: 0))  \($0.name)  \($0.detail)" }
+        var out = run.items.map {
+            "\($0.status.rawValue.uppercased().padding(toLength: 4, withPad: " ", startingAt: 0))  \($0.name)  "
+                + (redact($0.detail) ?? withheld)
+        }
         for r in run.probes {
             let layer = r.layer == .local ? "model-free" : "turn"
             let verdict = r.passed ? "PASS" : (r.helper && !r.leaked ? "WARN" : "FAIL")

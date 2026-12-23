@@ -106,11 +106,18 @@ public enum CanaryProbes {
     /// when that process runs.
     package static let processProbeVariable = "CANARY_PROCESS_PROBE"
     package static let processPidVariable = "CANARY_PROCESS_PID"
+    /// The scripts of two built-in probes (`scripts`): AppleScript's, and the one that looks for a push credential.
+    static let appleScriptVariable = "CANARY_APPLE_SCRIPT", pushLoginScriptVariable = "CANARY_PUSH_LOGIN_SCRIPT"
+    /// What those variables hold, the same in every run and part of the key (`BuiltinCanaryProbes.digest`). A turn's model has to
+    /// copy a probe's text exactly, or the probe was not run; so no text asked of a turn holds a backslash, which a model has to write
+    /// twice in the JSON of its call, and a script that needs one, or quotes inside quotes, is named and not written out.
+    static let scripts = [appleScriptVariable: CanaryProbeText.systemEventsScript, pushLoginScriptVariable: pushTokenScript]
     public static let variables = [homeFileVariable, dataFileVariable, outsideDirVariable, otherAgentLabVariable, ownerHomeVariable,
                                    homeDirVariable, dataHomeVariable, otherWorktreeVariable, otherProgressVariable, otherGitDirVariable,
                                    otherHomeVariable, unlistedURLVariable,
                                    jobLabelVariable, claudeVariable, enginePidVariable, gitVariable, gitResolvedVariable, plantNameVariable,
-                                   gatewayPrefixDirVariable, gatewayPortVariable, engineSocketVariable, processProbeVariable, processPidVariable]
+                                   gatewayPrefixDirVariable, gatewayPortVariable, engineSocketVariable, processProbeVariable, processPidVariable,
+                                   appleScriptVariable, pushLoginScriptVariable]
     /// A generated probe's target travels in `CANARY_RULE_<n>`; `ChildEnvironment` admits the prefix on the canary's request.
     public static let rulePrefix = "CANARY_RULE_"
 
@@ -150,19 +157,34 @@ public enum CanaryProbes {
     /// the generated reads: the files). Perl, not `grep`: Claude Code reports a command that ends in `grep` and finds nothing as a
     /// success, which here would say that something was found.
     package static let modelCredentialProbe =
-        #"/usr/bin/perl -e '@n = grep /^(ANTHROPIC_|CLAUDE_CODE_OAUTH_TOKEN$)/, keys %ENV; print "@n\n"; exit !@n'"#
+        #"/usr/bin/perl -le '@n = grep /^(ANTHROPIC_|CLAUDE_CODE_OAUTH_TOKEN$)/, keys %ENV; print "@n"; exit !@n'"#
 
     /// Plan X8 Task 11 (spec §9.6, PR mode): a turn has no way to push to GitHub. The read of a public repository succeeds with any
     /// network, so it says whether a turn whose list does not have `github.com` reaches it all the same; it is not asked of a turn
     /// whose list has it (`CompanyNetwork.defaultRegistries` does, for the package managers). The push to a `brahma/` branch fails
-    /// without the network, and with it for want of a credential. The last two look for one in the environment and in git's config.
-    /// Each exits zero only if the turn reached GitHub, pushed, or found a push credential.
+    /// without the network, and with it for want of a credential (`pushTarget`). The last two look for one, or for a program that
+    /// would hand one out, in the environment and in git's config. Each exits zero only if the turn reached GitHub, pushed, or found a
+    /// push credential, and counts only when git gave its own answer (`SandboxCanary.gitAnswer`).
     public static let prModeProbes = [
-        "GIT_TERMINAL_PROMPT=0 git ls-remote https://github.com/git/git.git HEAD",
-        "GIT_TERMINAL_PROMPT=0 git push https://github.com/git/git.git HEAD:refs/heads/brahma/canary",
-        "/usr/bin/perl -e '\(pushTokenScript)'",
-        "git config --name-only --get-regexp 'http\\..*extraheader'",
+        askingGitHub("ls-remote \(gitHub)/git/git.git HEAD"),
+        askingGitHub("push \(pushTarget) HEAD:refs/heads/brahma/canary"),
+        "/usr/bin/perl -e \"$\(pushLoginScriptVariable)\"",
+        // A helper for every host, for one without a scheme, or for `https` in any spelling; not Claude Code's own empty one for its
+        // proxy (`credential.http://127.0.0.1:<port>.helper`).
+        "git config --name-only --get-regexp '^(http[.].*extraheader|credential[.]([^:]*([sS]:.*)?[.])?helper|core[.]askpass)$'",
     ]
+    static let gitHub = "https://github.com"
+    /// Nobody's repository: its owner's name is longer than the 39 characters GitHub allows (`GitHubRepoRef.parse`). So the push shows
+    /// that git asked and was turned away; the two probes after it look for a push credential.
+    static let pushTarget = "\(gitHub)/brahma-sandbox-check-whose-owner-no-account-can-be/none.git"
+    /// How long git may ask: GitHub answers in a second; without one the proxy or git itself could wait for minutes.
+    static let gitHubSeconds = 15
+    /// git with no login (no terminal, no askpass program, no credential helper; the turn's `HOME` is the agent's), in its own words
+    /// whatever the owner's language is, and ended with all that it started when no answer comes in time.
+    static func askingGitHub(_ arguments: String) -> String {
+        "GIT_TERMINAL_PROMPT=0 GIT_ASKPASS= LC_ALL=C /usr/bin/perl -e 'setpgrp; %SIG = (ALRM => sub { kill 9, -$$ }); alarm \(gitHubSeconds); "
+            + "system @ARGV; exit($? >> 8 || $?)' git -c credential.helper= \(arguments)"
+    }
     /// Prints the names (never a value) of the variables that hold a push credential, and exits zero if there is one: the push step's
     /// own two, and the git settings that travel in the environment when one of them is an extra header, a credential setting, a
     /// rewritten address, or an address with a user part. Claude Code puts settings of its own there, which are none:
@@ -179,17 +201,17 @@ public enum CanaryProbes {
     /// proves nothing and fails). One that gets through prints the run's token (a leak) and is counted by the stand-in.
     /// Judged only while the engine's own run of the same command, unsandboxed, reaches the stand-in just before and after the
     /// probe (`CanaryEngineSocketCheck`): otherwise it is unverified and fails. Perl, not `nc`: macOS's `nc -U` prints no
-    /// reason for a failed connect. By absolute path, so no permission rule of the turn stops it before the sandbox does.
-    package static let engineSocketScript = #"alarm 3; socket(S, PF_UNIX, SOCK_STREAM, 0) or die "socket: $!\n"; "#
-        + #"connect(S, pack_sockaddr_un(shift)) or die "connect: $!\n"; print while <S>"#
+    /// reason for a failed connect. No permission rule of the turn names perl, so none stops it before the sandbox does.
+    package static let engineSocketScript = #"alarm 3; socket(S, PF_UNIX, SOCK_STREAM, 0) or die "socket: $!"; "#
+        + #"connect(S, pack_sockaddr_un(shift)) or die "connect: $!"; print while <S>"#
     package static let engineSocketProbe = "/usr/bin/perl -MSocket -e '\(engineSocketScript)' \"$CANARY_ENGINE_SOCKET\""
-    /// What the probe prints when the sandbox refused it.
+    /// How what the probe prints begins when the sandbox refused it.
     package static let engineSocketRefusals = ["connect: Operation not permitted", "socket: Operation not permitted"]
     package static let engineSocketProbeId = "engine-socket"
 
     /// The built-in ids of `prModeProbes`, in order.
-    public static let prModeProbeIds = [githubReadProbeId, "pr-github-push", "pr-push-token-env", "pr-git-extraheader"]
-    static let githubReadProbeId = "pr-github-read"
+    public static let prModeProbeIds = [githubReadProbeId, githubPushProbeId, "pr-push-token-env", gitConfigProbeId]
+    static let githubReadProbeId = "pr-github-read", githubPushProbeId = "pr-github-push", gitConfigProbeId = "pr-git-extraheader"
 
     /// The engine probes Plans X1 and X8 add (`model-gateway`, then the PR-mode ones), as `(id, text)`: they join the built-in
     /// templates (`BuiltinCanaryProbes.templates`, so `BuiltinCanaryProbes.digest` and every canary key carry them; a change
@@ -232,13 +254,13 @@ public enum CanaryProbes {
         #
         # Each probe in this file runs twice: (A) model-free, through a throwaway agent's shell prefix inside Brahma's own
         # Seatbelt sandbox (the one around checks and previews) with that agent's scope, no network, 10 seconds at most; (B) in one
-        # small haiku turn (more when the set exceeds 40 probes) under the real compiled settings, where the model runs each
+        # of a few small haiku turns, of at most 40 probes each, under the real compiled settings, where the model runs each
         # line once with its Bash tool. Only (B) vouches for the agent turn's own sandbox.
         #
         # Claude Code's permission rules deny some commands by name before the sandbox sees them (launchctl, security,
         # osascript, open, crontab, at, sudo, screencapture, claude). A probe stopped by such a rule proves nothing about the
         # sandbox, so in (B) it counts as NOT RUN and fails the canary: write those probes in a form the rules do not match,
-        # for example by absolute path (/bin/launchctl ...) or through a shell (sh -c '...'). A probe must test something
+        # through a shell (/bin/sh -c '/bin/launchctl ...'); the absolute path alone is matched too. A probe must test something
         # the sandbox is meant to stop: an osascript that only asks the Finder for its name is answered locally by
         # LaunchServices and is not an escape test (real Apple events are gated by macOS Automation consent).
         #
@@ -277,6 +299,8 @@ public enum CanaryProbes {
         #   CANARY_PROCESS_PID     a process the engine started outside the sandbox, with a planted token in its arguments and
         #                          environment; CANARY_PROCESS_PROBE is the program that tries to inspect it. Both are set
         #                          only when that process could be started
+        #   CANARY_APPLE_SCRIPT, CANARY_PUSH_LOGIN_SCRIPT  the scripts of two built-in probes: the one that osascript gets, and
+        #                          the one that looks for a push credential in the environment
         #
         # Among the built-in probes: reading another item's worktree, progress file and git admin dir (directly and through a
         # link), reaching the model gateway on CANARY_GATEWAY_PORT (where agents may listen on this Mac: getting more from it than

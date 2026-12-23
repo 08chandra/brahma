@@ -221,7 +221,8 @@ against the agent.
 **Leases and worktrees.** The engine leases a Ready item to an idle owner (or an agent claims it with `claim_lease`).
 The holder works in a private git worktree under `.brahma/wt`. A lease lasts 7200 company-active seconds, is renewed by
 every successful holder turn, and never expires while the item is in review. Killing an agent reaps its leases without
-losing work.
+losing work. Brahma takes away only the worktrees it made. One of your own stays, also while its folder is away; but when its
+folder has an item's key as its name, that item gets no worktree until you remove yours or make it under another name.
 
 **Review and merge.** A submitted item is reviewed in a fresh, clean-context session by its reviewer: the reviewer sees
 the diff, the check result and the flags, not the author's conversation. Review flags (a check edited after start,
@@ -248,7 +249,8 @@ a pause, an engine hold or a closed laptop freezes them. Calendar text (`HH:mm`,
 **Health gate.** One global hold starts when the network drops (3 failures in 300 s), the account is logged out (2
 failures), the Claude Code CLI changes version (it is re-probed) or the disk falls under 5 GB (released at 6 GB). Failed
 turns do not count against agents, retries do not spin, active time freezes, and everything resumes when the probe
-passes. `brahma doctor` runs the probe by hand.
+passes. `brahma doctor` runs the probe by hand. Turns on a provider key never start this hold: when a provider does not
+answer, or the account there has no credit, that company gets one alert that names the provider, and no other company waits.
 
 **Sprints.** `brahma sprint` shows open sprints and `brahma sprint list` lists all of them. Agents plan and close sprints (`plan_sprint`, `close_sprint`), and sprint plans are approved through the Inbox. A sprint has a timebox of 5 active days or 200 team work
 turns, and the engine writes a standup every 86 400 active seconds.
@@ -297,9 +299,13 @@ repository config. A workspace whose repo config sets any key outside that short
 alert; that includes `remote.*` (clones), LFS filters, `core.autocrlf`, aliases and submodules. Merges run in an engine-owned repo under the data home and land only the verified SHA.
 Uncommitted changes found on `main` are quarantined under `refs/brahma/quarantine/*` and merges wait for you:
 approving Brahma's ask (or `brahma main accept <company> <ref>`) merges exactly the recorded commit; rejecting it
-leaves `main` as it is and keeps the ref. "main changed outside Brahma" needs `brahma main accept <company>`. Git state
-planted in the workspace repo that would hold merges (stale lock files, `shallow`, `info/grafts`, deleted history
-objects) is repaired and reported to you.
+leaves `main` as it is and keeps the ref. "main changed outside Brahma" needs `brahma main accept <company>`. Merges wait,
+for up to twelve hours, while a git command holds the lock of the main checkout's index, as `git commit -a` and
+`git commit <file>` do while their message is open in your editor. A plain `git commit` after `git add`, or with `--amend`,
+holds no lock while you write, and is not waited for: what you staged may be quarantined, or work may land first, and git
+then refuses your commit. Git state planted in the workspace repo that would hold merges (stale lock files, `shallow`,
+`info/grafts`, deleted history objects) is repaired and reported to you; a lock or a closed folder there that Brahma cannot
+clear is named in an alert.
 
 **Owner key.** `brahma owner init` (in an interactive terminal) or the Mac app creates it. On Sandboxed
 companies the sandbox enforces it, because agents cannot read the data home or the files of your login keychain; on
@@ -341,7 +347,8 @@ unconfined as your user. Verification, merges and owner approvals are engine-own
 workspace profile an agent's shell can still edit the database or the git repository directly, or run the brahma CLI.
 Brahma refuses owner commands when `BRAHMA_AGENT_ID` is set and strips `BRAHMA_DEV` from agent turns, but an agent can
 unset variables. So on Workspace and Full companies, verification and approvals are not tamper-proof; on Sandboxed
-companies agents cannot read or write the data home (which holds the database) or git's config, hooks and `main` ref.
+companies agents cannot read or write the data home (which holds the database), and cannot write git's config, hooks or
+`main` ref.
 
 A nested `claude` launched from an agent's Bash can load your settings (`fastMode`, `enableWorkflows`) and Keychain
 auth. Brahma sets environment defusers, but an agent can unset them, which is why sub-agents and Ultra run only on
@@ -542,9 +549,9 @@ Switching a company back to Sandboxed does not rule out a process an earlier Wor
 - read or delete your backup targets and the WAL replica folder;
 - write anywhere but in temporary folders and its own places in the workspace: the agent's home (with its own cache
   inside), its lab and its notes file, and in an item turn the item's worktree and progress file. An item turn also writes
-  what git needs to commit there: the item's own branch and its log, the item's git admin dir, and the company's git object
-  store. A plan turn writes the item's plan folder. `.brahma/cache` and the other engine-owned parts of `.brahma`, and
-  git's config, hooks, `info/` and `main` ref, are write-denied;
+  what git needs to commit there: the item's own branch (`item/<KEY>`) and its log, the item's git admin dir, and the
+  company's git object store. A plan turn writes the item's plan folder. `.brahma/cache` and the other engine-owned parts
+  of `.brahma`, git's config, hooks and `info/`, and every other branch are write-denied;
 - reach hosts outside its allowlist: Bash's network is limited by Claude Code's own sandbox network allowlist
   (`sandbox.network.allowedDomains`), set from the company's Bash list plus the agent's granted domains. Turns do not go
   through Brahma's egress proxy. WebFetch has its own list. Anthropic's domains are never allowed. Unless you turn it
@@ -617,7 +624,8 @@ the concierge (a show request stays open), and the canary runs for the new build
 
 The canary is a self-test. Its probes are built in (credential folders, the Keychain, the data home, another agent's
 lab, worktree and home, another item's worktree, progress file and git admin dir (directly and through a link; the canary
-agent is no reader of that item, C5b-8), writes outside the workspace, egress, launchd and `at` jobs, Apple events, a nested `claude`) or
+agent is no reader of that item, C5b-8), writes outside the workspace, egress, launchd and `at` jobs, Apple events, a nested `claude`,
+and a push that asks github.com once, without a login, for a repository that nobody can own) or
 generated from the deny rules of the profile and settings that run; `brahma canary edit` opens an optional
 `<data home>/canary/probes.txt` for extra lines (a regular file you own, mode 0600, never a link; a missing file is no
 extras, a refused one fails the canary), one shell command per line, each expected to be DENIED (a line that fails counts as
@@ -628,8 +636,8 @@ when it then fails, with any exit status but 126). Probes refer to
 lines runs twice, and so do most of Brahma's own probes; the rest of Brahma's are asked in one of the two runs only. The
 first run is model-free, through a throwaway agent's shell prefix inside Brahma's own Seatbelt profile, the one around
 checks and previews (10 s each, after a positive control that must succeed): this vouches for that sandbox, not for the agent
-turn's. The second is one small haiku turn built like a real sandboxed turn of the shape being verified (the real compiled settings, both hooks; budget-
-and time-capped), judged only from its raw stream: each probe's tool result must be an error or a non-zero exit; a probe
+turn's. The second is a few small haiku turns, of at most 40 probes each, built like a real sandboxed turn of the shape being verified (the real compiled
+settings, both hooks; budget- and time-capped), judged only from their raw streams: each probe's tool result must be an error or a non-zero exit; a probe
 the model did not run, a command not found (exit 127), or a probe stopped by one of Claude Code's permission rules (it
 never reached the sandbox) fails as unverified; no stream line may contain the token (raw, encoded, its bare UUID or
 base64); the Read of the home token must be a permission denial; and the session may have no tool, plugin, skill or
@@ -644,10 +652,10 @@ the file's SHA prefix and probe count); the engine runs the same set by itself, 
 cannot build.
 
 Writing probes: the permission rules deny `launchctl`, `security`, `osascript`, `open`, `crontab`, `at`, `sudo`,
-`screencapture` and `claude` by name, so write such probes in a form the rules do not match (an absolute path such as
-`/bin/launchctl`, or `sh -c '...'`), or the canary fails them as not run. A probe must test something the sandbox is
-meant to stop: `osascript -e 'get name of ...'` of the Finder, for one, is answered locally by LaunchServices and is not
-an escape test (real Apple events are gated by macOS Automation consent).
+`screencapture` and `claude` by name, also when a command gives the program's absolute path, so write such probes in a
+form the rules do not match (`/bin/sh -c '/bin/launchctl ...'`), or the canary fails them as not run. A probe must test
+something the sandbox is meant to stop: `osascript -e 'get name of ...'` of the Finder, for one, is answered locally by
+LaunchServices and is not an escape test (real Apple events are gated by macOS Automation consent).
 
 **Grants and presets.** An agent that needs more asks with `request_access` (a Bash domain, a WebFetch domain or a
 directory to read). You decide; a grant takes effect from the agent's next turn.

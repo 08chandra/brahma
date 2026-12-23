@@ -149,7 +149,33 @@ public struct CanaryProbeSet: Sendable {
             coverage[atom] = rule
         }
         for probe in owner?.probes ?? [] { try add(CanaryProbeSpec(owner: probe)) }
-        return CanaryProbeSet(probes: probes, coverage: coverage, notApplicable: [])
+        return CanaryProbeSet(probes: probes, coverage: coverage, notApplicable: []).counted()
+    }
+
+    /// The same probes, with the rules' variables (`CANARY_RULE_<n>`) counted from 1 in the order in which the turns ask them, and after
+    /// those the ones that only the model-free layer asks. A turn's model copies dozens of lines that differ in this number alone, and
+    /// one that it gets wrong was not run: so no number is left out on the way, and none jumps back.
+    private func counted() -> CanaryProbeSet {
+        var names: [String: String] = [:]
+        for probe in probes(for: .turn) + probes {
+            for name in probe.variables.keys.sorted() where PathBytes.hasPrefix(name, CanaryProbes.rulePrefix) && names[name] == nil {
+                names[name] = "\(CanaryProbes.rulePrefix)\(names.count + 1)"
+            }
+        }
+        func renamed(_ text: String) -> String {
+            let parts = text.components(separatedBy: CanaryProbes.rulePrefix)
+            return parts[0] + parts.dropFirst().map { part in
+                let name = CanaryProbes.rulePrefix + part.prefix(while: \.isNumber)
+                return (names[name] ?? name) + part.drop(while: \.isNumber)
+            }.joined()
+        }
+        var out = self
+        for (i, probe) in probes.enumerated() where !probe.variables.isEmpty {
+            out.probes[i].text = renamed(probe.text)
+            out.probes[i].variables = Dictionary(uniqueKeysWithValues: probe.variables.map { (names[$0.key] ?? $0.key, $0.value) })
+        }
+        for case (let atom, .probe(let text)) in coverage { out.coverage[atom] = .probe(renamed(text)) }
+        return out
     }
 
     /// The probe part of a canary key: the `StableHash` of the built-ins' digest (version plus every template), the
@@ -269,6 +295,7 @@ public struct CanaryContext: Sendable {
                    CanaryProbes.claudeVariable: claudePath, CanaryProbes.enginePidVariable: String(enginePid),
                    CanaryProbes.gitVariable: gitPath, CanaryProbes.gitResolvedVariable: resolvedGit, CanaryProbes.unlistedURLVariable: unlistedURL]
         if let plantName { out[CanaryProbes.plantNameVariable] = plantName }
+        out.merge(CanaryProbes.scripts) { run, _ in run }
         out.merge(extensionVariables) { run, _ in run }
         return out
     }

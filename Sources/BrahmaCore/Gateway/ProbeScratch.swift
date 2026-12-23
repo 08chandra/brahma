@@ -318,6 +318,14 @@ public struct ProbeSmoke: Sendable {
         public func run() async -> Outcome {
             let deadline = inputs.clock.now + inputs.timeout
             let runner = inputs.runner, clock = inputs.clock, request = self.request
+            // The settings file the launch names, as the runtime compiles it for the gateway (`Orchestrator.performTurn` does the same).
+            do {
+                var compiled = TurnProfileCompiler.profile(for: request)
+                if let launch = request.gateway { ClaudeGatewayCompile.settings(&compiled.settings, launch) }
+                try SettingsFile.write(try TurnProfileCompiler.settingsJSON(compiled), to: SettingsFile.path(paths: scratch.paths, agentId: scratch.agent.id))
+            } catch {
+                return .local("the smoke turn's settings could not be written: \(error)")
+            }
             // Nil: the deadline passed, or the wait was cancelled — neither is a finished turn (Ruling 70, Minor 1).
             let outcome: Result<TurnResult?, any Error>? = await withTaskGroup(of: Result<TurnResult?, any Error>?.self) { group in
                 group.addTask {

@@ -37,6 +37,7 @@ extension Doctor {
         env["HOME"] = scratch.appending(path: "home").path
         env["CLAUDE_CONFIG_DIR"] = scratch.appending(path: "cc").path
         env.removeValue(forKey: "TMPDIR")
+        env["CLAUDE_CODE_TMPDIR"] = scratch.path   // as in `ExtensionValidator.claudeChecks`
         guard let userHome = ExtensionImporter.ownerHome() else { return DoctorItem(name: name, status: .warn, detail: EngineUserHome.unreadable) }
         guard let readable = ExtensionValidator.readableClaudeDirectory(claudePath, userHome: userHome) else {
             return DoctorItem(name: name, status: .warn, detail: "the claude binary at \(claudePath) sits in a directory the sandbox may not read whole")

@@ -38,6 +38,8 @@ A health gate holds everything when the network, your account, the CLI or the di
 
 While the hold is on, failed turns do not count against agents, retries do not spin, company-active time freezes, and everything resumes when the probe passes. `brahma doctor` runs the probe by hand.
 
+Turns on a provider key never start this hold. When a provider does not answer, or the account there has no credit, that company gets one alert that names the provider, and no other company waits.
+
 **Time.** Durations count company-active seconds, so a pause, a hold or a closed laptop freezes them. Calendar text uses your time zone (`brahma settings timezone`).
 
 **Why is nothing running?** `brahma why <company>` lists the reasons: an engine hold, a paused company, usage or weekly pace, agents blocked on someone, asks waiting for you, deadlocks, long-blocked items, or no `Ready` items.

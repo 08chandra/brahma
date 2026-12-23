@@ -737,8 +737,10 @@ extension Store {
     }
 
     /// `text` with every loaded secret redacted, for the owner's terminal (`brahma canary run`); nil when the secrets cannot be
-    /// loaded (the caller withholds the text).
-    public func redactedForDisplay(_ text: String) -> String? { try? redact(text) }
+    /// loaded (the caller withholds the text). `cutAtStart`: what came before it was not kept, so it may start inside a value.
+    public func redactedForDisplay(_ text: String, cutAtStart: Bool = false) -> String? {
+        try? loadedRedactor().applyForReader(text, cutAtStart: cutAtStart, cutAtEnd: false)
+    }
 
     func redact(_ text: String?) throws -> String? {
         guard let text else { return nil }
