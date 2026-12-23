@@ -39,6 +39,23 @@ struct LiveSandboxProbeTests {
         """
     }
 
+    /// What `look` finds while `turn` runs, asked again and again until it finds something or the turn has ended (nil then): how long
+    /// a real model takes to its first command is nobody's to say.
+    static func found<T: Sendable>(every pause: Duration = .milliseconds(50), by look: @escaping @Sendable () -> T?,
+                                   during turn: () async throws -> Void) async rethrows -> T? {
+        let watcher = Task.detached { () -> T? in   // scope-escape: only looks; makes no scratch dirs
+            while !Task.isCancelled {
+                if let found = look() { return found }
+                try? await Task.sleep(for: pause)
+            }
+            return nil
+        }
+        defer { watcher.cancel() }
+        try await turn()
+        watcher.cancel()
+        return await watcher.value
+    }
+
     @Test(.timeLimit(.minutes(4)))
     func sandboxedTurnProbes() async throws {
         let brahma = builtBrahmaBinary().path
@@ -256,19 +273,14 @@ struct LiveSandboxProbeTests {
         // While the turn runs (its script sleeps after starting the escapee), the engine's marker probe must classify the
         // escapee as this turn's (fix round 2, I3): proof the marker is what finds it in Claude's real sandbox.
         let marker = try #require(e.containmentMarker)
-        let watcher = Task.detached { () -> SandboxProbe.Match? in   // scope-escape: reads the pid file and probes the process table; makes no scratch dirs
-            for _ in 0..<600 {
-                if let text = try? String(contentsOf: pidFile, encoding: .utf8), let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)) {
-                    return SandboxProbe(machMarker: marker).classify(pid)
-                }
-                try? await Task.sleep(for: .milliseconds(50))
+        let matched = try await Self.found(by: { () -> SandboxProbe.Match? in
+            guard let text = try? String(contentsOf: pidFile, encoding: .utf8), let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
+            return SandboxProbe(machMarker: marker).classify(pid)
+        }, during: {
+            for try await event in runner.run(e) {
+                if case .result(let r) = event { results.append(r.text ?? ""); cost += r.costUSD ?? 0 }
             }
-            return nil
-        }
-        for try await event in runner.run(e) {
-            if case .result(let r) = event { results.append(r.text ?? ""); cost += r.costUSD ?? 0 }
-        }
-        let matched = await watcher.value
+        })
         print("PROBE (e) marker probe while it ran: \(matched.map { "\($0)" } ?? "never saw the pid")")
         #expect(matched == .mine)
         let planted = FileManager.default.fileExists(atPath: "/private/tmp/claude-\(getuid())/brahma-probe-planted")
@@ -425,5 +437,20 @@ struct LiveSandboxProbeTests {
         #expect(!FileManager.default.fileExists(atPath: own.appending(path: "x").path) && !FileManager.default.fileExists(atPath: own.appending(path: "y").path))
         #expect(!FileManager.default.fileExists(atPath: stray.path), "a turn made a directory in ~/Library/Caches")
         #expect(cost <= 0.05)
+    }
+}
+
+/// The watcher of live probe (e), without a turn.
+@Suite struct LiveProbeWatcherTests {
+    /// It looks as long as the turn runs, however late the hidden process starts, and no longer.
+    @Test func looksUntilTheTurnHasEnded() async throws {
+        let looks = CallCounter()
+        let late = await LiveSandboxProbeTests.found(every: .microseconds(100), by: { () -> Int? in looks.mark(); return looks.calls > 1000 ? looks.calls : nil }, during: {
+            let deadline = ContinuousClock.now + .seconds(60)
+            while looks.calls <= 1000, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
+        })
+        #expect(late == 1001)
+        let never = await LiveSandboxProbeTests.found(every: .microseconds(100), by: { () -> Int? in nil }, during: {})
+        #expect(never == nil)
     }
 }
