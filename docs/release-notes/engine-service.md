@@ -188,7 +188,11 @@
   says so. But the agent can start again before that: for example after a message from you, after **Wake** (or `brahma wake`), or
   for a review that is due. Brahma may not report the model a second time. Run `brahma doctor` before you write to that agent or
   wake it.
-- **Not yet seen on a real Mac by us:** the steps in your checklist, above all the Keychain's questions and the logout.
+- **A failed sandbox check and a changed network.** When a company's sandbox check has failed and you then change its network
+  settings, its agents can go on waiting for the check of the old settings, and the alert stays open. `brahma engine restart` ends
+  that: the agents then ask for the check of the present settings.
+- **Not yet seen on a real Mac by us:** most steps in your checklist, above all the Keychain's questions and the logout. What was
+  run is under Tests.
 
 ## Tests
 
@@ -201,5 +205,6 @@ Claude Code too, with a stand-in for github.com and for the programs that ask or
 
 On the final version the sandbox check, one path from a goal to an approved deploy, and three probes of what a turn may do ran
 once each and passed, on one Mac, with the real Claude Code 2.1.357. The path had scripted answers in place of a model and a
-stand-in for the hosting provider. One turn of the probes asked a real model (Haiku). The app's windows and its login service were
-tried once on an earlier version of this release, with a stand-in for Claude Code.
+stand-in for the hosting provider, so nothing was put online and the last check, that the deployed site answers, could not pass. One
+turn of the probes asked a real model (Haiku). The app's windows and its login service were tried once on an earlier version of
+this release, with a stand-in for Claude Code, and passed; a start at login was not part of it.

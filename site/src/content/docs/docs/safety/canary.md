@@ -53,7 +53,7 @@ The sandbox-check alert appears as an engine alert in the company, quoting the f
 - **It does not gate Workspace or Full companies.** They run whether or not the canary has passed.
 - **Helper probes are warn-only.** A `# helper` line that succeeds shows under `sandbox-helpers` as a warning and does not block.
 - **It does not test your login or a model.** Brahma answers its turns itself. Whether your login or your provider's key works shows in the short test turn of [`brahma doctor`](/docs/cli/doctor/) and in your agents' turns.
-- **It cannot run under every rule of an administrator or an organization.** On a Mac where an administrator allows only a claude.ai sign-in, or only Anthropic's own address, the `claude` CLI may refuse Brahma's answers; the check then cannot run and sandboxed companies stay paused. The same holds when your organization gives your `claude` settings that can change what an agent may do. The sandbox-check alert names the setting.
+- **It cannot run under every rule of an administrator or an organization.** On a Mac where an administrator allows only a claude.ai sign-in, or only the model provider's own address, the `claude` CLI may refuse Brahma's answers; the check then cannot run and sandboxed companies stay paused. The same holds when your organization gives your `claude` settings that can change what an agent may do. The sandbox-check alert names the setting.
 - **It does not see a change that `claude` fetches during a turn.** New settings of your organization count from the next check of the key on.
 
 ## Related

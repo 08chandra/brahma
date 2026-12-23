@@ -9,7 +9,7 @@ sidebar:
 
 On the `sandboxed` profile, each agent turn runs inside a macOS Seatbelt policy that Brahma compiles for that turn. The policy names the places the turn may write, the places it may read, and the hosts it may reach. Everything else is denied by the operating system, not by a rule the agent could talk its way around.
 
-Engine-run checks, previews and the canary run under a second policy, Brahma's own, with its own limits and its own egress proxy.
+Engine-run checks, previews and the part of the canary that runs without `claude` run under a second policy, Brahma's own, with its own limits and its own egress proxy.
 
 ## How it works
 
@@ -65,7 +65,7 @@ An agent that needs more asks with `request_access`; you decide, and a grant tak
 - **Extensions run inside the agent's sandbox,** not a stricter one. Brahma refuses hooks, MCP servers, LSP servers, monitors, plugin settings and install scripts in any extension.
 - **The `claude` CLI keeps its own unredacted transcript** of each session under `~/.claude/projects`. Brahma's captured copy is redacted; that one is not.
 - **The git pre-commit hook is advisory.** The engine's submit- and merge-time scans are the real check.
-- **Most live tests have not been run.** On the final version of this release, each of these ran once and passed, on one Mac, with the real Claude Code 2.1.357: the sandbox check; one path from a goal to an approved deploy with sandboxed agents, with scripted answers in place of a model and a stand-in for the hosting provider; and three probes of what a turn may do, one of them a short sandboxed turn with a real model (Haiku). Not part of those runs: a company at work on a real model, a deploy to a real provider, other Macs, and other versions of Claude Code.
+- **Most live tests have not been run.** On the final version of this release, each of these ran once and passed, on one Mac, with the real Claude Code 2.1.357: the sandbox check; one path from a goal to an approved deploy with sandboxed agents, with scripted answers in place of a model and a stand-in for the hosting provider, so nothing was put online and the last check, that the deployed site answers, could not pass; and three probes of what a turn may do, one of them a short sandboxed turn with a real model (Haiku). Not part of those runs: a company at work on a real model, a deploy to a real provider, other Macs, and other versions of Claude Code.
 
 ## Related
 
