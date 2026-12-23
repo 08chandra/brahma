@@ -131,12 +131,6 @@ struct ProvidersGroup: ParsableCommand {
                     print(safe("\(id)/\(model): \(record.level.rawValue) (\(ModelProbe.summary(record.steps)))"))
                     return
                 }
-                // T16 follow-up (Ruling 85): the engine holds every probe's smoke canary (subscription turns off by policy, or
-                // the owner away): no answer comes until that changes, so the wait stops with the engine's reason (the request
-                // stays queued and runs once it can).
-                if let held = try store.modelProbeBlocked() {
-                    throw fail("probe \(id)/\(model) is still queued: \(held) (see the owner notices)")
-                }
                 usleep(Self.pollInterval)
             }
             throw fail("the probe is still \(try store.probeRequest(id: requestId)?.status.rawValue ?? "open") after \(Int(Self.waitLimit / 60)) minutes")

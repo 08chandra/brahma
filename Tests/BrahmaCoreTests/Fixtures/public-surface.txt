@@ -3036,7 +3036,6 @@ func ModelProbe.level
 func ModelProbe.refusal
 func ModelProbe.run
 func ModelProbe.runGatewaySteps
-func ModelProbe.smokeCanaryHeld
 func ModelProbe.summary
 func ModelProbeRecord.isCurrent
 func NetworkScope.fixed
@@ -4047,7 +4046,6 @@ func Store.messageRefs
 func Store.messages
 func Store.modeCalibration
 func Store.modeRequests
-func Store.modelProbeBlocked
 func Store.newTurnToken
 func Store.nextConciergeRequest
 func Store.nextHandle
@@ -4285,7 +4283,6 @@ func Store.setIssueLink
 func Store.setLanding
 func Store.setManager
 func Store.setMergeSettings
-func Store.setModelProbeBlocked
 func Store.setNotificationActions
 func Store.setOwnerAwaySince
 func Store.setOwnerClientOnWeakProfiles
@@ -6125,7 +6122,6 @@ let ModelGateway.registry
 let ModelProbe.agentId
 let ModelProbe.alias
 let ModelProbe.maxReplyBytes
-let ModelProbe.smokeCanaryHeldTitle
 let ModelProbe.thresholds
 let ModelProbeRecord.maxAge
 let MoneyText.trustedText

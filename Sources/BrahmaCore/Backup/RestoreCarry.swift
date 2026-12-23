@@ -1162,7 +1162,7 @@ extension RestoreCarry {
             "pacingPreset": "spend pacing", "dayStartUtil": "spend pacing (the daily share's baseline)",
             "dayStartDate": "spend pacing (the daily share's baseline)",
             "ownerAwaySince": "the engine's presence reading, taken again every tick",
-            "modelProbeBlocked": "the engine's reading of why model probes wait, taken again while they wait",
+            "modelProbeBlocked": "why an earlier engine held the model probes; no engine holds them any more",
             "gatewayPort": "the running engine's gateway, recorded at its start; cleared by a restore (X1-46)",
             "gatewayProblem": "the running engine's gateway, recorded at its start; cleared by a restore (X1-46)",
         ]
