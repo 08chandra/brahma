@@ -198,3 +198,8 @@ tests with these 250 among them, and all of them passed. A sandboxed agent's tur
 answers: the agent committed, amended and rebased its work, and handed it in. Turns on a provider key, the check of another provider's
 model, the check of an extension, Ask Brahma and What next? were run in the same way. The sandbox check's own turns were run with the real
 Claude Code too, with a stand-in for github.com and for the programs that ask or change something on the Mac.
+
+On the final version the sandbox check, one path from a goal to an approved deploy, and three probes of what a turn may do ran
+once each and passed, on one Mac, with the real Claude Code 2.1.357. The path had scripted answers in place of a model and a
+stand-in for the hosting provider. One turn of the probes asked a real model (Haiku). The app's windows and its login service were
+tried once on an earlier version of this release, with a stand-in for Claude Code.
