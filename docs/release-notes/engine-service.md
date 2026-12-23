@@ -84,8 +84,9 @@
 - **The sandbox check could not pass with the current Claude Code,** so agents on Sandboxed waited. The check took some of Claude
   Code's ordinary answers for failures, and three small parts that came with 2.1.355 for something foreign. It knows them now. If
   a later Claude Code brings something that Brahma does not know, the check fails again until there is a Brahma that does.
-- **The doctor missed a tool that was not meant to be there.** `brahma doctor` said `the CLI lacks Skill` with every recent Claude
-  Code. The doctor's own test turn runs without that tool, as most turns do, and it no longer asks for it.
+- **The engine did not start with a recent Claude Code.** Before it starts, Brahma checks Claude Code with a short test turn. The
+  check asked for a tool, `Skill`, that this turn runs without, as most turns do. So `brahma doctor` said `the CLI lacks Skill`, and
+  the engine did not start. The check no longer asks for that tool.
 - **Sandboxed tests and agents now keep a lookup cache of their own for command line tools,** and leave yours alone. The
   engine takes no answer from yours either, and no git or backup tool from your temporary folder. With Xcode, the first use of
   a tool in a test takes half a second to a second and a half longer. After the update, run `xcrun --kill-cache` once in Terminal.

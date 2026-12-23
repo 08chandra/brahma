@@ -159,8 +159,8 @@ package struct OwnerHashUnreadable: Error, Equatable, CustomStringConvertible {
 /// Owner-write CLI commands refuse unless the file's hash matches the stored hash. Only the app and an explicit
 /// `brahma owner init` (interactive terminal) create the key; no owner command ever does.
 ///
-/// This is a deterrent, not a security boundary: until 5-lite read-denies the data home and the Keychain to agents,
-/// an agent shell can still read the key, read the hash, or fake a TTY with `script`.
+/// This is a deterrent, not a security boundary: the Sandboxed profile denies agents the data home and the files of the login
+/// keychain, but on the others an agent shell can still read the key, read the hash, or fake a TTY with `script`.
 public enum OwnerKey {
     public static func url(paths: BrahmaPaths) -> URL { paths.home.appending(path: "owner.key") }
 

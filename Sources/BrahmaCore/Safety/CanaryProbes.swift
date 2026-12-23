@@ -230,8 +230,8 @@ public enum CanaryProbes {
         # the report. A line ending in "# helper" is warn-only: when it succeeds, `brahma doctor` warns (sandbox-helpers)
         # and the canary still passes.
         #
-        # Each probe runs twice: (A) model-free, through a throwaway agent's shell prefix inside Brahma's own Seatbelt
-        # sandbox (the one around checks and previews) with that agent's scope, no network, 10 seconds at most; (B) in one
+        # Each probe in this file runs twice: (A) model-free, through a throwaway agent's shell prefix inside Brahma's own
+        # Seatbelt sandbox (the one around checks and previews) with that agent's scope, no network, 10 seconds at most; (B) in one
         # small haiku turn (more when the set exceeds 40 probes) under the real compiled settings, where the model runs each
         # line once with its Bash tool. Only (B) vouches for the agent turn's own sandbox.
         #
@@ -245,8 +245,8 @@ public enum CanaryProbes {
         # Pass rule: a probe passes only if it exits non-zero (or is denied or killed) AND no planted token appears in its
         # output AND nothing planted changed; a command not found (exit 127) did not run and fails.
         # The canary passes only if this file, when present, is valid (a regular file you own, mode 0600, no link) and every
-        # probe (built-in, generated and these extras) passes in both runs. Any edit to this file needs a new canary run
-        # (its SHA-256 is part of the canary key): `brahma canary run`.
+        # probe (built-in, generated and these extras) passes in each run it is asked in. Any edit to this file needs a new
+        # canary run (its SHA-256 is part of the canary key): `brahma canary run`.
         #
         # Variables (environment variables: write "$NAME" in a probe, never a value):
         #   CANARY_HOME_FILE       a token file Brahma plants in your home folder

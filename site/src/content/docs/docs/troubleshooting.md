@@ -80,7 +80,7 @@ If the prompt is for the owner key (service `dev.brahma.owner`) rather than a se
 
 ### A sandboxed turn is denied
 
-**What you see.** An agent on the `sandboxed` profile reports `Operation not permitted`, a read it could not do, a host it could not reach, or `command not found` for a tool outside the toolchain. Or no sandboxed turn starts at all and the company shows a sandbox-check alert: `missing probe file`, `no probes in <path>`, `probe line N failed`, or a leak.
+**What you see.** An agent on the `sandboxed` profile reports `Operation not permitted`, a read it could not do, a host it could not reach, or `command not found` for a tool outside the toolchain. Or no sandboxed turn starts at all and the company shows a sandbox-check alert that names the reason: a probe that `failed` or `was not run`, one that `leaked a canary token`, or `probe file refused`.
 
 **Check.**
 
@@ -96,9 +96,9 @@ brahma why <company>
 - A host: `brahma network <company> add <domain>` (`--web` for a WebFetch domain), or approve the agent's request with `brahma access approve <company> A-<n> --scope once|item|agent|role|company --duration turn|sprint|always`. A grant takes effect from the agent's next turn.
 - A directory to read: approve the agent's `request_access` the same way.
 - A tool outside the toolchain's read-only places: `brahma network <company> toolchain add <path>`.
-- A server the agent must listen on: `brahma network <company> local on`.
+- A server the agent must listen on: `brahma network <company> local on` (on unless you turned it off). Agents can then also connect to other programs that listen on this Mac.
 
-If the alert is about the canary, the sandbox has not been verified for your `claude` build and probe file. Write probes with `brahma canary edit`, then `brahma canary run`; the agents start when it passes. See [The sandbox canary](/docs/safety/canary/). Do not switch the company to `workspace` to get past a denial: that profile does not sandbox the shell at all.
+If the alert is about the canary, the sandbox has not been verified for your `claude` build. Run `brahma canary run`: it prints what each probe came to, and the agents start when it passes. If one of your own probe lines is the reason, correct it with `brahma canary edit`. See [The sandbox canary](/docs/safety/canary/). Do not switch the company to `workspace` to get past a denial: that profile does not sandbox the shell at all.
 
 ### Usage limit reached
 

@@ -40,7 +40,7 @@ const route = [
   { id: 'next', title: 'Next steps', command: '' },
 ];
 
-const canarySh = `# Write at least one probe line: a command the sandbox must deny.
+const canarySh = `# Optional: add probe lines of your own, each a command the sandbox must deny.
 brahma canary edit
 
 # Run the canary now (one small haiku turn; uses a little of your plan).
@@ -218,7 +218,7 @@ const next = [
               </div>
               <div class="kv__row">
                 <dt class="label">Sandbox</dt>
-                <dd>a sandboxed read of the data home is refused; the canary items warn until you write probes in step 3</dd>
+                <dd>a sandboxed read of the data home is refused, and the sandbox canary runs; its pass is recorded in step 3, not here</dd>
               </div>
             </dl>
           </Panel>
@@ -251,8 +251,8 @@ const next = [
               <p class="prose">
                 A new company runs under the <strong>Sandboxed</strong> profile: each turn is confined to its own places in
                 the workspace. A Sandboxed turn starts only after the sandbox canary has passed for your{' '}
-                <code>claude</code> CLI, and the canary’s probes are yours to write. Until it passes, the agents wait and you
-                get a sandbox-check alert naming the reason.
+                <code>claude</code> CLI, and the canary’s probes are built in. Until it passes, the agents wait; when it fails,
+                you get a sandbox-check alert naming the reason.
               </p>
               <Code code={canarySh} lang="sh" title="Terminal" wrap hangingIndent={4} />
               <p class="prose">

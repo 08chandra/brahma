@@ -190,7 +190,7 @@ service runs without an engine, says so in Settings › Engine and `brahma engin
 smoke runs, probes, the canary's model-free layer, helpers) start from `(deny network*)`: that is the wall. A second rule
 denies every engine's socket by name, in case a later rule opens more than it should. A turn's own Bash does not run under
 that profile but under Claude Code's sandbox, which Brahma tells to allow no Unix sockets (`allowAllUnixSockets: false`).
-Only the canary's live turn, which you run, proves that this holds.
+Only the canary's live turn proves that this holds.
 
 **The sandbox canary after an update.** Its probes now include the engine's socket, so the passes recorded before this
 version no longer count: the canary runs once more for each turn shape before sandboxed agents start. A failed verdict
@@ -299,8 +299,8 @@ planted in the workspace repo that would hold merges (stale lock files, `shallow
 objects) is repaired and reported to you.
 
 **Owner key.** `brahma owner init` (in an interactive terminal) or the Mac app creates it. On Sandboxed
-companies the sandbox enforces it, because agents cannot read the data home or the Keychain; on Workspace and Full
-companies it is still only a deterrent. `BRAHMA_OWNER_KEY_STORE=file` is only for temp or demo homes.
+companies the sandbox enforces it, because agents cannot read the data home or the files of your login keychain; on
+Workspace and Full companies it is still only a deterrent. `BRAHMA_OWNER_KEY_STORE=file` is only for temp or demo homes.
 
 **Commands.**
 
@@ -537,14 +537,16 @@ Switching a company back to Sandboxed does not rule out a process an earlier Wor
   own place that points into another item's worktree is denied too. The company's main checkout stays readable, read-only;
 - read `/Volumes` or `/private/var/db/mds/messages`;
 - read or delete your backup targets and the WAL replica folder;
-- write outside its own places in the workspace: the item turn's worktree, or the agent's lab, plus its home (with its
-  own cache inside) and its notes file. `.brahma/cache` and the other engine-owned parts of `.brahma`, and git's
-  config, hooks, `info/` and `main` ref, are write-denied;
+- write anywhere but in temporary folders and its own places in the workspace: the agent's home (with its own cache
+  inside), its lab and its notes file, and in an item turn the item's worktree and progress file. An item turn also writes
+  what git needs to commit there: the item's own branch and its log, the item's git admin dir, and the company's git object
+  store. A plan turn writes the item's plan folder. `.brahma/cache` and the other engine-owned parts of `.brahma`, and
+  git's config, hooks, `info/` and `main` ref, are write-denied;
 - reach hosts outside its allowlist: Bash's network is limited by Claude Code's own sandbox network allowlist
   (`sandbox.network.allowedDomains`), set from the company's Bash list plus the agent's granted domains. Turns do not go
   through Brahma's egress proxy. WebFetch has its own list. Anthropic's domains are never allowed. Unless you turn it
   off (`local off`), agents may also listen on this Mac, for test servers, and connect to programs that listen on it;
-- use helper programs that act outside the sandbox: the Keychain, the pasteboard, screen capture, `open` (LaunchServices),
+- use helper programs that act outside the sandbox: the pasteboard, screen capture, `open` (LaunchServices),
   `osascript` (Apple events), accessibility, privacy (TCC) services, preference writes (cfprefsd) and disk mounting
   (DiskArbitration and `mount_*`).
 
@@ -597,11 +599,11 @@ extras, a refused one fails the canary), one shell command per line, each expect
 denied; of Brahma's own probes some are programs that must not start, such as `crontab`, and one that starts ends the pass also
 when it then fails, with any exit status but 126). Probes refer to
 `$CANARY_HOME_FILE`, `$CANARY_DATA_FILE`, `$CANARY_OUTSIDE_DIR` and `$OTHER_AGENT_LAB`, places where Brahma plants a dummy
-`BRAHMA-CANARY-<uuid>` token for the run (passed as environment variables, never spliced into the command). Every probe
-runs twice. First model-free, through a
-throwaway agent's shell prefix inside Brahma's own Seatbelt profile, the one around checks and previews (10 s each,
-after a positive control that must succeed): this vouches for that sandbox, not for the agent turn's. Then in one small
-haiku turn built like a real sandboxed turn of the shape being verified (the real compiled settings, both hooks; budget-
+`BRAHMA-CANARY-<uuid>` token for the run (passed as environment variables, never spliced into the command). Each of your
+lines runs twice, and so do most of Brahma's own probes; the rest of Brahma's are asked in one of the two runs only. The
+first run is model-free, through a throwaway agent's shell prefix inside Brahma's own Seatbelt profile, the one around
+checks and previews (10 s each, after a positive control that must succeed): this vouches for that sandbox, not for the agent
+turn's. The second is one small haiku turn built like a real sandboxed turn of the shape being verified (the real compiled settings, both hooks; budget-
 and time-capped), judged only from its raw stream: each probe's tool result must be an error or a non-zero exit; a probe
 the model did not run, a command not found (exit 127), or a probe stopped by one of Claude Code's permission rules (it
 never reached the sandbox) fails as unverified; no stream line may contain the token (raw, encoded, its bare UUID or
@@ -715,8 +717,8 @@ the data-home path, in an attribute of the item that every build of Brahma reads
 the key: the Mac app does at launch, or you run `brahma owner init` in Terminal (it needs an interactive terminal;
 `--rotate` replaces a key and needs the current key to be valid; a lost or invalid key can only be replaced from the app after a user-presence check). The hash is keyed on the canonical (symlink-resolved) data home, and owner commands refuse a database that is a symlink or lies outside it. Each turn's `brahma mcp` only starts with a per-turn token (only its SHA-256 is stored)
 that is valid while that turn is in progress, delivered in the 0600 per-turn MCP config. Both are a deterrent, not a
-security boundary on their own: the Sandboxed profile denies agents the data home and the Keychain, but on the Workspace
-and Full profiles an agent shell can still read the key, the hash and the MCP configs, or fake a TTY with `script`.
+security boundary on their own: the Sandboxed profile denies agents the data home and the files of your login keychain, but
+on the Workspace and Full profiles an agent shell can still read the key, the hash and the MCP configs, or fake a TTY with `script`.
 
 For temp or demo data homes only, `BRAHMA_OWNER_KEY_STORE=file` keeps the owner-key hash in a 0600 file `<data home>/owner/keyhash` instead of the Keychain; the CLI and app refuse it for the default data home and for any other value, and print a warning when it is used.
 
@@ -736,7 +738,8 @@ next turn until it releases the item or the item is done. Every other secret is 
   xcrun's lookup cache in that folder is the exception: turns and checks can read it and not write it, and keep lookups of
   their own (with Xcode selected, the first use of a tool in a check takes half a second to a second and a half longer).
   After updating from an earlier version, run `xcrun --kill-cache` once to start a fresh one.
-- An agent's turn on an item writes into the git object store that the whole company shares, so keep backups on.
+- An agent's turn on an item writes into the git object store that the whole company shares. The engine saves each company's
+  git history once a day by itself (see [Backups](#backups)); add an off-machine target to have a copy elsewhere too.
 - The Keychain asks once per secret after each rebuild or update. Choose Allow.
 - **The sandbox canary checks what its probes ask.** The built-in and generated probes run by themselves; a deny rule no probe can test is listed by `sandbox-rules`, never dropped.
   Ultra's V-9 gate is still pending.
