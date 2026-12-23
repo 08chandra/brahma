@@ -31,6 +31,23 @@ import GRDB
         #expect(try open(w.store, c) == 1)
     }
 
+    /// The owner looked at an item's branch in a worktree of their own and deleted its folder: the alert names it and says what frees the
+    /// branch, and that does.
+    @Test func theAlertSaysWhatFreesTheBranchOfADeletedWorktreeOfTheOwners() throws {
+        let w = try World(), f = try GitFixture(files: ["a.txt": "one"]), own = try tempDir().appending(path: "look")
+        let c = try w.company("Acme")
+        try f.ws.addWorktree(key: "K-1"); try f.ws.removeWorktree(key: "K-1", keepIf: { false })
+        try f.git(["worktree", "add", "-q", own.path, "item/K-1"])
+        try FileManager.default.removeItem(at: own)
+        let error = try #require(#expect(throws: GitError.self) { try f.ws.addWorktree(key: "K-1") })
+        #expect(w.store.noteWorktreeSetupFailure(companyId: c.id, what: "the worktree of K-1", error: error, now: w.clock.now))
+        let told = try #require(try worktreeSetupAlerts(w.store, c).first).summary
+        #expect(told.contains("item/K-1") && told.contains("/look'"), "\(told)")
+        #expect(told.contains("whose folder you deleted, run `git worktree prune` in the workspace."), "\(told)")
+        try f.git(["worktree", "prune"])
+        #expect(try f.ws.addWorktree(key: "K-1") == f.ws.worktreePath(key: "K-1"))
+    }
+
     @Test func aSuccessInOneCompanyLeavesAnotherCompanysAlertOpen() throws {
         let w = try World()
         let a = try w.company("Acme"), b = try w.company("Beta")

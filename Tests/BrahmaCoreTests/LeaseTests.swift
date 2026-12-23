@@ -805,6 +805,29 @@ import GRDB
         #expect(try Self.leftovers(l).count == 2)
     }
 
+    /// An item's checkout whose folder cannot be looked at keeps its record through a sweep and a release: its work is saved once the
+    /// folder is open again, and the next claim works.
+    @Test func theWorkInACheckoutThatCannotBeLookedAtIsSavedOnceItIsOpen() async throws {
+        let l = try L()
+        for (n, right) in ["readattr", "readsecurity"].enumerated() {
+            let key = "ACME-\(20 + n)", place = try l.ws.addWorktree(key: key), record = l.ws.root.appending(path: ".git/worktrees/\(key)")
+            try Data("work\n".utf8).write(to: place.appending(path: "left.txt"))
+            try Kept.deny(place, right)
+            defer { Kept.release(place) }
+            await l.world.orchestrator.sweepNow(company: l.company)
+            #expect(Kept.isThere(record), "\(right): after a sweep")
+            try l.store.removeItemWorktree(git: l.ws, companyId: l.company.id, key: key)
+            #expect(Kept.isThere(record), "\(right): after a release")
+            Kept.release(place)
+            await l.world.orchestrator.sweepNow(company: l.company)
+            #expect(!Kept.isThere(place) && !Kept.isThere(record), "\(right)")
+            #expect(throws: Never.self, "\(right)") {
+                #expect(try GitFixture.plainGit(["show", "item/\(key):left.txt"], in: l.ws.root) == "work")
+                _ = try l.ws.addWorktree(key: key)
+            }
+        }
+    }
+
     /// A worktree the owner made stays as it is, also one with an item's name or an item's branch, and one the owner locked.
     @Test func sweepLeavesTheOwnersWorktreesAlone() async throws {
         let l = try L(), outside = try tempDir()
