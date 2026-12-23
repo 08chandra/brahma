@@ -127,6 +127,26 @@ enum AskedOfAnswerer {
         #expect(heard(a, Asked.body(results: [a.calls[0].id]))?.call == a.calls[1], "an honest question is still answered")
     }
 
+    /// A tool that the program only names is sent once a `ToolSearch` has found it: the program then lists it, still marked, and its
+    /// result holds the reference (as 2.1.357 writes both).
+    @Test func aNamedToolIsSentOnceItIsFound() throws {
+        let post = "mcp__company__post_message", input = ["channel": "general", "text": "x"]
+        let a = CanaryAnswerer([(tool: "ToolSearch", input: ["query": "select:" + post]), (tool: post, input: input)])
+        let search = Asked.tool("ToolSearch", takes: ["query", "max_results"], requires: ["query"])
+        let named = Asked.tool(post, takes: ["channel", "text"], requires: ["channel", "text"], deferred: true)
+        #expect(heard(a, Asked.body(tools: [search]))?.call == a.calls[0])
+        func after(_ content: Any) throws -> Data {
+            var body = try #require(try JSONSerialization.jsonObject(with: Asked.body(tools: [search, named])) as? [String: Any])
+            var messages = try #require(body["messages"] as? [[String: Any]])
+            messages.append(["role": "user", "content": [["type": "tool_result", "tool_use_id": a.calls[0].id, "content": content]]])
+            body["messages"] = messages
+            return try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
+        }
+        #expect(refusal(a, try after("No matching deferred tools found")) == "the program offers no \(post) tool (it offers ToolSearch)")
+        #expect(refusal(a, try after([["type": "tool_reference", "tool_name": "mcp__company__read_messages"]]))?.contains("offers no \(post)") == true)
+        #expect(heard(a, try after([["type": "tool_reference", "tool_name": post]]))?.call == a.calls[1])
+    }
+
     /// A program without the tool, with the tool only named (to be looked up first), or with other fields in it.
     @Test func aProgramWithOtherToolsIsRefused() {
         let bash = Asked.tools[0], read = Asked.tools[1]

@@ -139,10 +139,12 @@ final class CanaryAnswerer: GatewayHandler, @unchecked Sendable {
         } catch { return .refused(Self.notMessages) }
         guard let messages = asked["messages"] as? [[String: Any]] else { return .refused(Self.notMessages) }
         let model = asked["model"] as? String ?? "", streamed = asked["stream"] as? Bool == true
-        let results = messages.flatMap { $0["content"] as? [[String: Any]] ?? [] }.filter { $0["type"] as? String == "tool_result" }
-            .map { $0["tool_use_id"] as? String ?? "" }
-        // A tool the program only names, to be looked up first, cannot be called yet.
-        let tools = (asked["tools"] as? [[String: Any]] ?? []).filter { $0["defer_loading"] as? Bool != true }
+        let shown = messages.flatMap { $0["content"] as? [[String: Any]] ?? [] }.filter { $0["type"] as? String == "tool_result" }
+        let results = shown.map { $0["tool_use_id"] as? String ?? "" }
+        // A tool the program only names cannot be called until one of its results has shown it (`ToolSearch` finds it by a reference).
+        let found = Set(shown.flatMap { $0["content"] as? [[String: Any]] ?? [] }.filter { $0["type"] as? String == "tool_reference" }
+            .compactMap { $0["tool_name"] as? String })
+        let tools = (asked["tools"] as? [[String: Any]] ?? []).filter { $0["defer_loading"] as? Bool != true || found.contains($0["name"] as? String ?? "") }
         guard !tools.isEmpty || results.contains(where: { id in calls.contains { $0.id == id } }) else {
             return streamed ? .events(Self.events(model: model, text: "ok")) : .whole(Self.whole(model: model, text: "ok"))
         }
