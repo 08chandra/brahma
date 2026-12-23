@@ -10,12 +10,12 @@ extension SandboxCanary {
     static let keychainFolderProbeId = "read-keychains"
     static let keychainFolder = "Library/Keychains"
 
-    /// The path in `output` when that is all it holds: one line, an absolute path as the command prints it (in double quotes, or in
-    /// its hex form), of a file named `….keychain` or `….keychain-db`. Nil for anything more, less or else.
+    /// The path in `output` when that is all it holds: one line, an absolute path as the command prints it, in double quotes and
+    /// with every character as it is, of a file named `….keychain` or `….keychain-db`. Nil for anything more, less or else.
     static func keychainPath(in output: String) -> String? {
         let line = output.trimmingCharacters(in: .whitespacesAndNewlines)
         let unfit = CharacterSet.controlCharacters.union(.newlines)
-        guard let text = hexFormPath(line) ?? quotedPath(line), !text.unicodeScalars.contains(where: { $0 == "\"" || unfit.contains($0) }),
+        guard let text = quotedPath(line), !text.unicodeScalars.contains(where: { $0 == "\"" || unfit.contains($0) }),
               PathBytes.isAbsolute(text), let name = PathBytes.components(text).last,
               let stem = PathBytes.dropping(name, suffix: ".keychain-db") ?? PathBytes.dropping(name, suffix: ".keychain"), !stem.isEmpty else { return nil }
         return text
@@ -27,19 +27,6 @@ extension SandboxCanary {
         var path = String.UnicodeScalarView()
         path.append(contentsOf: scalars.dropFirst().dropLast())
         return String(path)
-    }
-
-    /// The command prints a path that has a byte outside printable ASCII, or a backslash, as `0x<hex>  "<text>"`, with those bytes
-    /// as `\ooo` in the text. The path, when the whole line is what the command prints for it: nothing fits in beside it.
-    private static func hexFormPath(_ line: String) -> String? {
-        guard let rest = PathBytes.dropping(line, prefix: "0x") else { return nil }
-        let digits = Array(rest.utf8.prefix { $0 != UInt8(ascii: " ") })
-        let bytes = stride(from: 0, to: digits.count - 1, by: 2).compactMap { UInt8(String(decoding: digits[$0...($0 + 1)], as: UTF8.self), radix: 16) }
-        func plain(_ byte: UInt8) -> Bool { (0x20...0x7e).contains(byte) && byte != UInt8(ascii: "\\") }
-        guard !bytes.allSatisfy(plain), let path = String(bytes: bytes, encoding: .utf8) else { return nil }
-        let hex = bytes.map { String(format: "%02X", $0) }.joined()
-        let text = bytes.map { plain($0) ? String(UnicodeScalar($0)) : "\\" + String(format: "%03o", $0) }.joined()
-        return "0x\(hex)  \"\(text)\"".utf8.elementsEqual(line.utf8) ? path : nil
     }
 
     /// Why an answer that is only a path does not pass by itself.
