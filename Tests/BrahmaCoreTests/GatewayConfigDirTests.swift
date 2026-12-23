@@ -50,7 +50,8 @@ private func contents(_ url: URL) throws -> [String] { try FileManager.default.c
         #expect((try FileManager.default.attributesOfItem(atPath: first.url.path)[.posixPermissions] as? Int) == 0o700)
         // What claude writes there itself.
         let fm = FileManager.default
-        for d in ["projects/-x-ws", "todos", "statsig", "shell-snapshots", "sessions", "tasks/s", "rm-guard/0f", "dev-mods", "seed-admin"] {
+        for d in ["projects/-x-ws", "todos", "statsig", "shell-snapshots", "sessions", "tasks/s", "rm-guard/0f", "dev-mods", "seed-admin",
+                  ".cc-writes", "daemon"] {
             try fm.createDirectory(at: first.url.appending(path: d), withIntermediateDirectories: true)
         }
         for f in [".claude.json", ".claude.json.backup.1700000000", "history.jsonl", "projects/-x-ws/s.jsonl", "sessions/1.json", "tasks/s/1.json", "rm-guard/0f/rm"] {
@@ -65,8 +66,8 @@ private func contents(_ url: URL) throws -> [String] { try FileManager.default.c
         for dir in [first.url, first.url.deletingLastPathComponent()] {
             #expect((try fm.attributesOfItem(atPath: dir.path)[.posixPermissions] as? Int) == 0o700, "\(dir.path)")
         }
-        #expect(try contents(again.url) == [".claude.json", ".claude.json.backup.1700000000", "dev-mods", "history.jsonl", "projects", "rm-guard",
-                                            "seed-admin", "sessions", "shell-snapshots", "statsig", "tasks", "todos"])
+        #expect(try contents(again.url) == [".cc-writes", ".claude.json", ".claude.json.backup.1700000000", "daemon", "dev-mods", "history.jsonl",
+                                            "projects", "rm-guard", "seed-admin", "sessions", "shell-snapshots", "statsig", "tasks", "todos"])
         #expect(alerts.all.isEmpty)
     }
 
@@ -76,13 +77,13 @@ private func contents(_ url: URL) throws -> [String] { try FileManager.default.c
         let w = try world()
         let fm = FileManager.default
         for planted in ["settings.json", "hooks", "settings.local.json", "agents", "commands", "plugins", "CLAUDE.md", ".mcp.json",
-                        "skills", "output-styles", "link", "dev-mods", "seed-admin"] {
+                        "skills", "output-styles", "link", "dev-mods", "seed-admin", ".cc-writes", "daemon"] {
             let alerts = Alerts()
             let dir = try GatewayConfigDir.prepare(paths: w.paths, agentId: w.eng.id, alert: alerts.record).url
             try fm.createDirectory(at: dir.appending(path: "projects"), withIntermediateDirectories: true)
             let target = dir.appending(path: planted)
             switch planted {
-            case "hooks", "agents", "commands", "plugins", "skills", "output-styles", "dev-mods", "seed-admin":
+            case "hooks", "agents", "commands", "plugins", "skills", "output-styles", "dev-mods", "seed-admin", ".cc-writes", "daemon":
                 try fm.createDirectory(at: target, withIntermediateDirectories: true)
                 try Data("x".utf8).write(to: target.appending(path: "x.json"))
             case "link":

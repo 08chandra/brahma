@@ -25,9 +25,10 @@ public enum GatewayConfigDir {
         "projects", "todos", "statsig", "shell-snapshots", "session-env", "file-history", "plans", "debug", "paste-cache", "cache",
         "telemetry", "backups", "sessions", "tasks", "rm-guard",
     ]
-    /// Folders the CLI makes for itself in a turn and leaves empty. What fills them elsewhere is code (`dev-mods` holds plugins,
-    /// `seed-admin` git folders), so they are its own only while they are empty.
-    static let cliEmptyDirectories: Set<String> = ["dev-mods", "seed-admin"]
+    /// Folders the CLI makes for itself in a turn and leaves empty (`.cc-writes` and `daemon` with a shell command under its
+    /// sandbox). What fills them elsewhere is no turn's state (`dev-mods` holds plugins, `seed-admin` git folders, `daemon` the
+    /// CLI's background service), so they are its own only while they are empty.
+    static let cliEmptyDirectories: Set<String> = ["dev-mods", "seed-admin", ".cc-writes", "daemon"]
     public static let cliFiles: Set<String> = [".claude.json", "history.jsonl"]
     /// The CLI's own backups and atomic-write temporaries of its state file.
     public static let cliFilePrefixes = [".claude.json.backup", ".claude.json.tmp"]
