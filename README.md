@@ -299,10 +299,13 @@ repository config. A workspace whose repo config sets any key outside that short
 alert; that includes `remote.*` (clones), LFS filters, `core.autocrlf`, aliases and submodules. Merges run in an engine-owned repo under the data home and land only the verified SHA.
 Uncommitted changes found on `main` are quarantined under `refs/brahma/quarantine/*` and merges wait for you:
 approving Brahma's ask (or `brahma main accept <company> <ref>`) merges exactly the recorded commit; rejecting it
-leaves `main` as it is and keeps the ref. "main changed outside Brahma" needs `brahma main accept <company>`. Merges wait
-while a git command is at work in the main checkout, such as a commit whose message is open in your editor. Git state
-planted in the workspace repo that would hold merges (stale lock files, `shallow`, `info/grafts`, deleted history
-objects) is repaired and reported to you; a lock or a closed folder there that Brahma cannot clear is named in an alert.
+leaves `main` as it is and keeps the ref. "main changed outside Brahma" needs `brahma main accept <company>`. Merges wait,
+for up to twelve hours, while a git command holds the lock of the main checkout's index, as `git commit -a` and
+`git commit <file>` do while their message is open in your editor. A plain `git commit` after `git add`, or with `--amend`,
+holds no lock while you write, and is not waited for: what you staged may be quarantined, or work may land first, and git
+then refuses your commit. Git state planted in the workspace repo that would hold merges (stale lock files, `shallow`,
+`info/grafts`, deleted history objects) is repaired and reported to you; a lock or a closed folder there that Brahma cannot
+clear is named in an alert.
 
 **Owner key.** `brahma owner init` (in an interactive terminal) or the Mac app creates it. On Sandboxed
 companies the sandbox enforces it, because agents cannot read the data home or the files of your login keychain; on
@@ -344,7 +347,8 @@ unconfined as your user. Verification, merges and owner approvals are engine-own
 workspace profile an agent's shell can still edit the database or the git repository directly, or run the brahma CLI.
 Brahma refuses owner commands when `BRAHMA_AGENT_ID` is set and strips `BRAHMA_DEV` from agent turns, but an agent can
 unset variables. So on Workspace and Full companies, verification and approvals are not tamper-proof; on Sandboxed
-companies agents cannot read or write the data home (which holds the database) or git's config, hooks and `main` ref.
+companies agents cannot read or write the data home (which holds the database), and cannot write git's config, hooks or
+`main` ref.
 
 A nested `claude` launched from an agent's Bash can load your settings (`fastMode`, `enableWorkflows`) and Keychain
 auth. Brahma sets environment defusers, but an agent can unset them, which is why sub-agents and Ultra run only on

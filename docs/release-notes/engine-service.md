@@ -22,10 +22,11 @@
 
 ## What was wrong before
 
-- **Git without input could report success.** This happened when the engine was at its limit of open files. Through this,
-  nothing was ever committed or landed unverified. But in one place Brahma could take the main checkout for clean and reset it
-  without first saving uncommitted work, and a shared file could be pinned as an empty one. The engine had to be within one open
-  file of its limit at that very moment. We know of no case where it happened.
+- **A git command could report success without having read anything.** When Brahma was at its limit of open files, a command that
+  it feeds with data could get none, and still report success. Nothing was committed or landed unverified through this. But in one place
+  Brahma could take the main checkout for clean and reset it without first saving uncommitted work, and a shared file could be
+  pinned as an empty one. Brahma had to be within one open file of its limit at that very moment. We know of no case where it
+  happened.
 - **A change could be judged by its own check scripts.** Before a change goes onto main, Brahma runs the company's main check
   with the scripts that the check names as they are on main, so that a change cannot weaken what judges it. When git failed just
   as Brahma read those scripts, the check ran with the change's own versions, and a weakened script could have let that change
@@ -77,7 +78,7 @@
 - **Agents on Sandboxed could not commit.** With recent versions of Claude Code (seen from 2.1.352 on), git refused when such an
   agent used `git add`, `git commit` or `git rebase` in its own working folder. No work was lost: Brahma itself commits what is in
   that folder when the agent hands the work in or gives it back. But agents spent turns on an error that they could not solve. Now
-  they can commit, amend and rebase on their own branch, and write no other.
+  they can commit, amend and rebase on their own branch, and can write to no other branch.
 - **A half-made working folder counted as finished.** When the Mac lost power just as Brahma made an agent's working folder, the
   files that were not there yet looked deleted, and Brahma's next commit on that branch could record that. Brahma now makes such a
   folder anew. A lock that a stopped Brahma left on an item's git files no longer holds that item up either, nor does one that an
@@ -85,9 +86,9 @@
 - **Brahma could make git forget a worktree of yours.** This happened when its folder was not there at that moment: you had moved it,
   or its disk was not plugged in. What you had staged there was lost. Brahma now takes away only the worktrees it made itself. Give
   yours no folder with the name of an item, such as `ACME-12`: that item gets no working folder then, and Brahma says why.
-- **A commit of yours in the main checkout could fail.** When its message was open in your editor for more than a minute and approved
-  work was to land, Brahma took git's lock away and moved your edits to a saved ref. Now approved work waits until you are done, for
-  up to twelve hours.
+- **A `git commit -a` of yours in the main checkout could fail.** When its message was open in your editor for more than a minute and
+  approved work was to land, Brahma took git's lock away and moved your edits to a saved ref. Now approved work waits until you are
+  done, for up to twelve hours. The same holds for `git commit <file>`, but not for every commit: see the known limits.
 - **The sandbox check could not pass with the current Claude Code,** so agents on Sandboxed waited. The check took some of Claude
   Code's ordinary answers for failures, and three small parts that came with 2.1.355 for something foreign. It knows them now. If
   a later Claude Code brings something that Brahma does not know, the check fails again until there is a Brahma that does.
@@ -118,12 +119,13 @@
   the folder that you set.
 - **Sandboxed tests and agents now keep a lookup cache of their own for command line tools,** and leave yours alone. The
   engine takes no answer from yours either, and no git or backup tool from your temporary folder. With Xcode, the first use of
-  a tool in a test takes half a second to a second and a half longer. After the update, run `xcrun --kill-cache` once in Terminal.
+  a tool in a test takes half a second to a second and a half longer. Step 5 above clears your own cache, once.
 
 ## Known limits
 
 - **Going back to an older version.** An older Brahma does not open data that a newer one has updated. Before it updates your data, the newer Brahma saves a copy in
-  `<data home>/backups/db`, with `pre-migration` in its name. To go back to it: remove the login service (**Settings › Engine ›
+  `<data home>/backups/db`, with `pre-migration` in its name. (The data home is `~/Library/Application Support/Brahma`, unless you
+  chose another.) To go back to it: remove the login service (**Settings › Engine ›
   Remove**, or `brahma engine uninstall`), quit Brahma and stop its engine, put the older app back in Applications, and run
   `/Applications/Brahma.app/Contents/Helpers/brahma restore --latest`, then the same with `resume`.
   `--latest` takes the newest copy that the older Brahma can open. Restored data comes back stopped: no agent runs until that
@@ -142,6 +144,13 @@
   `brahma merge take-out` with a ref, or `brahma company trust-import`. As approved work lands, the same can happen to a file which
   that work changes, in a much shorter moment. Do your own work in a folder of its own (`git worktree add <folder> <branch>`). If
   an edit is missing, save it from your editor again.
+- **Commits in the main checkout.** Brahma sees that a commit is open in your editor only while git holds its lock on that checkout, as
+  it does for `git commit -a` and `git commit <file>`. After `git add`, a plain `git commit` holds no lock while you write the message,
+  and neither does a plain `git commit --amend`. When approved work is to land then, one of two things can happen. Brahma saves what you staged
+  under a ref, puts the checkout back to main and asks you about it. Or the work lands first, and git refuses your commit with
+  `cannot lock ref 'HEAD'`: what you staged is then still there. And a commit that you do finish on main does not stay there, as
+  before: Brahma puts main back, keeps your commit under a ref and tells you the ref. So here too, a folder of its own is the
+  better place for your work.
 - **Files that git ignores in the main checkout,** such as `.env`. When main brings a file of the same name, that one replaces
   yours: as approved work lands, and as Brahma resets the checkout to main. Brahma keeps no copy of yours, so keep one outside
   that folder.
@@ -156,7 +165,7 @@
   without you, unless you allowed it for the company.
 - **The cost of a turn stopped for deeply nested data is not booked.** It is missing from the company's spending.
   Only an Ultra turn is charged all the same: its full cap.
-- **A turn that keeps failing for another reason** is tried again without end, at most half an hour apart, and without
+- **A turn that keeps failing** for a reason other than such data is tried again without end, at most half an hour apart, and without
   a notice. A provider that does not accept a company's key can be such a case. The agent's last turn may then say that a model
   `is not routed for this turn`. Check the key, and set it again with `brahma secret set <company> <NAME>`.
 - **After an alert about an unexpected model,** the agent's next turn is meant to wait until `brahma doctor` passes, and the alert

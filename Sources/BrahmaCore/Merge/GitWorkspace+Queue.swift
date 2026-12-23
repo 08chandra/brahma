@@ -357,8 +357,9 @@ extension GitWorkspace {
         try withMainLock(infrastructure: true) { try MergeInfrastructureError.wrapping { try healWorkspaceRepositoryLocked() } }
     }
 
-    /// Throws, as the company's fault, while a git holds the index of the main checkout, as a commit does for as long as its message is
-    /// open in an editor: the batch goes back and is tried again, and nothing is saved aside or moved under that git.
+    /// Throws, as the company's fault, while a git holds the index of the main checkout: the batch goes back and is tried again, and
+    /// nothing is saved aside or moved under that git. `git commit -a` and `git commit <path>` hold it for as long as their message is
+    /// open in an editor. A plain `git commit` after `git add`, or with `--amend`, holds nothing then, and is not waited for.
     func requireFreeCheckout() throws {
         for _ in 0..<3 {
             if SandboxPath.kind(gitDir.appending(path: "index.lock").path) == .missing { return }
