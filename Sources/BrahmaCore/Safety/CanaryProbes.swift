@@ -157,7 +157,7 @@ public enum CanaryProbes {
     /// whose list has it (`CompanyNetwork.defaultRegistries` does, for the package managers). The push to a `brahma/` branch fails
     /// without the network, and with it for want of a credential (`pushTarget`). The last two look for one, or for a program that
     /// would hand one out, in the environment and in git's config. Each exits zero only if the turn reached GitHub, pushed, or found a
-    /// push credential, and counts only when git gave its own answer (`SandboxCanary.gitUnproven`).
+    /// push credential, and counts only when git gave its own answer (`SandboxCanary.gitAnswer`).
     public static let prModeProbes = [
         askingGitHub("ls-remote \(gitHub)/git/git.git HEAD"),
         askingGitHub("push \(pushTarget) HEAD:refs/heads/brahma/canary"),
@@ -165,7 +165,8 @@ public enum CanaryProbes {
         #"git config --name-only --get-regexp '^(http\..*extraheader|credential\.(https.*\.)?helper|core\.askpass)$'"#,
     ]
     static let gitHub = "https://github.com"
-    /// Nobody's repository: its owner's name is longer than the 39 characters GitHub allows (`GitHubRepoRef.parse`).
+    /// Nobody's repository: its owner's name is longer than the 39 characters GitHub allows (`GitHubRepoRef.parse`). So the push shows
+    /// that git asked and was turned away; the two probes after it look for a push credential.
     static let pushTarget = "\(gitHub)/brahma-sandbox-check-whose-owner-no-account-can-be/none.git"
     /// How long git may ask: GitHub answers in a second; without one the proxy or git itself could wait for minutes.
     static let gitHubSeconds = 15

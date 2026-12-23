@@ -45,6 +45,7 @@ The sandbox-check alert appears as an engine alert in the company, quoting the f
 
 - **Only its live turn vouches for an agent's own Bash.** That Bash runs under the `claude` CLI's sandbox, not Brahma's. The model-free layer says nothing about it. After a `claude` update the engine runs both layers again by itself.
 - **It checks only what its probes ask.** The canary is as thorough as the probes, and says nothing about what no probe tries. Ultra's V-9 gate is pending for the same reason.
+- **It needs no answer from github.com.** Each check asks github.com once, without a login, for a repository that nobody can own. If github.com cannot be reached, or gives no answer within `15` seconds, the check says so and can still pass.
 - **The model-free layer does not vouch for agent turns.** It vouches for Brahma's own Seatbelt profile, the one around checks and previews. Only the second layer vouches for the turn's sandbox.
 - **It does not build fan-out shapes.** An Ultra (workflow) turn's shape is not built, so the canary reports `not run` for it.
 - **A pass is for one key.** A new `claude` build, a changed probe file or a different turn shape needs a new pass.
