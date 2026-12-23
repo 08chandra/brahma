@@ -2099,7 +2099,9 @@ public struct SandboxCanary: SandboxCanaryRunning {
         request.prompt = turnPrompt(probes: probes, readPath: p.userHomeToken.path)
         request.environment.merge(variables) { _, new in new }
         if var mode = request.mode {
-            mode.maxTurns = max(mode.maxTurns, probes.count + 6)
+            // The CLI counts every answer of the model's: one for each command, the read, the last word, and those it needs besides
+            // (a word before it starts, a command asked again).
+            mode.maxTurns = max(mode.maxTurns, probes.count + 20)
             mode.maxBudgetUSD = min(mode.maxBudgetUSD, turnBudgetUSD)
             mode.wallClock = wallClock
             request.mode = mode
