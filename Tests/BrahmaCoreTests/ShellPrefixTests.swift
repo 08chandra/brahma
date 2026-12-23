@@ -152,7 +152,7 @@ private struct PrefixWorld {
             export HOME='\(w.home)' XDG_CONFIG_HOME='\(w.home)/.config' XDG_CACHE_HOME='\(w.cache)/xdg'
             export GIT_CONFIG_GLOBAL='\(w.home)/.gitconfig' GIT_CONFIG_NOSYSTEM=1
             export npm_config_cache='\(w.cache)/npm' PIP_CACHE_DIR='\(w.cache)/pip' CARGO_HOME='\(w.cache)/cargo' GOMODCACHE='\(w.cache)/go/mod' GOPATH='\(w.home)/go'
-            export xcrun_db='\(w.cache)/xcrun_db'
+            export CLANG_MODULE_CACHE_PATH='\(w.cache)/clang-modules' xcrun_db='\(w.cache)/xcrun_db'
             exec '/bin/bash' -c "$1"
 
             """)
