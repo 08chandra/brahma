@@ -812,7 +812,12 @@ next turn until it releases the item or the item is done. Every other secret is 
   of extension reviews and `ext try` stay readable to agents.
 - Checks cannot read your SwiftPM cache, so a check that has to resolve packages through it fails.
 - **Dev homes built from earlier pre-release lane builds must be recreated,** because of in-place migration changes.
-- **Live tests have not been run.**
+- **Most live tests have not been run.** On the final version of this release, each of these ran once and passed, on one
+  Mac, with the real Claude Code 2.1.357: the sandbox check; one path from a goal to an approved deploy with sandboxed
+  agents, with scripted answers in place of a model and a stand-in for the hosting provider, so nothing was put online and
+  the last check, that the deployed site answers, could not pass; and three probes of what a turn may do, one of them a
+  short sandboxed turn with a real model (Haiku). Not part of those runs: a company at work on a real model, a deploy to
+  a real provider, other Macs, and other versions of Claude Code.
 
 ## Live: preview, deploy and human tasks
 

@@ -99,7 +99,7 @@ brahma why <company>
 - A tool outside the toolchain's read-only places: `brahma network <company> toolchain add <path>`.
 - A server the agent must listen on: `brahma network <company> local on` (on unless you turned it off). Agents can then also connect to other programs that listen on this Mac.
 
-If the alert is about the canary, the sandbox has not been verified for your `claude` build. Run `brahma canary run`: it prints what each probe came to, and the agents start when it passes. If one of your own probe lines is the reason, correct it with `brahma canary edit`. See [The sandbox canary](/docs/safety/canary/). Do not switch the company to `workspace` to get past a denial: that profile does not sandbox the shell at all.
+If the alert is about the canary, the sandbox has not been verified for your `claude` build. Run `brahma canary run`: it prints what each probe came to, and the agents start when it passes. If you changed the company's network settings after the check had failed, run `brahma engine restart` too: its agents can still be waiting for the check of the old settings. If one of your own probe lines is the reason, correct it with `brahma canary edit`. See [The sandbox canary](/docs/safety/canary/). Do not switch the company to `workspace` to get past a denial: that profile does not sandbox the shell at all.
 
 ### Usage limit reached
 
