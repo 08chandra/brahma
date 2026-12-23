@@ -911,7 +911,7 @@ Deterministic seeds, 500 cases each by default, 10 000 with `BRAHMA_FUZZ=1`:
 ### 10.4 Canary (S16)
 
 The canary is re-run end to end:
-- `brahma canary run`: model-free, then one small haiku turn per sandboxed turn shape, with `BRAHMA_LIVE=1`.
+- `brahma canary run`: model-free, then a few small haiku turns of at most 40 probes each per sandboxed turn shape, with `BRAHMA_LIVE=1`.
 - `SandboxCanaryProbeTests`.
 - New helper probes in the model-free part: the `selftest` op run under each helper purpose's policy must be denied the data home, the owner's home, other workspaces, other loopback ports and writes outside the call dir.
 
@@ -1104,7 +1104,7 @@ Migration `vS-canary-auto`:
 | # | Change | Who sees it | Surfaced by |
 |---|---|---|---|
 | B13 | Sandboxed companies no longer wait for owner-written probes. The built-in and generated probes run by themselves. A missing or comment-only `probes.txt` no longer blocks; a refused one still does. | Every owner with a sandboxed company | Release note; template text; `brahma canary edit` messages. |
-| B14 | The canary runs at engine start and whenever its key changes, spending one small haiku turn per new key (more when the set exceeds 40 probes). The "checking" activity line is gone. Only a failure is shown. | Everyone, only on failure | sandbox-check alert; engine log. |
+| B14 | The canary runs at engine start and whenever its key changes, spending a few small haiku turns of at most 40 probes each per new key. The "checking" activity line is gone. Only a failure is shown. | Everyone, only on failure | sandbox-check alert; engine log. |
 | B15 | Every existing canary pass is invalidated once by the upgrade (new key parts), and the automatic run re-verifies. | Everyone, once | Engine log. |
 | B16 | `brahma doctor` gains `sandbox-rules` (warn-only, untested rules) and `claude-build` (tested vs installed). | Doctor readers | The items. |
 | B17 | With "hold claude updates" on, Brahma's `claude` processes never self-update, and every agent turn (any profile) and concierge run waits on a build without a canary pass. The exempt diagnostic and zero-inference launches are listed in addendum §7. | Owners who switch it on | The toggle's tested/installed line; `claude-build`. |
