@@ -1340,8 +1340,10 @@ public struct GitWorkspace: Sendable {
         default:
             break
         }
-        // (Not while the checkout is there: a record that cannot be looked at now is needed to save the work in it.)
-        if wt.kind(of: key) != .directory { _ = try? withWorktreeRecords { forget(key) } }
+        // The record goes once no checkout is there: nothing is, or something that is no folder (the record would keep the item's branch taken).
+        // While the checkout is there, or its place cannot be looked at, the record stays: the work in it is saved by that at a later sweep.
+        let there = wt.status(of: key)
+        if wt.kind(of: key) == .missing || there.map({ $0.st_mode & S_IFMT != S_IFDIR }) == true { _ = try? withWorktreeRecords { forget(key) } }
         return made
     }
 

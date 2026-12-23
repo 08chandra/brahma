@@ -199,7 +199,9 @@ extension Store {
             guard open == 0 else { return false }
             let text = "Brahma could not set up a git checkout in \(company.name) (\(what)): \(Store.flat("\(error)", max: 400)). "
                 + "This is Brahma's own fault, not the work's: nothing was counted against it and Brahma tries again. If it keeps "
-                + "happening, run `git worktree list` in \(Store.flat(company.workspacePath, max: 200)) and look at .git/worktrees."
+                + "happening, run `git worktree list` in \(Store.flat(company.workspacePath, max: 200)) and look at .git/worktrees. "
+                + "If this message names a worktree of your own whose folder you deleted, run `git worktree remove <that folder>` in the "
+                + "workspace; if you had locked it, run `git worktree unlock <that folder>` first."
             try EngineAlerts.raise(store: self, db: db, text: text, now: now, reason: reason, scope: .company(companyId))
             return true
         }

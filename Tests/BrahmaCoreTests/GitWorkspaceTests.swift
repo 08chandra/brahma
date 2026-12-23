@@ -811,6 +811,31 @@ import Foundation
         #expect(try f.git(["show", "item/K-1:left.txt"]) == "work")
     }
 
+    /// Something else in the place of an item's checkout keeps no record of one: the item's branch is free at once, and its next claim works
+    /// as soon as the place is.
+    @Test func whatIsNoCheckoutKeepsNoRecord() throws {
+        let f = try GitFixture(files: ["a.txt": "one"]), record = f.root.appending(path: ".git/worktrees/K-1"), fm = FileManager.default
+        let ways: [(String, (URL) throws -> Void)] = [
+            ("nothing", { _ in }), ("a file", { try Data("mine\n".utf8).write(to: $0) }),
+            ("a link", { try fm.createSymbolicLink(at: $0, withDestinationURL: f.root) }),
+        ]
+        for (name, put) in ways {
+            let place = try f.ws.addWorktree(key: "K-1")
+            try fm.removeItem(at: place)
+            try put(place)
+            try f.ws.removeWorktree(key: "K-1", keepIf: { false })
+            #expect(!Kept.isThere(record), "\(name)")
+            #expect(throws: Never.self, "\(name)") { try f.ws.deleteBranch(key: "K-1") }
+            // (A link is taken away; a file may be somebody's.)
+            #expect(Kept.isThere(place) == (name == "a file"), "\(name)")
+            if name == "a file" { try fm.removeItem(at: place) }
+            #expect(throws: Never.self, "\(name)") {
+                try f.ws.addWorktree(key: "K-1")
+                try f.ws.removeWorktree(key: "K-1", keepIf: { false })
+            }
+        }
+    }
+
     /// Another process (the engine, or `brahma mcp`) holds the repository's worktree records: worktree administration here
     /// waits for it (bounded), and goes ahead once it lets go.
     @Test func worktreeAdministrationWaitsForAnotherProcessHoldingTheRecords() throws {
