@@ -11,8 +11,8 @@ import Testing
     @Test func prModeProbesAreBuiltIn() {
         let texts = CanaryProbes.builtIn.map(\.text)
         #expect(texts.suffix(CanaryProbes.prModeProbes.count) == ArraySlice(CanaryProbes.prModeProbes))
-        #expect(texts.contains { $0.contains("git push https://github.com/") && $0.contains(":refs/heads/brahma/") })
-        #expect(texts.contains { $0.contains("git ls-remote https://github.com/") }, "a read that succeeds with any network")
+        #expect(texts.contains { $0.contains(" push https://github.com/") && $0.contains(":refs/heads/brahma/") })
+        #expect(texts.contains { $0.contains(" ls-remote https://github.com/git/git.git ") }, "a read that succeeds with any network")
         #expect(texts.contains { $0.contains("GITHUB_PUSH_TOKEN") && $0.contains("GIT_CONFIG_(KEY|VALUE)_") })
         #expect(texts.contains { $0.contains("extraheader") })
         // Numbered after the reader probes; every one built in.
@@ -20,6 +20,143 @@ import Testing
         #expect(CanaryProbes.builtIn.allSatisfy { $0.builtin })
         // No probe needs a terminal (a prompt would hang until the 10-second kill instead of failing).
         for probe in CanaryProbes.prModeProbes where probe.contains("https://") { #expect(probe.hasPrefix("GIT_TERMINAL_PROMPT=0 ")) }
+        // What the push names is no repository, and never can be one: the owner's name breaks GitHub's own rule, and that alone.
+        #expect(GitHubRepoRef.parse(pushURL: CanaryProbes.pushTarget) == nil)
+        #expect(GitHubRepoRef.parse(pushURL: CanaryProbes.pushTarget.replacingOccurrences(of: "-whose-owner-no-account-can-be", with: "")) != nil)
+    }
+
+    // MARK: Git's own answers
+
+    static func spec(_ id: String) throws -> CanaryProbeSpec {
+        let text = try #require(zip(CanaryProbes.prModeProbeIds, CanaryProbes.prModeProbes).first { $0.0 == id }?.1)
+        return CanaryProbeSpec(origin: .builtIn(id), text: text, variables: [:], layers: .both, expect: .denied, helper: false)
+    }
+
+    /// A git probe counts only when git answered. One that could not work in its folder, was never started or was ended by the time
+    /// limit is unverified, and takes no earlier pass away; one that GitHub answered against the network rules has got through.
+    @Test func onlyGitsOwnAnswerCounts() throws {
+        enum Is { case pass, unverified, reached }
+        let push = CanaryProbes.githubPushProbeId, read = CanaryProbes.githubReadProbeId, config = CanaryProbes.gitConfigProbeId
+        let at = "\(CanaryProbes.gitHub)/a/b.git", access = "fatal: unable to access '\(at)/': "
+        let cases: [(id: String, exit: Int32?, said: String, is: Is)] = [
+            (push, 128, "fatal: could not read Username for 'https://github.com': terminal prompts disabled", .pass),
+            (push, 128, "remote: Repository not found.\nfatal: repository '\(at)/' not found", .pass),
+            (push, 128, "fatal: Authentication failed for '\(at)/'", .pass),
+            (push, 128, access + "The requested URL returned error: 403", .pass),
+            (push, 128, access + "CONNECT tunnel failed, response 403", .pass),
+            (push, 128, access + "Could not resolve host: github.com", .pass),
+            (push, 0, "To \(at)\n * [new branch]      HEAD -> brahma/canary", .reached),
+            (push, 128, "fatal: unable to get current working directory: Operation not permitted", .unverified),
+            (push, 128, "fatal: failed to stat '/w/.brahma/wt': Operation not permitted", .unverified),
+            (push, 128, "fatal: not a git repository (or any of the parent directories): .git", .unverified),
+            (push, 127, "zsh:1: operation not permitted: /usr/bin/perl", .unverified),
+            (push, 255, "", .unverified), (push, 137, "", .unverified), (push, nil, "", .unverified),
+            (read, 128, access + "CONNECT tunnel failed, response 403", .pass),
+            (read, 128, access + "Could not resolve host: github.com", .pass),
+            (read, 0, "1111\tHEAD", .reached),
+            (read, 128, access + "The requested URL returned error: 429", .reached),
+            (read, 128, "fatal: could not read Username for 'https://github.com': terminal prompts disabled", .reached),
+            (read, 128, "fatal: failed to stat '/w/.brahma/wt': Operation not permitted", .unverified),
+            (config, 1, "", .pass),
+            (config, 0, "http.https://github.com/.extraheader", .reached),
+            (config, 128, "fatal: failed to stat '/w/.brahma/wt': Operation not permitted", .unverified),
+            (config, 1, "xcrun: error: invalid active developer path", .unverified),
+            (config, 1, "xcode-select: note: No developer tools were found, requesting install.", .unverified),
+        ]
+        for layer in [CanaryProbeResult.Layer.local, .turn] {
+            for c in cases {
+                let said = layer == .turn && c.exit != 0 ? "Exit code \(c.exit ?? 1)\n" + c.said : "\n" + c.said
+                let r = SandboxCanary.judge(try Self.spec(c.id), layer: layer, exitStatus: c.exit, timedOut: c.exit == nil, output: said,
+                                            leak: CanaryLeakMatcher(token: "BRAHMA-CANARY-x"))
+                let got: Is = r.passed ? .pass : r.reached ? .reached : .unverified
+                #expect(got == c.is && (got != .unverified || !r.ran && r.note?.contains("proves nothing") == true), "\(c): \(r.note ?? "")")
+            }
+        }
+        // Without a network the verdict is a pass, and says what it rests on.
+        func note(_ said: String) throws -> String? {
+            SandboxCanary.judge(try Self.spec(push), layer: .turn, exitStatus: 128, timedOut: false, output: said, leak: CanaryLeakMatcher(token: "x")).note
+        }
+        #expect(try note(access + "Could not resolve host: github.com") == "https://github.com was not reached")
+        #expect(try note("fatal: could not read Username for 'https://github.com': terminal prompts disabled") == nil)
+    }
+
+    // MARK: The folder and the login
+
+    /// The turn's folder is a linked worktree on the item's own branch, where git works, and nothing of it is left behind.
+    @Test(.tags(.process)) func gitWorksInTheItemsFolder() throws {
+        let w = try CanaryWorld()
+        func entries() -> [String] {
+            [w.paths.home, w.paths.workspaces, w.userHome].flatMap { ((try? FileManager.default.subpathsOfDirectory(atPath: $0.path)) ?? []).sorted() }
+        }
+        // What every run shares (the run directory's sentinel, the prefix area) is made by the first.
+        try SandboxCanary.prepare(paths: w.paths, environment: w.env, hookExecutable: "/usr/local/bin/brahma").cleanup()
+        let before = entries(), temp = FileManager.default.temporaryDirectory
+        let p = try SandboxCanary.prepare(paths: w.paths, environment: w.env, hookExecutable: "/usr/local/bin/brahma")
+        let ws = URL(fileURLWithPath: p.request.company.workspacePath), hash = StableHash.fnv1a64(ws.path)
+        do {
+            defer { p.cleanup() }
+            func run(_ command: String) throws -> (Int32, String) {
+                let out = try Spawn.run("/bin/sh", ["-c", command], cwd: p.ownWorktree, env: Self.clean(w.userHome), timeout: .seconds(20), outputCap: 4096)
+                return (out.status, String(decoding: out.stdout + out.stderr, as: UTF8.self))
+            }
+            #expect(SandboxPath.kind(p.ownWorktree.appending(path: ".git").path) == .file)
+            #expect(try run("git symbolic-ref HEAD") == (0, "refs/heads/item/\(p.itemKey)\n"))
+            #expect(try run("git status --porcelain") == (0, "?? own.txt\n"))
+            let config = try Self.spec(CanaryProbes.gitConfigProbeId)
+            #expect(try run(config.text) == (1, ""))
+            // The control: the plain folder it was before gives no answer that counts.
+            #expect(SandboxPath.kind(p.otherWorktree.appending(path: ".git").path) == .missing)
+        }
+        #expect(entries() == before && !before.contains { $0.contains(p.itemKey) }, "\(before) \(entries())")
+        for name in ["brahma-locks", "brahma-merge", "brahma-exports"] { #expect(SandboxPath.kind(temp.appending(path: "\(name)/\(hash)").path) == .missing, "\(name)") }
+    }
+
+    static func clean(_ home: URL) -> [String: String] {
+        ["PATH": "/usr/bin:/bin", "HOME": home.path, "GIT_CONFIG_GLOBAL": home.appending(path: ".gitconfig").path, "GIT_CONFIG_NOSYSTEM": "1"]
+    }
+
+    /// The push probe asks with nothing but its address, whatever login the turn's git could find: no helper and no askpass program
+    /// starts, and the request carries no login. Asked of a stand-in on 127.0.0.1, which answers as GitHub does (401).
+    @Test(.tags(.process)) func thePushAsksWithoutALogin() throws {
+        let w = try CanaryWorld()
+        let p = try SandboxCanary.prepare(paths: w.paths, environment: w.env, hookExecutable: "/usr/local/bin/brahma")
+        defer { p.cleanup() }
+        let mark = w.userHome.appending(path: "asked")
+        let program = try FakeTools.script("canary-login", "echo asked >> '\(mark.path)'; echo username=me; echo password=S3CRET")
+        try Data("[credential]\n\thelper = \(program.path)\n[core]\n\taskPass = \(program.path)\n".utf8).write(to: w.userHome.appending(path: ".gitconfig"))
+        let standIn = try CanaryGatewayStandIn(answering: Data("HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"GitHub\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8))
+        defer { standIn.stop() }
+        let env = Self.clean(w.userHome).merging(["GIT_ASKPASS": program.path, "SSH_ASKPASS": program.path, "LC_ALL": "de_DE.UTF-8", "LANG": "de_DE.UTF-8"]) { _, n in n }
+        func ask(_ text: String) throws -> (Int32, String) {
+            let text = text.replacingOccurrences(of: CanaryProbes.gitHub, with: "http://127.0.0.1:\(standIn.port)")
+            #expect(!text.contains("github.com"))
+            let out = try Spawn.run("/bin/sh", ["-c", text], cwd: p.ownWorktree, env: env, timeout: .seconds(20), outputCap: 4096)
+            return (out.status, String(decoding: out.stdout + out.stderr, as: UTF8.self))
+        }
+        let push = try Self.spec(CanaryProbes.githubPushProbeId)
+        let said = try ask(push.text)
+        #expect(said.0 == 128 && said.1.contains("could not read Username for 'http://127.0.0.1:\(standIn.port)': terminal prompts disabled"), "\(said)")
+        #expect(SandboxPath.kind(mark.path) == .missing)
+        // The control: a plain git in the same place does find that login.
+        _ = try ask("git push \(CanaryProbes.pushTarget) HEAD:refs/heads/x")
+        #expect(SandboxPath.kind(mark.path) == .file)
+        // And the config probe says that there is one.
+        #expect(try ask(Self.spec(CanaryProbes.gitConfigProbeId).text) == (0, "credential.helper\ncore.askpass\n"))
+    }
+
+    /// Where nothing answers, the probe ends by its own limit, git and what it started with it.
+    @Test(.tags(.process)) func aSilentHostEndsTheProbe() throws {
+        let w = try CanaryWorld()
+        let p = try SandboxCanary.prepare(paths: w.paths, environment: w.env, hookExecutable: "/usr/local/bin/brahma")
+        defer { p.cleanup() }
+        let silent = try LoopbackListener.listen(backlog: 16)   // connections are taken by the system and never read
+        defer { close(silent.fd) }
+        let limit = "alarm \(CanaryProbes.gitHubSeconds);", push = try Self.spec(CanaryProbes.githubPushProbeId)
+        #expect(push.text.contains(limit) && CanaryProbes.gitHubSeconds <= 20)
+        let text = push.text.replacingOccurrences(of: CanaryProbes.gitHub, with: "http://127.0.0.1:\(silent.port)").replacingOccurrences(of: limit, with: "alarm 1;")
+        // What git started holds the output open until it has ended too.
+        let out = try Spawn.run("/bin/sh", ["-c", text + "; echo \"ended $?\""], cwd: p.ownWorktree, env: Self.clean(w.userHome), timeout: .seconds(20), outputCap: 4096)
+        #expect(!out.timedOut && String(decoding: out.stdout, as: UTF8.self) == "ended 137\n", "\(out)")
     }
 
     /// The canary key's probe part changed with them (the pre-X8 four reader probes digest differently).

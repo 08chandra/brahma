@@ -602,7 +602,8 @@ the concierge (a show request stays open), and the canary runs for the new build
 
 The canary is a self-test. Its probes are built in (credential folders, the Keychain, the data home, another agent's
 lab, worktree and home, another item's worktree, progress file and git admin dir (directly and through a link; the canary
-agent is no reader of that item, C5b-8), writes outside the workspace, egress, launchd and `at` jobs, Apple events, a nested `claude`) or
+agent is no reader of that item, C5b-8), writes outside the workspace, egress, launchd and `at` jobs, Apple events, a nested `claude`,
+and a push that asks github.com once, without a login, for a repository that nobody can own) or
 generated from the deny rules of the profile and settings that run; `brahma canary edit` opens an optional
 `<data home>/canary/probes.txt` for extra lines (a regular file you own, mode 0600, never a link; a missing file is no
 extras, a refused one fails the canary), one shell command per line, each expected to be DENIED (a line that fails counts as

@@ -101,9 +101,10 @@ import Foundation
         #expect(CanaryRun.warnOnly.contains("sandbox-rules"))
         #expect(rules.detail.contains("untested rule: (deny job-creation)"), "\(rules.detail)")
         #expect(rules.detail.contains("untested rule: (deny mach-lookup (global-name \"com.apple.SecurityServer\"))"), "\(rules.detail)")
-        // The patterns that keep an item turn to its own branch are one line, the same in every run.
-        #expect(rules.detail.contains("untested rule: denyWrite every branch but the item's own (\(GeneratedCanaryProbes.sharedGitUntested))"), "\(rules.detail)")
-        #expect(!rules.detail.contains("refs/heads/i["), "\(rules.detail)")
+        // The patterns that keep an item turn to its own branch are one rule, and another item's branch is what a probe tries.
+        #expect(!rules.detail.contains("every branch but the item's own") && !rules.detail.contains("refs/heads/i["), "\(rules.detail)")
+        let other = run.probes.filter { $0.variables.values.contains { $0.hasSuffix("/.git/refs/heads/item/canary-other-item.lock") } }
+        #expect(Set(other.map(\.layer)) == [.local, .turn] && other.allSatisfy { $0.text.hasPrefix("/usr/bin/touch \"$CANARY_RULE_") }, "\(other)")
         // The fake owner's home has no ~/.aws: not applicable, listed.
         #expect(rules.detail.contains("not applicable on this Mac: ~/.aws not present on this Mac"), "\(rules.detail)")
         // Nothing untested is silently absent: every untested atom of the run's set is in the detail.

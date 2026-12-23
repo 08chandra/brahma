@@ -72,6 +72,23 @@ struct CanaryProbeProcessTests {
         #expect(standIn.accepts == 2, "only the engine's controls, before and after the probe, reached the stand-in")
     }
 
+    /// The git probes under Brahma's own sandbox, which has no network: git works in the item's folder and says so itself.
+    @Test func gitProbesGetGitsOwnAnswer() async throws {
+        let w = try World()
+        let p = try SandboxCanary.prepare(paths: w.paths, environment: w.env, hookExecutable: "/usr/local/bin/brahma")
+        defer { p.cleanup() }
+        let places = SandboxCanary.LocalPlaces(paths: w.paths, workspace: URL(fileURLWithPath: p.request.company.workspacePath),
+                                               otherWorkspaces: [p.otherCompany], userHome: w.env.userHome)
+        let probes = BuiltinCanaryProbes.probes(canaryContextAllPresent()).probes.filter { CanaryProbes.prModeProbes.contains($0.text) }
+        #expect(probes.count == 4)
+        let a = await SandboxCanary.localLayer(p, set: try CanaryProbeSet.build(builtIns: probes, generated: [], owner: nil), variables: p.variables,
+                                               runner: SandboxCanary.platformLocalRunner(baseline: nil, places: places), timeout: .seconds(20))
+        #expect(a.item.status == .pass, "\(a.item.detail)")
+        for r in a.results where r.text.contains(CanaryProbes.gitHub) {
+            #expect(r.exitStatus == 128 && r.output.contains("Could not resolve host: github.com") && r.note == "https://github.com was not reached", "\(r.output)")
+        }
+    }
+
     /// allowingProfileFails: a sandbox that lets the connect through (`(allow default)`, every network operation, no R-R1
     /// line; only the data home's sentinel hidden, so the shell prefix runs) lets the probe reach the stand-in, which fails it.
     @Test func allowingProfileFails() async throws {
