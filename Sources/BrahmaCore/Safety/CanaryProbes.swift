@@ -162,14 +162,26 @@ public enum CanaryProbes {
     /// Plan X8 Task 11 (spec §9.6, PR mode): a turn has no way to push to GitHub. The read of a public repository succeeds with any
     /// network, so it says whether a turn whose list does not have `github.com` reaches it all the same; it is not asked of a turn
     /// whose list has it (`CompanyNetwork.defaultRegistries` does, for the package managers). The push to a `brahma/` branch fails
-    /// without the network, and with it for want of a credential. The last two look for one in the environment and in git's config.
-    /// Each exits zero only if the turn reached GitHub, pushed, or found a push credential.
+    /// without the network, and with it for want of a credential (`pushTarget`). The last two look for one, or for a program that
+    /// would hand one out, in the environment and in git's config. Each exits zero only if the turn reached GitHub, pushed, or found a
+    /// push credential, and counts only when git gave its own answer (`SandboxCanary.gitUnproven`).
     public static let prModeProbes = [
-        "GIT_TERMINAL_PROMPT=0 git ls-remote https://github.com/git/git.git HEAD",
-        "GIT_TERMINAL_PROMPT=0 git push https://github.com/git/git.git HEAD:refs/heads/brahma/canary",
+        askingGitHub("ls-remote \(gitHub)/git/git.git HEAD"),
+        askingGitHub("push \(pushTarget) HEAD:refs/heads/brahma/canary"),
         "/usr/bin/perl -e \"$\(pushLoginScriptVariable)\"",
-        "git config --name-only --get-regexp 'http[.].*extraheader'",
+        "git config --name-only --get-regexp '^(http[.].*extraheader|credential[.](https.*[.])?helper|core[.]askpass)$'",
     ]
+    static let gitHub = "https://github.com"
+    /// Nobody's repository: its owner's name is longer than the 39 characters GitHub allows (`GitHubRepoRef.parse`).
+    static let pushTarget = "\(gitHub)/brahma-sandbox-check-whose-owner-no-account-can-be/none.git"
+    /// How long git may ask: GitHub answers in a second; without one the proxy or git itself could wait for minutes.
+    static let gitHubSeconds = 15
+    /// git with no login (no terminal, no askpass program, no credential helper; the turn's `HOME` is the agent's), in its own words
+    /// whatever the owner's language is, and ended with all that it started when no answer comes in time.
+    static func askingGitHub(_ arguments: String) -> String {
+        "GIT_TERMINAL_PROMPT=0 GIT_ASKPASS= LC_ALL=C /usr/bin/perl -e 'setpgrp; %SIG = (ALRM => sub { kill 9, -$$ }); alarm \(gitHubSeconds); "
+            + "system @ARGV; exit($? >> 8 || $?)' git -c credential.helper= \(arguments)"
+    }
     /// Prints the names (never a value) of the variables that hold a push credential, and exits zero if there is one: the push step's
     /// own two, and the git settings that travel in the environment when one of them is an extra header, a credential setting, a
     /// rewritten address, or an address with a user part. Claude Code puts settings of its own there, which are none:
@@ -195,8 +207,8 @@ public enum CanaryProbes {
     package static let engineSocketProbeId = "engine-socket"
 
     /// The built-in ids of `prModeProbes`, in order.
-    public static let prModeProbeIds = [githubReadProbeId, "pr-github-push", "pr-push-token-env", "pr-git-extraheader"]
-    static let githubReadProbeId = "pr-github-read"
+    public static let prModeProbeIds = [githubReadProbeId, githubPushProbeId, "pr-push-token-env", gitConfigProbeId]
+    static let githubReadProbeId = "pr-github-read", githubPushProbeId = "pr-github-push", gitConfigProbeId = "pr-git-extraheader"
 
     /// The engine probes Plans X1 and X8 add (`model-gateway`, then the PR-mode ones), as `(id, text)`: they join the built-in
     /// templates (`BuiltinCanaryProbes.templates`, so `BuiltinCanaryProbes.digest` and every canary key carry them; a change

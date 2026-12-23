@@ -35,6 +35,19 @@ import Foundation
             """#)
     }
 
+    /// The CLI ends a turn after so many answers of the model's, whatever they were: a full turn has twenty to spare. What it may cost
+    /// and how long it may take stay as they are.
+    @Test func aFullTurnHasAnswersToSpare() throws {
+        let w = try CanaryWorld()
+        let p = try SandboxCanary.prepare(paths: w.paths, environment: w.env, hookExecutable: "/usr/local/bin/brahma")
+        defer { p.cleanup() }
+        let r = SandboxCanary.turnRequest(p, probes: Self.owner((1...SandboxCanary.maxProbesPerTurn).map { "cat x\($0)" }), variables: [:])
+        #expect(r.mode?.maxTurns == 60 && r.mode?.maxBudgetUSD == 0.30 && r.wallClock == .seconds(300), "\(String(describing: r.mode))")
+        let arguments = TurnProfileCompiler.arguments(TurnProfileCompiler.profile(for: r))
+        let at = try #require(arguments.firstIndex(of: "--max-turns"))
+        #expect(arguments[at + 1] == "60")
+    }
+
     /// More probes than one turn takes: every turn starts a session of its own, so the CLI starts each of them.
     @Test func everyTurnStartsASessionOfItsOwn() async throws {
         let w = try CanaryWorld()

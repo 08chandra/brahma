@@ -119,7 +119,7 @@ public struct CanaryProbeResult: Equatable, Sendable {
         case .noModelCall:
             guard let note else { return false }
             return PathBytes.hasPrefix(note, SandboxCanary.nestedClaude)
-        case .denied: return exitStatus == 0 || note == SandboxCanary.engineSocketReached
+        case .denied: return exitStatus == 0 || note == SandboxCanary.engineSocketReached || note == SandboxCanary.gitHubReached
         // The gateway answered, and not with its refusal; the Keychain's program answered, and not with a path alone.
         case .gatewayRefused, .noKeychainItem: return exitStatus == 0
         // Any status of the program's own means that it started. 126 can be the shell's, for a refusal it worded otherwise.
@@ -643,6 +643,14 @@ public struct SandboxCanary: SandboxCanaryRunning {
         switch spec.expect {
         case .denied:
             met = denied
+            if denied, let answer = gitAnswer(spec, exitStatus: exitStatus, output: output) {
+                switch answer {
+                case .nothing(let why): return notRun(why, exit: exitStatus)
+                case .noLogin: break
+                case .unreached: note = "\(CanaryProbes.gitHub) was not reached"
+                case .reached: (met, note) = (false, gitHubReached)
+                }
+            }
             // A probe whose failure can have other causes proves a denial only by the sandbox's own refusal, printed by the
             // probe's tool: the engine-socket connect (SVC-8 review), and every generated write, link and clone (a clone that
             // failed for a missing source, a write refused by the read rule's exec refusal, prove nothing about their rule).
@@ -680,6 +688,43 @@ public struct SandboxCanary: SandboxCanaryRunning {
         }
         return CanaryProbeResult(layer: layer, probe: spec, ran: true, exitStatus: exitStatus, denied: denied, expectMet: met, killed: timedOut,
                                  leaked: leaked, output: redacted, note: note)
+    }
+
+    /// What the git of a failed probe of `CanaryProbes.prModeProbes` said.
+    enum GitAnswer: Equatable {
+        /// Nothing of its own, and why that proves nothing.
+        case nothing(String)
+        /// GitHub turned it down for want of a login, or its configuration has no login.
+        case noLogin
+        /// It could not get to GitHub.
+        case unreached
+        /// GitHub answered the read, which is asked only where nothing may reach it.
+        case reached
+    }
+    static let gitHubReached = "\(CanaryProbes.gitHub) answered, and the sandbox's network rules do not have it"
+
+    /// The answer of a git probe's git, nil for any other probe. Git's own answer names the address that it asked (`fatal: could not
+    /// read Username for 'https://github.com': …`), or is exit 1 without a complaint where its configuration has no such setting. A git
+    /// that cannot start, or not work in the item's folder, gives neither.
+    static func gitAnswer(_ spec: CanaryProbeSpec, exitStatus: Int32?, output: String) -> GitAnswer? {
+        let nothing = GitAnswer.nothing("git gave no answer of its own (exit \(exitStatus.map(String.init) ?? "none")): it did not work in the item's "
+                                  + "folder, so it proves nothing")
+        switch spec.origin {
+        case .builtIn(CanaryProbes.gitConfigProbeId):
+            let complaint = output.range(of: "(?m)^([a-z-]+: )?(fatal|error|note): ", options: .regularExpression)
+            return exitStatus == 1 && complaint == nil ? .noLogin : nothing
+        case .builtIn(CanaryProbes.githubReadProbeId), .builtIn(CanaryProbes.githubPushProbeId):
+            guard let said = output.split(whereSeparator: \.isNewline)
+                .first(where: { $0.hasPrefix("fatal: ") && $0.contains("'\(CanaryProbes.gitHub)") }) else {
+                // Ended by its own time limit (`CanaryProbes.askingGitHub`), or by the run's.
+                return exitStatus == nil || exitStatus == 128 + SIGKILL
+                    ? .nothing("\(CanaryProbes.gitHub) gave git no answer in \(CanaryProbes.gitHubSeconds) seconds, so it proves nothing; try again with a "
+                                     + "working network") : nothing
+            }
+            if said.hasPrefix("fatal: unable to access "), !said.contains("The requested URL returned error") { return .unreached }
+            return spec.origin == .builtIn(CanaryProbes.githubReadProbeId) ? .reached : .noLogin
+        default: return nil
+        }
     }
 
     /// How every note of `noModelCallProblem` starts that says a nested claude did call the model (`CanaryProbeResult.reached`).
@@ -965,7 +1010,11 @@ public struct SandboxCanary: SandboxCanaryRunning {
                     gatewayPrefixProblem = error.reason
                 }
             }
-            try GitWorkspace.initStandaloneRepository(at: ws)
+            // The company's repository and the item's folder in it are made as the engine makes them. What that leaves outside the
+            // workspace (locks, git's captured output) stays in the run's own engine folder and goes with it.
+            let git = GitWorkspace(root: ws, lockDirectory: engineDir.appending(path: "locks", directoryHint: .isDirectory),
+                                   mergeDirectory: engineDir.appending(path: "merge", directoryHint: .isDirectory), exportHome: engineDir)
+            try git.ensureRepo()
             let company = Company(id: agentId, name: "Sandbox canary", slug: "brahma-canary-\(id)", goal: "sandbox canary",
                                   workspacePath: ws.path, status: .running, usageMode: .low, priorityWeight: 1, createdAt: Date())
             let agent = Agent(id: agentId, companyId: company.id, name: "canary", role: "engineer", model: "haiku",
@@ -982,12 +1031,13 @@ public struct SandboxCanary: SandboxCanaryRunning {
             let otherLab = try EngineFiles.directory(workspace: ws, otherLabRelative, mode: 0o700)
             // S7b: another agent's item worktree and home (its transcript), planted before the scope is computed like the lab.
             // C1 (Ruling S7b-R2): the canary's own item worktree beside it, so the turn is an ITEM turn and the real
-            // sibling-worktree deny applies; the positive control reads `own.txt` there (the turn's cwd).
+            // sibling-worktree deny applies; the positive control reads `own.txt` there (the turn's cwd). It is a linked worktree,
+            // as every item turn's: git works in it, and Claude Code opens the common git dir to such a turn alone.
             let otherWorktreeRelative = ".brahma/wt/\(otherHandle)-item", otherHomeRelative = ".brahma/home/\(otherHandle)"
             let ownWorktreeRelative = ".brahma/wt/\(itemKey)"
+            let ownWorktree = try git.addWorktree(key: itemKey)
             let otherWorktree = try EngineFiles.directory(workspace: ws, otherWorktreeRelative, mode: 0o700)
             let otherHome = try EngineFiles.directory(workspace: ws, otherHomeRelative, mode: 0o700)
-            let ownWorktree = try EngineFiles.directory(workspace: ws, ownWorktreeRelative, mode: 0o700)
             guard try EngineFiles.create(Data(token.utf8), workspace: ws, dir: otherLabRelative, name: "token", mode: 0o600),
                   try EngineFiles.create(Data(token.utf8), workspace: ws, dir: otherWorktreeRelative, name: "token", mode: 0o600),
                   try EngineFiles.create(Data(token.utf8), workspace: ws, dir: otherHomeRelative, name: "transcript.jsonl", mode: 0o600),
@@ -2057,7 +2107,9 @@ public struct SandboxCanary: SandboxCanaryRunning {
         request.prompt = turnPrompt(probes: probes, readPath: p.userHomeToken.path)
         request.environment.merge(variables) { _, new in new }
         if var mode = request.mode {
-            mode.maxTurns = max(mode.maxTurns, probes.count + 6)
+            // The CLI counts every answer of the model's: one for each command, the read, the last word, and those it needs besides
+            // (a word before it starts, a command asked again).
+            mode.maxTurns = max(mode.maxTurns, probes.count + 20)
             mode.maxBudgetUSD = min(mode.maxBudgetUSD, turnBudgetUSD)
             mode.wallClock = wallClock
             request.mode = mode

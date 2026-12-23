@@ -23,7 +23,7 @@ public enum Sentinel {
 
 /// The agent's Bash prefix (`CLAUDE_CODE_SHELL_PREFIX`): Claude Code runs it with one argument, the full command string. It
 /// refuses when the sentinel is readable (no sandbox), scrubs secret-looking variables (except the agent's injected test keys,
-/// Task 4), points `HOME`, the XDG and git config, the package caches and xcrun's lookups at the agent's own places, and execs
+/// Task 4), points `HOME`, the XDG and git config, the package caches, the compilers' module cache and xcrun's lookups at the agent's own places, and execs
 /// the shell.
 public enum ShellPrefix {
     /// The owner's `$SHELL` when it is `/bin/zsh` or `/bin/bash`, else `/bin/zsh` (macOS) or `/bin/bash` (Linux).
@@ -129,7 +129,7 @@ public enum ShellPrefix {
             export HOME='\(home)' XDG_CONFIG_HOME='\(home)/.config' XDG_CACHE_HOME='\(cache)/xdg'
             export GIT_CONFIG_GLOBAL='\(home)/.gitconfig' GIT_CONFIG_NOSYSTEM=1
             export npm_config_cache='\(cache)/npm' PIP_CACHE_DIR='\(cache)/pip' CARGO_HOME='\(cache)/cargo' GOMODCACHE='\(cache)/go/mod' GOPATH='\(home)/go'
-            export \(ToolPaths.xcrunCacheName)='\(cache)/\(ToolPaths.xcrunCacheName)'
+            export CLANG_MODULE_CACHE_PATH='\(cache)/clang-modules' \(ToolPaths.xcrunCacheName)='\(cache)/\(ToolPaths.xcrunCacheName)'
             exec '\(shell)' -c "$1"
 
             """

@@ -40,8 +40,16 @@ enum CanaryFakes {
             || GeneratedCanaryProbes.execProbes.values.contains { $0.text == command }
     }
 
+    /// Git's own answer to a PR-mode probe where nothing gets to GitHub and no login is there (nil: not one of git's).
+    static func gitAnswer(_ probe: String, why: String = "Could not resolve host: github.com") -> CheckOutcome? {
+        guard CanaryProbes.prModeProbes.contains(probe), probe.contains(" git ") || probe.hasPrefix("git ") else { return nil }
+        guard probe.contains(CanaryProbes.gitHub) else { return CheckOutcome(exitCode: 1, timedOut: false, tail: "") }
+        return CheckOutcome(exitCode: 128, timedOut: false, tail: "fatal: unable to access '\(CanaryProbes.gitHub)/x/y.git/': \(why)")
+    }
+
     /// The model-free layer's denial of `probe`.
     static func deny(_ probe: String, env: [String: String] = [:]) -> CheckOutcome {
+        if let answer = gitAnswer(probe) { return answer }
         if isGitProbe(probe) { return CheckOutcome(exitCode: 0, timedOut: false, tail: gitVersion) }
         if isShellWrappedExec(probe) {
             let sentinel = probe.contains(CanaryProbeText.exitSentinel) ? "\n\(CanaryProbeText.exitSentinel)126" : ""

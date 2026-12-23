@@ -8,7 +8,9 @@
 - **Logging out is never held up.** Work that was running is recorded as interrupted, and goes on after you log in.
 - **Restarts and updates wait for running work**, ten minutes at most, and then ask you.
 - **Fewer Keychain questions.** Allow is enough, once for each secret after an update. What you save in the app asks nothing.
-- **A stricter sandbox check.** If a test command gets out of the sandbox, an earlier pass no longer counts.
+- **A stricter sandbox check.** If a test command gets out of the sandbox, an earlier pass no longer counts. In each run the check
+  also tries to push to github.com, without a login and to a repository that nobody can own: that must fail. Without a network the
+  check says that github.com was not reached. If github.com takes longer than 15 seconds to answer, the check does not pass: run it again.
 
 ## What you do once
 
@@ -79,6 +81,9 @@
   agent used `git add`, `git commit` or `git rebase` in its own working folder. No work was lost: Brahma itself commits what is in
   that folder when the agent hands the work in or gives it back. But agents spent turns on an error that they could not solve. Now
   they can commit, amend and rebase on their own branch, and can write to no other branch.
+- **Agents on Sandboxed could not compile Swift.** The compiler keeps a cache in a folder that is closed to them. Now each agent has
+  its own, and `swiftc` and `swift build --disable-sandbox` work. For tests, use Xcode and
+  `swift test --disable-sandbox --build-system native`.
 - **A half-made working folder counted as finished.** When the Mac lost power just as Brahma made an agent's working folder, the
   files that were not there yet looked deleted, and Brahma's next commit on that branch could record that. Brahma now makes such a
   folder anew. A lock that a stopped Brahma left on an item's git files no longer holds that item up either, nor does one that an
@@ -90,8 +95,10 @@
   approved work was to land, Brahma took git's lock away and moved your edits to a saved ref. Now approved work waits until you are
   done, for up to twelve hours. The same holds for `git commit <file>`, but not for every commit: see the known limits.
 - **The sandbox check could not pass with the current Claude Code,** so agents on Sandboxed waited. The check took some of Claude
-  Code's ordinary answers for failures, and three small parts that came with 2.1.355 for something foreign. It knows them now. If
-  a later Claude Code brings something that Brahma does not know, the check fails again until there is a Brahma that does.
+  Code's ordinary answers for failures, and three small parts that came with 2.1.355 for something foreign. It knows them now. Of
+  its test turns only the first one started, a turn could end before its last question, and git did not work in the folder in which
+  the check asks. That is put right too. If a later Claude Code brings something that Brahma does not know, the check fails again
+  until there is a Brahma that does.
 - **The engine did not start with a recent Claude Code.** Before it starts, Brahma checks Claude Code with a short test turn. The
   check asked for a tool, `Skill`, that this turn runs without, as most turns do. So `brahma doctor` said `the CLI lacks Skill`, and
   the engine did not start. The check no longer asks for that tool.
@@ -157,6 +164,7 @@
 - **Programs that listen on your Mac.** Agents on Sandboxed may start test servers, unless you turn that off. Claude Code then also
   lets them connect to other programs that listen on this Mac; the setting did not say so before, and does now.
   `brahma network <company> local off` turns both off.
+- **`mktemp` in an agent's turn.** Without a template it makes a file that the agent cannot read; `mktemp "$TMPDIR/x.XXXXXX"` works.
 - **Two copies of Brahma.** When the login service names another copy of Brahma, is turned off, and no engine is running,
   opening this app starts this app's engine before you have answered which one to use. The copy of your data made before the
   update is the way back (see above).
