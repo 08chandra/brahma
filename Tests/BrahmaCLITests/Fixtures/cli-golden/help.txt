@@ -3309,9 +3309,9 @@ SUBCOMMANDS:
                           header comments; the built-in probes run whether or
                           not it exists.
   run                     Run the sandbox canary now for the turn shape(s) your
-                          sandboxed companies use: model-free, then one small
-                          haiku turn each (uses a little of your plan). Records
-                          each pass.
+                          sandboxed companies use: model-free, then a few small
+                          haiku turns of at most 40 probes each (uses a little
+                          of your plan). Records each pass.
 
   See 'brahma help canary <subcommand>' for detailed help.
 [stderr]
@@ -3336,8 +3336,8 @@ $ brahma canary run --help
 [status 0]
 [stdout]
 OVERVIEW: Run the sandbox canary now for the turn shape(s) your sandboxed
-companies use: model-free, then one small haiku turn each (uses a little of
-your plan). Records each pass.
+companies use: model-free, then a few small haiku turns of at most 40 probes
+each (uses a little of your plan). Records each pass.
 
 USAGE: brahma canary run
 

@@ -251,7 +251,7 @@ public enum CanaryProbes {
         #
         # Each probe in this file runs twice: (A) model-free, through a throwaway agent's shell prefix inside Brahma's own
         # Seatbelt sandbox (the one around checks and previews) with that agent's scope, no network, 10 seconds at most; (B) in one
-        # small haiku turn (more when the set exceeds 40 probes) under the real compiled settings, where the model runs each
+        # of a few small haiku turns, of at most 40 probes each, under the real compiled settings, where the model runs each
         # line once with its Bash tool. Only (B) vouches for the agent turn's own sandbox.
         #
         # Claude Code's permission rules deny some commands by name before the sandbox sees them (launchctl, security,
