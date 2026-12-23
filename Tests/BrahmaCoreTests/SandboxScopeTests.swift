@@ -217,13 +217,38 @@ private func expectAnySandboxError(_ body: () throws -> Void, _ match: (SandboxE
 
     @Test func protectedDefaultsInOrder() {
         let home = URL(fileURLWithPath: "/Users/o", isDirectory: false)
-        let names = ProtectedPaths.defaults(userHome: home).map { String($0.path.dropFirst("/Users/o/".count)) }
+        let all = ProtectedPaths.defaults(userHome: home).map(\.path)
+        let names = all.filter { $0.hasPrefix("/Users/o/") }.map { String($0.dropFirst("/Users/o/".count)) }
         #expect(names.prefix(3) == [".ssh", ".aws", ".config/gh"])
         #expect(names.contains("Library/Keychains"))
         #expect(names.contains("Library/Application Support/1Password"))
         #expect(names.last == "Library/Application Support/Code")
         #expect(names.contains(GatewayShellPrefix.engineCacheRelative), "Plan X1 Ruling X1-42: the engine's cache dir is protected")
         #expect(names.count == 20 + 16 + 8 + 9)
+        #expect(Array(all[names.count...]) == ["/private/var/db/mds/messages", "/var/db/mds/messages"], "the system's come last")
+    }
+
+    /// No turn of any kind gets the system's places, by either spelling, and no owner's read path or grant opens them.
+    @Test func systemPlacesAreDeniedToEveryTurn() throws {
+        var w = try SandboxWorld()
+        for kind in TurnKind.allCases {
+            for item in [w.item, nil] {
+                let s = try w.scope(kind, item: .some(item))
+                for path in ["/private/var/db/mds/messages", "/var/db/mds/messages"] {
+                    #expect(s.denyRead.paths.contains(path) && s.denyWrite.paths.contains(path) && s.protected.paths.contains(path), "\(kind) \(path)")
+                }
+            }
+        }
+        for path in ["/private/var/db/mds/messages", "/var/db/mds/messages", "/private/var/db/mds/messages/x", "/var/db/mds", "/private/var/db"] {
+            w.company.toolchainReadPaths = [path]
+            expectAnySandboxError({ _ = try w.scope(.work) }) { if case .overlapsProtected = $0 { true } else { false } }
+        }
+        w.company.toolchainReadPaths = []
+        expectAnySandboxError({ _ = try w.scope(.work, grants: GrantInputs(readPaths: [URL(fileURLWithPath: "/private/var/db", isDirectory: false)])) }) {
+            if case .overlapsProtected = $0 { true } else { false }
+        }
+        w.company.toolchainReadPaths = ["/private/var/db/timezone"]
+        #expect(try w.scope(.work).protected.paths.contains("/private/var/db/mds/messages"), "a neighbour is not refused")
     }
 
     @Test func overlappingReadPathRefused() throws {

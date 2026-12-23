@@ -382,6 +382,14 @@
         "Read(/<USERHOME>/Library/Application Support/Code/**)",
         "Edit(/<USERHOME>/Library/Application Support/Code)",
         "Edit(/<USERHOME>/Library/Application Support/Code/**)",
+        "Read(//private/var/db/mds/messages)",
+        "Read(//private/var/db/mds/messages/**)",
+        "Edit(//private/var/db/mds/messages)",
+        "Edit(//private/var/db/mds/messages/**)",
+        "Read(//var/db/mds/messages)",
+        "Read(//var/db/mds/messages/**)",
+        "Edit(//var/db/mds/messages)",
+        "Edit(//var/db/mds/messages/**)",
         "Bash(claude *)",
         "Bash(*/claude *)"
       ]

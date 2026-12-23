@@ -14,8 +14,8 @@ public enum GeneratedCanaryProbes {
     /// clones). 5: the process rules are probed by a program that can run in the sandbox. 6: both together. 7: what a probe's
     /// failure says (it reached something, or proves nothing) is judged for the process probes too, and both homes are denied.
     /// 8: a turn is denied writing xcrun's lookup cache in the user temp folder. 9: a turn is not asked whether `screencapture`
-    /// can start (`startsInATurn`).
-    public static let version = 9
+    /// can start (`startsInATurn`). 10: turns do not get `/private/var/db/mds/messages`.
+    public static let version = 10
 
     /// The rules about other processes (`<operation>`, with the sysctl prefix or the service where one is named), each with the check that tries it.
     static let processChecks: [String: CanaryProcessProbe.Check] = [

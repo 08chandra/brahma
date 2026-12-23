@@ -200,6 +200,28 @@ private func pretty(_ settings: ClaudeSettings) throws -> String {
         }
     }
 
+    /// The system's places, by both spellings, in the settings of every kind of turn. The sandbox check opens the folder in its
+    /// model-free layer; a turn is asked nothing about it, since the engine itself may not write there.
+    @Test(arguments: ["/private/var/db/mds/messages", "/var/db/mds/messages"]) func systemPlacesAreDenied(path: String) throws {
+        let w = try CompileWorld()
+        for kind in TurnKind.allCases {
+            let s = settings(w.request(try w.scope(kind), kind: kind))
+            let fs = try #require(s.sandbox?.filesystem), deny = try #require(s.permissions?.deny)
+            #expect(fs.denyRead?.contains(path) == true && fs.denyWrite?.contains(path) == true, "\(kind)")
+            for rule in ["Read", "Edit", "Write"].flatMap({ ["\($0)(/\(path))", "\($0)(/\(path)/**)"] }) { #expect(deny.contains(rule), "\(kind) lacks \(rule)") }
+            #expect(!((fs.allowRead ?? []) + (fs.allowWrite ?? [])).contains { SandboxPath.overlaps($0, path) }, "\(kind)")
+            let probes = GeneratedCanaryProbes.derive(seatbelt: [], settings: s, context: canaryContextAllPresent(canWrite: { $0 != path }), planted: nil)
+                .filter { $0.0.filter == path || $0.0.filter.contains("(/\(path)") }
+            let asked = probes.compactMap(\.1)
+            #expect(probes.contains { $0.0.description == "denyRead \(path)" } && !asked.isEmpty)
+            #expect(asked.allSatisfy { $0.layers == .localOnly && $0.text.hasPrefix("/bin/sh -c ': <") }, "\(asked.map(\.text))")
+        }
+        var r = w.request(nil, profile: .workspace)
+        r.deniedPaths = [w.paths.home] + ProtectedPaths.defaults(userHome: w.userHome)
+        let deny = try #require(settings(r).permissions?.deny)
+        for rule in ["Read(/\(path))", "Read(/\(path)/**)", "Edit(/\(path))", "Edit(/\(path)/**)"] { #expect(deny.contains(rule), "missing \(rule)") }
+    }
+
     // MARK: argv
 
     @Test func sandboxedArgv() throws {

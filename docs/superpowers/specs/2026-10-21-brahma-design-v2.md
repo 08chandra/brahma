@@ -796,8 +796,9 @@ deletion; engine code. Packs may add categories, never remove.
   workspace and toolchains), the data home, credential dirs (`.ssh`, `.npmrc`,
   `.pypirc`, `.git-credentials`, `.gitconfig`, cargo/gem/m2 creds, shell
   history/rc, `Library/Application Support/{Claude,Slack,1Password,Code}`,
-  `Library/Containers`, `Group Containers`), backup targets, `/Volumes`, other
-  companies; `main`, `.git/config`, `.git/hooks` never writable.
+  `Library/Containers`, `Group Containers`), backup targets, `/Volumes`,
+  `/private/var/db/mds/messages`, other companies; `main`, `.git/config`,
+  `.git/hooks` never writable.
 - Cwd: item turn = item worktree; itemless turn = agent's lab; review turn =
   reviewer's lab with the worktree as read-only `--add-dir`.
 - Network: company allowlist (registries, docs, owner-added) through an egress

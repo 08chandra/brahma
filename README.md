@@ -535,7 +535,7 @@ Switching a company back to Sandboxed does not rule out a process an earlier Wor
   (the lease moves, the reviewer is reassigned) keeps read access until that turn ends, and a new reader gets it on its
   next turn (Brahma's own tools check the live set on every read). Paths are matched after links are resolved, so a link the agent plants in its
   own place that points into another item's worktree is denied too. The company's main checkout stays readable, read-only;
-- read `/Volumes`;
+- read `/Volumes` or `/private/var/db/mds/messages`;
 - read or delete your backup targets and the WAL replica folder;
 - write outside its own places in the workspace: the item turn's worktree, or the agent's lab, plus its home (with its
   own cache inside) and its notes file. `.brahma/cache` and the other engine-owned parts of `.brahma`, and git's
@@ -551,12 +551,13 @@ Switching a company back to Sandboxed does not rule out a process an earlier Wor
 **Engine-run checks** run under Brahma's own Seatbelt policy, not a turn's. A check writes only its own checkout under
 the data home. It reads the company's workspace except the private parts of `.brahma` (agents' homes, labs and notes,
 extension review pages, `ext try` copies, trash and plans, every item's worktree and progress file), and it cannot read
-Claude's temp folders. A check can still read `.git/worktrees` (its own checkout's admin dir lives there). Its network goes
-only through Brahma's egress proxy: HTTPS (port 443) to the company's Bash allowlist (grants are not included), and only
-at public addresses (loopback, private ranges and cloud metadata are refused). `brahma run --profile` narrows checks
-as it narrows turns: a check runs unconfined as your user only when its company's profile, and the profile of the
-item holder's role when there is one, are still Full after that ceiling. The egress proxy is used only by commands Brahma itself runs under
-Seatbelt (checks, and the owner-side runner the doctor, the sandbox canary and the `ext` commands use).
+Claude's temp folders or `/private/var/db/mds/messages`. A check can still read `.git/worktrees` (its own checkout's admin
+dir lives there). Its network goes only through Brahma's egress proxy: HTTPS (port 443) to the company's Bash allowlist
+(grants are not included), and only at public addresses (loopback, private ranges and cloud metadata are refused). `brahma
+run --profile` narrows checks as it narrows turns: a check runs unconfined as your user only when its company's profile,
+and the profile of the item holder's role when there is one, are still Full after that ceiling. The egress proxy is used
+only by commands Brahma itself runs under Seatbelt (checks, and the owner-side runner the doctor, the sandbox canary and
+the `ext` commands use).
 
 **Network allowlist.** The default Bash list is the package registries (npm, Yarn, PyPI, crates.io, Go, RubyGems, Maven,
 GitHub); WebFetch also gets a few docs sites (Apple, Swift, MDN, Node, Python, docs.rs, pkg.go.dev).

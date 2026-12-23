@@ -1,7 +1,8 @@
 import Foundation
 
-/// Places under the owner's home that are denied by name. What a company on Sandboxed runs neither reads nor writes them; on
-/// Workspace only Claude's file tools are kept from them: an agent's Bash is not sandboxed there and can change them.
+/// Places that are denied by name: those under the owner's home, and those of the system (`system`). What a company on Sandboxed
+/// runs neither reads nor writes them; on Workspace only Claude's file tools are kept from them: an agent's Bash is not
+/// sandboxed there and can change them.
 public enum ProtectedPaths {
     static let credentials = [
         ".ssh", ".aws", ".config/gh", ".gnupg", ".netrc", ".docker", ".kube", ".claude", ".claude.json", ".npmrc", ".pypirc",
@@ -29,8 +30,13 @@ public enum ProtectedPaths {
     static let applicationSupport = ["Google/Chrome", "BraveSoftware", "Firefox", "Microsoft Edge", "Arc", "Claude", "Slack",
                                      "1Password", "Code"]
 
+    /// Places outside the home, the same for every owner. Both spellings of each: the kernel judges the one without a link, and
+    /// Claude's file tools are given either.
+    static let system = ["/private/var/db/mds/messages", "/var/db/mds/messages"]
+
     public static func defaults(userHome: URL) -> [URL] {
         (credentials + startup + library + applicationSupport.map { "Library/Application Support/\($0)" })
             .map { userHome.appending(path: $0) }
+            + system.map { URL(fileURLWithPath: $0, isDirectory: false) }
     }
 }
