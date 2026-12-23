@@ -152,6 +152,25 @@ extension Store {
         }
     }
 
+    /// What a sweep found in the way of git in a company's repository and could not take away (`stuck`; none: an open alert answers
+    /// itself with "resolved"): a log line at each sweep, and one owner alert while that alert is open. Never throws.
+    func noteGitLeftovers(_ stuck: [UnsafeEngineFile], company: Company, now: Date) {
+        bestEffort("telling the owner what holds git in a company's repository") {
+            let reason = "git-leftovers:\(company.id)"
+            guard !stuck.isEmpty else { return try writer.write { db in try resolveEngineAlerts(db, reasons: [reason], now: now) } }
+            var seen: Set<String> = []
+            let each = stuck.map { Store.flat("\($0)", max: 300) }.filter { seen.insert($0).inserted }
+            let shown = each.prefix(5).joined(separator: "; ") + (each.count > 5 ? "; and \(each.count - 5) more" : "")
+            FileHandle.standardError.write(Data("brahma: \(Store.flat(company.name, max: 100)): left in the way of git: \(shown)\n".utf8))
+            try alertOwnerWhilePending(companyId: company.id, reason: reason, text: """
+                \(Store.flat(company.name, max: 100)): something in the way of git in this company's repository could not be taken away: \(shown). \
+                Until it is gone, git may refuse to change branches there, for you and for Brahma, and unsaved work of an item can wait in its worktree. \
+                See that no git command is running there, then delete a file that ends in .lock, or make the folder writable for you again. \
+                Brahma tries again every minute, and this alert closes by itself.
+                """, now: now)
+        }
+    }
+
     /// The reason that keys a company's alert about git checkouts the engine could not set up.
     static func worktreeSetupAlertReason(_ companyId: String) -> String { "worktree-setup:\(companyId)" }
 

@@ -221,7 +221,8 @@ against the agent.
 **Leases and worktrees.** The engine leases a Ready item to an idle owner (or an agent claims it with `claim_lease`).
 The holder works in a private git worktree under `.brahma/wt`. A lease lasts 7200 company-active seconds, is renewed by
 every successful holder turn, and never expires while the item is in review. Killing an agent reaps its leases without
-losing work.
+losing work. Brahma takes away only the worktrees it made. One of your own stays, also while its folder is away; but when its
+folder has an item's key as its name, that item gets no worktree until you remove yours or make it under another name.
 
 **Review and merge.** A submitted item is reviewed in a fresh, clean-context session by its reviewer: the reviewer sees
 the diff, the check result and the flags, not the author's conversation. Review flags (a check edited after start,
@@ -297,9 +298,10 @@ repository config. A workspace whose repo config sets any key outside that short
 alert; that includes `remote.*` (clones), LFS filters, `core.autocrlf`, aliases and submodules. Merges run in an engine-owned repo under the data home and land only the verified SHA.
 Uncommitted changes found on `main` are quarantined under `refs/brahma/quarantine/*` and merges wait for you:
 approving Brahma's ask (or `brahma main accept <company> <ref>`) merges exactly the recorded commit; rejecting it
-leaves `main` as it is and keeps the ref. "main changed outside Brahma" needs `brahma main accept <company>`. Git state
+leaves `main` as it is and keeps the ref. "main changed outside Brahma" needs `brahma main accept <company>`. Merges wait
+while a git command is at work in the main checkout, such as a commit whose message is open in your editor. Git state
 planted in the workspace repo that would hold merges (stale lock files, `shallow`, `info/grafts`, deleted history
-objects) is repaired and reported to you.
+objects) is repaired and reported to you; a lock or a closed folder there that Brahma cannot clear is named in an alert.
 
 **Owner key.** `brahma owner init` (in an interactive terminal) or the Mac app creates it. On Sandboxed
 companies the sandbox enforces it, because agents cannot read the data home or the files of your login keychain; on
@@ -542,9 +544,9 @@ Switching a company back to Sandboxed does not rule out a process an earlier Wor
 - read or delete your backup targets and the WAL replica folder;
 - write anywhere but in temporary folders and its own places in the workspace: the agent's home (with its own cache
   inside), its lab and its notes file, and in an item turn the item's worktree and progress file. An item turn also writes
-  what git needs to commit there: the item's own branch and its log, the item's git admin dir, and the company's git object
-  store. A plan turn writes the item's plan folder. `.brahma/cache` and the other engine-owned parts of `.brahma`, and
-  git's config, hooks, `info/` and `main` ref, are write-denied;
+  what git needs to commit there: the item's own branch (`item/<KEY>`) and its log, the item's git admin dir, and the
+  company's git object store. A plan turn writes the item's plan folder. `.brahma/cache` and the other engine-owned parts
+  of `.brahma`, git's config, hooks and `info/`, and every other branch are write-denied;
 - reach hosts outside its allowlist: Bash's network is limited by Claude Code's own sandbox network allowlist
   (`sandbox.network.allowedDomains`), set from the company's Bash list plus the agent's granted domains. Turns do not go
   through Brahma's egress proxy. WebFetch has its own list. Anthropic's domains are never allowed. Unless you turn it

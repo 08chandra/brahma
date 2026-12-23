@@ -723,6 +723,94 @@ import Foundation
         #expect(try f.git(["worktree", "list", "--porcelain"]).components(separatedBy: "\nworktree ").count == 1)
     }
 
+    /// A worktree of the owner's in a folder with an item's name, on the item's branch or another, is not taken for the item's: the item gets
+    /// none, and the owner's stays as it is.
+    @Test func anItemNeverTakesAWorktreeOfTheOwners() throws {
+        let f = try GitFixture(files: ["a.txt": "one"]), outside = try tempDir()
+        for key in ["K-1", "K-2"] { try f.ws.addWorktree(key: key); try f.ws.removeWorktree(key: key, keepIf: { false }) }
+        for (key, make) in [("K-1", ["item/K-1"]), ("K-2", ["refs/heads/main", "-b", "review"])] {
+            let own = outside.appending(path: key)
+            try f.git(["worktree", "add", "-q", own.path] + make)
+            try f.write("mine.txt", "mine\n", in: own); try f.git(["add", "-A"], in: own)
+            let before = try f.git(["worktree", "list", "--porcelain"])
+            for _ in 0..<2 {
+                let error = #expect(throws: GitError.self) { try f.ws.addWorktree(key: key) }
+                #expect("\(String(describing: error))".contains("git worktree remove"))
+            }
+            #expect(try f.git(["worktree", "list", "--porcelain"]) == before)
+            #expect(try f.git(["status", "--porcelain"], in: own) == "A  mine.txt")
+            try f.git(["worktree", "remove", "--force", own.path])
+            #expect(try f.ws.addWorktree(key: key) == f.ws.worktreePath(key: key))
+        }
+    }
+
+    /// A worktree of the owner's whose folder is away (it was moved, or its disk is not plugged in) is there again once the folder is back, with
+    /// what was staged: no claim or release, no check, and no start of the engine's forgets it.
+    @Test func aWorktreeOfTheOwnersThatIsAwayIsNotForgotten() throws {
+        let f = try GitFixture(files: ["a.txt": "one"]), outside = try tempDir(), fm = FileManager.default
+        let main = try f.git(["rev-parse", "refs/heads/main"]), own = outside.appending(path: "mine"), away = outside.appending(path: "away")
+        try f.git(["worktree", "add", "-q", "--detach", own.path])
+        try f.write("mine.txt", "mine\n", in: own); try f.git(["add", "-A"], in: own)
+        try f.git(["commit", "-qm", "on no branch"], in: own)
+        try f.write("staged.txt", "mine\n", in: own); try f.git(["add", "-A"], in: own)
+        let tip = try f.git(["rev-parse", "HEAD"], in: own)
+        try fm.moveItem(at: own, to: away)
+        let steps: [(String, () throws -> Void)] = [
+            ("a claim", { try f.ws.addWorktree(key: "K-1") }), ("a release", { try f.ws.removeWorktree(key: "K-1", keepIf: { false }) }),
+            ("a check", { _ = try f.ws.addRunWorktree(runId: "run-1", commit: main) }), ("its end", { f.ws.removeRunWorktree(runId: "run-1") }),
+            ("a start", {
+                _ = try f.ws.addRunWorktree(runId: "run-2", commit: main)
+                for left in [".brahma/wt/.merge", ".brahma/wt-check/run-3"] { try f.write("\(left)/a.txt", "an older engine's") }
+                f.ws.removeRunWorktrees(); f.ws.retireWorkspaceMergeCheckouts()
+                #expect(!exists(f.root.appending(path: ".brahma/wt/.merge")) && !exists(f.root.appending(path: ".brahma/wt-check/run-3")))
+            }),
+        ]
+        for (name, step) in steps {
+            try step()
+            #expect(exists(f.root.appending(path: ".git/worktrees/mine")), "\(name)")
+        }
+        try fm.moveItem(at: away, to: own)
+        #expect(try f.git(["status", "--porcelain"], in: own) == "A  staged.txt")
+        #expect(try f.git(["rev-parse", "HEAD"], in: own) == tip)
+        #expect(try f.git(["worktree", "list", "--porcelain"]).components(separatedBy: "\nworktree ").count == 2, "and none of the engine's is left")
+    }
+
+    /// An item's checkout that is gone holds no claim, whatever its record says or keeps it: it was deleted by hand, git ended while it made
+    /// it, or the workspace has been moved since.
+    @Test func theRecordOfACheckoutThatIsGoneHoldsNoClaim() throws {
+        let f = try GitFixture(files: ["a.txt": "one"]), record = f.root.appending(path: ".git/worktrees/K-1")
+        let ways: [(String, () throws -> Void)] = [
+            ("deleted", {}), ("locked", { try Data("initializing\n".utf8).write(to: record.appending(path: "locked")) }),
+            ("no place", { try FileManager.default.removeItem(at: record.appending(path: "gitdir")) }), ("an empty place", { try Data().write(to: record.appending(path: "gitdir")) }),
+            ("immutable", { Kept.flag(record.appending(path: "HEAD"), UF_IMMUTABLE) }),
+            ("moved", { try Data("/elsewhere/ws/.brahma/wt/K-1/.git\n".utf8).write(to: record.appending(path: "gitdir")) }),
+        ]
+        for (name, change) in ways {
+            let place = try f.ws.addWorktree(key: "K-1")
+            try change()
+            try FileManager.default.removeItem(at: place)
+            #expect(throws: Never.self, "\(name)") {
+                try f.ws.addWorktree(key: "K-1")
+                #expect(try f.git(["status", "--porcelain", "--branch"], in: place) == "## item/K-1")
+            }
+        }
+    }
+
+    /// While an item's checkout is there its record stays, also where it cannot be looked at: without it the work in the checkout is saved by nobody.
+    @Test func aReleaseKeepsTheRecordOfACheckoutThatStays() throws {
+        let f = try GitFixture(files: ["a.txt": "one"]), record = f.root.appending(path: ".git/worktrees/K-1")
+        let place = try f.ws.addWorktree(key: "K-1")
+        try f.write("left.txt", "work\n", in: place)
+        try Kept.deny(record, "readattr")
+        defer { Kept.release(record) }
+        _ = try? f.ws.removeWorktree(key: "K-1", keepIf: { false })
+        #expect(Kept.isThere(record) && exists(place.appending(path: "left.txt")))
+        Kept.release(record)
+        try f.ws.removeWorktree(key: "K-1", keepIf: { false })
+        #expect(!exists(place))
+        #expect(try f.git(["show", "item/K-1:left.txt"]) == "work")
+    }
+
     /// Another process (the engine, or `brahma mcp`) holds the repository's worktree records: worktree administration here
     /// waits for it (bounded), and goes ahead once it lets go.
     @Test func worktreeAdministrationWaitsForAnotherProcessHoldingTheRecords() throws {
@@ -735,7 +823,7 @@ import Foundation
         ws.lockTimeout = 0.2
         #expect(throws: GitError.self) { try ws.addWorktree(key: "K-1") }
         #expect(throws: GitError.self) { try ws.addRunWorktree(runId: "run-1", commit: main) }
-        #expect(throws: GitError.self) { try ws.itemWorktrees() }
+        #expect(try ws.itemWorktrees().isEmpty, "a look at the records waits for nobody")
         #expect(!FileManager.default.fileExists(atPath: ws.worktreePath(key: "K-1").path), "nothing was made while it was held")
         flock(fd, LOCK_UN); close(fd)
         let wt = try ws.addWorktree(key: "K-1")
@@ -2565,6 +2653,62 @@ import Foundation
         #expect(outcome == .fastForwarded(mainHead: verified))
         #expect(reported.count == 1 && Set(reported.first ?? []) == ["refs/heads/main.lock", "refs/heads/item/K-1.lock"], "\(reported)")
         #expect(!FileManager.default.fileExists(atPath: lock.path)); #expect(!FileManager.default.fileExists(atPath: branchLock.path))
+    }
+
+    /// What keeps a left lock from being removed holds no merge: its date, its flags, its access list, or the folder it lies in.
+    @Test func selfHealRemovesALeftLockWhateverKeepsIt() throws {
+        let b = try Behind()
+        let verified = try b.f.git(["rev-parse", "refs/heads/item/K-1"])
+        try b.f.git(["update-ref", "refs/heads/main", try b.f.git(["rev-parse", "\(verified)^"])])
+        try b.f.git(["reset", "-q", "--hard"])
+        let base = try b.f.git(["rev-parse", "refs/heads/main"])
+        func git(_ name: String) -> URL { b.f.root.appending(path: ".git/\(name)") }
+        let left: [(name: String, ago: TimeInterval)] = [("refs/heads/main.lock", -72 * 365 * 86400), ("HEAD.lock", 120), ("packed-refs.lock", 120), ("refs/heads/item/K-1.lock", 120)]
+        for (name, ago) in left { try Data().write(to: git(name)); Kept.date(git(name), ago: ago) }
+        Kept.flag(git("HEAD.lock"), UF_IMMUTABLE)
+        try Kept.deny(git("packed-refs.lock"), "delete,readattr")
+        #expect(chmod(git("refs/heads/item").path, 0o500) == 0)
+        defer { for name in left.map(\.name) + ["refs/heads/item"] { Kept.release(git(name)) } }
+        var reported: [String] = []
+        #expect(throws: Never.self) {
+            let outcome = try b.ws.landVerified(key: "K-1", verified: verified, expectedMain: base, recordPending: { _ in }, tamper: { reported += $0 })
+            #expect(outcome == .fastForwarded(mainHead: verified))
+        }
+        #expect(Set(reported) == Set(left.map(\.name) + ["refs/heads/item"]), "\(reported)")
+        for (name, _) in left { #expect(!Kept.isThere(git(name)), "\(name)") }
+    }
+
+    /// The owner's branches and tags may end in `.LOCK`: they are there after a landing, with their reflogs and what a remote has.
+    @Test func aLandingKeepsRefsNamedLikeALock() throws {
+        let b = try Behind()
+        let verified = try b.f.git(["rev-parse", "refs/heads/item/K-1"]), base = try b.f.git(["rev-parse", "\(verified)^"])
+        for name in ["bump-Cargo.LOCK", "feature/Gemfile.Lock", "item/Cargo.LOCK"] { try b.f.git(["branch", name, b.mainHead]) }
+        try b.f.git(["tag", "v1.LOCK", b.mainHead]); try b.f.git(["update-ref", "refs/remotes/origin/x.LOCK", b.mainHead])
+        try b.f.git(["update-ref", "refs/heads/main", base]); try b.f.git(["reset", "-q", "--hard"])
+        let kept = ["heads/bump-Cargo.LOCK", "heads/feature/Gemfile.Lock", "heads/item/Cargo.LOCK", "tags/v1.LOCK", "remotes/origin/x.LOCK"].map { "refs/\($0)" }
+        let files = kept + kept.filter { !$0.hasPrefix("refs/tags") }.map { "logs/\($0)" }
+        for name in files { Kept.date(b.f.root.appending(path: ".git/\(name)"), ago: 13 * 3600) }
+        let outcome = try b.ws.landVerified(key: "K-1", verified: verified, expectedMain: base, recordPending: { _ in }, tamper: { Issue.record("\($0)") })
+        #expect(outcome == .fastForwarded(mainHead: verified))
+        for name in files { #expect(Kept.isThere(b.f.root.appending(path: ".git/\(name)")), "\(name)") }
+        for name in kept { #expect(try b.f.git(["rev-parse", name]) == b.mainHead, "\(name)") }
+    }
+
+    /// A git that is running may hold the index of a checkout for hours (a commit open in an editor), or the lock of a fetch, and a
+    /// submodule's is none of the engine's. In an item's worktree nobody works by hand; one of the owner's may have such a name.
+    @Test func selfHealLeavesTheLocksOfARunningGit() throws {
+        let f = try GitFixture(files: ["a.txt": "one\n"]), outside = try tempDir()
+        _ = try f.ws.addWorktree(key: "K-1")
+        for name in ["mine", "PROJ-7"] { try f.git(["worktree", "add", "-q", "-b", name, outside.appending(path: name).path]) }
+        func git(_ name: String) -> URL { f.root.appending(path: ".git/\(name)") }
+        let held = ["index.lock", "next-index-7.lock", "shallow.lock", "worktrees/mine/index.lock", "worktrees/PROJ-7/index.lock", "modules/sub/index.lock", "modules/sub/objects/maintenance.lock"]
+        let left = ["HEAD.lock", "config.lock", "refs/heads/mine.lock", "worktrees/K-1/index.lock"]
+        try FileManager.default.createDirectory(at: git("modules/sub/objects"), withIntermediateDirectories: true)
+        for name in held + left { try Data().write(to: git(name)); Kept.date(git(name), ago: 11 * 3600) }
+        #expect(Set(try f.ws.healWorkspace()) == Set(left))
+        for name in held { #expect(Kept.isThere(git(name)), "\(name)") }
+        Kept.date(git("index.lock"), ago: 13 * 3600)
+        #expect(try f.ws.healWorkspace() == ["index.lock"])
     }
 
     /// H1: the merge queue's self-heal works on descriptors only. A directory its lock walk is about to enter, or `info` right

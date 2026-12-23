@@ -234,7 +234,7 @@ import Foundation
         #expect(try w.f.git(["worktree", "list"]).split(separator: "\n").count == 4, "nobody's record went")
     }
 
-    /// Only the records of checkouts that are gone are forgotten, as `git worktree prune` does.
+    /// Every record of the owner's worktrees stays, also of one whose folder is not there: a claim takes away the item's own only.
     @Test func ownersWorktreesAreKept() throws {
         let w = try World(), fm = FileManager.default, dir = try tempDir()
         for name in ["here", "gone", "away", "relative"] { try w.f.git(["worktree", "add", "-q", "--detach", dir.appending(path: name).path]) }
@@ -244,7 +244,24 @@ import Foundation
         let there = try String(contentsOf: pointer, encoding: .utf8)
         try (String(repeating: "../", count: 60) + there.dropFirst()).write(to: pointer, atomically: true, encoding: .utf8)
         try w.ws.addWorktree(key: "K-2")
-        #expect(try Set(fm.contentsOfDirectory(atPath: records.path)) == ["K-1", "K-2", "here", "away", "relative"])
+        #expect(try Set(fm.contentsOfDirectory(atPath: records.path)) == ["K-1", "K-2", "here", "gone", "away", "relative"])
+    }
+
+    /// A checkout whose making was cut off before its record named its place is swept like every other that nobody holds.
+    @Test func unfinishedCheckoutIsSweptWhateverItsRecordSays() throws {
+        let w = try World(), fm = FileManager.default
+        let place = try w.ws.addWorktree(key: "K-2"), record = w.git.appending(path: "worktrees/K-2")
+        try w.ws.markUnfinished(key: "K-2")
+        for named in [true, false] {
+            if !named { try fm.removeItem(at: record.appending(path: "gitdir")) }
+            #expect(!w.ws.hasCheckout(key: "K-2"))
+            #expect(try w.ws.itemWorktrees().map(\.key) == ["K-1", "K-2"], "named: \(named)")
+        }
+        #expect(try w.ws.removeWorktree(key: "K-2", keepIf: { false }) == nil)
+        for url in [place, record] { #expect(!fm.fileExists(atPath: url.path)) }
+        #expect(try w.ws.itemWorktrees().map(\.key) == ["K-1"])
+        try w.ws.addWorktree(key: "K-2")
+        #expect(try w.ws.hasCheckout(key: "K-2") && w.f.git(["status", "--porcelain"], in: place) == "")
     }
 
     /// Made and taken away, over and over, beside another writer: nothing is written or removed outside the record.
@@ -393,6 +410,22 @@ import Foundation
         close(held)
         try ws.resetHard(in: w.wt, to: w.main)
         #expect(try w.branch == w.main && w.locks().isEmpty)
+    }
+
+    /// The engine's own git lock on an item's index says that the index is still to follow the branch, however old it is: the merge
+    /// queue's self-heal, which takes away what others left, leaves it to the item's next claim. Only that one.
+    @Test func selfHealLeavesTheEnginesOwnIndexLock() throws {
+        let w = try World(), index = w.git.appending(path: "worktrees/K-1/index"), before = try Data(contentsOf: index)
+        #expect(try w.ws.commitAll(in: w.wt, message: "second") != nil)
+        // As a process leaves it that is stopped between the branch and the index.
+        try before.write(to: index)
+        let own = w.git.appending(path: "worktrees/K-1/index.lock"), other = w.git.appending(path: "refs/heads/item/K-1.lock")
+        for lock in [own, other] { try Data("brahma\n".utf8).write(to: lock); Kept.date(lock, ago: 3600) }
+        #expect(try w.ws.healWorkspace() == ["refs/heads/item/K-1.lock"])
+        #expect(w.ws.needsWorktree(key: "K-1"))
+        try w.ws.addWorktree(key: "K-1")
+        #expect(try w.f.git(["status", "--porcelain"], in: w.wt) == "", "the index follows the branch")
+        #expect(w.locks().isEmpty && !w.ws.needsWorktree(key: "K-1"))
     }
 
     /// A claim that fails leaves no word of an unfinished checkout, and one that was not begun is none.

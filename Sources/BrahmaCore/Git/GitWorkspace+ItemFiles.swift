@@ -75,6 +75,12 @@ extension GitWorkspace {
     /// Whether a git lock of the engine's own is on the item's branch or index: a process was stopped there, or is at work.
     func hasOwnLocks(key: String) -> Bool { isOwnLock(on: key, in: Self.itemRefs) || isOwnLock(on: "index", in: Self.itemAdmin(key)) }
 
+    /// Whether `lock` (a path in the git dir) is the engine's own lock on the index of an item's checkout.
+    func isOwnIndexLock(_ lock: String) -> Bool {
+        let parts = PathBytes.components(lock)
+        return parts.count == 3 && parts[0] == "worktrees" && parts[2] == "index.lock" && isOwnLock(on: "index", in: Self.itemAdmin(parts[1]))
+    }
+
     /// Takes away the git locks a stopped process of the engine left on the item, before a turn meets them. The index then follows the
     /// branch, as that process would have had it.
     func clearOwnLocks(key: String) throws {

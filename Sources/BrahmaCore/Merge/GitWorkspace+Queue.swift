@@ -350,11 +350,23 @@ extension GitWorkspace {
         }
     }
 
-    /// The merge queue's self-heal (3a's A3), under main's lock: git lock files in the workspace repository that nobody has held
-    /// for a minute and a planted `shallow` or `info/grafts` are removed; the names are returned for the owner's alert. Anything
+    /// The merge queue's self-heal (3a's A3), under main's lock: git lock files in the workspace repository that are left behind
+    /// and a planted `shallow` or `info/grafts` are removed; the names are returned for the owner's alert. Anything
     /// else that blocks a merge stays and fails it as the company's fault.
     func healWorkspace() throws -> [String] {
         try withMainLock(infrastructure: true) { try MergeInfrastructureError.wrapping { try healWorkspaceRepositoryLocked() } }
+    }
+
+    /// Throws, as the company's fault, while a git holds the index of the main checkout, as a commit does for as long as its message is
+    /// open in an editor: the batch goes back and is tried again, and nothing is saved aside or moved under that git.
+    func requireFreeCheckout() throws {
+        for _ in 0..<3 {
+            if SandboxPath.kind(gitDir.appending(path: "index.lock").path) == .missing { return }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        throw MergeInfrastructureError(underlying: GitError.failed(
+            command: "look at the main checkout", status: -1,
+            stderr: "a git command is at work there, or a commit is open in an editor; if neither is, delete .git/index.lock"))
     }
 
     // MARK: Candidates (the engine's merge repository)

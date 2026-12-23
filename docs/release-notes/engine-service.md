@@ -77,10 +77,17 @@
 - **Agents on Sandboxed could not commit.** With recent versions of Claude Code (seen from 2.1.352 on), git refused when such an
   agent used `git add`, `git commit` or `git rebase` in its own working folder. No work was lost: Brahma itself commits what is in
   that folder when the agent hands the work in or gives it back. But agents spent turns on an error that they could not solve. Now
-  they can commit, amend and rebase on their own branch.
+  they can commit, amend and rebase on their own branch, and write no other.
 - **A half-made working folder counted as finished.** When the Mac lost power just as Brahma made an agent's working folder, the
   files that were not there yet looked deleted, and Brahma's next commit on that branch could record that. Brahma now makes such a
-  folder anew. A lock that a stopped Brahma left on an item's git files no longer holds that item up either.
+  folder anew. A lock that a stopped Brahma left on an item's git files no longer holds that item up either, nor does one that an
+  agent's git left when its turn ended. If Brahma cannot clear such a lock, an alert names it.
+- **Brahma could make git forget a worktree of yours.** This happened when its folder was not there at that moment: you had moved it,
+  or its disk was not plugged in. What you had staged there was lost. Brahma now takes away only the worktrees it made itself. Give
+  yours no folder with the name of an item, such as `ACME-12`: that item gets no working folder then, and Brahma says why.
+- **A commit of yours in the main checkout could fail.** When its message was open in your editor for more than a minute and approved
+  work was to land, Brahma took git's lock away and moved your edits to a saved ref. Now approved work waits until you are done, for
+  up to twelve hours.
 - **The sandbox check could not pass with the current Claude Code,** so agents on Sandboxed waited. The check took some of Claude
   Code's ordinary answers for failures, and three small parts that came with 2.1.355 for something foreign. It knows them now. If
   a later Claude Code brings something that Brahma does not know, the check fails again until there is a Brahma that does.

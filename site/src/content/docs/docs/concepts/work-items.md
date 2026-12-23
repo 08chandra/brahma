@@ -30,7 +30,7 @@ Each tier also carries a cost cap. Review turns, infrastructure failures and ses
 - A failure goes back to the agent with the output tail. A first real failure gets one immediate re-run; a pass on the re-run is marked flaky and flagged for the reviewer.
 - A failure caused by the network, your account or the disk is `inconclusive`: it is re-run `300` company-active seconds later, up to `3` times, and never counted against the agent.
 
-**Leases and worktrees.** The engine leases a `Ready` item to an idle owner, or an agent claims it with `claim_lease`. The holder works in a private git worktree under `.brahma/wt`. A lease lasts `7200` company-active seconds, is renewed by every successful holder turn, and never expires while the item is in review. Killing an agent reaps its leases without losing work.
+**Leases and worktrees.** The engine leases a `Ready` item to an idle owner, or an agent claims it with `claim_lease`. The holder works in a private git worktree under `.brahma/wt`. A lease lasts `7200` company-active seconds, is renewed by every successful holder turn, and never expires while the item is in review. Killing an agent reaps its leases without losing work. Brahma takes away only the worktrees it made. One of your own stays; but when its folder has an item's key as its name, that item gets no worktree until you remove yours or make it under another name.
 
 **Hand-offs.** When work moves between agents, or an agent is killed or paused, a hand-off note is written under `.brahma/handoffs` and travels with the item.
 

@@ -72,11 +72,18 @@ extension Orchestrator {
     /// thread of its own.
     nonisolated func sweepNow(company: Company) async {
         let (store, ws, companyId) = (self.store, URL(fileURLWithPath: company.workspacePath, isDirectory: true), company.id)
-        guard FileManager.default.fileExists(atPath: ws.appending(path: ".git").path) else { return }
         await blocking.run {
             let git = store.gitWorkspace(root: ws, companyId: companyId)
-            let items: [(key: String, path: URL)]
-            do { items = try git.itemWorktrees() } catch { self.log("worktree sweep failed: \(error)"); return }
+            guard !self.stoppedNow else { return }
+            // First what would hold git at every sweep: its folders closed to this user, and its locks that an ended turn left
+            // behind, whatever the listing comes to. The owner hears of what stays.
+            var (mended, stuck) = git.clearWhatTurnsLeft()
+            var items: [(key: String, path: URL)] = []
+            do { items = try git.itemWorktrees() } catch {
+                stuck.append(error as? UnsafeEngineFile ?? UnsafeEngineFile(path: ".git/worktrees", problem: "cannot be listed (\(error))"))
+            }
+            if !mended.isEmpty { self.log("git folders reopened or left locks removed in \(company.name): \(mended.joined(separator: ", "))") }
+            store.noteGitLeftovers(stuck, company: company, now: self.clock())
             // Only registered `item/<KEY>` worktrees; engine checkouts (".preview", ".merge", ...) are never listed. One
             // item that cannot be decided (busy lock, unreadable lease) is skipped; the others are still swept.
             for (key, _) in items {
@@ -88,9 +95,7 @@ extension Orchestrator {
     }
 
     private func sweepLater(company: Company) {
-        let (store, ws, companyId) = (self.store, URL(fileURLWithPath: company.workspacePath, isDirectory: true), company.id)
-        guard FileManager.default.fileExists(atPath: ws.appending(path: ".git").path) else { return }
-        spawnGit("sweep:\(companyId)") { [self] in
+        spawnGit("sweep:\(company.id)") { [self] in
             await self.sweepNow(company: company)
         }
     }
