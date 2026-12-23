@@ -1750,6 +1750,7 @@ public actor Orchestrator {
                 request.turnRecordDirectory = turnRecordDirectory
                 request.expectations = turnExpectations(agent, company)
                     ?? TurnProfileCompiler.expectations(for: mode, agents: store.recordedBuiltinAgents())
+                request.expectations?.extensions = Set(mounts.map(\.id))
                 // The settings travel in a file only the engine can read or write (`<runDir>/<agentId>.settings.json`, 0600).
                 request.settingsFilePath = settingsFile.path
                 // Task 10: every turn records its taint through the PostToolUse hook; the pre-tool hook reads it back.
@@ -2517,7 +2518,13 @@ public actor Orchestrator {
             }
         }
         let outcome = end.outcome
-        await noteOutcome(agentId: agent.id, infra: infra, interrupted: outcome == .interrupted, keepCooldown: infraDelayed, now: now)
+        if let decided, let provider = Self.routedModel(decided)?.provider {
+            // A gateway turn: what failed is its provider's, never the owner's login or line. The engine's rules do not see it.
+            attempt { try noteProviderOutcome(provider, infra: infra, end: end, agent: agent, now: now) }
+            await noteOutcome(agentId: agent.id, infra: .none, interrupted: true, keepCooldown: infraDelayed || infra != .none, now: now)
+        } else {
+            await noteOutcome(agentId: agent.id, infra: infra, interrupted: outcome == .interrupted, keepCooldown: infraDelayed, now: now)
+        }
     }
 
     /// `markTainted`, and when that write fails the flag file (fail closed, M2) before the error ends the turn.

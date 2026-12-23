@@ -585,6 +585,7 @@ enum SafetyLint {
             ],
             "Sources/BrahmaCore/Runtime/Claude/GatewayConfigDir.swift": [
                 "cliDirectories.contains(name)": member,
+                "cliEmptyDirectories.contains(name)": member,
             ],
             "Sources/BrahmaCore/Safety/SandboxCanary.swift": [
                 "turn.removals.dropFirst(p.removals.count)": elements,

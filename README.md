@@ -249,7 +249,8 @@ a pause, an engine hold or a closed laptop freezes them. Calendar text (`HH:mm`,
 **Health gate.** One global hold starts when the network drops (3 failures in 300 s), the account is logged out (2
 failures), the Claude Code CLI changes version (it is re-probed) or the disk falls under 5 GB (released at 6 GB). Failed
 turns do not count against agents, retries do not spin, active time freezes, and everything resumes when the probe
-passes. `brahma doctor` runs the probe by hand.
+passes. `brahma doctor` runs the probe by hand. Turns on a provider key never start this hold: when a provider does not
+answer, or the account there has no credit, that company gets one alert that names the provider, and no other company waits.
 
 **Sprints.** `brahma sprint` shows open sprints and `brahma sprint list` lists all of them. Agents plan and close sprints (`plan_sprint`, `close_sprint`), and sprint plans are approved through the Inbox. A sprint has a timebox of 5 active days or 200 team work
 turns, and the engine writes a standup every 86 400 active seconds.

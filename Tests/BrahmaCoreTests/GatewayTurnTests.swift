@@ -249,6 +249,70 @@ import Glibc
         #expect(try rig.turns(sub).last?.outcome == .succeeded)
     }
 
+    /// A provider that takes no key, has no credit left or does not answer is its company's matter: that company's owner reads
+    /// which one it is, and no other company waits.
+    @Test(arguments: [("Credit balance is too low", 400, "refuses the turns of @eng: its key (ANTHROPIC_API_KEY)"), ("API Error: 503", 503, "does not answer the turns of @eng")])
+    func aProvidersFailureIsItsCompanysAlone(_ said: String, _ status: Int, _ told: String) async throws {
+        let rig = try await Rig()
+        defer { Task { await rig.stop() } }
+        let (c, eng) = try rig.company(.apiKey)
+        let other = try rig.world.company("Other"), cto = try rig.world.hire(other, "cto")
+        func alerts(_ c: Company) throws -> [Ask] { try rig.store.asks(companyId: c.id).filter { $0.kind == .engineAlert } }
+        let failing = FakeTurnRunner.Script(make: { r in
+            [.initialized(sessionId: r.agent.sessionId, model: "m"),
+             .result(TurnResult(isError: true, subtype: "error_during_execution", text: said, costUSD: nil, apiErrorStatus: status, sessionId: r.agent.sessionId))]
+        })
+        rig.world.fake.script("eng", failing, failing, failing, failing)
+        try rig.world.dm(c, eng)
+        for n in 1...4 {
+            await rig.world.orchestrator.tick()
+            try #require(try rig.store.engineHold() == nil, "before turn \(n)")
+            _ = try await rig.launch(eng, count: n)
+            try await rig.settle()
+            #expect(try rig.turns(eng).last?.infra == true, "turn \(n)")
+            rig.world.clock.advance(20)
+        }
+        // The owner reads which provider it is, once.
+        let raised = try alerts(c)
+        #expect(raised.count == 1 && raised.first?.status == .pendingOwner, "\(raised)")
+        let log = try rig.store.events(afterId: 0).filter { $0.kind == .error }
+        #expect(log.filter { $0.companyId == c.id && $0.text.contains("the provider anthropic \(told)") }.count == 1, "\(log.map(\.text))")
+        // The other company, on the subscription, works on. The provider answers again too: the alert settles itself.
+        try rig.world.dm(other, cto)
+        _ = try await rig.launch(cto, count: 1)
+        try await rig.settle()
+        #expect(try rig.store.engineHold() == nil)
+        #expect(try rig.turns(cto).last?.outcome == .succeeded)
+        #expect(try alerts(other).isEmpty)
+        #expect(try rig.turns(eng).last?.outcome == .succeeded)
+        #expect(try alerts(c).allSatisfy { $0.status == .answered })
+    }
+
+    /// Two refusals of the owner's own login in a row hold the engine, whatever a gateway turn did in between.
+    @Test func aGatewayTurnSaysNothingAboutTheLogin() async throws {
+        let rig = try await Rig()
+        defer { Task { await rig.stop() } }
+        let (c, eng) = try rig.company(.apiKey)
+        let own = try rig.world.company("Own"), cto = try rig.world.hire(own, "cto")
+        let refused = FakeTurnRunner.Script(make: { r in
+            [.initialized(sessionId: r.agent.sessionId, model: "m"),
+             .result(TurnResult(isError: true, subtype: "error_during_execution", text: "Please run /login", costUSD: nil, apiErrorStatus: 401, sessionId: r.agent.sessionId))]
+        })
+        rig.world.fake.script("cto", refused, refused)
+        try rig.world.dm(own, cto)
+        _ = try await rig.launch(cto, count: 1)
+        try await rig.settle()
+        try rig.world.dm(c, eng)
+        _ = try await rig.launch(eng, count: 1)
+        try await rig.settle()
+        #expect(try rig.turns(eng).last?.outcome == .succeeded)
+        rig.world.clock.advance(20)
+        _ = try await rig.launch(cto, count: 2)
+        try await rig.settle()
+        await rig.world.orchestrator.tick()
+        #expect(try rig.store.engineHold()?.reason == .account)
+    }
+
     /// A launch the auth refuses starts nothing: the agent waits (`usageLimited`), with the reason, and no token is minted.
     @Test func refusedLaunchStartsNothing() async throws {
         let rig = try await Rig()

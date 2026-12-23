@@ -146,6 +146,7 @@ private func brahma(_ args: [String], home: URL, env: [String: String] = [:]) th
             #expect(c.policy.readable.allSatisfy { claude.resolvedForSandbox.path.hasPrefix($0.path + "/") }, "only the claude binary's own directory is readable: \(c.policy.readable)")
             #expect(c.environment["CLAUDE_CONFIG_DIR"] == scratch.appending(path: "cc").path)
             #expect(c.environment["HOME"] == scratch.appending(path: "home").path)
+            #expect(c.environment["CLAUDE_CODE_TMPDIR"] == scratch.path && c.environment["TMPDIR"] == nil, "the one place the check may write")
             #expect(c.environment["ANTHROPIC_API_KEY"] == nil && c.environment["CLAUDE_CODE_OAUTH_TOKEN"] == nil)
             #expect(c.command.hasPrefix("'\(claude.path)' "), "\(c.command)")
         }

@@ -284,6 +284,7 @@ extension Orchestrator {
         request.hookExecutable = mcpExecutable
         request.turnRecordDirectory = turnRecordDirectory
         request.expectations = TurnProfileCompiler.expectations(for: mode, agents: store.recordedBuiltinAgents())
+        request.expectations?.extensions = Set(mounts.map(\.id) + [devId])
         request.settingsFilePath = settingsFile.path
         request.postToolHook = TaintPolicy.postToolHook(executable: mcpExecutable, database: paths.database.path, agentId: agent.id)
         request.taintFlagFile = TaintFlag.url(home: paths.home, agentId: agent.id)?.path

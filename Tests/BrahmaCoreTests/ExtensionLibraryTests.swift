@@ -263,6 +263,29 @@ import GRDB
         #expect(r.profile == .workspace); #expect(r.mounts.isEmpty)
     }
 
+    /// A role whose extension brings an agent of its own works; an agent type from nowhere still stops the turn at its start.
+    @Test func anExtensionsOwnAgentDoesNotStopItsRole() async throws {
+        let w = try ExtWorld()
+        let builtins = ["claude", "Explore", "general-purpose", "Plan", "statusline-setup"]
+        try w.store.saveProbe(DoctorReport(cliVersion: "2.1.312", items: [], checkedAt: w.world.clock.now, builtinAgents: builtins))
+        _ = try await w.install(try PluginFixture(files: ["agents/helper.md": PluginFixture.agentMD(name: "helper")]))
+        func script(_ agents: [String]) {
+            w.world.fake.defaultScript = FakeTurnRunner.Script(make: { r in [
+                .initialized(sessionId: r.agent.sessionId, model: "m"),
+                .initInfo(InitInfo(sessionId: r.agent.sessionId, model: "m", tools: ["Bash", "Skill"], agents: agents)),
+                .result(TurnResult(isError: false, subtype: "success", text: "ok", costUSD: 0.01, apiErrorStatus: nil, sessionId: r.agent.sessionId)),
+            ] })
+        }
+        script(builtins + ["demo:helper"])
+        #expect(try await w.nextRequest().mounts.count == 1)
+        let turns = try w.world.turns(w.eng)
+        #expect(turns.last?.outcome == .succeeded, "\(turns)")
+        script(builtins + ["demo:helper", "stranger"])
+        _ = try await w.nextRequest()
+        #expect(try w.world.turns(w.eng).last?.outcome == .interrupted)
+        #expect(try w.store.agent(id: w.eng.id)?.state == .blocked)
+    }
+
     @Test func reviewTurnsMountNone() async throws {
         let w = try ExtWorld()
         _ = try await w.install(try PluginFixture())

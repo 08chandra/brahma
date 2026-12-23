@@ -327,7 +327,8 @@ public enum ConciergeRun {
         var turn = TurnRequest(agent: agent, company: company, prompt: prompt, appendSystemPrompt: nil,
                                mcpConfigPath: mcpPath ?? "", workingDirectory: workdir.path, profile: .workspace,
                                addDirs: [workdir.path],
-                               environment: ["BRAHMA_AGENT_ID": ConciergeCaps.agentId, "BRAHMA_HOME": paths.home.path])
+                               environment: ["BRAHMA_AGENT_ID": ConciergeCaps.agentId, "BRAHMA_HOME": paths.home.path,
+                                             "BRAHMA_WORKSPACES": paths.workspaces.path])
         turn.kind = .show
         // The owner's hold on claude updates (S7c, B17): the engine's, as its build gate read it (I1); else read now, and a hold
         // that cannot be read refuses the run (fix round 1, M2).

@@ -711,6 +711,7 @@ public enum ExtensionValidator {
         env["HOME"] = home.path
         env["CLAUDE_CONFIG_DIR"] = config.path
         env.removeValue(forKey: "TMPDIR")
+        env["CLAUDE_CODE_TMPDIR"] = check.scratch.path   // else `/tmp/claude-<uid>`, which the check's sandbox does not let it make
         // The CLI's own directory is readable, unless that would widen the policy to the owner's home or a protected path (M8).
         guard let userHome = check.userHome else { return unavailable(EngineUserHome.unreadable) }
         guard let readable = readableClaudeDirectory(check.claudePath, userHome: userHome) else {

@@ -335,6 +335,30 @@ extension Orchestrator {
         }
     }
 
+    /// A gateway turn ended (`agent` as the turn began). Refused for the key or the account behind it, or unanswered, as many times
+    /// in a row as the engine's own rules take (`EngineHealth`), its company gets one alert that names the provider, while that
+    /// alert is open; a turn that worked answers it.
+    nonisolated func noteProviderOutcome(_ provider: String, infra: InfraClass, end: TurnEnd, agent: Agent, now: Date) throws {
+        let reason = EngineAlerts.providerTurnsReason(companyId: agent.companyId, provider: provider)
+        switch end {
+        case .succeeded, .capped: return try store.writer.write { db in try store.resolveEngineAlerts(db, reasons: [reason], now: now) }
+        default: break
+        }
+        guard infra != .none, case .failed(let said, _, _) = end, let company = try store.company(id: agent.companyId),
+              agent.consecutiveInfraFailures + 1 >= (infra == .account ? EngineHealth.accountFailuresToHold : EngineHealth.networkFailuresToHold)
+        else { return }
+        let what: String
+        if infra == .account {
+            let key = try store.provider(id: provider)?.keySecret ?? "<KEY>"
+            what = "refuses the turns of @\(agent.name): its key (\(key)) is not accepted, or the account behind it has no credit. Mend that with "
+                + "the provider, or set another key with `brahma secret set \(company.slug) \(key)`"
+        } else {
+            what = "does not answer the turns of @\(agent.name)"
+        }
+        try store.alertOwnerWhilePending(companyId: company.id, reason: reason, text: "\(Store.flat(company.name, max: 100)): the provider \(provider) "
+                                         + "\(what). Brahma keeps trying, and holds nothing else for it. The last turn said: \(Store.flat(said, max: 200))", now: now)
+    }
+
     /// The turn's auth decided again for `newClass` (a re-selection after the decision changed the model's class): the new
     /// decision when it is the same auth, or when both are the subscription (Task 15 fix-in: an explicit Anthropic route's model
     /// may differ between classes; the route, and so the gated shape, is the same). Nil: the turn is retried.

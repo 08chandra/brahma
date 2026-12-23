@@ -300,15 +300,44 @@ private let allModes = [quick, standard, deep, deepOpus]
     }
 
     @Test func worktreeFilesCannotAddAgentTypes() {
-        // The init `agents` list must equal the doctor-recorded built-in set; an agent type planted in the worktree
-        // (`.claude/agents/x.md`) shows up there and aborts the turn before any tool runs.
+        // Where a session can start an agent, the init `agents` list must equal the doctor-recorded built-in set; an agent type
+        // planted in the worktree (`.claude/agents/x.md`) shows up there and aborts the turn before any tool runs.
         let builtins: Set<String> = ["claude", "Explore", "general-purpose", "Plan", "statusline-setup"]
         let e = TurnProfileCompiler.expectations(for: standard, agents: builtins)
         #expect(e.agents == builtins)
-        let planted = InitInfo(sessionId: "s", model: "claude-sonnet-5-5", tools: ["Bash"], agents: Array(builtins) + ["x"])
-        #expect(TurnAudit.initViolation(planted, expectations: e)?.contains("unexpected agents x") == true)
+        for tool in ["Agent", "Task", "Workflow", "Skill"] {
+            let planted = InitInfo(sessionId: "s", model: "claude-sonnet-5-5", tools: ["Bash", tool], agents: Array(builtins) + ["x"])
+            #expect(TurnAudit.initViolation(planted, expectations: e)?.contains("unexpected agents x") == true, "\(tool)")
+        }
         #expect(TurnAudit.initViolation(InitInfo(sessionId: "s", model: "claude-sonnet-5-5", tools: ["Bash"], agents: Array(builtins)), expectations: e) == nil)
         #expect(TurnAudit.initViolation(InitInfo(sessionId: "s", model: "claude-sonnet-5-5", tools: ["Task", "Bash"], agents: Array(builtins)), expectations: e) != nil)
+    }
+
+    /// The built-in agents differ by account, by server and by a remote switch (`web-fetch`), and a mounted extension adds its
+    /// own: none of it stops a turn that cannot start an agent, or can only by a skill of an extension it mounts.
+    @Test func theAgentListIsComparedWhereAnAgentCanStart() {
+        let five: Set<String> = ["claude", "Explore", "general-purpose", "Plan", "statusline-setup"], six = five.union(["web-fetch"])
+        func why(_ tools: [String], recorded: Set<String>, listed: Set<String>, extensions: Set<String> = []) -> String? {
+            var e = TurnExpectations(agents: recorded)
+            e.extensions = extensions
+            return TurnAudit.initViolation(InitInfo(sessionId: "s", model: "m", tools: tools, agents: listed.sorted()), expectations: e)
+        }
+        for tools in [["Bash"], ["Bash", "Skill"]] {
+            #expect(why(tools, recorded: five, listed: six) == nil, "\(tools): the switch went on after the doctor ran")
+            #expect(why(tools, recorded: six, listed: five) == nil, "\(tools): the switch does not reach a gateway turn")
+        }
+        #expect(why(["Bash"], recorded: five, listed: five.union(["x"])) == nil, "nothing there can start an agent")
+        // A skill can run as an agent (`context: fork`): only the CLI's own and those of the extensions that are mounted.
+        #expect(why(["Skill"], recorded: five, listed: five.union(["helpers:helper", "helpers:more:one"]), extensions: ["helpers"]) == nil)
+        #expect(why(["Skill"], recorded: five, listed: five.union(["helpers:helper"])) == "the session lists unexpected agents helpers:helper")
+        #expect(why(["Skill"], recorded: five, listed: five.union(["helpers", "helpersx:helper"]), extensions: ["helpers"])
+                == "the session lists unexpected agents helpers, helpersx:helper")
+        // A turn that can start agents itself is compared exactly.
+        for tool in ["Agent", "Task", "Workflow"] {
+            #expect(why([tool], recorded: five, listed: six) == "the session lists unexpected agents web-fetch", "\(tool)")
+            #expect(why([tool], recorded: six, listed: five) == "the session lists missing agents web-fetch", "\(tool)")
+            #expect(why([tool], recorded: five, listed: five.union(["helpers:helper"]), extensions: ["helpers"]) != nil, "\(tool)")
+        }
     }
 
     @Test func plan1InputsCompileUnchanged() {

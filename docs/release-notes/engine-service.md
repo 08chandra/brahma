@@ -94,6 +94,28 @@
 - **The engine did not start with a recent Claude Code.** Before it starts, Brahma checks Claude Code with a short test turn. The
   check asked for a tool, `Skill`, that this turn runs without, as most turns do. So `brahma doctor` said `the CLI lacks Skill`, and
   the engine did not start. The check no longer asks for that tool.
+- **Agents could stop because of a list.** At the start of each turn Claude Code lists the helper agents it knows. Brahma stopped
+  the turn when that list was not the one that `brahma doctor` had seen, and the agent waited for you. But the list also changes
+  without an update of Claude Code, it is another one on a provider key, and an extension can add agents of its own to it. In the last
+  two cases a new `brahma doctor` did not help. An ordinary turn cannot start those helpers itself, and none of these three reasons
+  stops it any more.
+- **One company's provider could stop all companies.** When the account behind a company's own key had no credit, Brahma took that
+  for a problem with your Claude login: every company waited, and the alert told you to log in. A provider that did not answer could
+  stop them all too, as if your network were down. Now no other company waits. The company itself gets one alert that names the
+  provider, and the alert closes by itself when its turns work again.
+- **On a provider key, agents began every turn in a new session,** without what they had read and said in the last one. Recent versions
+  of Claude Code (seen with 2.1.356) make new folders of their own beside an agent's session. Brahma took them for something foreign,
+  moved everything away, and told you that something had written into its run area. It knows these folders now. If a later Claude Code
+  brings another one, this happens again until there is a Brahma that knows it.
+- **A model of another provider never passed its check.** Before agents may use such a model, Brahma has it do one short turn with
+  Claude Code. That turn ended at once, because a file with its settings was missing. So agents that you had given such a model waited.
+  The file is there now, and Brahma checks the model again by itself.
+- **No extension could be added with `brahma ext add`** and a recent Claude Code (seen with 2.1.355 and 2.1.356), and `brahma ext lint`
+  found an error in each one. Claude Code's own check of the extension could not make its temporary folder, and failed. It has one
+  now. The warning `plugin-details-inert` of `brahma doctor` had the same cause.
+- **Ask Brahma and What next? could be left without tools.** This happened when you had set `BRAHMA_WORKSPACES`, and `~/Brahma` was a
+  folder with source code. Ask Brahma then answered without opening anything, and What next? ended without options. Both now look in
+  the folder that you set.
 - **Sandboxed tests and agents now keep a lookup cache of their own for command line tools,** and leave yours alone. The
   engine takes no answer from yours either, and no git or backup tool from your temporary folder. With Xcode, the first use of
   a tool in a test takes half a second to a second and a half longer. After the update, run `xcrun --kill-cache` once in Terminal.
@@ -135,7 +157,8 @@
 - **The cost of a turn stopped for deeply nested data is not booked.** It is missing from the company's spending.
   Only an Ultra turn is charged all the same: its full cap.
 - **A turn that keeps failing for another reason** is tried again without end, at most half an hour apart, and without
-  a notice.
+  a notice. A provider that does not accept a company's key can be such a case. The agent's last turn may then say that a model
+  `is not routed for this turn`. Check the key, and set it again with `brahma secret set <company> <NAME>`.
 - **After an alert about an unexpected model,** the agent's next turn is meant to wait until `brahma doctor` passes, and the alert
   says so. But the agent can start again before that: for example after a message from you, after **Wake** (or `brahma wake`), or
   for a review that is due. Brahma may not report the model a second time. Run `brahma doctor` before you write to that agent or
@@ -147,4 +170,5 @@
 The engine service's 250 tests were run ten times in a row, and all of them passed each time. Corrections followed in other parts of
 Brahma, among them the doctor, which the engine runs as it starts. After them the 250 tests were run again, in a home folder made for
 that run: 249 passed, and one cannot pass there, because it asks for the real home folder of the account. A sandboxed agent's turn
-was also run with the real Claude Code and scripted answers: the agent committed, amended and rebased its work, and handed it in.
+was also run with the real Claude Code and scripted answers: the agent committed, amended and rebased its work, and handed it in. Turns
+on a provider key, the check of another provider's model, the check of an extension, Ask Brahma and What next? were run in the same way.

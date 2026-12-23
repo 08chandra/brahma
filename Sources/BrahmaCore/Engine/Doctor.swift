@@ -27,7 +27,7 @@ public struct DoctorReport: Codable, Equatable, Sendable {
     public var checkedAt: Date
     /// `subscription_type` as the CLI reports it (`get_usage`, read by the mode-canary with no model call); nil until read.
     public var reportedSubscription: String? = nil
-    /// The built-in agent types this CLI version lists (`initialize`): every turn's init `agents` must equal them.
+    /// The built-in agent types this CLI version lists (`initialize`): what `TurnAudit.initViolation` compares a turn's init `agents` with.
     public var builtinAgents: [String]? = nil
     /// The sub-agent gate record for this CLI version and profile (design §3.9): always false on the workspace profile.
     public var subagentGate: Bool? = nil

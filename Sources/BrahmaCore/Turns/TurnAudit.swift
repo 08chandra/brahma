@@ -3,8 +3,10 @@ import Foundation
 /// What the engine expects the CLI to report for one turn. Nil on a `TurnRequest` means "no expectation" (Plan 1 turns);
 /// the work-modes compiler (14c) fills it from the mode: no `Task` when sub-agents are off, `Workflow` only on Ultra.
 public struct TurnExpectations: Equatable, Sendable {
-    /// The exact set the init `agents` list must equal (nil: not checked).
+    /// The exact set the init `agents` list must equal (nil: not checked) in a turn that offers `Agent`, `Task` or `Workflow`.
     public var agents: Set<String>?
+    /// The ids of the extensions the turn mounts: their own agents are listed as `<id>:<name>`.
+    var extensions: Set<String> = []
     /// Tools that must not be in the init `tools` list.
     public var forbiddenTools: Set<String>
     /// Tools that must be there.
@@ -25,16 +27,26 @@ public enum TurnAudit {
     public static let safetyFallbackModels: Set<String> = ["claude-opus-5", "claude-opus-4-8"]
 
     /// Why the turn must be aborted right after its init line, or nil.
+    ///
+    /// The agents' list is compared where an agent can start. With none of `Agent`, `Task` and `Workflow` only a skill can start
+    /// one (`context: fork`), and there is a `Skill` tool only where extensions are mounted: such a turn may lack agents and may
+    /// list those of its extensions and the CLI's own `web-fetch`, which a remote switch adds. Without that tool too, the list
+    /// is not compared: a turn loads no setting sources and an extension may not bring a settings file, so no definition from
+    /// a folder is read and none can be named as the turn's own agent.
     public static func initViolation(_ info: InitInfo, expectations: TurnExpectations?) -> String? {
         guard let e = expectations else { return nil }
-        if let agents = e.agents, Set(info.agents) != agents {
-            let extra = Set(info.agents).subtracting(agents).sorted(), missing = agents.subtracting(info.agents).sorted()
+        let tools = Set(info.tools), startsAgents = !tools.isDisjoint(with: ["Agent", "Task", "Workflow"])
+        if let agents = e.agents, startsAgents || tools.contains("Skill") {
+            var extra = Set(info.agents).subtracting(agents).sorted(), missing = agents.subtracting(info.agents).sorted()
+            if !startsAgents {
+                extra.removeAll { name in name == "web-fetch" || e.extensions.contains { PathBytes.hasPrefix(name, $0 + ":") } }
+                missing = []
+            }
             var parts: [String] = []
             if !extra.isEmpty { parts.append("unexpected agents \(extra.joined(separator: ", "))") }
             if !missing.isEmpty { parts.append("missing agents \(missing.joined(separator: ", "))") }
-            return "the session lists " + parts.joined(separator: " and ")
+            if !parts.isEmpty { return "the session lists " + parts.joined(separator: " and ") }
         }
-        let tools = Set(info.tools)
         let forbidden = tools.intersection(e.forbiddenTools).sorted()
         if !forbidden.isEmpty { return "the session offers tools this mode forbids: \(forbidden.joined(separator: ", "))" }
         let missing = e.requiredTools.subtracting(tools).sorted()

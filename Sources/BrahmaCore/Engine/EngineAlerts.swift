@@ -47,6 +47,9 @@ public enum EngineAlerts {
     /// provider has its own ask subject.
     public static func providerRecordReason(_ provider: String) -> String { "\(providerRecordReason):\(provider)" }
 
+    /// The reason of the alert that a provider fails one company's turns (`Orchestrator.noteProviderOutcome`).
+    static func providerTurnsReason(companyId: String, provider: String) -> String { "provider-turns:\(companyId):\(provider)" }
+
     /// The reason that keys the alert of a quarantined gateway config dir (`GatewayConfigDir.prepare`, Plan X1 Ruling 63).
     public static let gatewayConfigReason = "gateway-config"
 

@@ -511,7 +511,7 @@ Every non-Ultra turn also sets `disableWorkflows:true` and `CLAUDE_CODE_DISABLE_
 | `Agent({effort:"max"})` | `maxEffortLevel` (V-5) |
 | `Agent({isolation:"remote"})`, background agents | pre-tool hook (V-8); V-2 |
 | Named or bundled workflows (`deep-research`, `batch`), `scriptPath` | pre-tool hook; Skill deny rules on Ultra |
-| Custom agent types from the worktree (`.claude/agents/x.md`) or plugins with `permissionMode`/`isolation`/`background` | PluginLibrary refuses agent frontmatter keys other than `name, description, tools, disallowedTools`. Each turn asserts that the init `agents` list equals the expected set; if not, the turn is aborted before any tool runs and an `engineAlert` is raised. |
+| Custom agent types from the worktree (`.claude/agents/x.md`) or plugins with `permissionMode`/`isolation`/`background` | PluginLibrary refuses agent frontmatter keys other than `name, description, tools, disallowedTools`. Each turn that offers `Agent`, `Task` or `Workflow` asserts that the init `agents` list equals the expected set, and one that has only the `Skill` tool that it lists no agent but the CLI's own and those of its extensions; if not, the turn is aborted before any tool runs and an `engineAlert` is raised. |
 | Agent edits its item's intensity, floor or spec | not in the tool schemas; spec is not editable by the assignee; intensity is manager (≤ thorough) or owner only |
 | Gaming failures to climb the ladder | only counted failures escalate (§3.3); failure-path Ultra always needs the owner |
 | `export CLAUDE_CODE_EFFORT_LEVEL=…` in Bash | affects only Bash children |
@@ -547,7 +547,7 @@ These are conflicts with the built 3a code and must change:
    - Both are infra=false, counted in itemUsage and costLE, judged normally by the watchdog, and get no backoff.
 5. **SIGTERM** (exit 143, no result) → `interrupted`, not counted against the agent.
 6. **Fan-out events.** Parse `task_started` (`spawn_depth`), `task_progress.usage`, `task_notification`, `background_tasks_changed` and `workflow_progress`. They feed the activity feed ("ENG-142 · workflow 3/4 agents done"), the counters and the agent-count kill.
-7. **Per-turn assertions:** `fast_mode_state=="off"`, `usage.speed=="standard"`, the init `agents` list equals the expected set, and the init `tools` match the mode (no `Task` when off; `Workflow` only on Ultra).
+7. **Per-turn assertions:** `fast_mode_state=="off"`, `usage.speed=="standard"`, the init `agents` list equals the expected set where the turn can start agents, and the init `tools` match the mode (no `Task` when off; `Workflow` only on Ultra).
 
 ---
 
