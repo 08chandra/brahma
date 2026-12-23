@@ -67,7 +67,7 @@ Have a snapshot you took yourself, a copy of the backups outside the Mac, and a 
    ```
 
 :::caution
-A restore puts the database back, not the repositories. Commits made after the snapshot are kept, but Brahma alerts you and holds that company until you review `main` and accept it with `brahma main accept <company>`. Secrets and the owner key are never backed up. Messages and events made after the snapshot are gone.
+A restore puts the database back, not the repositories. Once you resume, Brahma puts `main` back to the snapshot's commit. Commits made after it are kept under `refs/brahma/foreign/`: the notice "main restored" names the ref, and `brahma merge adopt-main <company> <ref>` brings them back. Secrets and the owner key are never backed up. Messages and events made after the snapshot are gone.
 :::
 
 ## Check it worked

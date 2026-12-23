@@ -52,7 +52,7 @@ For each security-relevant company setting, the restore keeps the stricter of th
 
 Other rows are not carried, only reported: companies and agents removed after the snapshot come back, and so do disabled or removed extensions, access presets and removed secret entries (their values are not restored). The restore lists each setting it kept stricter and each row it brought back. The list is printed by the CLI, put in the stop note and raised as an engine alert in every company. Review it before you resume. If the current database cannot be read, every grant is revoked, every agent session and open item is marked, and the list says that what was rolled back is unknown.
 
-**Git after a restore.** Repositories are never touched. After you resume, Brahma re-adopts each company's `main` as the snapshot recorded it. Commits made after the snapshot are kept, but Brahma alerts you and holds that company until you review `main` and accept it with `brahma main accept`.
+**Git after a restore.** The restore itself never touches a repository. After you resume, Brahma goes by each company's `main` as the snapshot recorded it: where commits were made after the snapshot, it puts `main` back and keeps them under `refs/brahma/foreign/`. The notice "main restored" names the ref, and `brahma merge adopt-main <company> <ref>` brings them back. `brahma main accept` takes `main` only as it stands.
 
 **Export.** `brahma export <company> --to <new directory> [--no-workspace]` writes a self-contained copy of one company: its database rows, its repository as a bundle (left out with `--no-workspace`), its files, transcripts, archive and roles. Machine-specific records (turn tokens, restore records, the stop, the canary) are left out.
 
@@ -81,7 +81,7 @@ A folder must exist, be writable and lie outside the data home and every workspa
 - [`brahma backup now`](/docs/cli/backup/now/), [`brahma backup list`](/docs/cli/backup/list/)
 - [`brahma backup targets`](/docs/cli/backup/targets/), [`brahma backup target add folder`](/docs/cli/backup/target/add/folder/), [`brahma backup target add rclone`](/docs/cli/backup/target/add/rclone/), [`brahma backup target rm`](/docs/cli/backup/target/rm/)
 - [`brahma backup wal enable`](/docs/cli/backup/wal/enable/), [`brahma backup wal disable`](/docs/cli/backup/wal/disable/)
-- [`brahma restore`](/docs/cli/restore/), [`brahma main accept`](/docs/cli/main/accept/)
+- [`brahma restore`](/docs/cli/restore/), [`brahma merge adopt-main`](/docs/cli/merge/adopt-main/), [`brahma main accept`](/docs/cli/main/accept/)
 - [`brahma export`](/docs/cli/export/)
 - [`brahma doctor`](/docs/cli/doctor/)
 

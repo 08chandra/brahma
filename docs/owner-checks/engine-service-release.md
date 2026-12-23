@@ -27,8 +27,11 @@ Remove**, or `brahma engine uninstall`), quit Brahma and stop its engine, put th
 `--latest` takes the newest copy that the older Brahma can open. Restored data comes back stopped: no agent runs until that
 `resume`. The restore also sets the machine-wide lab mark, so no new lab commit counts as clean until you have checked the
 labs and run the same with `lab clear-taint --machine-wide`. What was done since the update is not in it. Nothing is deleted:
-the newer data is kept beside it as `brahma.sqlite.pre-restore-<time>`. The older Brahma follows its older rules again: read
-"Going back to an older version" in the [release notes](../release-notes/engine-service.md) before you start it.
+the newer data is kept beside it as `brahma.sqlite.pre-restore-<time>`. After the `resume`, each company's `main`
+goes back too, to where it was at the update. What landed since is kept under a ref that the notice "main restored" names,
+`refs/brahma/foreign/<time>-<n>`, and the same with `merge adopt-main <company> <ref>` brings it back. Leave the ref out, and
+`main` stays where it is. The older Brahma follows its older rules again: read "Going back to an older version" in the
+[release notes](../release-notes/engine-service.md) before you start it.
 
 ## B. Two test runs you will notice
 

@@ -100,10 +100,13 @@
   `--latest` takes the newest copy that the older Brahma can open. Restored data comes back stopped: no agent runs until that
   `resume`. The restore also sets the machine-wide lab mark, so no new lab commit counts as clean until you have checked the
   labs and run the same with `lab clear-taint --machine-wide`. What was done since the update is not in it. Nothing is
-  deleted: the newer data is kept beside it as `brahma.sqlite.pre-restore-<time>`. The older Brahma follows its older
-  rules again: nothing under "What was wrong before" is corrected there, so return to the newer one when you can. It has git run
-  the hooks in a company's `.brahma/hooks` again: look there before you start it, and delete what you did not put there. It may
-  also say once that a repository has settings it does not run git with (`core.hookspath`); its own start puts that right.
+  deleted: the newer data is kept beside it as `brahma.sqlite.pre-restore-<time>`. After the `resume`, each company's `main`
+  goes back too, to where it was at the update. What landed since is kept under a ref that the notice "main restored" names,
+  `refs/brahma/foreign/<time>-<n>`, and the same with `merge adopt-main <company> <ref>` brings it back. Leave the ref out, and
+  `main` stays where it is. The older Brahma follows its older rules again: nothing under "What was wrong before" is
+  corrected there, so return to the newer one when you can. It has git run the hooks in a company's `.brahma/hooks` again: look
+  there before you start it, and delete what you did not put there. It may also say once that a repository has settings it does
+  not run git with (`core.hookspath`); its own start puts that right.
 - **Edits in the main checkout.** An edit to a file there can be lost when you save it just as Brahma resets the checkout to main,
   and Brahma does not notice. That moment took about 0.2 seconds in a small company, and can take longer in a large one. It comes
   when Brahma moves uncommitted work out, when it puts main back, and while you run `brahma merge adopt-main`,

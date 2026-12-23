@@ -151,7 +151,10 @@ Remove, or `brahma engine uninstall`), quit Brahma and stop its engine, put the 
 `--latest` takes the newest copy that the older Brahma can open. Restored data comes back stopped: no agent runs until that
 `resume`. The restore also sets the machine-wide lab mark, so no new lab commit counts as clean until you have checked the
 labs and run the same with `lab clear-taint --machine-wide`. What was done since the update is not in it. Nothing is deleted:
-the newer data is kept beside it as `brahma.sqlite.pre-restore-<time>`.
+the newer data is kept beside it as `brahma.sqlite.pre-restore-<time>`. After the `resume`, each company's `main`
+goes back too, to where it was at the update. What landed since is kept under a ref that the notice "main restored" names,
+`refs/brahma/foreign/<time>-<n>`, and the same with `merge adopt-main <company> <ref>` brings it back. Leave the ref out, and
+`main` stays where it is.
 
 The login service has to go first: a version from before the engine service cannot run as one, and launchd would start it again
 every 10 s without end. Install it again when you return.
@@ -1473,9 +1476,10 @@ company. Review it before you resume. If the current database cannot be read, ev
 revoked, every agent session and open item is marked, and the list says that what was rolled back is unknown. Ultra
 approvals used after the snapshot become usable again, and messages, hand-offs and events made after it are gone.
 
-Git repositories are never touched: after you resume, Brahma re-adopts each company's `main` as the snapshot recorded
-it. Commits made after the snapshot are kept, but Brahma alerts you and holds that company until you review `main` and
-accept it (`brahma main accept`).
+The restore itself never touches a git repository. After you resume, Brahma goes by each company's `main` as the snapshot
+recorded it: where commits were made after the snapshot, it puts `main` back and keeps them under `refs/brahma/foreign/`. The
+notice "main restored" names the ref, and `brahma merge adopt-main <company> <ref>` brings them back. `brahma main accept`
+takes `main` only as it stands.
 
 **Export.** `brahma export <company> --to <new directory> [--no-workspace]` writes a self-contained copy of one company:
 its database rows, its repository as a bundle (left out with `--no-workspace`), its files, transcripts, archive and roles.
