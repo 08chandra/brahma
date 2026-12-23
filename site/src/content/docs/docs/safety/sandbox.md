@@ -19,7 +19,7 @@ Engine-run checks, previews and the canary run under a second policy, Brahma's o
 - read Brahma's data home (the database, MCP configs, owner key, backups);
 - read credentials and private app data, even under a granted path: `~/.ssh`, `~/.aws`, `~/.config/gh`, `~/.gnupg`, `~/.netrc`, `~/.docker`, `~/.kube`, `~/.claude`, `~/.gitconfig`, shell histories, the Keychains, cookies, Mail, Messages, Safari, browser and other app profiles;
 - read or write other companies' workspaces;
-- read `/Volumes` or `/private/var/db/mds/messages`;
+- read `/Volumes` or `/var/db/mds/messages`;
 - read or delete your backup targets and the WAL replica folder;
 - write outside its own places in the workspace: the item turn's worktree, or the agent's lab, plus its home (with its own cache inside) and its notes file. `.brahma/cache` and the other engine-owned parts of `.brahma`, and git's config, hooks, `info/` and `main` ref, are write-denied;
 - reach hosts outside its allowlist. Bash's network is limited by the `claude` CLI's own sandbox network allowlist (`sandbox.network.allowedDomains`), set from the company's Bash list plus the agent's granted domains. WebFetch has its own list. The model provider's own domains are never on the Bash list. Unless you turn it off (`local off`), agents may also listen on this Mac, for test servers, and connect to programs that listen on it;
@@ -36,7 +36,7 @@ brahma network <company> toolchain add|rm <path>  an extra read-only toolchain p
 
 An agent that needs more asks with `request_access`; you decide, and a grant takes effect from the agent's next turn. See [Taint and vouch](/docs/safety/taint-and-vouch/).
 
-**Engine-run checks.** A check runs under Brahma's own Seatbelt policy, not a turn's. It writes only its own checkout under the data home. It reads the company's workspace except the private parts of `.brahma` (agents' homes, labs and notes, extension review pages, `ext try` copies, trash and plans), and it cannot read the `claude` CLI's temp folders or `/private/var/db/mds/messages`. Its network goes only through Brahma's egress proxy: HTTPS (port `443`) to the company's Bash allowlist (grants are not included), and only at public addresses; loopback, private ranges and cloud metadata are refused. The egress proxy is used only by commands Brahma itself runs under Seatbelt: checks, and the owner-side runner the doctor, the sandbox canary and the `ext` commands use. Agent turns do not go through it.
+**Engine-run checks.** A check runs under Brahma's own Seatbelt policy, not a turn's. It writes only its own checkout under the data home. It reads the company's workspace except the private parts of `.brahma` (agents' homes, labs and notes, extension review pages, `ext try` copies, trash and plans), and it cannot read the `claude` CLI's temp folders or `/var/db/mds/messages`. Its network goes only through Brahma's egress proxy: HTTPS (port `443`) to the company's Bash allowlist (grants are not included), and only at public addresses; loopback, private ranges and cloud metadata are refused. The egress proxy is used only by commands Brahma itself runs under Seatbelt: checks, and the owner-side runner the doctor, the sandbox canary and the `ext` commands use. Agent turns do not go through it.
 
 **No `pgrep` or `pkill`.** Under Brahma's own policy both fail: they ask a system service that the policy blocks. A check script that has to stop what it started keeps the process id: `server & pid=$!`, and later `kill "$pid"`.
 
