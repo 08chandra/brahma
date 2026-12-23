@@ -119,7 +119,7 @@ struct CanaryProbeProcessTests {
             exit 1
 
             """.utf8).write(to: claude)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: claude.path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: claude.path)  // exec-bit fixture: a stand-in claude
         let places = SandboxCanary.LocalPlaces(paths: w.paths, workspace: URL(fileURLWithPath: p.request.company.workspacePath),
                                                otherWorkspaces: [p.otherCompany], userHome: w.env.userHome)
         let probe = try #require(BuiltinCanaryProbes.probes(canaryContextAllPresent()).probes.first { $0.origin == .builtIn("nested-claude") })
