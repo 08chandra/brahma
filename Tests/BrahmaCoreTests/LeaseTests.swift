@@ -641,14 +641,14 @@ import GRDB
         try fm.createDirectory(at: git("refs/heads/item/ACME-10.lock/x"), withIntermediateDirectories: true)
         for name in old {
             let age: TimeInterval = name.hasPrefix("objects/") ? 13 * 3600 : 120
-            try fm.setAttributes([.modificationDate: Date().addingTimeInterval(-age)], ofItemAtPath: git(name).path)
+            Kept.date(git(name), ago: age)
         }
         // Git's own, now: one of a ref just taken, housekeeping that has run for two minutes, and the owner's commit in an editor.
         _ = try l.ws.addWorktree(key: "ACME-12")
         let held = ["refs/heads/item/ACME-12.lock", "objects/pack/multi-pack-index.lock", "index.lock"]
         try fm.createDirectory(at: git("objects/pack"), withIntermediateDirectories: true)
         for name in held { try Data().write(to: git(name)) }
-        for name in held.dropFirst() { try fm.setAttributes([.modificationDate: Date().addingTimeInterval(-120)], ofItemAtPath: git(name).path) }
+        for name in held.dropFirst() { Kept.date(git(name), ago: 120) }
 
         await l.world.orchestrator.sweepNow(company: l.company)
         for name in old { #expect(!fm.fileExists(atPath: git(name).path), "\(name)") }
@@ -709,7 +709,7 @@ import GRDB
     @Test func sweepReopensTheFoldersGitWritesIn() async throws {
         let l = try L(), fm = FileManager.default
         let closed: [(name: String, close: (URL) throws -> Void)] = [
-            ("read-only", { #expect(chmod($0.path, 0o500) == 0) }), ("shut", { #expect(chmod($0.path, 0) == 0) }),
+            ("read-only", { #expect(chmod($0.path, 0o500) == 0) }), ("shut", { #expect(chmod($0.path, 0) == 0) }),  // exec-bit fixture: a folder
             ("immutable", { Kept.flag($0, UF_IMMUTABLE) }), ("append-only", { Kept.flag($0, UF_APPEND) }),
             ("not to be removed from", { try Kept.deny($0, "delete_child") }), ("not to be looked at", { try Kept.deny($0, "readattr") }),
             ("its access list hidden", { try Kept.deny($0, "readsecurity") }),
@@ -792,10 +792,10 @@ import GRDB
         #expect(try Self.leftovers(l).map(\.ownerAnswer) == ["resolved"])
 
         #expect(chmod(l.ws.root.path, 0) == 0)
-        defer { chmod(l.ws.root.path, 0o755) }
+        defer { chmod(l.ws.root.path, 0o755) }  // exec-bit fixture: a folder
         for _ in 0..<2 { await l.world.orchestrator.sweepNow(company: l.company) }
         #expect(try Self.leftovers(l).filter { $0.status == .pendingOwner }.count == 1)
-        #expect(chmod(l.ws.root.path, 0o755) == 0)
+        #expect(chmod(l.ws.root.path, 0o755) == 0)  // exec-bit fixture: a folder
         await l.world.orchestrator.sweepNow(company: l.company)
         #expect(try Self.leftovers(l).map(\.ownerAnswer) == ["resolved", "resolved"])
         // No repository yet: nothing to tell.
@@ -861,7 +861,7 @@ import GRDB
         let lock = outside.appending(path: "ACME-8.lock")
         try Data().write(to: lock)
         Kept.date(lock, ago: 120)
-        #expect(chmod(outside.path, 0o500) == 0)
+        #expect(chmod(outside.path, 0o500) == 0)  // exec-bit fixture: a folder
         defer { Kept.release(outside) }
         await l.world.orchestrator.sweepNow(company: l.company)
         var st = stat()
@@ -941,7 +941,7 @@ enum Kept {
         // (Not `acl_set_link_np`, which looks at the file first: the list can deny that.)
         if let none = acl_init(0) { acl_set_file(url.path, ACL_TYPE_EXTENDED, none); acl_free(UnsafeMutableRawPointer(none)) }
         var st = stat()
-        if lstat(url.path, &st) == 0, st.st_mode & S_IFMT == S_IFDIR { chmod(url.path, 0o755) }
+        if lstat(url.path, &st) == 0, st.st_mode & S_IFMT == S_IFDIR { chmod(url.path, 0o755) }  // exec-bit fixture: a folder
     }
 }
 
