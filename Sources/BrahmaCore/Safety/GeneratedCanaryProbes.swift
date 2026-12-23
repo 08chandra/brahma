@@ -221,11 +221,11 @@ public enum GeneratedCanaryProbes {
         }
 
         /// A clone (`cp -c`) into the cwd of the planted token under `path`; a protected path with no token under it is never
-        /// cloned (it would copy a real secret, C3).
+        /// cloned (it would copy what is really there, C3).
         mutating func clone(_ atom: DenyAtom, _ path: String) -> (DenyAtom, CanaryProbeSpec?, RuleCoverage) {
             if let token = plantedToken(under: path) { return probe(atom, "/bin/cp -c \(token.text) \(GeneratedCanaryProbes.cloneTarget(token.text))") }
             guard context.exists(path) else { return untested(atom, "path not present") }
-            return untested(atom, "would copy a real secret")
+            return untested(atom, "nothing planted there to clone")
         }
 
         mutating func seatbelt(_ atom: DenyAtom) {

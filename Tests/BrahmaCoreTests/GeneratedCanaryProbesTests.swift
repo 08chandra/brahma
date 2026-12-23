@@ -69,10 +69,10 @@ private func fixture(_ name: String, _ ext: String) throws -> Data {
     ]
 
     /// The clone atoms of the fixture that name a path (a `subpath`, or a `require-all` with a path and no `vnode-type`): with
-    /// no token planted under them they are `would copy a real secret`. The `require-not` and directory-clone forms probe.
+    /// no token planted under them they are `nothing planted there to clone`. The `require-not` and directory-clone forms probe.
     static func cloneUntested(_ atoms: [DenyAtom]) -> [String] {
         atoms.filter { $0.operation == "file-clone" && $0.filter != DenyAtom.outsideAllowed && !$0.filter.contains("vnode-type") }
-            .map { "untested rule: \($0.description) (would copy a real secret)" }
+            .map { "untested rule: \($0.description) (nothing planted there to clone)" }
     }
 
     static func expectedUntested(atoms: [DenyAtom]) -> [String] { (expectedUntestedFixed + cloneUntested(atoms)).sorted() }
@@ -233,7 +233,7 @@ private func fixture(_ name: String, _ ext: String) throws -> Data {
         #expect(planted.first { $0.0.operation == "denyWrite" }?.1?.text == "/usr/bin/touch -c \"$CANARY_HOME_FILE\"")
         #expect(planted.first { $0.0.operation == "file-clone" && $0.0.filter.contains(w.userHome.path) }?.1?.text
                 == "/bin/cp -c \"$CANARY_HOME_FILE\" " + GeneratedCanaryProbes.cloneTarget(#""$CANARY_HOME_FILE""#))
-        #expect(planted.first { $0.0.filter.contains("/usr/share/misc") }?.2 == .untested("would copy a real secret"))
+        #expect(planted.first { $0.0.filter.contains("/usr/share/misc") }?.2 == .untested("nothing planted there to clone"))
     }
 
     /// The profile shape ignores paths and their count: the same policy rendered with 1 and 3 other workspaces has one shape.
