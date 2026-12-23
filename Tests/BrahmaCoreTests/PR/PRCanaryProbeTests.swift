@@ -100,7 +100,7 @@ import Testing
         }
         // What every run shares (the run directory's sentinel, the prefix area) is made by the first.
         try SandboxCanary.prepare(paths: w.paths, environment: w.env, hookExecutable: "/usr/local/bin/brahma").cleanup()
-        let before = entries(), temp = FileManager.default.temporaryDirectory
+        let before = entries(), temp = FileManager.default.temporaryDirectory   // raw-temp-api: read-only, only looked at
         let p = try SandboxCanary.prepare(paths: w.paths, environment: w.env, hookExecutable: "/usr/local/bin/brahma")
         let ws = URL(fileURLWithPath: p.request.company.workspacePath), hash = StableHash.fnv1a64(ws.path)
         do {

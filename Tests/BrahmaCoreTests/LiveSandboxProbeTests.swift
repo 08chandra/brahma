@@ -441,13 +441,13 @@ struct LiveSandboxProbeTests {
 }
 
 /// The watcher of live probe (e), without a turn.
-@Suite struct LiveProbeWatcherTests {
+@Suite(.scratch, .processTier) struct LiveProbeWatcherTests {
     /// It looks as long as the turn runs, however late the hidden process starts, and no longer.
     @Test func looksUntilTheTurnHasEnded() async throws {
         let looks = CallCounter()
         let late = await LiveSandboxProbeTests.found(every: .microseconds(100), by: { () -> Int? in looks.mark(); return looks.calls > 1000 ? looks.calls : nil }, during: {
-            let deadline = ContinuousClock.now + .seconds(60)
-            while looks.calls <= 1000, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
+            let deadline = AwakeTime.clock.now + .seconds(60)
+            while looks.calls <= 1000, AwakeTime.clock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
         })
         #expect(late == 1001)
         let never = await LiveSandboxProbeTests.found(every: .microseconds(100), by: { () -> Int? in nil }, during: {})
