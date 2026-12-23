@@ -289,7 +289,7 @@ public enum ClaudeSettingsCompiler {
     /// item's own, with its lock and its reflog, whether it is packed or not there yet, and the main checkout's own files and
     /// locks. They are as many for ten thousand branches as for one, and need no rule for the file tools, which stay in the
     /// worktree. `packed-refs.lock` is left out: git takes it to finish a merge, a rebase or a cherry-pick in a worktree
-    /// (`GitWorkspace.clearLocksLeftByTurns` clears one that was left behind).
+    /// (`GitWorkspace.clearWhatTurnsLeft` clears one that was left behind).
     static func sharedGitDenies(_ scope: SandboxScope) -> [String] {
         guard let key = scope.itemKey else { return [] }
         let git = scope.workspace.appending(path: ".git").path

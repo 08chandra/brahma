@@ -735,7 +735,7 @@ import Foundation
         ws.lockTimeout = 0.2
         #expect(throws: GitError.self) { try ws.addWorktree(key: "K-1") }
         #expect(throws: GitError.self) { try ws.addRunWorktree(runId: "run-1", commit: main) }
-        #expect(throws: GitError.self) { try ws.itemWorktrees() }
+        #expect(try ws.itemWorktrees().isEmpty, "a look at the records waits for nobody")
         #expect(!FileManager.default.fileExists(atPath: ws.worktreePath(key: "K-1").path), "nothing was made while it was held")
         flock(fd, LOCK_UN); close(fd)
         let wt = try ws.addWorktree(key: "K-1")
@@ -2567,8 +2567,7 @@ import Foundation
         #expect(!FileManager.default.fileExists(atPath: lock.path)); #expect(!FileManager.default.fileExists(atPath: branchLock.path))
     }
 
-    /// What keeps a left lock from being removed holds no merge: its date, its flags, its access list, the case of its name, or the
-    /// folder it lies in.
+    /// What keeps a left lock from being removed holds no merge: its date, its flags, its access list, or the folder it lies in.
     @Test func selfHealRemovesALeftLockWhateverKeepsIt() throws {
         let b = try Behind()
         let verified = try b.f.git(["rev-parse", "refs/heads/item/K-1"])
@@ -2576,9 +2575,9 @@ import Foundation
         try b.f.git(["reset", "-q", "--hard"])
         let base = try b.f.git(["rev-parse", "refs/heads/main"])
         func git(_ name: String) -> URL { b.f.root.appending(path: ".git/\(name)") }
-        let left: [(name: String, ago: TimeInterval)] = [("refs/heads/main.lock", -72 * 365 * 86400), ("HEAD.LOCK", 120), ("packed-refs.lock", 120), ("refs/heads/item/K-1.lock", 120)]
+        let left: [(name: String, ago: TimeInterval)] = [("refs/heads/main.lock", -72 * 365 * 86400), ("HEAD.lock", 120), ("packed-refs.lock", 120), ("refs/heads/item/K-1.lock", 120)]
         for (name, ago) in left { try Data().write(to: git(name)); Kept.date(git(name), ago: ago) }
-        Kept.flag(git("HEAD.LOCK"), UF_IMMUTABLE)
+        Kept.flag(git("HEAD.lock"), UF_IMMUTABLE)
         try Kept.deny(git("packed-refs.lock"), "delete,readattr")
         #expect(chmod(git("refs/heads/item").path, 0o500) == 0)
         defer { for name in left.map(\.name) + ["refs/heads/item"] { Kept.release(git(name)) } }
@@ -2589,6 +2588,39 @@ import Foundation
         }
         #expect(Set(reported) == Set(left.map(\.name) + ["refs/heads/item"]), "\(reported)")
         for (name, _) in left { #expect(!Kept.isThere(git(name)), "\(name)") }
+    }
+
+    /// The owner's branches and tags may end in `.LOCK`: they are there after a landing, with their reflogs and what a remote has.
+    @Test func aLandingKeepsRefsNamedLikeALock() throws {
+        let b = try Behind()
+        let verified = try b.f.git(["rev-parse", "refs/heads/item/K-1"]), base = try b.f.git(["rev-parse", "\(verified)^"])
+        for name in ["bump-Cargo.LOCK", "feature/Gemfile.Lock", "item/Cargo.LOCK"] { try b.f.git(["branch", name, b.mainHead]) }
+        try b.f.git(["tag", "v1.LOCK", b.mainHead]); try b.f.git(["update-ref", "refs/remotes/origin/x.LOCK", b.mainHead])
+        try b.f.git(["update-ref", "refs/heads/main", base]); try b.f.git(["reset", "-q", "--hard"])
+        let kept = ["heads/bump-Cargo.LOCK", "heads/feature/Gemfile.Lock", "heads/item/Cargo.LOCK", "tags/v1.LOCK", "remotes/origin/x.LOCK"].map { "refs/\($0)" }
+        let files = kept + kept.filter { !$0.hasPrefix("refs/tags") }.map { "logs/\($0)" }
+        for name in files { Kept.date(b.f.root.appending(path: ".git/\(name)"), ago: 13 * 3600) }
+        let outcome = try b.ws.landVerified(key: "K-1", verified: verified, expectedMain: base, recordPending: { _ in }, tamper: { Issue.record("\($0)") })
+        #expect(outcome == .fastForwarded(mainHead: verified))
+        for name in files { #expect(Kept.isThere(b.f.root.appending(path: ".git/\(name)")), "\(name)") }
+        for name in kept { #expect(try b.f.git(["rev-parse", name]) == b.mainHead, "\(name)") }
+    }
+
+    /// A git that is running may hold the index of a checkout for hours (a commit open in an editor), or the lock of a fetch, and a
+    /// submodule's is none of the engine's. In an item's worktree nobody works by hand; one of the owner's may have such a name.
+    @Test func selfHealLeavesTheLocksOfARunningGit() throws {
+        let f = try GitFixture(files: ["a.txt": "one\n"]), outside = try tempDir()
+        _ = try f.ws.addWorktree(key: "K-1")
+        for name in ["mine", "PROJ-7"] { try f.git(["worktree", "add", "-q", "-b", name, outside.appending(path: name).path]) }
+        func git(_ name: String) -> URL { f.root.appending(path: ".git/\(name)") }
+        let held = ["index.lock", "next-index-7.lock", "shallow.lock", "worktrees/mine/index.lock", "worktrees/PROJ-7/index.lock", "modules/sub/index.lock", "modules/sub/objects/maintenance.lock"]
+        let left = ["HEAD.lock", "config.lock", "refs/heads/mine.lock", "worktrees/K-1/index.lock"]
+        try FileManager.default.createDirectory(at: git("modules/sub/objects"), withIntermediateDirectories: true)
+        for name in held + left { try Data().write(to: git(name)); Kept.date(git(name), ago: 11 * 3600) }
+        #expect(Set(try f.ws.healWorkspace()) == Set(left))
+        for name in held { #expect(Kept.isThere(git(name)), "\(name)") }
+        Kept.date(git("index.lock"), ago: 13 * 3600)
+        #expect(try f.ws.healWorkspace() == ["index.lock"])
     }
 
     /// H1: the merge queue's self-heal works on descriptors only. A directory its lock walk is about to enter, or `info` right

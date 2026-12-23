@@ -1212,14 +1212,14 @@ public enum EngineFiles {
         return fstatat(dfd, name, &st, AT_SYMLINK_NOFOLLOW) == 0 ? st : nil
     }
 
-    /// Whether this user may list and enter the directory `name` of `dfd`, add to it and remove from it (nothing there: true).
+    /// Whether this user may look at, list and enter the directory `name` of `dfd`, add to it and remove from it (nothing there: true).
     private static func isOpen(_ dfd: Int32, _ name: String) -> Bool {
         #if canImport(Darwin)
         let all = _READ_OK | _WRITE_OK | _EXECUTE_OK | _APPEND_OK | _RMFILE_OK
         #else
         let all = R_OK | W_OK | X_OK
         #endif
-        return faccessat(dfd, name, all, AT_EACCESS) == 0 || errno == ENOENT
+        return status(dfd, name) != nil && faccessat(dfd, name, all, AT_EACCESS) == 0 || errno == ENOENT
     }
 
     /// Gives this user back each directory of `relative` under `root`, and with `inside` each one in the last, that it cannot list,
@@ -1253,6 +1253,13 @@ public enum EngineFiles {
         }
         if let first = stays.first { throw closed(first) }
         return reopened
+    }
+
+    /// The names in the directory `relative` under `root` (none when it is not there), no link followed on the way.
+    package static func names(under root: URL, _ relative: String) throws -> [String] {
+        guard let fd = try openedWay(root: root, PathBytes.byteComponents(relative)[...], shown: relative) else { return [] }
+        defer { close(fd) }
+        return try entryNames(fd: fd, shown: relative)
     }
 
     // MARK: Clearing what must not stay readable

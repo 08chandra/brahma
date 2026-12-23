@@ -128,5 +128,11 @@ struct SharedGitDenyProcessTests {
             cd '\(common)' && for f in \(words(closed + open)); do case "$f" in */*) mkdir -p "${f%/*}" 2>/dev/null;; esac; true 2>/dev/null >> "$f" && echo "$f"; done; true
             """)
         #expect(made == open, "\(made)")
+
+        // With rerere on in the repository's own config every commit would make that folder first. The engine runs no git in such a
+        // repository, so no item turn works in one. (Not even an empty folder may be made for it: that alone switches rerere on.)
+        try GitFixture.plainGit(["config", "rerere.enabled", "true"], in: git.root)
+        #expect { try git.addWorktree(key: "ACME-13") } throws: { "\($0)".contains("rerere.enabled") }
+        #expect { try git.head(of: git.branchRef(key: key)) } throws: { "\($0)".contains("rerere.enabled") }
     }
 }

@@ -711,7 +711,8 @@ import GRDB
         let closed: [(name: String, close: (URL) throws -> Void)] = [
             ("read-only", { #expect(chmod($0.path, 0o500) == 0) }), ("shut", { #expect(chmod($0.path, 0) == 0) }),
             ("immutable", { Kept.flag($0, UF_IMMUTABLE) }), ("append-only", { Kept.flag($0, UF_APPEND) }),
-            ("not to be removed from", { try Kept.deny($0, "delete_child") }),
+            ("not to be removed from", { try Kept.deny($0, "delete_child") }), ("not to be looked at", { try Kept.deny($0, "readattr") }),
+            ("its access list hidden", { try Kept.deny($0, "readsecurity") }),
         ]
         var n = 20
         for dir in [".git/refs/heads/item", ".git", ".git/refs/heads", ".git/logs/refs/heads/item", ".git/objects/pack", ".git/worktrees", ".git/worktrees/ACME"] {
@@ -733,6 +734,95 @@ import GRDB
                 #expect(!fm.fileExists(atPath: l.ws.worktreePath(key: key).path), "\(dir) \(way.name)")
             }
         }
+        #expect(try Self.leftovers(l).isEmpty)
+    }
+
+    /// Whatever an item's record holds, or the git dir itself, a sweep ends, clears the locks, and saves the work of every item.
+    @Test func sweepGoesOnWhateverARecordHolds() async throws {
+        let l = try L(), fm = FileManager.default
+        func pipe(_ url: URL) throws { try? fm.removeItem(at: url); #expect(mkfifo(url.path, 0o600) == 0) }
+        func folder(_ url: URL) throws { try? fm.removeItem(at: url); try fm.createDirectory(at: url.appending(path: "x"), withIntermediateDirectories: true) }
+        let git = l.ws.root.appending(path: ".git")
+        let ways: [(name: String, plant: (URL) throws -> Void)] = [
+            ("locked is a folder", { try folder($0.appending(path: "locked")) }), ("locked is a pipe", { try pipe($0.appending(path: "locked")) }),
+            ("locked cannot be read", { try Data().write(to: $0.appending(path: "locked")); #expect(chmod($0.appending(path: "locked").path, 0) == 0) }),
+            ("HEAD is a pipe", { try pipe($0.appending(path: "HEAD")) }), ("HEAD is a folder", { try folder($0.appending(path: "HEAD")) }),
+            ("gitdir is a pipe", { try pipe($0.appending(path: "gitdir")) }), ("commondir is a pipe", { try pipe($0.appending(path: "commondir")) }),
+            (".git cannot be looked at", { _ in try Kept.deny(git, "readattr") }), (".git hides its access list", { _ in try Kept.deny(git, "readsecurity") }),
+        ]
+        for (n, way) in ways.enumerated() {
+            let key = "ACME-\(20 + 2 * n)", other = "ACME-\(21 + 2 * n)"
+            for k in [key, other] { try Data("work\n".utf8).write(to: l.ws.addWorktree(key: k).appending(path: "left.txt")) }
+            let locks = ["packed-refs.lock", "refs/heads/item/\(key).lock", "refs/heads/item/\(other).lock"].map { git.appending(path: $0) }
+            for lock in locks { try Data().write(to: lock); Kept.date(lock, ago: 120) }
+            try way.plant(git.appending(path: "worktrees/\(key)"))
+            defer { Kept.release(git) }
+            let started = AwakeTime.now
+            await l.world.orchestrator.sweepNow(company: l.company)
+            #expect(AwakeTime.now - started < .seconds(55), "\(way.name): no git of the sweep waited for its time limit")
+            for lock in locks { #expect(!Kept.isThere(lock), "\(way.name): \(lock.lastPathComponent)") }
+            #expect(!fm.fileExists(atPath: l.ws.worktreePath(key: other).path), "\(way.name)")
+            // (A record that was changed is put right at the first sweep, and nothing runs in that worktree until the next.)
+            await l.world.orchestrator.sweepNow(company: l.company)
+            #expect(!fm.fileExists(atPath: l.ws.worktreePath(key: key).path), "\(way.name)")
+            #expect(throws: Never.self, "\(way.name)") {
+                for k in [key, other] { #expect(try GitFixture.plainGit(["show", "item/\(k):left.txt"], in: l.ws.root) == "work") }
+                let listed = try GitFixture.plainGit(["worktree", "list"], in: l.ws.root)
+                #expect(!listed.contains("\n"), "\(listed)")
+            }
+        }
+        #expect(try Self.leftovers(l).isEmpty)
+    }
+
+    /// A git dir that cannot be looked at, and records that cannot be listed, are told to the owner, once; the locks go all the same.
+    @Test func theOwnerIsToldOnceOfWhatASweepCannotList() async throws {
+        let l = try L(), git = l.ws.root.appending(path: ".git"), records = git.appending(path: "worktrees"), aside = git.appending(path: "worktrees-aside")
+        _ = try l.ws.addWorktree(key: "ACME-8")
+        let locks = ["packed-refs.lock", "refs/heads/item/ACME-8.lock"].map { git.appending(path: $0) }
+        for lock in locks { try Data().write(to: lock); Kept.date(lock, ago: 120) }
+        try FileManager.default.moveItem(at: records, to: aside)
+        try Data().write(to: records)
+        for _ in 0..<2 { await l.world.orchestrator.sweepNow(company: l.company) }
+        for lock in locks { #expect(!Kept.isThere(lock), "\(lock.lastPathComponent)") }
+        #expect(try Self.leftovers(l).map(\.status) == [.pendingOwner])
+        #expect(try Self.leftovers(l).first?.summary.contains("worktrees is not a directory") == true)
+        try FileManager.default.removeItem(at: records)
+        try FileManager.default.moveItem(at: aside, to: records)
+        await l.world.orchestrator.sweepNow(company: l.company)
+        #expect(try Self.leftovers(l).map(\.ownerAnswer) == ["resolved"])
+
+        #expect(chmod(l.ws.root.path, 0) == 0)
+        defer { chmod(l.ws.root.path, 0o755) }
+        for _ in 0..<2 { await l.world.orchestrator.sweepNow(company: l.company) }
+        #expect(try Self.leftovers(l).filter { $0.status == .pendingOwner }.count == 1)
+        #expect(chmod(l.ws.root.path, 0o755) == 0)
+        await l.world.orchestrator.sweepNow(company: l.company)
+        #expect(try Self.leftovers(l).map(\.ownerAnswer) == ["resolved", "resolved"])
+        // No repository yet: nothing to tell.
+        try FileManager.default.removeItem(at: git)
+        await l.world.orchestrator.sweepNow(company: l.company)
+        #expect(try Self.leftovers(l).count == 2)
+    }
+
+    /// A worktree the owner made stays as it is, also one with an item's name or an item's branch, and one the owner locked.
+    @Test func sweepLeavesTheOwnersWorktreesAlone() async throws {
+        let l = try L(), outside = try tempDir()
+        for key in ["ACME-8", "ACME-9"] { _ = try l.ws.addWorktree(key: key); try l.ws.removeWorktree(key: key, keepIf: { false }) }
+        let own: [(place: URL, make: [String])] = [
+            (outside.appending(path: "ACME-8"), ["item/ACME-8"]), (outside.appending(path: "ACME-9"), ["-b", "review"]),
+            (l.ws.worktreePath(key: "notes"), ["-b", "notes"]), (outside.appending(path: "held"), ["-b", "held"]),
+        ]
+        for (place, make) in own {
+            let way = make.count == 1 ? [place.path] + make : make + [place.path]
+            try GitFixture.plainGit(["worktree", "add", "-q"] + way, in: l.ws.root)
+            try Data("mine\n".utf8).write(to: place.appending(path: "mine.txt"))
+        }
+        for name in ["held", "ACME-8"] { try GitFixture.plainGit(["worktree", "lock", "--reason", "mine", outside.appending(path: name).path], in: l.ws.root) }
+        let before = try GitFixture.plainGit(["worktree", "list", "--porcelain"], in: l.ws.root)
+        #expect(before.components(separatedBy: "locked mine").count == 3)
+        for _ in 0..<2 { await l.world.orchestrator.sweepNow(company: l.company) }
+        #expect(try GitFixture.plainGit(["worktree", "list", "--porcelain"], in: l.ws.root) == before)
+        for (place, _) in own { #expect(try GitFixture.plainGit(["status", "--porcelain"], in: place) == "?? mine.txt", "\(place.path)") }
         #expect(try Self.leftovers(l).isEmpty)
     }
 
