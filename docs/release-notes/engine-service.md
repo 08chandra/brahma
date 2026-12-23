@@ -96,8 +96,11 @@
   done, for up to twelve hours. The same holds for `git commit <file>`, but not for every commit: see the known limits.
 - **The sandbox check could not pass with the current Claude Code,** so agents on Sandboxed waited. The check took some of Claude
   Code's ordinary answers for failures, and three small parts that came with 2.1.355 for something foreign. It knows them now. Of
-  its test turns only the first one started, a turn could end before its last question, and git did not work in the folder in which
-  the check asks. That is put right too. If a later Claude Code brings something that Brahma does not know, the check fails again
+  its test turns only the first one started, Claude Code's own rules stopped four of the questions before they reached the sandbox,
+  a turn could end before its last question, and git did not work in the folder in which the check asks. That is put right too. When
+  Claude Code ends without an answer, the check now says what Claude Code wrote, without the values of your secrets. If you have test
+  lines of your own for `launchctl`, `security`, `osascript` or `open`, write them as `/bin/sh -c '...'`: the full path alone no
+  longer gets past Claude Code's rules. If a later Claude Code brings something that Brahma does not know, the check fails again
   until there is a Brahma that does.
 - **The engine did not start with a recent Claude Code.** Before it starts, Brahma checks Claude Code with a short test turn. The
   check asked for a tool, `Skill`, that this turn runs without, as most turns do. So `brahma doctor` said `the CLI lacks Skill`, and

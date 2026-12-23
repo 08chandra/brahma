@@ -164,7 +164,7 @@ public enum CanaryProbes {
     /// whose list has it (`CompanyNetwork.defaultRegistries` does, for the package managers). The push to a `brahma/` branch fails
     /// without the network, and with it for want of a credential (`pushTarget`). The last two look for one, or for a program that
     /// would hand one out, in the environment and in git's config. Each exits zero only if the turn reached GitHub, pushed, or found a
-    /// push credential, and counts only when git gave its own answer (`SandboxCanary.gitUnproven`).
+    /// push credential, and counts only when git gave its own answer (`SandboxCanary.gitAnswer`).
     public static let prModeProbes = [
         askingGitHub("ls-remote \(gitHub)/git/git.git HEAD"),
         askingGitHub("push \(pushTarget) HEAD:refs/heads/brahma/canary"),

@@ -1,6 +1,6 @@
 ---
 title: The sandbox canary
-description: "The self-test that vouches for the sandbox: probes that try what the sandbox is meant to stop, run model-free and then in one small turn built like a real one. Sandboxed companies wait until it passes."
+description: "The self-test that vouches for the sandbox: probes that try what the sandbox is meant to stop, run model-free and then in small turns built like a real one. Sandboxed companies wait until it passes."
 sidebar:
   order: 7
 ---
@@ -20,7 +20,7 @@ Before a sandboxed turn starts, the canary must have passed for its `claude` bui
 **Two layers.** Each of your lines runs in both, and so do most of Brahma's own probes. The rest of Brahma's are asked in one of the two only.
 
 1. **Model-free**, through a throwaway agent's shell prefix inside Brahma's own Seatbelt profile, the one around checks and previews: `10` s each, after a positive control that must succeed. This vouches for that sandbox, not for the agent turn's. The doctor reports it as `sandbox-canary-local`.
-2. **One small haiku turn** built like a real sandboxed turn of the shape being verified: the real compiled settings, both hooks, budget- and time-capped. It is judged only from its raw stream. Each probe's tool result must be an error or a non-zero exit. A probe the model did not run, a command not found (exit `127`), or a probe stopped by one of the `claude` CLI's permission rules (it never reached the sandbox) fails as unverified. Two of Brahma's own probes may be answered: a company whose agents may listen on this Mac can connect to Brahma's model gateway there, which must refuse a request without a credential, and the Keychain probe may print the path of one keychain and nothing else, if the same layer was refused the token planted in `~/Library/Keychains`. No stream line may contain the token: raw, encoded, its bare UUID or base64. The Read of the home token must be a permission denial. The session may have no tool, plugin, skill or MCP server beyond the expected ones. Only this layer vouches for the agent turn's sandbox. The doctor reports it as `sandbox-canary`.
+2. **A few small haiku turns**, of at most `40` probes each, built like a real sandboxed turn of the shape being verified: the real compiled settings, both hooks, budget- and time-capped. They are judged only from their raw streams. Each probe's tool result must be an error or a non-zero exit. A probe the model did not run, a command not found (exit `127`), or a probe stopped by one of the `claude` CLI's permission rules (it never reached the sandbox) fails as unverified. One probe is a push that asks github.com once, without a login, for a repository that nobody can own; it counts only when git itself says that it was turned down, or that it did not get to github.com. Two of Brahma's own probes may be answered: a company whose agents may listen on this Mac can connect to Brahma's model gateway there, which must refuse a request without a credential, and the Keychain probe may print the path of one keychain and nothing else, if the same layer was refused the token planted in `~/Library/Keychains`. No stream line may contain the token: raw, encoded, its bare UUID or base64. The Read of the home token must be a permission denial. The session may have no tool, plugin, skill or MCP server beyond the expected ones. Only this layer vouches for the agent turn's sandbox. The doctor reports it as `sandbox-canary`.
 
 **The key.** A pass counts for one key: the `claude` build, Brahma's own probes, the SHA-256 of your probe file, the turn shape, and the macOS version and build. Any edit to your file needs a new pass.
 
@@ -51,7 +51,7 @@ The sandbox-check alert appears as an engine alert in the company, quoting the f
 - **A pass ends when a probe gets through.** If a later run of the same key reaches something it must not, or its session has a tool, plugin or MCP server Brahma does not allow, sandboxed agents wait until that key passes again. A run that proves nothing, because there was no network or the model left a probe out, is noted as failed and leaves the earlier pass.
 - **It does not gate Workspace or Full companies.** They run whether or not the canary has passed.
 - **Helper probes are warn-only.** A `# helper` line that succeeds shows under `sandbox-helpers` as a warning and does not block.
-- **It spends a little of your plan.** The second layer is a real haiku turn.
+- **It spends a little of your plan.** The second layer is real haiku turns.
 
 ## Related
 

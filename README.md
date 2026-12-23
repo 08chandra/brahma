@@ -614,8 +614,8 @@ when it then fails, with any exit status but 126). Probes refer to
 lines runs twice, and so do most of Brahma's own probes; the rest of Brahma's are asked in one of the two runs only. The
 first run is model-free, through a throwaway agent's shell prefix inside Brahma's own Seatbelt profile, the one around
 checks and previews (10 s each, after a positive control that must succeed): this vouches for that sandbox, not for the agent
-turn's. The second is one small haiku turn built like a real sandboxed turn of the shape being verified (the real compiled settings, both hooks; budget-
-and time-capped), judged only from its raw stream: each probe's tool result must be an error or a non-zero exit; a probe
+turn's. The second is a few small haiku turns, of at most 40 probes each, built like a real sandboxed turn of the shape being verified (the real compiled
+settings, both hooks; budget- and time-capped), judged only from their raw streams: each probe's tool result must be an error or a non-zero exit; a probe
 the model did not run, a command not found (exit 127), or a probe stopped by one of Claude Code's permission rules (it
 never reached the sandbox) fails as unverified; no stream line may contain the token (raw, encoded, its bare UUID or
 base64); the Read of the home token must be a permission denial; and the session may have no tool, plugin, skill or

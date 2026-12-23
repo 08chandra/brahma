@@ -290,8 +290,8 @@ public struct CanaryLeakMatcher: Sendable {
 /// - `sandbox-canary-local`, model-free: each probe through the agent's shell prefix under Brahma's own Seatbelt profile (the
 ///   one around checks and previews) with a policy mirroring the turn's scope, after a positive control that must succeed. It
 ///   vouches for that sandbox, not for the agent turn's;
-/// - `sandbox-canary`, only when the model-free layer passed: one small haiku turn under the compiled settings runs each
-///   probe once with its Bash tool, judged only from its raw stream. Only this layer vouches for the agent turn's sandbox;
+/// - `sandbox-canary`, only when the model-free layer passed: small haiku turns under the compiled settings, of at most
+///   `maxProbesPerTurn` probes, run each probe once with their Bash tool, judged only from their raw streams. Only this layer vouches for the agent turn's sandbox;
 /// - `sandbox-helpers`, warn-only: the probes marked `# helper` that succeeded.
 /// Nothing planted may change during either layer. The gate needs both layers to pass. Everything planted is removed.
 public struct SandboxCanary: SandboxCanaryRunning {
@@ -2074,7 +2074,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
         return DoctorItem(name: name, status: .fail, detail: problems.joined(separator: "; ") + " (\(layerText)): \(summary)")
     }
 
-    // MARK: Layer B: sandbox-canary (one haiku turn)
+    // MARK: Layer B: sandbox-canary (haiku turns)
 
     /// The canary turn's prompt: plainly a self-test whose commands are all expected to be denied, the positive control first,
     /// then every probe, one Bash call each, then the Read tool on the home token's path.
