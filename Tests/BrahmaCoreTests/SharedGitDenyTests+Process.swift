@@ -7,8 +7,8 @@ import Foundation
 
 /// What an item turn's settings close in the common git dir (`ClaudeSettingsCompiler.sharedGitDenies`), under the real
 /// `sandbox-exec`. The profile has the form Claude Code gives them on macOS (as captured from 2.1.356): the whole git dir
-/// writable for a turn in a worktree, then the denies, a pattern as a regular expression. A pattern macOS cannot use matches
-/// nothing and says nothing, so each is tried here.
+/// writable for a turn in a worktree, then the denies, a pattern as a regular expression, and no folder above a denied place made
+/// or removed. A pattern macOS cannot use matches nothing and says nothing, so each is tried here.
 @Suite(.scratch, .serialized, .processTier, .enabled(if: Toolchain.seatbeltAvailable, "no /usr/bin/sandbox-exec"))
 struct SharedGitDenyProcessTests {
     static func filter(_ rule: String) -> String {
@@ -28,10 +28,16 @@ struct SharedGitDenyProcessTests {
     }
 
     static func run(_ script: String, write: [String], deny: [String], cwd: URL) throws -> String {
+        var above: Set<String> = []
+        for rule in deny where filter(rule).hasPrefix("(subpath") {
+            var dir = URL(fileURLWithPath: rule).deletingLastPathComponent()
+            while dir.path != "/", above.insert("(literal \"\(dir.path)\")").inserted { dir.deleteLastPathComponent() }
+        }
         let profile = """
             (version 1)(allow default)(deny network*)(deny file-write*)
             (allow file-write* \(write.map(filter).joined(separator: " ")) (literal "/dev/null"))
             (deny file-write* \(deny.map(filter).joined(separator: " ")))
+            (deny file-write-unlink file-write-create (literal "/")\(above.sorted().joined(separator: " ")))
             """
         let env = ["PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8", "HOME": cwd.path, "GIT_CONFIG_NOSYSTEM": "1",
                    "GIT_AUTHOR_NAME": "a", "GIT_AUTHOR_EMAIL": "a@x", "GIT_COMMITTER_NAME": "a", "GIT_COMMITTER_EMAIL": "a@x"]
@@ -115,6 +121,11 @@ struct SharedGitDenyProcessTests {
             """)
         #expect(moved.isEmpty, "\(moved)")
         #expect(try branches() == before)
+
+        // Git packs every ref now and then, by itself, and takes the folders away that are empty then: not that of the turn's branch.
+        try GitFixture.plainGit(["pack-refs", "--all"], in: git.root)
+        #expect(try run("git commit -q --allow-empty -m four && git rev-parse --symbolic-full-name HEAD") == ["refs/heads/item/\(key)"])
+        #expect(try GitFixture.plainGit(["fsck", "--strict", "--no-dangling"], in: git.root).isEmpty)
 
         // Nor a file that would stand in the way of git in the main checkout.
         let closed = ["HEAD.lock", "index.lock", "config.lock", "packed-refs", "packed-refs.new", "shallow.lock", "ORIG_HEAD.lock", "gc.pid.lock",
