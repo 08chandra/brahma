@@ -9,8 +9,8 @@
 - **Restarts and updates wait for running work**, ten minutes at most, and then ask you.
 - **Fewer Keychain questions.** Allow is enough, once for each secret after an update. What you save in the app asks nothing.
 - **A stricter sandbox check.** If a test command gets out of the sandbox, an earlier pass no longer counts. In each run the check
-  also tries to push to github.com, without a login and to a repository that nobody can own: that must fail. Without a network the
-  check says that github.com was not reached. If github.com takes longer than 15 seconds to answer, the check does not pass: run it again.
+  also tries to push to github.com, without a login and to a repository that nobody can own: that must fail. Without a network,
+  or when github.com gives no answer within 15 seconds, the check says that github.com was not reached.
 
 ## What you do once
 
