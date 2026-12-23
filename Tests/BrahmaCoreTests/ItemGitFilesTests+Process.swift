@@ -74,6 +74,43 @@ import Foundation
         #expect(try w.ws.hasCheckout(key: "K-1") && w.f.git(["status", "--porcelain"], in: w.wt) == "")
     }
 
+    /// Stopped while it took the item's record away, before each of its entries: the next claim has the branch, and nothing of that record
+    /// is left. Those of the owner's worktrees stay, also where the folder is gone or has a name like the ones the engine gives.
+    @Test(arguments: 0..<4) func recordWhoseRemovalWasCutOffIsCleared(before entry: Int) async throws {
+        let w = try World(), fm = FileManager.default, dir = try tempDir(), records = w.git.appending(path: "worktrees")
+        func names() throws -> Set<String> { try Set(fm.contentsOfDirectory(atPath: records.path)) }
+        for name in ["here", "gone", "\(EngineFiles.removingPrefix)mine"] { try w.f.git(["worktree", "add", "-q", "--detach", dir.appending(path: name).path]) }
+        try fm.removeItem(at: dir.appending(path: "gone"))
+        let owners = try names().subtracting(["K-1"])
+        #expect(owners.count == 3)
+        await #expect(processExitsWith: .signal(SIGKILL)) { [entry = entry as Int, root = w.f.root.path as String] in
+            _ = toolPathsInstalled; _ = worktreeHelperInstalled
+            nonisolated(unsafe) var left = entry
+            EngineFiles.removalProbe = { parent, _ in
+                guard parent.contains("/.git/worktrees/\(EngineFiles.removingPrefix)") else { return }
+                if left == 0 { kill(getpid(), SIGKILL) }
+                left -= 1
+            }
+            try GitWorkspace(root: URL(fileURLWithPath: root, isDirectory: true)).removeWorktree(key: "K-1", keepIf: { false })
+        }
+        let cut = try #require(try names().subtracting(owners).first), tip = try w.branch
+        #expect(try cut.hasPrefix(EngineFiles.removingPrefix) && fm.contentsOfDirectory(atPath: records.appending(path: cut).path).count == 4 - entry,
+                "the fixture holds: it was stopped there")
+        // Whoever holds the records' lock, in this process or another, may still be at that removal: nothing is taken from it.
+        var ws = w.ws
+        ws.lockTimeout = 0.2
+        let held = open(ws.lockDirectory.appending(path: "+worktrees.lock").path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        try #require(held >= 0 && flock(held, LOCK_EX | LOCK_NB) == 0)
+        ws.forgetCutOff()
+        #expect(throws: GitError.self) { try ws.addWorktree(key: "K-1") }
+        #expect(try names() == owners.union([cut]))
+        close(held)
+        try ws.addWorktree(key: "K-1")
+        #expect(try names() == owners.union(["K-1"]))
+        #expect(try w.branch == tip && w.f.git(["status", "--porcelain", "--branch"], in: w.wt) == "## item/K-1")
+        #expect(w.tampers.all.isEmpty)
+    }
+
     /// Stopped while it held git's lock on the item's branch or index: whatever comes next there finds the way free.
     @Test(arguments: [(Step.commit, "refs/heads/item/K-1.lock"), (.commit, "worktrees/K-1/index.lock"), (.reset, "worktrees/K-1/index.lock")], Step.allCases)
     func lockOfAStoppedProcessIsLetGo(_ cut: (step: Step, lock: String), next: Step) async throws {

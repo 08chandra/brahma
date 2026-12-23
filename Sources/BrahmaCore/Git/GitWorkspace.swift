@@ -1262,6 +1262,7 @@ public struct GitWorkspace: Sendable {
         default:
             throw GitError.failed(command: command, status: -1, stderr: "\(path.path) already exists and is not a checkout of this workspace")
         }
+        forgetCutOff()
         // Git would give the new one another record, and the engine goes by the name: it would take the owner's for the item's.
         guard forget(key) else {
             throw GitError.failed(command: command, status: -1,
@@ -1435,6 +1436,19 @@ public struct GitWorkspace: Sendable {
         guard recordIsOurs(key: name, in: place) != false else { return false }
         _ = try? EngineFiles.removeLeft(".git/worktrees/\(name)", under: root) { _ in true }
         return true
+    }
+
+    /// Takes away git's records whose removal was cut off: git still reads one, and may hold the item's branch for taken by it. Known by
+    /// the name that `EngineFiles.removeEntry` gives what it removes (git gives no record a name that begins with a dot). Every removal
+    /// of a record, in whatever process, holds the records' lock: under it none of these is still being removed.
+    func forgetCutOff() {
+        bestEffort("looking for records whose removal was cut off") {
+            try withWorktreeRecords {
+                for name in try EngineFiles.names(under: root, ".git/worktrees") where PathBytes.hasPrefix(name, EngineFiles.removingPrefix) {
+                    bestEffort("removing the rest of a record") { _ = try EngineFiles.removeLeft(".git/worktrees/\(name)", under: root) { _ in true } }
+                }
+            }
+        }
     }
 
     public func deleteBranch(key: String) throws {

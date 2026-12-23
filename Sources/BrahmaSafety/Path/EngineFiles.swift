@@ -1168,7 +1168,7 @@ public enum EngineFiles {
             }
             return
         }
-        let temp = ".brahma-removing-\(UUID().uuidString)"
+        let temp = "\(removingPrefix)\(UUID().uuidString)"
         guard renameat(dfd, name, dfd, temp) == 0 else {
             if errno == ENOENT { return }
             throw UnsafeEngineFile(path: shown, problem: "cannot be removed (\(String(cString: strerror(errno))))")
@@ -1275,7 +1275,7 @@ public enum EngineFiles {
     }
 
     /// The prefix `removeEntry` gives a directory it is removing: a leftover with it is the remains of a removal that failed.
-    static let removingPrefix = ".brahma-removing-"
+    package static let removingPrefix = ".brahma-removing-"
 
     /// Removes `name` (when given) from `<workspace>/<relative>` and every leftover of an earlier removal there
     /// (`.brahma-removing-*`). When a removal fails part-way (an agent made a directory unwritable, say), what is left is made

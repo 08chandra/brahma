@@ -4,6 +4,7 @@ import GRDB
 @testable import BrahmaCore
 @testable import BrahmaModel
 @testable import BrahmaFoundation
+import BrahmaSafety
 
 @Suite(.scratch, .serialized) struct LeaseTests {
     /// A company with a real git workspace, one manager and three engineers, on the orchestrator's `World`.
@@ -772,6 +773,17 @@ import GRDB
                 #expect(!listed.contains("\n"), "\(listed)")
             }
         }
+        #expect(try Self.leftovers(l).isEmpty)
+    }
+
+    /// What is left of a record whose removal was cut off goes at the next sweep, without a claim. The owner's stay.
+    @Test func sweepClearsARecordWhoseRemovalWasCutOff() async throws {
+        let l = try L(), fm = FileManager.default, records = l.ws.root.appending(path: ".git/worktrees"), mine = try tempDir().appending(path: "mine")
+        try GitFixture.plainGit(["worktree", "add", "-q", "--detach", mine.path], in: l.ws.root)
+        try fm.removeItem(at: l.ws.addWorktree(key: "ACME-8"))
+        try fm.moveItem(at: records.appending(path: "ACME-8"), to: records.appending(path: "\(EngineFiles.removingPrefix)\(UUID().uuidString)"))
+        await l.world.orchestrator.sweepNow(company: l.company)
+        #expect(try fm.contentsOfDirectory(atPath: records.path) == ["mine"])
         #expect(try Self.leftovers(l).isEmpty)
     }
 

@@ -78,6 +78,7 @@ extension Orchestrator {
             // First what would hold git at every sweep: its folders closed to this user, and its locks that an ended turn left
             // behind, whatever the listing comes to. The owner hears of what stays.
             var (mended, stuck) = git.clearWhatTurnsLeft()
+            git.forgetCutOff()
             var items: [(key: String, path: URL)] = []
             do { items = try git.itemWorktrees() } catch {
                 stuck.append(error as? UnsafeEngineFile ?? UnsafeEngineFile(path: ".git/worktrees", problem: "cannot be listed (\(error))"))
