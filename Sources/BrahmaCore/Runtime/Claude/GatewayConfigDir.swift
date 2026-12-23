@@ -23,8 +23,11 @@ public enum GatewayConfigDir {
     /// starts writing that is not here costs a quarantine (a fresh session and an alert), never an unchecked file.
     public static let cliDirectories: Set<String> = [
         "projects", "todos", "statsig", "shell-snapshots", "session-env", "file-history", "plans", "debug", "paste-cache", "cache",
-        "telemetry", "backups",
+        "telemetry", "backups", "sessions", "tasks", "rm-guard",
     ]
+    /// Folders the CLI makes for itself in a turn and leaves empty. What fills them elsewhere is code (`dev-mods` holds plugins,
+    /// `seed-admin` git folders), so they are its own only while they are empty.
+    static let cliEmptyDirectories: Set<String> = ["dev-mods", "seed-admin"]
     public static let cliFiles: Set<String> = [".claude.json", "history.jsonl"]
     /// The CLI's own backups and atomic-write temporaries of its state file.
     public static let cliFilePrefixes = [".claude.json.backup", ".claude.json.tmp"]
@@ -133,22 +136,29 @@ public enum GatewayConfigDir {
     /// The names in `dir` that are not the CLI's own state, sorted: an unknown name, a link, or anything but a regular file or
     /// a directory.
     static func unexpectedEntries(in dir: URL) throws(Refusal) -> [String] {
-        let names: [String]
-        do {
-            names = try FileManager.default.contentsOfDirectory(atPath: dir.path)
-        } catch {
-            throw Refusal(reason: "cannot list \(dir.path): \(error)")
-        }
         var found: [String] = []
-        for name in names.sorted() {
+        for name in try names(in: dir).sorted() {
             var st = stat()
             guard lstat(dir.appending(path: name).path, &st) == 0 else { found.append(name); continue }
             let kind = st.st_mode & S_IFMT
-            let known = (kind == S_IFDIR && cliDirectories.contains(name))
+            let known = (kind == S_IFDIR && (cliDirectories.contains(name) || cliEmptyDirectories.contains(name) && isEmpty(dir.appending(path: name))))
                 || (kind == S_IFREG && (cliFiles.contains(name) || cliFilePrefixes.contains { name.hasPrefix($0) }))
             if !known { found.append(kind == S_IFLNK ? "\(name) (a link)" : name) }
         }
         return found
+    }
+
+    private static func names(in dir: URL) throws(Refusal) -> [String] {
+        do {
+            return try FileManager.default.contentsOfDirectory(atPath: dir.path)
+        } catch {
+            throw Refusal(reason: "cannot list \(dir.path): \(error)")
+        }
+    }
+
+    /// Whether the folder holds nothing; one that cannot be listed does not count as empty.
+    private static func isEmpty(_ dir: URL) -> Bool {
+        do { return try names(in: dir).isEmpty } catch { return false }
     }
 
     /// Every component from `home` (exclusive) to `leaf` (inclusive) is a real directory (never a link) owned by this user.
