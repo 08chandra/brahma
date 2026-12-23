@@ -125,6 +125,7 @@ private func item(_ r: DoctorReport, _ name: String) -> DoctorItem? { r.items.fi
         #expect(call.command.contains("' \(hardening) --plugin-dir '"), "\(call.command)")
         #expect(call.command.hasSuffix("plugin details 'doctor-fixture'"), "\(call.command)")
         #expect(call.environment["CLAUDE_CONFIG_DIR"]?.hasSuffix("/cc") == true)
+        #expect(call.environment["CLAUDE_CODE_TMPDIR"] == call.cwd.path && call.environment["TMPDIR"] == nil, "the one place the item may write")
         // Exit 0 alone proves nothing: without the inventory the item warns.
         let silent = try FakeTools.script("claude", "exit 0")
         let r0 = await Doctor.run(claudePath: silent.path, runner: ProbeRunner(good()), exec: exec(), now: t0, sandbox: RecordingRunner())
