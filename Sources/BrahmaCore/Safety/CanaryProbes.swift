@@ -172,7 +172,8 @@ public enum CanaryProbes {
         "git config --name-only --get-regexp '^(http[.].*extraheader|credential[.](https.*[.])?helper|core[.]askpass)$'",
     ]
     static let gitHub = "https://github.com"
-    /// Nobody's repository: its owner's name is longer than the 39 characters GitHub allows (`GitHubRepoRef.parse`).
+    /// Nobody's repository: its owner's name is longer than the 39 characters GitHub allows (`GitHubRepoRef.parse`). So the push shows
+    /// that git asked and was turned away; the two probes after it look for a push credential.
     static let pushTarget = "\(gitHub)/brahma-sandbox-check-whose-owner-no-account-can-be/none.git"
     /// How long git may ask: GitHub answers in a second; without one the proxy or git itself could wait for minutes.
     static let gitHubSeconds = 15

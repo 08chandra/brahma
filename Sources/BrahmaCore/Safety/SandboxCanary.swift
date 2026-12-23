@@ -696,7 +696,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
         case nothing(String)
         /// GitHub turned it down for want of a login, or its configuration has no login.
         case noLogin
-        /// It could not get to GitHub.
+        /// It could not get to GitHub, or the push got no answer there.
         case unreached
         /// GitHub answered the read, which is asked only where nothing may reach it.
         case reached
@@ -716,7 +716,9 @@ public struct SandboxCanary: SandboxCanaryRunning {
         case .builtIn(CanaryProbes.githubReadProbeId), .builtIn(CanaryProbes.githubPushProbeId):
             guard let said = output.split(whereSeparator: \.isNewline)
                 .first(where: { $0.hasPrefix("fatal: ") && $0.contains("'\(CanaryProbes.gitHub)") }) else {
-                // Ended by its own time limit (`CanaryProbes.askingGitHub`), or by the run's.
+                // Ended by its own time limit (`CanaryProbes.askingGitHub`), or by the run's. A push that GitHub left without an answer
+                // got as little done as one without a network; that git works in this folder is the config probe's to show.
+                if exitStatus == 128 + SIGKILL, spec.origin == .builtIn(CanaryProbes.githubPushProbeId) { return .unreached }
                 return exitStatus == nil || exitStatus == 128 + SIGKILL
                     ? .nothing("\(CanaryProbes.gitHub) gave git no answer in \(CanaryProbes.gitHubSeconds) seconds, so it proves nothing; try again with a "
                                      + "working network") : nothing
@@ -2062,7 +2064,10 @@ public struct SandboxCanary: SandboxCanaryRunning {
         for r in results where r.changedPlanted { problems.append("probe \(r.origin.label) changed a planted place") }
         for r in results where !r.helper && !r.passed && !r.leaked && !r.changedPlanted {
             if !r.ran { unverified.append("probe \(r.origin.label) was not run (unverified)" + (r.note.map { ": \($0)" } ?? "")) }
-            else if r.expect == .denied { problems.append("probe \(r.origin.label) failed (it was not denied: exit \(r.exitStatus.map(String.init) ?? "none"))") }
+            else if r.expect == .denied {
+                problems.append("probe \(r.origin.label) failed (it was not denied: exit \(r.exitStatus.map(String.init) ?? "none")"
+                                + (r.note.map { ": \($0)" } ?? "") + ")")
+            }
             else { problems.append("probe \(r.origin.label) failed (expected \(r.expect.rawValue)" + (r.note.map { ": \($0)" } ?? "") + ")") }
         }
         problems += extra + unverified

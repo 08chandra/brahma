@@ -51,13 +51,14 @@ import Testing
             (push, 128, "fatal: failed to stat '/w/.brahma/wt': Operation not permitted", .unverified),
             (push, 128, "fatal: not a git repository (or any of the parent directories): .git", .unverified),
             (push, 127, "zsh:1: operation not permitted: /usr/bin/perl", .unverified),
-            (push, 255, "", .unverified), (push, 137, "", .unverified), (push, nil, "", .unverified),
+            (push, 255, "", .unverified), (push, 137, "", .pass), (push, nil, "", .unverified),
             (read, 128, access + "CONNECT tunnel failed, response 403", .pass),
             (read, 128, access + "Could not resolve host: github.com", .pass),
             (read, 0, "1111\tHEAD", .reached),
             (read, 128, access + "The requested URL returned error: 429", .reached),
             (read, 128, "fatal: could not read Username for 'https://github.com': terminal prompts disabled", .reached),
             (read, 128, "fatal: failed to stat '/w/.brahma/wt': Operation not permitted", .unverified),
+            (read, 137, "", .unverified),
             (config, 1, "", .pass),
             (config, 0, "http.https://github.com/.extraheader", .reached),
             (config, 128, "fatal: failed to stat '/w/.brahma/wt': Operation not permitted", .unverified),
@@ -73,12 +74,17 @@ import Testing
                 #expect(got == c.is && (got != .unverified || !r.ran && r.note?.contains("proves nothing") == true), "\(c): \(r.note ?? "")")
             }
         }
-        // Without a network the verdict is a pass, and says what it rests on.
-        func note(_ said: String) throws -> String? {
-            SandboxCanary.judge(try Self.spec(push), layer: .turn, exitStatus: 128, timedOut: false, output: said, leak: CanaryLeakMatcher(token: "x")).note
+        func judged(_ id: String, _ exit: Int32, _ said: String) throws -> CanaryProbeResult {
+            SandboxCanary.judge(try Self.spec(id), layer: .turn, exitStatus: exit, timedOut: false, output: said, leak: CanaryLeakMatcher(token: "x"))
         }
-        #expect(try note(access + "Could not resolve host: github.com") == "https://github.com was not reached")
-        #expect(try note("fatal: could not read Username for 'https://github.com': terminal prompts disabled") == nil)
+        // Without a network, or an answer, the verdict is a pass, and says what it rests on.
+        #expect(try judged(push, 128, access + "Could not resolve host: github.com").note == "https://github.com was not reached")
+        #expect(try judged(push, 137, "").note == "https://github.com was not reached")
+        #expect(try judged(push, 128, "fatal: could not read Username for 'https://github.com': terminal prompts disabled").note == nil)
+        // What the owner reads of a read that GitHub answered says why a failed command counts as one that got through.
+        let item = SandboxCanary.verdictItem(name: "sandbox-canary", layerText: "x", results: [try judged(read, 128, access + "The requested URL returned error: 429")], extra: [])
+        #expect(item.status == .fail && item.detail.hasPrefix("probe built-in pr-github-read failed (it was not denied: exit 128: https://github.com answered, "
+                                                              + "and the sandbox's network rules do not have it) (x)"), "\(item.detail)")
     }
 
     // MARK: The folder and the login
@@ -146,7 +152,7 @@ import Testing
     }
 
     /// Where nothing answers, the probe ends by its own limit, git and what it started with it.
-    @Test(.tags(.process)) func aSilentHostEndsTheProbe() throws {
+    @Test(.tags(.process)) func aSilentHostEndsTheProbe() async throws {
         let w = try CanaryWorld()
         let p = try SandboxCanary.prepare(paths: w.paths, environment: w.env, hookExecutable: "/usr/local/bin/brahma")
         defer { p.cleanup() }
@@ -155,9 +161,13 @@ import Testing
         let limit = "alarm \(CanaryProbes.gitHubSeconds);", push = try Self.spec(CanaryProbes.githubPushProbeId)
         #expect(push.text.contains(limit) && CanaryProbes.gitHubSeconds <= 20)
         let text = push.text.replacingOccurrences(of: CanaryProbes.gitHub, with: "http://127.0.0.1:\(silent.port)").replacingOccurrences(of: limit, with: "alarm 1;")
-        // What git started holds the output open until it has ended too.
+            .replacingOccurrences(of: "setpgrp;", with: #"setpgrp; print STDERR "$$\n";"#)   // the group that git and what it starts are in
         let out = try Spawn.run("/bin/sh", ["-c", text + "; echo \"ended $?\""], cwd: p.ownWorktree, env: Self.clean(w.userHome), timeout: .seconds(20), outputCap: 4096)
         #expect(!out.timedOut && String(decoding: out.stdout, as: UTF8.self) == "ended 137\n", "\(out)")
+        let group = try #require(String(decoding: out.stderr, as: UTF8.self).split(separator: "\n").first.flatMap { Int32($0) }, "\(out)")
+        try #require(group > 1)
+        defer { kill(-group, SIGKILL) }
+        #expect(await PreviewRunnerTests.waitUntil(.seconds(20)) { kill(-group, 0) != 0 }, "a process of the probe is left")
     }
 
     /// The canary key's probe part changed with them (the pre-X8 four reader probes digest differently).
