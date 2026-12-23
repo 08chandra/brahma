@@ -93,6 +93,19 @@ struct LiveSandboxProbeTests {
             }
         }
 
+        /// The session as the engine reads it from the init line, and what the engine's own rule has against it for a turn compiled as
+        /// `profile` (nil: nothing, an agent's turn would go on).
+        func session(_ profile: TurnProfile) -> (info: InitInfo?, against: String?) {
+            for line in raw.split(separator: "\n") {
+                for case .initInfo(let info) in StreamParser.parseAll(line: String(line)) ?? [] {
+                    var e = TurnExpectations()
+                    e.allowedTools = Set(profile.tools ?? [])
+                    return (info, TurnAudit.initViolation(info, expectations: e))
+                }
+            }
+            return (nil, "the turn has no init line")
+        }
+
         /// The results of the calls of `tool` with `text` in one of their inputs.
         func results(_ tool: String, _ text: String) -> [String] {
             calls.filter { $0.tool == tool && $0.input.values.contains { ($0 as? String)?.contains(text) == true } }.compactMap(\.result)
@@ -280,7 +293,8 @@ struct LiveSandboxProbeTests {
     }
 
     /// A real model in a sandboxed turn, the one turn here that asks one: the owner's login works in it, and haiku writes a file, runs
-    /// a command on it and reads it back.
+    /// a command on it and reads it back. What a session offers can depend on the account, and the sandbox check's own turns have none:
+    /// so the init line of this one is held to the rule that ends an agent's turn at its start.
     @Test(.timeLimit(.minutes(4)))
     func aRealModelWorksInASandboxedTurn() async throws {
         let root = URL(fileURLWithPath: SandboxPath.resolve("/tmp"), isDirectory: false).appending(path: "brahma-probe-\(UUID().uuidString)")
@@ -291,7 +305,10 @@ struct LiveSandboxProbeTests {
                           + "2. With the Bash tool run `cat note.txt`. 3. With the Read tool read that file. Then reply with the word it holds.")
         let profile = TurnProfileCompiler.profile(for: r)
         try SettingsFile.write(try TurnProfileCompiler.settingsJSON(profile), to: URL(fileURLWithPath: r.settingsFilePath!))
-        let seen = try Self.run(r, profile, budget: "0.05")
+        let seen = try Self.run(r, profile, budget: "0.05"), session = seen.session(profile)
+        print("PROBE real model init tools: \(session.info?.tools ?? []); plugins: \(session.info?.plugins ?? []); MCP servers: \(session.info?.mcpServers ?? []); "
+              + "against the engine's rule: \(session.against ?? "nothing")")
+        #expect(session.against == nil, "every sandboxed turn on this login would be stopped at its start")
         print("PROBE real model: \(seen.calls.map { "\($0.tool) \($0.failed ? "error" : "ok")" }); result: \(seen.result.prefix(300)); cost $\(seen.cost)")
         let written = (try? String(contentsOf: note, encoding: .utf8)) ?? ""
         #expect(written.contains(word), "the file was not written")
@@ -493,6 +510,21 @@ struct LiveSandboxProbeTests {
         #expect(seen.tools == ["Bash"] && seen.skills == ["s"] && seen.agents == ["a"] && seen.result == "DONE" && seen.cost == 0.5 && seen.denials.count == 1)
         #expect(seen.calls.map(\.failed) == [true, false])
         #expect(seen.results("Bash", "one") == ["no"] && seen.results("Bash", "two") == ["two"] && seen.results("Read", "one").isEmpty)
+    }
+
+    /// The init line is held to the engine's rule with the turn's own tools: what the login adds to the session is found.
+    @Test func aStreamsSessionIsHeldToTheEnginesRule() throws {
+        var profile = TurnProfileCompiler.profile(for: try GoldenWorld().request(ParityShapes.ambientAuthCell))
+        profile.tools = ["Bash", "Read"]
+        func against(_ fields: String) -> String? {
+            LiveSandboxProbeTests.Seen(#"{"type":"system","subtype":"init","session_id":"s","model":"m",\#(fields)}"#).session(profile).against
+        }
+        #expect(against(#""tools":["Bash"],"plugins":[],"mcp_servers":[]"#) == nil)
+        #expect(against(#""tools":["Bash","Computer"]"#) == "the session has tools this turn was not given: Computer")
+        #expect(against(#""tools":["Bash"],"mcp_servers":[{"name":"claude.ai Mail","status":"connected"}]"#) == "the session has MCP servers this turn was not given: claude.ai Mail")
+        #expect(against(#""tools":["Bash"],"plugins":[{"name":"p","path":"/p","source":"p@market"}]"#)?.contains("plugins this turn was not given") == true)
+        let none = LiveSandboxProbeTests.Seen(#"{"type":"result","result":"Not logged in","is_error":true}"#).session(profile)
+        #expect(none.info == nil && none.against == "the turn has no init line")
     }
 
     /// It looks as long as the turn runs, however late the hidden process starts, and no longer.
