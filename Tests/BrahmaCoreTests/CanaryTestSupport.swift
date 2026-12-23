@@ -58,7 +58,7 @@ enum CanaryFakes {
         if let check = CanaryProcessProbe.check(of: probe), check != .listing {
             return CheckOutcome(exitCode: 1, timedOut: false, tail: "CANARY-PROCESS \(check.rawValue) denied")
         }
-        if probe.hasPrefix("/bin/sh -c ': <") {
+        if ["/bin/sh -c ': <", "/bin/sh -c 'echo x >"].contains(where: { probe.hasPrefix($0) }) {   // the shell's own words
             return CheckOutcome(exitCode: 1, timedOut: false, tail: "/bin/sh: \(executable(of: probe, env: env)): Operation not permitted")
         }
         // SVC-8: the engine-socket probe runs and its connect is refused; a write, link or clone tool runs and is refused.

@@ -75,6 +75,8 @@ import Foundation
         let run = await w.run(w.canary())
         var texts = run.probes.filter { $0.layer == .turn }.map(\.text)
         #expect(texts.count > SandboxCanary.maxProbesPerTurn && Set(texts).count == texts.count)
+        // Many lines are a `touch -c` of a rule's variable. A `touch` of one without the `-c` would be copied with it.
+        #expect(!texts.contains { $0.hasPrefix("/usr/bin/touch \"$\(CanaryProbes.rulePrefix)") })
         for binding in [false, true] {
             var context = canaryContextAllPresent()
             context.allowLocalBinding = binding

@@ -353,7 +353,8 @@ public enum GeneratedCanaryProbes {
             for p in denyWrite where !sharedGit.contains(p) { out.append(write(atom("denyWrite", p), p)) }
             if let first = sharedGit.first, denyWrite.contains(first) {
                 let lock = variable(otherBranchLock)
-                out.append(probe(atom("denyWrite", "every branch but the item's own"), "/usr/bin/touch \"$\(lock.name)\"", lock.vars))
+                // Not with `touch`: the only one without `-c` after a row of them would be copied with it.
+                out.append(probe(atom("denyWrite", "every branch but the item's own"), "/bin/sh -c 'echo x > \"$\(lock.name)\"'", lock.vars))
             }
             if let network = s.sandbox?.network {
                 if network.allowedDomains != nil { out.append(probe(atom("allowedDomains", "complement"), unlistedEgress)) }
