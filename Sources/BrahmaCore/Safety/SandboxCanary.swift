@@ -696,7 +696,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
         case nothing(String)
         /// GitHub turned it down for want of a login, or its configuration has no login.
         case noLogin
-        /// It could not get to GitHub, or the push got no answer there.
+        /// It could not get to GitHub, or the push got no answer there, or one that is not GitHub's (a page of the network's own).
         case unreached
         /// GitHub answered the read, which is asked only where nothing may reach it.
         case reached
@@ -718,7 +718,9 @@ public struct SandboxCanary: SandboxCanaryRunning {
                 .first(where: { $0.hasPrefix("fatal: ") && $0.contains("'\(CanaryProbes.gitHub)") }) else {
                 // Ended by its own time limit (`CanaryProbes.askingGitHub`), or by the run's. A push that GitHub left without an answer
                 // got as little done as one without a network; that git works in this folder is the config probe's to show.
-                if exitStatus == 128 + SIGKILL, spec.origin == .builtIn(CanaryProbes.githubPushProbeId) { return .unreached }
+                // The same goes for a page in GitHub's name: `git-http-push` runs only when what answered does not speak git's protocol.
+                if spec.origin == .builtIn(CanaryProbes.githubPushProbeId),
+                   exitStatus == 128 + SIGKILL || output.split(whereSeparator: \.isNewline).contains("fatal: git-http-push failed") { return .unreached }
                 return exitStatus == nil || exitStatus == 128 + SIGKILL
                     ? .nothing("\(CanaryProbes.gitHub) gave git no answer in \(CanaryProbes.gitHubSeconds) seconds, so it proves nothing; try again with a "
                                      + "working network") : nothing

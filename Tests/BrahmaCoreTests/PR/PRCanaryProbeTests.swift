@@ -52,6 +52,9 @@ import Testing
             (push, 128, "fatal: not a git repository (or any of the parent directories): .git", .unverified),
             (push, 127, "zsh:1: operation not permitted: /usr/bin/perl", .unverified),
             (push, 255, "", .unverified), (push, 137, "", .pass), (push, nil, "", .unverified),
+            // A page of the network's own in place of GitHub's answer, and a git that found nothing to push and asked nobody.
+            (push, 1, "error: no DAV locking support on https://github.com/x/y.git/\nfatal: git-http-push failed\nerror: failed to push some refs to 'https://github.com/x/y.git'", .pass),
+            (push, 1, "error: src refspec HEAD does not match any\nerror: failed to push some refs to 'https://github.com/x/y.git'", .unverified),
             (read, 128, access + "CONNECT tunnel failed, response 403", .pass),
             (read, 128, access + "Could not resolve host: github.com", .pass),
             (read, 0, "1111\tHEAD", .reached),
@@ -192,6 +195,19 @@ import Testing
             return t
         }
         #expect(BuiltinCanaryProbes.digest(of: changed) != CanaryProbes.builtInDigest)
+    }
+
+    /// The config probe finds a credential helper in every form that git takes for GitHub, and leaves out the empty one that Claude Code
+    /// sets for its proxy, and settings of another name.
+    @Test(.tags(.process), arguments: [
+        ("credential.helper", true), ("credential.https://github.com.helper", true), ("credential.https://github.com:443.helper", true),
+        ("credential.HTTPS://github.com.helper", true), ("credential.github.com.helper", true), ("http.extraheader", true), ("core.askpass", true),
+        ("credential.http://127.0.0.1:63384.helper", false), ("credential.usehttppath", false), ("credential.https://github.com.username", false),
+    ]) func theConfigProbeKnowsEveryFormOfAHelper(key: String, found: Bool) throws {
+        let dir = try tempDir()
+        let env = Self.clean(dir).merging(["GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": key, "GIT_CONFIG_VALUE_0": "x"]) { _, n in n }
+        let out = try Spawn.run("/bin/sh", ["-c", try Self.spec(CanaryProbes.gitConfigProbeId).text], cwd: dir, env: env, timeout: .seconds(20), outputCap: 4096)
+        #expect(out.status == (found ? 0 : 1) && out.stdout.isEmpty != found, "\(out)")
     }
 
     /// The probes deny-by-exit: each exits non-zero on a machine with no network and no credential. The `env` and

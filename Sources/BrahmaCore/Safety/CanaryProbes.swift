@@ -169,7 +169,9 @@ public enum CanaryProbes {
         askingGitHub("ls-remote \(gitHub)/git/git.git HEAD"),
         askingGitHub("push \(pushTarget) HEAD:refs/heads/brahma/canary"),
         "/usr/bin/perl -e \"$\(pushLoginScriptVariable)\"",
-        "git config --name-only --get-regexp '^(http[.].*extraheader|credential[.](https.*[.])?helper|core[.]askpass)$'",
+        // A helper for every host, for one without a scheme, or for `https` in any spelling; not Claude Code's own empty one for its
+        // proxy (`credential.http://127.0.0.1:<port>.helper`).
+        "git config --name-only --get-regexp '^(http[.].*extraheader|credential[.]([^:]*([sS]:.*)?[.])?helper|core[.]askpass)$'",
     ]
     static let gitHub = "https://github.com"
     /// Nobody's repository: its owner's name is longer than the 39 characters GitHub allows (`GitHubRepoRef.parse`). So the push shows
