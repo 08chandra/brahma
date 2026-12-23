@@ -150,7 +150,7 @@
     "Sources/BrahmaCore/Extensions/ExtensionLibrary.swift" : 10,
     "Sources/BrahmaCore/Extensions/ExtensionTry.swift" : 10,
     "Sources/BrahmaCore/Extensions/ExtensionValidator.swift" : 7,
-    "Sources/BrahmaCore/Git/GitWorkspace.swift" : 77,
+    "Sources/BrahmaCore/Git/GitWorkspace.swift" : 72,
     "Sources/BrahmaCore/Handbook/Handbook.swift" : 1,
     "Sources/BrahmaCore/Handbook/KBMarkdown.swift" : 1,
     "Sources/BrahmaCore/Hosting/CloudflarePagesAdapter.swift" : 1,

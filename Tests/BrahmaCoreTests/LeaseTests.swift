@@ -633,7 +633,8 @@ import GRDB
         let locks = ["ACME-8": "refs/heads/item/ACME-8.lock", "ACME-9": "worktrees/ACME-9/HEAD.lock", "ACME-10": "refs/heads/item/ACME-10.lock",
                      "ACME-11": "logs/refs/heads/item/ACME-11.lock"]
         for key in locks.keys { try Data("work\n".utf8).write(to: l.ws.addWorktree(key: key).appending(path: "left.txt")) }
-        let old = Array(locks.values) + ["packed-refs.lock", "objects/maintenance.lock", "objects/info/commit-graph.lock"]
+        let old = Array(locks.values) + ["packed-refs.lock", "objects/maintenance.lock", "objects/info/commit-graph.lock", "objects/info/commit-graphs/commit-graph-chain.lock"]
+        try fm.createDirectory(at: git("objects/info/commit-graphs"), withIntermediateDirectories: true)
         // (The engine's commit has an index of its own; this one goes with the worktree.)
         try Data().write(to: git("worktrees/ACME-8/index.lock"))
         for name in old where name != locks["ACME-10"] { try Data().write(to: git(name)) }

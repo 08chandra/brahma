@@ -233,7 +233,7 @@ struct GitCommand: Sendable {
     /// writes a checkout and never compares content. Everything else is refused there.
     static func isTreeFree(_ args: [String]) -> Bool {
         guard let sub = args.first else { return false }
-        if sub == "worktree" { return args.dropFirst().first.map { ["list", "prune"].contains($0) } ?? false }
+        if sub == "worktree" { return args.dropFirst().first == "list" }
         return ["rev-parse", "symbolic-ref", "update-ref", "for-each-ref", "merge-base", "branch", "init", "cat-file",
                 "commit-tree", "ls-tree", "config"].contains(sub)
     }
@@ -1173,9 +1173,8 @@ public struct GitWorkspace: Sendable {
 
     /// Exclusion for a repository's worktree records (`.git/worktrees/*`), shared by everything that writes them or reads all
     /// of them: `git worktree add` (it creates `<id>/commondir` empty and fills it in after, and checks every other worktree's
-    /// branch through theirs), `worktree prune` (it deletes a record whose `gitdir` is not written yet) and
-    /// `branch -D`, and the engine's own removals of checkouts and records. Without it two of them in one repository fail
-    /// with "failed to read .git/worktrees/<id>/commondir" or "could not open .../locked". Held inside the caller's
+    /// branch through theirs) and `branch -D`, and the engine's own removals of checkouts and records. Without it two of them in
+    /// one repository fail with "failed to read .git/worktrees/<id>/commondir" or "could not open .../locked". Held inside the caller's
     /// blocking body: in this process by a per-repository gate (`RepositoryGate`, so the engine and the MCP tools, each with
     /// their own `GitWorkspace`, take turns), across processes by `<lockDirectory>/+worktrees.lock` (under the data home).
     /// Re-entrant on its thread. Taken after an item's lock, never before one.
@@ -1226,9 +1225,8 @@ public struct GitWorkspace: Sendable {
         default:
             throw GitError.failed(command: command, status: -1, stderr: "\(path.path) already exists and is not a checkout of this workspace")
         }
-        try main.run(["worktree", "prune"])
         // Git would give the new one another record, and the engine goes by the name: it would take the owner's for the item's.
-        guard recordIsOurs(key: key) != false else {
+        guard forget(key) else {
             throw GitError.failed(command: command, status: -1,
                                   stderr: "another worktree of this repository was made in a folder named \(key); remove it with git worktree remove, or make it again under another name")
         }
@@ -1281,12 +1279,13 @@ public struct GitWorkspace: Sendable {
             if let c = try commitAllWithParent(in: worktreePath(key: key), message: "\(key): auto-commit before release"),
                let parent = c.parent { made = AutoCommit(parent: parent, commit: c.commit) }
             // The work is committed. The checkout goes through the walked directory's descriptor, never by a path a link on
-            // the way could send elsewhere (so not `git worktree remove`); git then forgets it (`prune`).
+            // the way could send elsewhere (so not `git worktree remove`); then its record goes (`forget`).
             try withWorktreeRecords { try removeEngineEntry(key, in: wt, command: command) }
         default:
             break
         }
-        _ = try? withWorktreeRecords { _ = try? main.run(["worktree", "prune"]) }
+        // (Not while the checkout is there: a record that cannot be looked at now is needed to save the work in it.)
+        if wt.kind(of: key) != .directory { _ = try? withWorktreeRecords { forget(key) } }
         return made
     }
 
@@ -1361,13 +1360,22 @@ public struct GitWorkspace: Sendable {
         }.map { ($0, worktreePath(key: $0)) }
     }
 
-    /// Whether git's record `.git/worktrees/<KEY>` is that of `<ws>/.brahma/wt/<KEY>` by the place it names, and not of a worktree of
-    /// the owner's whose folder has the same name; nil when it does not say (or there is none).
-    private func recordIsOurs(key: String) -> Bool? {
-        let admin = adminDir(key: key)
-        guard let link = Self.regularText("gitdir", under: admin)?.trimmingCharacters(in: .newlines) else { return nil }
-        let place = URL(fileURLWithPath: link, relativeTo: admin).deletingLastPathComponent()
-        return PathBytes.equal(place.lastPathComponent, key) && Self.resolved(place.deletingLastPathComponent()) == Self.resolved(worktreesDir)
+    /// Whether git's record `.git/worktrees/<KEY>` is that of `.brahma/wt/<KEY>` (`place`: another folder of the engine's) by the place it
+    /// names, also where the workspace was before it was moved, and not of a worktree of the owner's whose folder has the same
+    /// name; nil when it does not say (or there is none).
+    private func recordIsOurs(key: String, in place: String = ".brahma/wt") -> Bool? {
+        guard let link = Self.regularText("gitdir", under: adminDir(key: key))?.trimmingCharacters(in: .newlines), !link.isEmpty else { return nil }
+        return PathBytes.hasSuffix(link, "/\(place)/\(key)/.git")
+    }
+
+    /// Takes away git's record of the engine's own checkout `name` in `place`, which is gone or about to go; false when that record is of a
+    /// worktree of the owner's: it stays. Never `git worktree prune`, which also forgets, at once, each of the owner's whose disk is not
+    /// plugged in or whose folder was moved, with what was staged there. The caller holds the records' lock.
+    @discardableResult
+    private func forget(_ name: String, in place: String = ".brahma/wt") -> Bool {
+        guard recordIsOurs(key: name, in: place) != false else { return false }
+        _ = try? EngineFiles.removeLeft(".git/worktrees/\(name)", under: root) { _ in true }
+        return true
     }
 
     public func deleteBranch(key: String) throws {
@@ -1719,7 +1727,8 @@ public struct GitWorkspace: Sendable {
         guard stuck.isEmpty, there != .missing else { return (mended, stuck) }
         for dir in ["refs/heads/item", "logs/refs/heads/item", "objects/info", "objects/pack", "worktrees"] { reopen(".git/\(dir)", inside: dir == "worktrees") }
         clearLock("packed-refs.lock")
-        for name in ["objects/maintenance.lock", "objects/info/commit-graph.lock", "objects/pack/multi-pack-index.lock"] { clearLock(name, age: Self.staleHousekeepingAge) }
+        for name in ["objects/maintenance.lock", "objects/info/commit-graph.lock", "objects/info/commit-graphs/commit-graph-chain.lock",
+                     "objects/pack/multi-pack-index.lock"] { clearLock(name, age: Self.staleHousekeepingAge) }
         var keys: Set<String> = []
         for dir in ["refs/heads/item", "logs/refs/heads/item", "worktrees"] {
             go(dir) {
@@ -2015,10 +2024,7 @@ public struct GitWorkspace: Sendable {
               let wt = try? engineDirectory(".brahma/wt", command: "worktree remove .merge") else { return }
         // Through the walked directory's descriptor (a link is unlinked, never followed); its admin directory goes with the
         // others in `retireWorkspaceMergeCheckouts`.
-        _ = try? withWorktreeRecords {
-            try? removeEngineEntry(".merge", in: wt, command: "worktree remove .merge")
-            _ = try? main.run(["worktree", "prune"], allowFailure: true)
-        }
+        _ = try? withWorktreeRecords { try? removeEngineEntry(".merge", in: wt, command: "worktree remove .merge") }
     }
 
     // MARK: Quarantine of the root checkout
@@ -2452,7 +2458,7 @@ public struct GitWorkspace: Sendable {
         try Self.validRunId(runId); try Self.validCommit(commit)
         let checks = try checkoutsDirectory(command: command)
         try removeEngineEntry(runId, in: checks, command: command)
-        _ = try? main.run(["worktree", "prune"], allowFailure: true)
+        forget(runId, in: Self.checkoutsRelative)
         return checks
     }
 
@@ -2497,15 +2503,16 @@ public struct GitWorkspace: Sendable {
     }
 
     /// Removes one run's checkout (through the walked `<exportHome>/run/checkouts`) and its export (through the walked
-    /// `<exportHome>/run/exports`), never by a path; git then forgets a checkout (`prune`). Never throws.
+    /// `<exportHome>/run/exports`), never by a path. A checkout's record goes first (`forget`): the next start finds a folder that
+    /// was left, but not a record. Never throws.
     public func removeRunWorktree(runId: String) {
         guard (try? Self.validRunId(runId)) != nil else { return }
         let command = "worktree remove \(runId)"
         if let exports = existingExports(command: command) { try? removeEngineEntry(runId, in: exports, command: command) }
         guard let checks = existingCheckouts(command: command) else { return }
         _ = try? withWorktreeRecords {
+            forget(runId, in: Self.checkoutsRelative)
             try? removeEngineEntry(runId, in: checks, command: command)
-            _ = try? main.run(["worktree", "prune"], allowFailure: true)
         }
     }
 
@@ -2517,12 +2524,17 @@ public struct GitWorkspace: Sendable {
         }
         _ = try? withWorktreeRecords {
             if let checks = existingCheckouts(command: "worktree prune") {
-                for name in (try? checks.names()) ?? [] { try? removeEngineEntry(name, in: checks, command: "worktree prune") }
+                for name in (try? checks.names()) ?? [] {
+                    forget(name, in: Self.checkoutsRelative)
+                    try? removeEngineEntry(name, in: checks, command: "worktree prune")
+                }
             }
             if let legacy = existingLegacyRunChecks(command: "worktree prune") {
-                for name in (try? legacy.names()) ?? [] { try? removeEngineEntry(name, in: legacy, command: "worktree prune") }
+                for name in (try? legacy.names()) ?? [] {
+                    forget(name, in: Self.legacyRunChecksRelative)
+                    try? removeEngineEntry(name, in: legacy, command: "worktree prune")
+                }
             }
-            _ = try? main.run(["worktree", "prune"], allowFailure: true)
         }
     }
 

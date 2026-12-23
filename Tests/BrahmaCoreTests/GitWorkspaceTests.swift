@@ -744,6 +744,73 @@ import Foundation
         }
     }
 
+    /// A worktree of the owner's whose folder is away (it was moved, or its disk is not plugged in) is there again once the folder is back, with
+    /// what was staged: no claim or release, no check, and no start of the engine's forgets it.
+    @Test func aWorktreeOfTheOwnersThatIsAwayIsNotForgotten() throws {
+        let f = try GitFixture(files: ["a.txt": "one"]), outside = try tempDir(), fm = FileManager.default
+        let main = try f.git(["rev-parse", "refs/heads/main"]), own = outside.appending(path: "mine"), away = outside.appending(path: "away")
+        try f.git(["worktree", "add", "-q", "--detach", own.path])
+        try f.write("mine.txt", "mine\n", in: own); try f.git(["add", "-A"], in: own)
+        try f.git(["commit", "-qm", "on no branch"], in: own)
+        try f.write("staged.txt", "mine\n", in: own); try f.git(["add", "-A"], in: own)
+        let tip = try f.git(["rev-parse", "HEAD"], in: own)
+        try fm.moveItem(at: own, to: away)
+        let steps: [(String, () throws -> Void)] = [
+            ("a claim", { try f.ws.addWorktree(key: "K-1") }), ("a release", { try f.ws.removeWorktree(key: "K-1", keepIf: { false }) }),
+            ("a check", { _ = try f.ws.addRunWorktree(runId: "run-1", commit: main) }), ("its end", { f.ws.removeRunWorktree(runId: "run-1") }),
+            ("a start", {
+                _ = try f.ws.addRunWorktree(runId: "run-2", commit: main)
+                for left in [".brahma/wt/.merge", ".brahma/wt-check/run-3"] { try f.write("\(left)/a.txt", "an older engine's") }
+                f.ws.removeRunWorktrees(); f.ws.retireWorkspaceMergeCheckouts()
+                #expect(!exists(f.root.appending(path: ".brahma/wt/.merge")) && !exists(f.root.appending(path: ".brahma/wt-check/run-3")))
+            }),
+        ]
+        for (name, step) in steps {
+            try step()
+            #expect(exists(f.root.appending(path: ".git/worktrees/mine")), "\(name)")
+        }
+        try fm.moveItem(at: away, to: own)
+        #expect(try f.git(["status", "--porcelain"], in: own) == "A  staged.txt")
+        #expect(try f.git(["rev-parse", "HEAD"], in: own) == tip)
+        #expect(try f.git(["worktree", "list", "--porcelain"]).components(separatedBy: "\nworktree ").count == 2, "and none of the engine's is left")
+    }
+
+    /// An item's checkout that is gone holds no claim, whatever its record says or keeps it: it was deleted by hand, git ended while it made
+    /// it, or the workspace has been moved since.
+    @Test func theRecordOfACheckoutThatIsGoneHoldsNoClaim() throws {
+        let f = try GitFixture(files: ["a.txt": "one"]), record = f.root.appending(path: ".git/worktrees/K-1")
+        let ways: [(String, () throws -> Void)] = [
+            ("deleted", {}), ("locked", { try Data("initializing\n".utf8).write(to: record.appending(path: "locked")) }),
+            ("no place", { try FileManager.default.removeItem(at: record.appending(path: "gitdir")) }), ("an empty place", { try Data().write(to: record.appending(path: "gitdir")) }),
+            ("immutable", { Kept.flag(record.appending(path: "HEAD"), UF_IMMUTABLE) }),
+            ("moved", { try Data("/elsewhere/ws/.brahma/wt/K-1/.git\n".utf8).write(to: record.appending(path: "gitdir")) }),
+        ]
+        for (name, change) in ways {
+            let place = try f.ws.addWorktree(key: "K-1")
+            try change()
+            try FileManager.default.removeItem(at: place)
+            #expect(throws: Never.self, "\(name)") {
+                try f.ws.addWorktree(key: "K-1")
+                #expect(try f.git(["status", "--porcelain", "--branch"], in: place) == "## item/K-1")
+            }
+        }
+    }
+
+    /// While an item's checkout is there its record stays, also where it cannot be looked at: without it the work in the checkout is saved by nobody.
+    @Test func aReleaseKeepsTheRecordOfACheckoutThatStays() throws {
+        let f = try GitFixture(files: ["a.txt": "one"]), record = f.root.appending(path: ".git/worktrees/K-1")
+        let place = try f.ws.addWorktree(key: "K-1")
+        try f.write("left.txt", "work\n", in: place)
+        try Kept.deny(record, "readattr")
+        defer { Kept.release(record) }
+        _ = try? f.ws.removeWorktree(key: "K-1", keepIf: { false })
+        #expect(Kept.isThere(record) && exists(place.appending(path: "left.txt")))
+        Kept.release(record)
+        try f.ws.removeWorktree(key: "K-1", keepIf: { false })
+        #expect(!exists(place))
+        #expect(try f.git(["show", "item/K-1:left.txt"]) == "work")
+    }
+
     /// Another process (the engine, or `brahma mcp`) holds the repository's worktree records: worktree administration here
     /// waits for it (bounded), and goes ahead once it lets go.
     @Test func worktreeAdministrationWaitsForAnotherProcessHoldingTheRecords() throws {

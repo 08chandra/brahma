@@ -38,15 +38,16 @@ import BrahmaTestSupport
     /// root it came from, through `MovedPaths`). Less 22 in Restore.swift and WALShipping.swift: one function removes a staged database.
     /// Less one `failOpen` in Store+MainGuard.swift (the adopt and the take-out are one path).
     /// Less two `fileAPI` in Orchestrator+Leases.swift (the sweep tells of a git dir that it cannot look at).
+    /// Less five `failOpen` in GitWorkspace.swift (the engine takes its own worktree records away by name).
     @Test func safetyLintBaselineIsPinned() throws {
         let baseline = try #require(try SafetyLint.baseline(root: Self.root))
         #expect(baseline.count == 20, "\(baseline.keys.map(\.rawValue).sorted())")
-        #expect(baseline.values.reduce(0) { $0 + $1.values.reduce(0, +) } == 2_423)
+        #expect(baseline.values.reduce(0) { $0 + $1.values.reduce(0, +) } == 2_418)
         var byRoot: [String: Int] = [:]
         for files in baseline.values {
             for (path, n) in files { byRoot[Self.originRoot(path), default: 0] += n }
         }
-        #expect(byRoot == ["Sources/BrahmaCore": 2_132, "Sources/BrahmaSafety": 219, "Sources/brahma": 69, "Sources/BrahmaAppModel": 3],
+        #expect(byRoot == ["Sources/BrahmaCore": 2_127, "Sources/BrahmaSafety": 219, "Sources/brahma": 69, "Sources/BrahmaAppModel": 3],
                 "\(byRoot)")
     }
 
