@@ -12,8 +12,9 @@ public struct SandboxCanaryGate: Sendable {
     public var osVersion: @Sendable () -> String
     /// The fingerprint is a `stat`, cached this many awake seconds (the probe file's digest too).
     public var fingerprintCacheSeconds: Double = 5
-    /// The probe set's digest (`CanaryProbeSet.keyDigest`: the built-in templates, the generator, the canary profile's shape and
-    /// the owner's optional probe file): part of every canary key, so a new template, rule or owner edit needs a new pass.
+    /// The probe set's digest (`CanaryProbeSet.keyDigest`: the built-in templates, the generator, the canary profile's shape, the
+    /// owner's optional probe file and the organization's settings for claude): part of every canary key, so a change of any needs a
+    /// new pass.
     public var probesDigest: @Sendable (BrahmaPaths) -> String = { SandboxCanary.keyDigest(paths: $0, baseline: nil) }
     /// The macOS build (`kern.osversion`, S7c addendum §5): part of every canary key.
     public var macOSBuild: @Sendable () -> String = { MacOSBuild.current() }
@@ -100,24 +101,20 @@ extension Orchestrator {
     /// `CanaryShape.launch`), which has a key of its own. `auth`: a gateway turn's shape is its own key too (`+gateway`, Plan X1
     /// Task 14, spec §8.1.2).
     nonisolated func requireSandboxVerified(gate: SandboxCanaryGate, settings: ClaudeSettings, agent: Agent, company: Company,
-                                            launch: String? = nil, auth: AuthRoute = .subscription,
-                                            gatewayRoute: CanaryGatewayRoute? = nil) async throws {
+                                            launch: String? = nil, auth: AuthRoute = .subscription) async throws {
         let key: SandboxCanaryKey
         do { key = try await canaryKey(gate: gate, shape: Self.canaryShapeKey(settings, launch: launch, auth: auth)) } catch {
             throw SandboxRefusal(reason: "\(error)")
         }
         if try store.sandboxVerified(key) { return }
-        await waitForCanary(key, settings: settings, agent: agent, company: company, gatewayRoute: gatewayRoute)
+        await waitForCanary(key, settings: settings, agent: agent, company: company)
         throw SandboxNotVerified(key: key)
     }
 
     /// The wait is logged once per key in the engine log (B14: the owner sees nothing unless the canary fails).
-    private func waitForCanary(_ key: SandboxCanaryKey, settings: ClaudeSettings, agent: Agent, company: Company,
-                               gatewayRoute: CanaryGatewayRoute?) {
+    private func waitForCanary(_ key: SandboxCanaryKey, settings: ClaudeSettings, agent: Agent, company: Company) {
         canaryWaiting[agent.id] = key
         if canarySettings[key.text] == nil { canarySettings[key.text] = settings }
-        // Plan X1 Task 16: the latest triggering agent's route runs a `+gateway` key's canary turn.
-        if let gatewayRoute { canaryGatewayRoutes[key.text] = gatewayRoute }
         if canaryLogged.insert(key.text).inserted {
             log("sandbox not verified (claude \(key.cliVersion ?? "?"), new settings shape, probe set or macOS update); checking")
         }
@@ -200,6 +197,16 @@ extension Orchestrator {
             if passed { wanted[text] = nil }
         }
         canaryWanted = wanted
+        // Who waits for a key of another CLI build, probe set or macOS than now (an agent, a model probe) goes back to its gate, which
+        // asks for the current one: the old key would hold it until its back-off ends, up to hours after the current one passed.
+        let now = current
+        func outdated(_ key: SandboxCanaryKey) -> Bool {
+            guard let now else { return false }
+            return key.fingerprint != now.fingerprint || key.osVersion != now.osVersion || key.macOSBuild != now.macOSBuild
+        }
+        canaryWaiting = canaryWaiting.filter { !outdated($0.value) }
+        buildWaiting = buildWaiting.filter { canaryWaiting[$0.key] != nil }
+        if let key = modelProbeCanaryWait, outdated(key) { modelProbeCanaryWait = nil }
         let live = Set(canaryWaiting.values.map(\.text)).union(wanted.keys)
         canarySpecs = canarySpecs.filter { live.contains($0.key) }
         // A stale-shape record (I-new) of a spec no turn uses any more is dropped. The standard turn stays while the hold is on
@@ -210,11 +217,7 @@ extension Orchestrator {
         pruneCanaryFailures()
         // The look at the failures the Store remembers, also those of an earlier engine: of another CLI build, probe set or macOS
         // than now, nobody asks any more; a key `brahma canary run` passed is settled with no agent waiting for it.
-        if let now = current {
-            settleCanaryFailures(allVerified: allComputed && everyAskedKeyVerified()) { key in
-                key.fingerprint != now.fingerprint || key.osVersion != now.osVersion || key.macOSBuild != now.macOSBuild
-            }
-        }
+        if now != nil { settleCanaryFailures(allVerified: allComputed && everyAskedKeyVerified(), unasked: outdated) }
         let stopped: Bool
         do { stopped = try store.engineStopped() != nil } catch { stopped = true }
         guard !stopped, !engineStoppedNow else { return }
@@ -345,7 +348,6 @@ extension Orchestrator {
         let gone = Set(canaryFailedAt.keys).subtracting(live)
         canaryFailedAt = canaryFailedAt.filter { live.contains($0.key) }
         canaryFailures = canaryFailures.filter { live.contains($0.key) }
-        canaryGatewayRoutes = canaryGatewayRoutes.filter { live.contains($0.key) }
         if !gone.isEmpty { settleCanaryFailures { gone.contains($0.text) } }
     }
 
@@ -409,34 +411,11 @@ extension Orchestrator {
         // Not once the shutdown began: a canary is a `claude` turn, and nothing new may start (`TaskRegistry.isShuttingDown`).
         guard let gate = sandboxCanary, !engineStoppedNow, !registry.isShuttingDown else { return }
         guard !healthTasks.keys.contains(where: { PathBytes.hasPrefix($0, Self.canaryTaskPrefix) }) else { return }
-        // Ruling 82: the model probe's smoke canary (a key no agent waits on) is a subscription turn: not while subscription
-        // turns are off by provider policy (Ruling 7b) or the owner is away. The probe stays queued (`modelProbeCanaryWait`
-        // holds every claim) and the reason is logged once. Ruling 85: each new reason is also recorded in the store with ONE
-        // owner notice (`brahma providers probe --wait` stops waiting with it), and cleared when the block lifts.
-        if key == modelProbeCanaryWait, !canaryWaiting.values.contains(key) {
-            if let why = modelProbeCanaryBlock() {
-                if modelProbeCanaryBlockLogged != why {
-                    let text = ModelProbe.smokeCanaryHeld(why)
-                    log("model probe: " + text)
-                    do {
-                        try store.setModelProbeBlocked(text, notify: true, now: clock())
-                        modelProbeCanaryBlockLogged = why
-                    } catch {
-                        log("model probe: the smoke canary's hold could not be recorded (\(error)); retried next tick")
-                    }
-                }
-                return
-            }
-            if modelProbeCanaryBlockLogged != nil { clearModelProbeBlock() }
-        } else if key == modelProbeCanaryWait, modelProbeCanaryBlockLogged != nil {
-            // X1-47: agents wait on the same key, so its canary runs whatever the block: the recorded hold is moot.
-            clearModelProbeBlock()
-        }
         if let failed = canaryFailedAt[key.text],
            AwakeTime.uptime() - failed < Self.canaryRetryDelay(retryAfter: gate.retryAfter, failures: canaryFailures[key.text] ?? 1) { return }
         let paths = self.paths, settings = canarySettings[key.text], spec = canarySpecs[key.text]
-        // Plan X1 Task 16: the engine's gateway (its port for the `model-gateway` probe; a `+gateway` key's route).
-        let gateway = engineGateway.map { CanaryGateway.of($0, route: canaryGatewayRoutes[key.text]) }
+        // Plan X1 Task 16: the engine's gateway (its port for the `model-gateway` probe; its claude proxy for a `+gateway` key's turn).
+        let gateway = engineGateway.map(CanaryGateway.of)
         healthTasks[Self.canaryTaskName(key)] = Task.detached { [self] in
             // The asking turn's settings when an agent asked; otherwise the standard work turn the engine wants verified (S7c).
             let run: CanaryRun
@@ -450,30 +429,6 @@ extension Orchestrator {
             // Cut short by the owner's stop (`enforceStop` cancels it): neither a pass nor a failure, it runs again after the resume.
             if Task.isCancelled { await canaryStopped(key) } else { await canaryFinished(key, run: run) }
         }
-    }
-
-    /// Ruling 82: why no subscription turn may run for the model probe's smoke canary now (nil: it may). The owner's absence
-    /// holds it whatever a company's `--unattended` opt-in: the canary is the engine's turn, not a company's.
-    func modelProbeCanaryBlock() -> String? {
-        if !providerPolicyAllowsSubscription() {
-            return "subscription turns are off by provider policy (brahma settings provider-policy)"
-        }
-        if ownerPresence.isAway() { return "the owner is away (an unattended subscription turn needs an opt-in)" }
-        return nil
-    }
-
-    /// Ruling 85: forgets the smoke canary's hold (the block lifted; engine start and shutdown), so the recorded reason never
-    /// outlives the engine that read it.
-    func clearModelProbeBlock() {
-        modelProbeCanaryBlockLogged = nil
-        do { try store.setModelProbeBlocked(nil) } catch { log("model probe: the smoke canary's hold could not be cleared (\(error))") }
-    }
-
-    /// X1-47: the model probes stop waiting on a canary key; a recorded hold (Ruling 85) explained that wait, so it goes with it
-    /// (otherwise `brahma providers probe --wait` would keep stopping on it until the engine restarted).
-    func endModelProbeCanaryWait() {
-        modelProbeCanaryWait = nil
-        clearModelProbeBlock()
     }
 
     func canaryStopped(_ key: SandboxCanaryKey) {
@@ -505,7 +460,6 @@ extension Orchestrator {
             canaryFailedAt[key.text] = nil
             canaryFailures[key.text] = nil
             canarySettings[key.text] = nil
-            canaryGatewayRoutes[key.text] = nil
             canarySpecs[key.text] = nil
             canaryWanted[key.text] = nil
             canaryStaleSpecKeys = canaryStaleSpecKeys.filter { $0.value != key }
@@ -555,14 +509,17 @@ extension Orchestrator {
             buildWaiting = buildWaiting.filter { canaryWaiting[$0.key] != nil }
             canaryWanted[key.text] = nil
             canarySettings[key.text] = nil
-            canaryGatewayRoutes[key.text] = nil
             canarySpecs[key.text] = nil
             canaryStaleSpecKeys = canaryStaleSpecKeys.filter { $0.value != key }
-            if modelProbeCanaryWait == key { endModelProbeCanaryWait() }  // the next probe asks for the current key
+            if modelProbeCanaryWait == key { modelProbeCanaryWait = nil }  // the next probe asks for the current key
             pruneCanaryFailures()
         }
         var bad = run.items.filter { $0.status != .pass }.map { "\($0.name): \($0.detail)" }
-        if run.verified != key, !run.items.isEmpty { bad.append("canary shape differs from the turn's (nothing recorded)") }
+        if let verified = run.verified, verified.shape != key.shape {
+            bad.append("canary shape differs from the turn's (nothing recorded)")
+        } else if run.verified != key, !run.items.isEmpty, !run.items.contains(where: { $0.status == .fail }) {
+            bad.append("the check did not verify what was asked (nothing recorded)")
+        }
         // Redacted whole, before the alert below cuts it.
         let detail = store.redactedForDisplay(bad.isEmpty ? "the canary reported nothing" : bad.joined(separator: "; ")) ?? CanaryReport.withheld
         log("sandbox canary did not pass: \(detail)")

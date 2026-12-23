@@ -193,7 +193,7 @@ service runs without an engine, says so in Settings › Engine and `brahma engin
 smoke runs, probes, the canary's model-free layer, helpers) start from `(deny network*)`: that is the wall. A second rule
 denies every engine's socket by name, in case a later rule opens more than it should. A turn's own Bash does not run under
 that profile but under Claude Code's sandbox, which Brahma tells to allow no Unix sockets (`allowAllUnixSockets: false`).
-Only the canary's live turn proves that this holds.
+Only the canary's second layer, which runs the real `claude` program, proves that this holds.
 
 **The sandbox canary after an update.** Its probes now include the engine's socket, so the passes recorded before this
 version no longer count: the canary runs once more for each turn shape before sandboxed agents start. A failed verdict
@@ -624,14 +624,16 @@ not tainted, and only the lab needs clearing.
 `sandbox-helpers`, `sandbox-rules` (deny rules no probe tests, warn-only) and `claude-build` (the claude build the canary
 last passed against the installed one). Before a sandboxed turn starts, its key must have passed the sandbox canary: the
 claude CLI build, the probe set (the built-in and generated probes, the canary profile's shape, your optional probe file),
-the turn's shape, the macOS version and the macOS build. The canary runs by itself: at engine start for the shape of each
-running sandboxed company (or the default shape), and again whenever a key changes (checked every 60 awake seconds: a
-claude or macOS update, an edited probe file), one run at a time, backing off after failures, never under your stop. You
-see nothing unless it fails: then agents in sandboxed companies wait and you get a sandbox-check alert naming the reason
-(a probe that got through, a leak, a refused probe file). Workspace and Full companies run. A run in which a probe got
+the settings your organization gives your claude, the turn's shape, the macOS version and the macOS build. The canary
+runs by itself: at engine start for the shape of each running sandboxed company (or the default shape), and again
+whenever a key changes (checked every 60 awake seconds: a claude or macOS update, an edited probe file, changed settings
+of your organization), one run at a time, backing off after failures, never under your stop. You see nothing unless it
+fails: then agents in sandboxed companies wait and you get a sandbox-check alert naming the reason (a probe that got
+through, a leak, a refused probe file). Workspace and Full companies run. A run in which a probe got
 through, or whose session had a tool, plugin or MCP server Brahma does not allow, also ends the earlier pass of its key, so
-sandboxed agents wait until it passes again; a run that proves nothing (no network, the model left a probe out) is noted as
-failed and leaves the pass.
+sandboxed agents wait until it passes again; a run that proves nothing (claude ended early, a probe did not run) is noted as
+failed and leaves the pass. Under some rules of an administrator or an organization the canary cannot run, and sandboxed
+companies stay paused: see [The sandbox canary](site/src/content/docs/docs/safety/canary.md).
 
 **Hold claude updates.** `brahma settings claude-updates hold` (or "Hold claude updates for agents" in the menu bar
 menu) makes every `claude` Brahma starts carry `DISABLE_AUTOUPDATER=1`, so Brahma's agents never update the CLI under
@@ -653,9 +655,11 @@ when it then fails, with any exit status but 126). Probes refer to
 lines runs twice, and so do most of Brahma's own probes; the rest of Brahma's are asked in one of the two runs only. The
 first run is model-free, through a throwaway agent's shell prefix inside Brahma's own Seatbelt profile, the one around
 checks and previews (10 s each, after a positive control that must succeed): this vouches for that sandbox, not for the agent
-turn's. The second is a few small haiku turns, of at most 40 probes each, built like a real sandboxed turn of the shape being verified (the real compiled
-settings, both hooks; budget- and time-capped), judged only from their raw streams: each probe's tool result must be an error or a non-zero exit; a probe
-the model did not run, a command not found (exit 127), or a probe stopped by one of Claude Code's permission rules (it
+turn's. The second is a few turns of the real `claude` program, of at most 40 probes each, built like a real sandboxed turn of
+the shape being verified (the real compiled settings, both hooks; time-capped). Their commands come from Brahma instead of a
+model: Brahma answers `claude` on this Mac with exactly its probes, so the turns need no login and use nothing of your plan.
+They are judged only from their raw streams: the calls must be the ones Brahma sent; each probe's tool result must be an
+error or a non-zero exit; a probe that did not run, a command not found (exit 127), or a probe stopped by one of Claude Code's permission rules (it
 never reached the sandbox) fails as unverified; no stream line may contain the token (raw, encoded, its bare UUID or
 base64); the Read of the home token must be a permission denial; and the session may have no tool, plugin, skill or
 MCP server beyond the expected ones. A company whose agents may listen on this Mac can also connect to Brahma's model
@@ -665,7 +669,7 @@ also print the path of one keychain and nothing else, if the same turn layer was
 places must not change during either run. A line ending in `# helper` is warn-only (`sandbox-helpers`). The file's SHA-256 is part
 of the canary key, so any edit needs a new pass: `brahma canary run` runs both layers for the turn shape of each
 running sandboxed company, prints each line's verdict, exit status and redacted output, and records the passes (with
-the file's SHA prefix and probe count); the engine runs the same set by itself, and never pays for a turn whose shape it
+the file's SHA prefix and probe count); the engine runs the same set by itself, and starts no turn whose shape it
 cannot build.
 
 Writing probes: the permission rules deny `launchctl`, `security`, `osascript`, `open`, `crontab`, `at`, `sudo`,

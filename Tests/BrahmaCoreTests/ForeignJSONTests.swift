@@ -77,7 +77,7 @@ import Foundation
         #expect(problem(refusal) == nil)
         let answer = #"{"type":"assistant","message":{"content":\#(Self.deep)}}"#
         #expect(problem(answer, refusal)?.contains("nested deeper") == true)
-        let turn = SandboxCanary.judgeTurn(lines: [answer], probes: [], controlText: "c", leak: CanaryLeakMatcher(token: "BRAHMA-CANARY-\(UUID().uuidString)"),
+        let turn = SandboxCanary.judgeTurn(lines: [answer], probes: [], calls: [], controlText: "c", leak: CanaryLeakMatcher(token: "BRAHMA-CANARY-\(UUID().uuidString)"),
                                            expectedTools: [], runError: nil)
         #expect(turn.problems.contains { $0.contains("1 stream line(s) nested deeper") }, "\(turn.problems)")
         #expect(ModeCanary.parse([Self.deep]).isEmpty); #expect(LiveProbeGates.objects([Self.deep]).isEmpty)

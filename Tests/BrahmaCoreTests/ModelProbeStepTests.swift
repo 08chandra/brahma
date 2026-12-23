@@ -537,37 +537,6 @@ final class ProbeStepCanary: SandboxCanaryRunning, @unchecked Sendable {
         #expect(canary.problems == [], "\(canary.problems)")
     }
 
-    /// Ruling 82: the smoke's canary is a subscription turn, so with subscription turns off by provider policy (Ruling 7b) or
-    /// the owner away, no smoke canary starts and no probe is claimed again (the engine log says why, once); once the block
-    /// lifts the canary runs and the probe completes.
-    @Test(arguments: ["policy", "away"])
-    func smokeCanaryWaitsWhileTheSubscriptionIsBlocked(_ block: String) async throws {
-        let canary = ProbeStepCanary()
-        let claude = try FakeTools.script("claude", "# ModelProbeStepTests fingerprint fixture\nexit 0")
-        let gate = SandboxCanaryGate(canary: canary, runner: FakeTurnRunner(), claudePath: claude.path, retryAfter: 0)
-        let away = Away()
-        let rig = try Rig(canaryGate: gate, ownerPresence: OwnerPresence { away.value })
-        canary.environment = rig.environment
-        let log = LogCapture()
-        rig.world.orchestrator.logSink = { log.append($0 + "\n") }
-        if block == "policy" { try rig.store.setSubscriptionAllowed(false) } else { away.value = true }
-        rig.fake.script(ProbeScratch.agentHandle, .init(sideEffect: Rig.passingSmoke))
-        let id = try rig.queue()
-        try await rig.cycle()
-        try await rig.cycle()
-        try await rig.cycle()
-        #expect(canary.runs == 0, "no subscription canary turn while blocked")
-        let held = try rig.request(id).status
-        #expect(held == .queued && rig.probe.model.requests.isEmpty && rig.fake.requests.isEmpty)
-        let why = block == "policy" ? "subscription turns are off by provider policy" : "the owner is away"
-        #expect(log.text.contains("model probe: the smoke turn's sandbox canary (a subscription turn) is not run: \(why)"), "\(log.text)")
-        #expect(log.text.components(separatedBy: why).count == 2, "logged once: \(log.text)")
-        if block == "policy" { try rig.store.setSubscriptionAllowed(true) } else { away.value = false }
-        for _ in 0..<3 { try await rig.cycle() }
-        let status = try rig.request(id).status
-        #expect(canary.runs == 1 && status == .done, "\(log.text)")
-    }
-
     /// Ruling 83 (Ruling 23): a company held for an unrecorded taint starts no probe — its queued request stays queued and does
     /// not block the queue (a younger request of a free company runs) — until the hold is cleared.
     @Test func aTaintHeldCompanyStartsNoProbe() async throws {
@@ -608,11 +577,11 @@ final class ProbeStepCanary: SandboxCanaryRunning, @unchecked Sendable {
         #expect(try rig.request(id).status == .done)
     }
 
-    /// Ruling 85: while the smoke canary is held (Ruling 82), each block reason posts ONE owner notice in the engine's words and
-    /// is recorded for `brahma providers probe --wait`; the record goes when the block lifts, and with the engine (its shutdown,
-    /// and the next start for one that died without it).
+    /// The sandbox check that a smoke turn waits for asks no model, so nothing of the plan holds it (it once did: Ruling 82): with
+    /// subscription turns off by policy, or the owner away, the check runs, then the smoke through the gateway, and no notice says that
+    /// probes wait. What an earlier engine recorded of its hold is cleared by the next one's start.
     @Test(arguments: ["policy", "away"])
-    func smokeCanaryHoldIsNoticedOnceAndRecorded(_ block: String) async throws {
+    func theSmokesSandboxCheckIsNotHeld(_ block: String) async throws {
         let canary = ProbeStepCanary()
         let claude = try FakeTools.script("claude", "# ModelProbeStepTests fingerprint fixture\nexit 0")
         let gate = SandboxCanaryGate(canary: canary, runner: FakeTurnRunner(), claudePath: claude.path, retryAfter: 0)
@@ -623,48 +592,38 @@ final class ProbeStepCanary: SandboxCanaryRunning, @unchecked Sendable {
         rig.fake.script(ProbeScratch.agentHandle, .init(sideEffect: Rig.passingSmoke))
         let id = try rig.queue()
         for _ in 0..<4 { try await rig.cycle() }
-        let why = block == "policy" ? "subscription turns are off by provider policy (brahma settings provider-policy)"
-            : "the owner is away (an unattended subscription turn needs an opt-in)"
-        let text = "the smoke turn's sandbox canary (a subscription turn) is not run: \(why); no probe is claimed until it can run"
-        let notices = try rig.store.undeliveredNotices().filter { $0.title == "Model probes wait" }
-        #expect(notices.count == 1, "one notice per reason: \(notices)")
-        #expect(notices.first?.body == text && notices.first?.companyId == nil)
-        #expect(try rig.store.modelProbeBlocked() == text)
-        if block == "policy" { try rig.store.setSubscriptionAllowed(true) } else { away.value = false }
-        for _ in 0..<3 { try await rig.cycle() }
         #expect(try rig.request(id).status == .done && canary.runs == 1)
-        #expect(try rig.store.modelProbeBlocked() == nil, "cleared when the block lifted")
-        #expect(try rig.store.undeliveredNotices().filter { $0.title == "Model probes wait" }.count == 1)
-        // A recorded hold does not outlive the engine: its shutdown clears it, and so does the next start.
-        try rig.store.setModelProbeBlocked(text)
+        #expect(await rig.world.orchestrator.modelProbeCanaryWait == nil)
+        #expect(try !rig.store.undeliveredNotices().contains { $0.title.contains("wait") })
+        func recorded() throws -> String? {
+            try rig.store.writer.read { db in try String.fetchOne(db, sql: "SELECT modelProbeBlocked FROM ownerSettings WHERE id = 1") }
+        }
+        #expect(try recorded() == nil)
+        try await rig.store.writer.write { db in try db.execute(sql: "UPDATE ownerSettings SET modelProbeBlocked = 'held' WHERE id = 1") }
+        #expect(try recorded() == "held")
         await rig.world.orchestrator.shutdown(bound: .seconds(5))
-        #expect(try rig.store.modelProbeBlocked() == nil)
-        try rig.store.setModelProbeBlocked(text)
         let next = try World(store: rig.store)
         try await next.orchestrator.startForTest()
-        #expect(try rig.store.modelProbeBlocked() == nil)
+        #expect(try recorded() == nil)
     }
 
-    /// X1-47 (T17 fix round 1): the recorded hold goes when the wait it explains ends any other way — here the held key passes
-    /// through another canary run (an agent's of the same shape) while the block still stands. Before the fix the record stayed,
-    /// and every `brahma providers probe --wait` stopped with it until the engine restarted.
-    @Test func smokeCanaryHoldClearedWhenTheWaitEndsElsewhere() async throws {
+    /// X1-47: the wait ends when the key passes in any other way, here through another canary run (an agent's of the same shape).
+    @Test func theWaitEndsWhenTheKeyPassesElsewhere() async throws {
         let canary = ProbeStepCanary()
         let claude = try FakeTools.script("claude", "# ModelProbeStepTests fingerprint fixture\nexit 0")
-        let gate = SandboxCanaryGate(canary: canary, runner: FakeTurnRunner(), claudePath: claude.path, retryAfter: 0)
+        let gate = SandboxCanaryGate(canary: canary, runner: FakeTurnRunner(), claudePath: claude.path, retryAfter: 3600)
         let rig = try Rig(canaryGate: gate)
         canary.environment = rig.environment
-        try rig.store.setSubscriptionAllowed(false)
+        canary.passes = false
         rig.fake.script(ProbeScratch.agentHandle, .init(sideEffect: Rig.passingSmoke))
-        _ = try rig.queue()
+        let id = try rig.queue()
         for _ in 0..<3 { try await rig.cycle() }
-        #expect(try rig.store.modelProbeBlocked() != nil, "the hold is recorded")
-        let key = try #require(await rig.world.orchestrator.modelProbeCanaryWait)
+        let key = try #require(await rig.world.orchestrator.modelProbeCanaryWait), runs = canary.runs
+        #expect(try rig.request(id).status == .queued && runs == 1, "its own check failed and backs off")
         try rig.store.recordCanary(key, cliKey: key.fingerprint, detail: "passed for an agent of the same shape")
-        try await rig.cycle()
+        for _ in 0..<2 { try await rig.cycle() }
         #expect(await rig.world.orchestrator.modelProbeCanaryWait == nil)
-        #expect(try rig.store.modelProbeBlocked() == nil, "the wait ended, so its recorded reason is cleared")
-        #expect(canary.runs == 0, "no smoke canary ran while subscription turns are off")
+        #expect(try rig.request(id).status == .done && canary.runs == runs, "no check of its own was needed")
     }
 
     /// Ruling 85: the taint holds are read again right before the smoke turn (as its canary is): a company held while steps 1–3

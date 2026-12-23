@@ -293,6 +293,7 @@ extension Orchestrator {
         request.shellPrefix = prepared.shellPrefix.path
         request.containmentMarker = prepared.marker
         let compiled = TurnProfileCompiler.profile(for: request)
+        request.expectations?.allowedTools = Set(compiled.tools ?? [])
         // The same per-launch sandbox gate as every sandboxed turn: a shape the canary has not verified does not run.
         if let gate = sandboxCanary {
             let key: SandboxCanaryKey

@@ -65,6 +65,8 @@ public struct TurnRequest: Sendable {
     /// Plan X1 Task 12: set, the turn runs through the model gateway (`ClaudeGatewayCompile`: base URL, turn token, aliases,
     /// deny-all proxy, the agent's isolated config dir); nil, a subscription turn compiled exactly as before.
     public var gateway: GatewayLaunch? = nil
+    /// Set for a turn of the sandbox check alone: Brahma itself answers the claude program in a model's place.
+    var answers: CanaryAnswers? = nil
     /// Plan S Task S7c (B17): the owner's hold on claude updates, read when the turn was built: the compiled environment then
     /// carries `DISABLE_AUTOUPDATER=1` (`ClaudeBuildHold`). Never part of the settings, the argv or the canary key.
     public var holdClaudeUpdates = false

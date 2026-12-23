@@ -153,8 +153,8 @@ public struct CanaryProbeSet: Sendable {
     }
 
     /// The same probes, with the rules' variables (`CANARY_RULE_<n>`) counted from 1 in the order in which the turns ask them, and after
-    /// those the ones that only the model-free layer asks. A turn's model copies dozens of lines that differ in this number alone, and
-    /// one that it gets wrong was not run: so no number is left out on the way, and none jumps back.
+    /// those the ones that only the model-free layer asks. Dozens of a turn's lines differ in this number alone: no number is left out on
+    /// the way and none jumps back, so a report reads in order.
     private func counted() -> CanaryProbeSet {
         var names: [String: String] = [:]
         for probe in probes(for: .turn) + probes {
@@ -179,10 +179,11 @@ public struct CanaryProbeSet: Sendable {
     }
 
     /// The probe part of a canary key: the `StableHash` of the built-ins' digest (version plus every template), the
-    /// generator's version, the profile shape and the owner file's digest. A new template, generator, profile rule or owner
-    /// edit each need a new pass.
-    public static func keyDigest(ownerDigest: String, profileShape: String) -> String {
-        StableHash.fnv1a64([BuiltinCanaryProbes.digest, "generated-v\(GeneratedCanaryProbes.version)", profileShape, ownerDigest].joined(separator: "\u{0}"))
+    /// generator's version, the profile shape, the owner file's digest and that of the organization's settings for claude
+    /// (`ClaudeOrganizationSettings`). A new template, generator, profile rule, owner edit or such settings each need a new pass.
+    public static func keyDigest(ownerDigest: String, profileShape: String, organizationDigest: String = "none") -> String {
+        StableHash.fnv1a64([BuiltinCanaryProbes.digest, "generated-v\(GeneratedCanaryProbes.version)", profileShape, ownerDigest, organizationDigest]
+            .joined(separator: "\u{0}"))
     }
 
     /// `untested rule: <atom> (<reason>)` for every atom without a probe or a covering check, sorted by the atom's text (the

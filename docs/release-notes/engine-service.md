@@ -11,6 +11,8 @@
 - **A stricter sandbox check.** If a test command gets out of the sandbox, an earlier pass no longer counts. In each run the check
   also tries to push to github.com, without a login and to a repository that nobody can own: that must fail. If github.com
   cannot be reached, or gives no answer within 15 seconds, the check says so and can still pass.
+- **The sandbox check asks no model any more.** It still runs the real Claude Code with an agent's settings, but the commands come
+  from Brahma. So it needs no login and uses nothing of your plan, and whether a command is tried no longer depends on a model.
 
 ## What you do once
 
@@ -133,6 +135,9 @@
 
 ## Known limits
 
+- **The sandbox check under rules of others.** On a Mac where an administrator allows only a claude.ai sign-in, or only Anthropic's own
+  address, the check cannot run, and companies on Sandboxed stay paused. The same holds when your organization gives your Claude Code
+  settings that can change what an agent may do. The alert names the setting.
 - **Going back to an older version.** An older Brahma does not open data that a newer one has updated. Before it updates your data, the newer Brahma saves a copy in
   `<data home>/backups/db`, with `pre-migration` in its name. (The data home is `~/Library/Application Support/Brahma`, unless you
   chose another.) To go back to it: remove the login service (**Settings › Engine ›
@@ -191,4 +196,5 @@ The engine service's 250 tests were run ten times in a row, and all of them pass
 Brahma, among them the doctor, which the engine runs as it starts. On the final version the whole test suite was run once, some 7,200
 tests with these 250 among them, and all of them passed. A sandboxed agent's turn was also run with the real Claude Code and scripted
 answers: the agent committed, amended and rebased its work, and handed it in. Turns on a provider key, the check of another provider's
-model, the check of an extension, Ask Brahma and What next? were run in the same way.
+model, the check of an extension, Ask Brahma and What next? were run in the same way. The sandbox check's own turns were run with the real
+Claude Code too, with a stand-in for github.com and for the programs that ask or change something on the Mac.

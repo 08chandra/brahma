@@ -75,20 +75,16 @@ public actor Orchestrator {
     /// The canary key the last smoke turn's shape waited for (Ruling 70, Important 1): no probe is claimed until it passed, so
     /// a requeued probe does not spend steps 1–3 again on every tick while the canary runs or backs off.
     var modelProbeCanaryWait: SandboxCanaryKey?
-    /// Ruling 82: the reason last logged for not running the smoke's canary (logged once per reason).
-    var modelProbeCanaryBlockLogged: String?
     /// Agent id → the canary key its last turn waited for: not launched again until that key passed.
     var canaryWaiting: [String: SandboxCanaryKey] = [:]
     /// Keys whose wait was logged (once per key), and when each key's last canary failed (awake seconds).
     var canaryLogged = Set<String>()
     var canaryFailedAt: [String: Double] = [:]
     /// How many canary runs in a row did not pass, per key: the retry delay doubles with each (`canaryRetryDelay`), so a key
-    /// that keeps failing does not pay for a model turn every `retryAfter`.
+    /// that keeps failing does not take the machine every `retryAfter`.
     var canaryFailures: [String: Int] = [:]
     /// Key text → the compiled settings of the first turn that waited for it: what that key's canary run is given (I3).
     var canarySettings: [String: ClaudeSettings] = [:]
-    /// Plan X1 Task 16: the route a waiting `+gateway` key's canary turn runs through (the triggering agent's), by key text.
-    var canaryGatewayRoutes: [String: CanaryGatewayRoute] = [:]
     /// The CLI fingerprint, re-read at most every `SandboxCanaryGate.fingerprintCacheSeconds`.
     var fingerprintCache: (value: CLIFingerprint, at: Double)?
     /// The canary probe file's digest (`CanaryProbes.digest`), re-read as often as the fingerprint.
@@ -541,7 +537,7 @@ public actor Orchestrator {
             let now = clock()
             // T15 follow-up (Ruling 81): an earlier engine's presence reading (it died before its shutdown) is not this one's.
             clearOwnerPresence()
-            clearModelProbeBlock()   // Ruling 85: likewise the model probes' smoke-canary hold
+            attempt { try store.clearModelProbeBlocked() }   // what an engine before this one may have recorded (`Store.clearModelProbeBlocked`)
             recordGatewayStatus()    // Plan X1 Task 17: this engine's gateway, for the doctor
             _ = try store.recoverInterruptedTurns(now: now)
             try await recoverChecks(now: now)
@@ -824,7 +820,6 @@ public actor Orchestrator {
         // T15 follow-up (Ruling 81): the presence reading is the running engine's; a stopped engine reads nobody, so `brahma
         // why`/status name no unattended hold once it is gone (the next engine reads the owner again on its first tick).
         clearOwnerPresence()
-        clearModelProbeBlock()
         attempt { try store.setGatewayStatus(nil) }   // Plan X1 Task 17: no engine, no gateway status
         if !left.isEmpty {
             let killed = EngineShutdown.killEngineProcesses(store: store, paths: paths)
@@ -1971,6 +1966,7 @@ public actor Orchestrator {
                 ClaudeGatewayCompile.settings(&compiled.settings, g,
                                               prefixArea: request.profile != .sandboxed ? gatewayPrefix.established?.area.path : nil)
             }
+            if request.profile == .sandboxed { request.expectations?.allowedTools = Set(compiled.tools ?? []) }
             // Backstop: the shape that runs is the shape that was gated (they differ only if a string-free field changed).
             if let gate, Self.canaryShapeKey(compiled.settings, launch: CanaryShape.launch(mode), auth: authRoute) != gatedShape {
                 try await requireSandboxVerified(gate: gate, settings: compiled.settings, agent: agent, company: company,

@@ -5,60 +5,21 @@ import Darwin
 import Glibc
 #endif
 
-/// Plan X1 Task 16: the route a `+gateway` canary key's turn layer runs through — the triggering agent's (spec §8.1.2): the
-/// provider and upstream model serving its decision class, the company whose caps the canary turn is charged under, and that
-/// model's probe level (nil for Anthropic, whose models need no probe). The turn layer is not attempted for another provider's
-/// model unless its probe is `agent`.
-public struct CanaryGatewayRoute: Sendable, Equatable {
-    public var provider: String
-    public var model: String
-    public var companyId: String
-    public var probeLevel: ModelProbeLevel?
-
-    public init(provider: String, model: String, companyId: String, probeLevel: ModelProbeLevel?) {
-        self.provider = provider; self.model = model; self.companyId = companyId; self.probeLevel = probeLevel
-    }
-
-    /// Why the canary's turn may not run through this route (nil: it may).
-    public var refusal: String? {
-        guard provider != LaunchAuth.anthropic, probeLevel != .agent else { return nil }
-        return "the route \(provider)/\(model) is not probed `agent` (\(probeLevel.map(\.rawValue) ?? "not probed")), so the canary's "
-            + "turn is not run through it"
-    }
-
-    /// The canary turn's grant: every class aliased to the route's target (whatever the canary agent's class), the engine as
-    /// agent, charged with no turn under the company's caps (`TurnGrant.probe`).
-    public func grant() -> TurnGrant {
-        let target = TurnGrant.RoutedTarget(provider: provider, model: model)
-        let aliases = Dictionary(uniqueKeysWithValues: ModelClass.allCases.map { (GatewayLaunch.alias($0), target) })
-        return TurnGrant(turnId: "canary-\(provider)-\(UUID().uuidString.lowercased().prefix(8))", companyId: companyId,
-                         agentId: ModelProbe.agentId, provider: provider, aliases: aliases, probe: true)
-    }
-}
-
 /// Plan X1 Task 16: what the canary uses of the engine's running model gateway. `port` is what the `model-gateway` probe tries
-/// to reach; `route` (only for a `+gateway` key) is the triggering agent's, and with `mint`/`end`/`claudeProxy` the canary's
-/// turn layer runs through the gateway as that agent's turn would.
+/// to reach; `claudeProxy` is the proxy a gateway turn's claude gets, so the canary's turn for a `+gateway` key has the same. The
+/// canary asks that gateway for no answer and gets no token of it: Brahma's own answerer answers its turns (`CanaryAnswerer`).
 public struct CanaryGateway: Sendable {
     public var port: UInt16
-    /// `http://127.0.0.1:<port>/t/`.
-    public var baseURL: String
-    public var mint: @Sendable (TurnGrant) -> GatewayToken
-    public var end: @Sendable (GatewayToken) -> Void
     /// The claude proxy URL for a turn's web domains (`EgressProxyPool`).
     public var claudeProxy: @Sendable ([String]) throws -> String
-    public var route: CanaryGatewayRoute?
 
-    public init(port: UInt16, baseURL: String, mint: @escaping @Sendable (TurnGrant) -> GatewayToken,
-                end: @escaping @Sendable (GatewayToken) -> Void, claudeProxy: @escaping @Sendable ([String]) throws -> String,
-                route: CanaryGatewayRoute? = nil) {
-        self.port = port; self.baseURL = baseURL; self.mint = mint; self.end = end; self.claudeProxy = claudeProxy; self.route = route
+    public init(port: UInt16, claudeProxy: @escaping @Sendable ([String]) throws -> String) {
+        self.port = port; self.claudeProxy = claudeProxy
     }
 
     /// The engine's gateway as the canary sees it.
-    public static func of(_ g: EngineGateway, route: CanaryGatewayRoute?) -> CanaryGateway {
-        CanaryGateway(port: g.port, baseURL: g.baseURL, mint: { g.registry.mint($0) }, end: { g.registry.endTurn($0) },
-                      claudeProxy: { try g.claudeProxy(for: $0) }, route: route)
+    public static func of(_ g: EngineGateway) -> CanaryGateway {
+        CanaryGateway(port: g.port, claudeProxy: { try g.claudeProxy(for: $0) })
     }
 }
 

@@ -368,28 +368,10 @@ public enum Doctor {
     /// fail: the doctor cannot tell.
     static func sideloadItem(path: String, preferences: [String] = managedPreferencePaths()) -> DoctorItem {
         let name = "sideload-allowed"
-        let fm = FileManager.default
-        var documents: [(String, [String: Any]?)] = []
-        if fm.fileExists(atPath: path) {
-            documents.append((path, fm.contents(atPath: path).flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }))
-        }
-        let dropIns = URL(fileURLWithPath: path).deletingLastPathComponent().appending(path: "managed-settings.d")
-        var isDir: ObjCBool = false
-        if fm.fileExists(atPath: dropIns.path, isDirectory: &isDir) {
-            // A drop-in folder that cannot be listed may hold the setting: the doctor cannot tell.
-            guard isDir.boolValue, let names = try? fm.contentsOfDirectory(atPath: dropIns.path) else {
-                return DoctorItem(name: name, status: .fail, detail: "can't read the managed settings folder \(dropIns.path)")
-            }
-            for file in names.sorted() where file.hasSuffix(".json") {
-                let p = dropIns.appending(path: file).path
-                documents.append((p, fm.contents(atPath: p).flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }))
-            }
-        }
-        for preferences in preferences where fm.fileExists(atPath: preferences) {
-            documents.append((preferences, fm.contents(atPath: preferences).flatMap {
-                (try? PropertyListSerialization.propertyList(from: $0, format: nil)) as? [String: Any]
-            }))
-        }
+        let managed = managedDocuments(path: path, preferences: preferences)
+        // A drop-in folder that cannot be listed may hold the setting: the doctor cannot tell.
+        if let folder = managed.unlisted { return DoctorItem(name: name, status: .fail, detail: "can't read the managed settings folder \(folder)") }
+        let documents = managed.documents
         for (where_, object) in documents {
             guard let object else { return DoctorItem(name: name, status: .fail, detail: "can't read the managed settings at \(where_)") }
             switch object["disableSideloadFlags"] {
@@ -401,6 +383,40 @@ public enum Doctor {
             }
         }
         return DoctorItem(name: name, status: .pass, detail: documents.isEmpty ? "no managed settings" : "sideload flags allowed")
+    }
+
+    /// The settings an administrator put on this Mac that say which login or service the claude program may take, by name. Under one of
+    /// them the program may refuse the answers Brahma gives it in the sandbox check.
+    static func managedLoginRules(path: String = managedSettingsPath, preferences: [String] = managedPreferencePaths()) -> [String] {
+        let documents = managedDocuments(path: path, preferences: preferences).documents.compactMap(\.1)
+        return ["allowedProviders", "forceLoginMethod", "forceLoginOrgUUID"].filter { name in
+            documents.contains { $0[name] != nil && !($0[name] is NSNull) }
+        }
+    }
+
+    /// The administrator's settings documents: the managed file, its drop-ins and the managed preferences that exist, each with what it
+    /// holds (nil: unreadable); `unlisted`, a drop-in folder whose files cannot be named.
+    private static func managedDocuments(path: String, preferences: [String]) -> (documents: [(String, [String: Any]?)], unlisted: String?) {
+        let fm = FileManager.default
+        var documents: [(String, [String: Any]?)] = []
+        if fm.fileExists(atPath: path) {
+            documents.append((path, fm.contents(atPath: path).flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }))
+        }
+        let dropIns = URL(fileURLWithPath: path).deletingLastPathComponent().appending(path: "managed-settings.d")
+        var isDir: ObjCBool = false
+        if fm.fileExists(atPath: dropIns.path, isDirectory: &isDir) {
+            guard isDir.boolValue, let names = try? fm.contentsOfDirectory(atPath: dropIns.path) else { return (documents, dropIns.path) }
+            for file in names.sorted() where file.hasSuffix(".json") {
+                let p = dropIns.appending(path: file).path
+                documents.append((p, fm.contents(atPath: p).flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }))
+            }
+        }
+        for preferences in preferences where fm.fileExists(atPath: preferences) {
+            documents.append((preferences, fm.contents(atPath: preferences).flatMap {
+                (try? PropertyListSerialization.propertyList(from: $0, format: nil)) as? [String: Any]
+            }))
+        }
+        return (documents, nil)
     }
 
     private static func runProbe(runner: any TurnRunning, holdClaudeUpdates: Bool) async -> (items: [DoctorItem], tools: [String]?) {

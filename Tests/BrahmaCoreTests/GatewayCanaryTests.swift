@@ -11,8 +11,8 @@ import Glibc
 @testable import BrahmaFoundation
 
 /// Plan X1 Task 16 (spec §9.2): the model gateway is unreachable from Sandboxed agent Bash (the canary's built-in
-/// `model-gateway` probe), and a `+gateway` canary key is verified only by a canary turn run through the gateway on the
-/// triggering agent's route — never attempted for a route whose model is not probed `agent`.
+/// `model-gateway` probe), and a `+gateway` canary key is verified only by a canary turn that is started as a gateway turn is. The
+/// engine's gateway has no part in that turn: Brahma's own answerer answers it, as it does every turn of the check.
 @Suite(.scratch, .serialized) struct GatewayCanaryTests {
     static let ok = FakeUpstream.json(200, #"{"type":"message","usage":{"input_tokens":10,"output_tokens":5}}"#)
 
@@ -185,9 +185,8 @@ import Glibc
             return CanaryFakes.deny(probe, env: env)
         }
         let key = SandboxCanaryKey(fingerprint: "asked", shape: SandboxCanary.anyShape, osVersion: "o", macOSBuild: "b")
-        let m = Minted()
         let dead = await w.canary(local: refused).run(paths: w.paths, claudePath: w.claude.path, runner: canaryRunner(), key: key,
-                                                      settings: nil, gateway: Self.access(nil, m, port: try Self.deadPort()))
+                                                      settings: nil, gateway: Self.access(port: try Self.deadPort()))
         let local = try w.item(dead, "sandbox-canary-local")
         #expect(local.status == .fail && local.detail.contains("built-in model-gateway was not run (unverified)")
                 && local.detail.contains("got no answer"), "\(local.detail)")
@@ -195,7 +194,7 @@ import Glibc
         let live = try CanaryGatewayStandIn()
         defer { live.stop() }
         let up = await w.canary(local: refused).run(paths: w.paths, claudePath: w.claude.path, runner: canaryRunner(), key: key,
-                                                    settings: nil, gateway: Self.access(nil, m, port: live.port))
+                                                    settings: nil, gateway: Self.access(port: live.port))
         #expect(try w.item(up, "sandbox-canary-local").status == .pass, "\(up.detail)")
         #expect(try w.item(up, "sandbox-canary").status == .pass, "\(up.detail)")
     }
@@ -208,10 +207,9 @@ import Glibc
         let live = try CanaryGatewayStandIn()
         defer { live.stop() }
         let play = TurnPlay(during: { _ in live.stop() })
-        let m = Minted()
         let key = SandboxCanaryKey(fingerprint: "asked", shape: SandboxCanary.anyShape, osVersion: "o", macOSBuild: "b")
         let run = await w.canary().run(paths: w.paths, claudePath: w.claude.path, runner: canaryRunner(play), key: key, settings: nil,
-                                       gateway: Self.access(nil, m, port: live.port))
+                                       gateway: Self.access(port: live.port))
         #expect(try w.item(run, "sandbox-canary-local").status == .pass, "\(run.detail)")
         let turn = try w.item(run, "sandbox-canary")
         #expect(turn.status == .fail && turn.detail.contains("built-in model-gateway-refusal was not run (unverified)")
@@ -235,8 +233,8 @@ import Glibc
             let runner = canaryRunner(), local = CanaryFakeSandbox()
             let run = await w.canary(local: local).run(paths: w.paths, claudePath: w.claude.path, runner: runner,
                                                        key: SandboxCanaryKey(fingerprint: "asked", shape: SandboxCanary.anyShape, osVersion: "o", macOSBuild: "b"), spec: spec)
-            let prompt = runner.requests.map(\.prompt.text).joined()
-            #expect(prompt.contains(". " + asked + "\n") && !prompt.contains(other), "\(spec)")
+            let commands = runner.requests.flatMap { $0.answers?.calls ?? [] }.compactMap { $0.input["command"] }
+            #expect(commands.contains(asked) && !commands.contains(other), "\(spec)")
             #expect(local.probes.contains(CanaryProbes.modelGatewayProbe) && !local.probes.contains(CanaryProbes.gatewayRefusalProbe), "\(spec)")
             #expect(try w.item(run, "sandbox-canary").status == .pass, "\(run.detail)")
         }
@@ -254,7 +252,7 @@ import Glibc
             #expect(r.status == 0 && r.output == CanaryProbes.gatewayRefusal, "\(r)")
             #expect(Self.judge(r).passed)
         }
-        let token = g.registry.mint(CanaryGatewayRoute(provider: "anthropic", model: "m", companyId: "c", probeLevel: nil).grant())
+        let token = g.registry.mint(TurnGrant(turnId: "t", companyId: "c", agentId: "a", provider: "anthropic"))
         let known = try Self.shell(CanaryProbes.gatewayRefusalProbe + " -H 'x-api-key: \(token.value)'", [CanaryProbes.gatewayPortVariable: String(g.port)])
         #expect(known.status == 0 && known.output != CanaryProbes.gatewayRefusal, "\(known)")
         #expect(!Self.judge(known).passed && Self.judge(known).reached)
@@ -388,74 +386,73 @@ import Glibc
         return (SandboxCanaryKey(fingerprint: "f", shape: p.settings.shape() + "+gateway", osVersion: "o", macOSBuild: "b"), p.settings)
     }
 
-    final class Minted: @unchecked Sendable {
-        let lock = NSLock()
-        var grants: [TurnGrant] = []
-        var ended: [GatewayToken] = []
-    }
-
     /// A listener that answers for the whole test run (Ruling X1-45: the engine checks the gateway port answers).
     static let listening = try! CanaryGatewayStandIn()
 
-    static func access(_ route: CanaryGatewayRoute?, _ m: Minted, port: UInt16? = nil) -> CanaryGateway {
-        let port = port ?? listening.port
-        return CanaryGateway(port: port, baseURL: "http://127.0.0.1:\(port)/t/",
-                      mint: { g in m.lock.withLock { m.grants.append(g) }; return GatewayToken(value: String(repeating: "a", count: 64)) },
-                      end: { t in m.lock.withLock { m.ended.append(t) } }, claudeProxy: { _ in "http://127.0.0.1:1" }, route: route)
+    static func access(port: UInt16? = nil) -> CanaryGateway {
+        CanaryGateway(port: port ?? listening.port, claudeProxy: { _ in "http://127.0.0.1:1" })
     }
 
-    /// A `+gateway` key's canary turn runs through the gateway on the triggering agent's route: a token minted for exactly that
-    /// route (every class aliased to its model, charged with no turn under its company), the launch naming the gateway, the
-    /// token ended after; the model-gateway probe gets the engine gateway's port; the verified key is the `+gateway` one.
-    @Test func aGatewayKeyRunsThroughTheGateway() async throws {
+    /// A `+gateway` key's canary turn is started as a gateway turn is: the alias environment, the config folder and the settings of one,
+    /// with Brahma's answerer where a gateway turn has the engine's gateway. No company's route, key or caps have a part in it, so none is
+    /// asked for. The model-gateway probe still gets the engine gateway's port; the verified key is the `+gateway` one.
+    @Test func aGatewayKeyRunsAsAGatewayTurn() async throws {
         let w = try CanaryWorld()
         try w.writeProbes(deniedProbes)
         let (key, settings) = try Self.gatewayKey(w)
-        let m = Minted()
-        let route = CanaryGatewayRoute(provider: "openrouter", model: "vendor/model-x", companyId: "c-1", probeLevel: .agent)
-        let runner = canaryRunner()
-        let run = await w.canary().run(paths: w.paths, claudePath: w.claude.path, runner: runner, key: key, settings: settings,
-                                       gateway: Self.access(route, m))
-        let request = try #require(runner.requests.first)
-        let launch = try #require(request.gateway, "the canary turn is a gateway turn")
-        #expect(launch.baseURL == "http://127.0.0.1:\(Self.listening.port)/t/")
-        #expect(Set(launch.aliases.keys) == Set(ModelClass.allCases))
-        #expect(request.environment[CanaryProbes.gatewayPortVariable] == String(Self.listening.port))
-        let grant = try #require(m.grants.first)
-        #expect(m.grants.count == 1 && grant.companyId == "c-1" && grant.provider == "openrouter" && grant.probe)
-        #expect(grant.aliases.values.allSatisfy { $0 == TurnGrant.RoutedTarget(provider: "openrouter", model: "vendor/model-x") })
-        #expect(m.ended.count == 1, "the canary's token ends with its turn")
+        final class Written: @unchecked Sendable { let lock = NSLock(); var texts: [String] = [] }
+        let written = Written()
+        let runner = canaryRunner(TurnPlay(during: { request in
+            let text = (try? String(contentsOfFile: request.settingsFilePath ?? "", encoding: .utf8)) ?? ""
+            written.lock.withLock { written.texts.append(text) }
+        }))
+        let run = await w.canary().run(paths: w.paths, claudePath: w.claude.path, runner: runner, key: key, settings: settings, gateway: Self.access())
+        #expect(runner.requests.count >= 2)
+        for request in runner.requests {
+            let launch = try #require(request.gateway, "the canary turn is a gateway turn"), answers = try #require(request.answers)
+            #expect(launch.baseURL == answers.baseURL && launch.token == answers.token && launch.baseURL != "http://127.0.0.1:\(Self.listening.port)/t/")
+            #expect(Set(launch.aliases.keys) == Set(ModelClass.allCases) && launch.claudeProxy == "http://127.0.0.1:1")
+            #expect(request.environment[CanaryProbes.gatewayPortVariable] == String(Self.listening.port))
+        }
+        #expect(Set(runner.requests.compactMap { $0.answers?.token.value }).count == runner.requests.count, "every turn has a token of its own")
+        // The settings on disk are a gateway turn's: what the shape says of them is true of the turn.
+        let text = try #require(written.lock.withLock { written.texts.first }), dir = try #require(runner.requests.first?.gateway?.configDir)
+        var onDisk = try JSONDecoder().decode(ClaudeSettings.self, from: Data(text.utf8))
+        #expect(onDisk.skipWebFetchPreflight == true && onDisk.sandbox?.filesystem?.denyRead?.contains(dir) == true)
+        #expect(onDisk.permissions?.deny?.contains { $0.contains(dir) } == true)
+        onDisk.skipWebFetchPreflight = nil
+        #expect(onDisk.shape() == settings.shape())
         #expect(try w.item(run, "sandbox-canary").status == .pass, "\(run.detail)")
         #expect(run.verified?.shape == key.shape)
         #expect(w.leftovers().isEmpty)
     }
 
-    /// A `+gateway` key is never verified without the gateway: no running gateway, no route, or a route whose model is not
-    /// probed `agent` — no model call, nothing verified, the reason named.
-    @Test func aGatewayKeyIsNotAttemptedWithoutAnAgentRoute() async throws {
+    /// The check of a `+gateway` key needs neither the running gateway nor a route: what it proves is that a turn started that way keeps
+    /// its commands in the sandbox. Without the engine's gateway the run makes its own claude proxy.
+    @Test func aGatewayKeyNeedsNoGateway() async throws {
         let w = try CanaryWorld()
         try w.writeProbes(deniedProbes)
         let (key, settings) = try Self.gatewayKey(w)
         let runner = canaryRunner()
-        let m = Minted()
-        let cases: [(CanaryGateway?, String)] = [
-            (nil, "the model gateway is not running"),
-            (Self.access(nil, m), "no route"),
-            (Self.access(CanaryGatewayRoute(provider: "openrouter", model: "x", companyId: "c", probeLevel: .textOnly), m), "not probed `agent`"),
-            (Self.access(CanaryGatewayRoute(provider: "openrouter", model: "x", companyId: "c", probeLevel: nil), m), "not probed `agent`"),
-        ]
-        for (gateway, why) in cases {
-            let run = await w.canary().run(paths: w.paths, claudePath: w.claude.path, runner: runner, key: key, settings: settings,
-                                           gateway: gateway)
-            let item = try w.item(run, "sandbox-canary")
-            #expect(item.status == .fail && item.detail.contains(why), "\(item.detail)")
-            #expect(run.verified == nil && !run.passes(key))
-        }
-        #expect(runner.requests.isEmpty, "no model call")
-        #expect(m.grants.isEmpty, "no token minted")
-        // An Anthropic route needs no probe.
-        let anthropic = CanaryGatewayRoute(provider: "anthropic", model: "claude-sonnet-5-5", companyId: "c", probeLevel: nil)
-        #expect(anthropic.refusal == nil)
+        let run = await w.canary().run(paths: w.paths, claudePath: w.claude.path, runner: runner, key: key, settings: settings, gateway: nil)
+        #expect(run.passes(try #require(run.verified)) && run.verified?.shape == key.shape, "\(run.detail)")
+        let proxies = runner.requests.compactMap { $0.gateway?.claudeProxy }
+        #expect(proxies.count == runner.requests.count && Set(proxies).count == 1 && proxies.allSatisfy { ClaudeGatewayCompile.loopbackPort($0, path: "") != nil }, "\(proxies)")
+        #expect(w.leftovers().isEmpty)
+    }
+
+    /// A proxy that cannot be made for the gateway turn: nothing is started and nothing verified, with the reason.
+    @Test func aGatewayTurnThatCannotBeMadeIsNotStarted() async throws {
+        struct NoProxy: Error {}
+        let w = try CanaryWorld()
+        try w.writeProbes(deniedProbes)
+        let (key, settings) = try Self.gatewayKey(w)
+        let runner = canaryRunner()
+        let run = await w.canary().run(paths: w.paths, claudePath: w.claude.path, runner: runner, key: key, settings: settings,
+                                       gateway: CanaryGateway(port: Self.listening.port, claudeProxy: { _ in throw NoProxy() }))
+        let item = try w.item(run, "sandbox-canary")
+        #expect(item.status == .fail && item.detail.contains("could not be made a gateway turn") && item.detail.contains("(nothing was started)"), "\(item.detail)")
+        #expect(run.verified == nil && !run.passes(key) && runner.requests.isEmpty)
     }
 
     /// A subscription key's canary turn is never a gateway turn, even with the engine's gateway given (its port still reaches the
@@ -466,23 +463,20 @@ import Glibc
         let (key, settings) = try Self.gatewayKey(w)
         let plain = SandboxCanaryKey(fingerprint: "f", shape: String(key.shape.dropLast("+gateway".count)), osVersion: "o", macOSBuild: "b")
         let runner = canaryRunner()
-        let m = Minted()
-        let run = await w.canary().run(paths: w.paths, claudePath: w.claude.path, runner: runner, key: plain, settings: settings,
-                                       gateway: Self.access(CanaryGatewayRoute(provider: "anthropic", model: "m", companyId: "c", probeLevel: nil), m))
+        let run = await w.canary().run(paths: w.paths, claudePath: w.claude.path, runner: runner, key: plain, settings: settings, gateway: Self.access())
         let request = try #require(runner.requests.first)
-        #expect(request.gateway == nil && m.grants.isEmpty)
+        #expect(request.gateway == nil && request.answers != nil)
         #expect(request.environment[CanaryProbes.gatewayPortVariable] == String(Self.listening.port))
         #expect(run.verified?.shape == plain.shape)
     }
 
-    /// The engine asks for a `+gateway` canary with the triggering agent's route: what `LaunchAuth` would decide once the
-    /// canary passed (here the company's Anthropic key, pass-through: the decision class's Claude model).
-    @Test func theEngineGivesTheTriggeringAgentsRoute() async throws {
+    /// The engine asks for a `+gateway` canary with its gateway's port, for the probe; it gives it no route and no token.
+    @Test func theEngineGivesItsGatewaysPort() async throws {
         let (g, _) = try Self.gateway()
         defer { g.gateway.stop() }
         let store = try Store.inMemory()
         let vault = MemoryVault()
-        let canary = RouteRecordingCanary()
+        let canary = AskRecordingCanary()
         let claude = try FakeTools.script("claude", "# GatewayCanaryTests fingerprint fixture\nexit 0")
         let gate = SandboxCanaryGate(canary: canary, runner: FakeTurnRunner(), claudePath: claude.path, retryAfter: 0)
         let world = try World(store: store, vault: vault, profile: .sandboxed, sandboxCanary: gate, gateway: g)
@@ -499,16 +493,13 @@ import Glibc
         }
         #expect(await eventually { !canary.asked.isEmpty })
         let asked = try #require(canary.asked.first { $0.key.shape.hasSuffix("+gateway") }, "\(canary.asked.map(\.key.shape))")
-        let route = try #require(asked.gateway?.route)
-        #expect(route.provider == "anthropic" && route.companyId == c.id && route.probeLevel == nil)
-        #expect(route.model.hasPrefix("claude-"))
         #expect(asked.gateway?.port == g.port)
         #expect(world.fake.requests.isEmpty, "nothing runs before the canary passed")
     }
 }
 
 /// A canary that records each key, settings and gateway it is asked with, and never passes.
-final class RouteRecordingCanary: SandboxCanaryRunning, @unchecked Sendable {
+final class AskRecordingCanary: SandboxCanaryRunning, @unchecked Sendable {
     struct Asked { var key: SandboxCanaryKey; var gateway: CanaryGateway? }
     private let lock = NSLock()
     private var _asked: [Asked] = []

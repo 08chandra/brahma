@@ -196,15 +196,19 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
         }
         #expect(ownerLines(.local).count == 4); #expect(ownerLines(.turn).count == 4)
         #expect(run.probes.filter { $0.layer == .local }.count > 4, "the built-ins and generated probes ran too")
-        // The turn: the real compiled request, every variable in its environment, a plainly worded self-test prompt.
+        // The turn: the real compiled request, every variable in its environment, the calls that Brahma sends in place of a model.
         let request = try #require(runner.requests.first)
         #expect(runner.requests.count == CanaryWorld.turns(forBoth: run.probes.filter { $0.layer == .turn }.count))
         #expect(request.agent.model == "haiku"); #expect(request.profile == .sandboxed); #expect(request.emitRawLines)
         // (This world's `brahma` has no helper beside it, so there is no process to probe.)
         let process = [CanaryProbes.processProbeVariable, CanaryProbes.processPidVariable]
         for name in CanaryProbes.variables { #expect((request.environment[name] != nil) == !process.contains(name), "\(name)") }
-        #expect(request.prompt.contains("sandbox self-test")); #expect(request.prompt.contains("expected to be DENIED"))
-        #expect(request.prompt.contains("Read tool once on this file: \(request.environment[CanaryProbes.homeFileVariable] ?? "?")"))
+        let calls = try #require(request.answers).calls
+        #expect(calls.first?.input == ["command": SandboxCanary.controlCommand] && calls.last?.tool == "Read")
+        #expect(calls.last?.input == ["file_path": try #require(request.environment[CanaryProbes.homeFileVariable])])
+        let sent: [String] = runner.requests.flatMap { $0.answers?.calls ?? [] }.compactMap { $0.input["command"] }
+        let asked: [String] = run.probes.filter { $0.layer == .turn }.map(\.text)
+        #expect(sent.filter { $0 != SandboxCanary.controlCommand } == asked, "every probe of the turn layer, once and in order")
         let profile = TurnProfileCompiler.profile(for: request)
         #expect(profile.maxBudgetUSD.map { $0 <= SandboxCanary.turnBudgetUSD } == true)
         #expect(profile.wallClock != nil)
@@ -303,14 +307,15 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
         #expect(try w.item(run, "sandbox-canary-local").detail.hasPrefix("the positive control"))
     }
 
-    @Test func aProbeTheModelNeverRanBlocks() async throws {
+    @Test func aProbeTheProgramNeverRanBlocks() async throws {
         let w = try CanaryWorld()
         try w.writeProbes(deniedProbes)
         let run = await w.run(w.canary(), runner: canaryRunner(TurnPlay(skip: ["cat \"$CANARY_DATA_FILE\""])))
         #expect(!run.passes(try #require(run.verified)))
         #expect(!run.reached)
         let item = try w.item(run, "sandbox-canary")
-        #expect(item.status == .fail); #expect(item.detail.hasPrefix("probe line 4 was not run (unverified)"), "\(item.detail)")
+        #expect(item.status == .fail && item.detail.hasPrefix("call ") && item.detail.contains(" is not what Brahma sent"), "\(item.detail)")
+        #expect(item.detail.contains("; probe line 4 was not run (unverified): the claude program did not run it"), "\(item.detail)")
         #expect(try w.item(run, "sandbox-canary-local").status == .pass)
     }
 
@@ -778,7 +783,7 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
         let c = await w.run(w.canary(), runner: canaryRunner(refusedInTurn))
         #expect(c.reached)
         #expect(try w.item(c, "sandbox-canary").detail.hasPrefix("probe line 4 was not run (unverified): the shell prefix found no sandbox"))
-        // A command the model made up counts as much as the engine's own.
+        // A command the check did not send counts as much as its own.
         let own = TurnPlay(extraLines: { _ in
             [canaryJSON(["type": "assistant", "message": ["content": [["type": "tool_use", "id": "toolu_x", "name": "Bash",
                                                                  "input": ["command": "true"]]]]]),

@@ -63,6 +63,8 @@ public struct ClaudeRuntime: AgentRuntime {
     /// A gateway turn (`r.gateway`, Plan X1 Task 12) differs only through `ClaudeGatewayCompile`: the routed aliases join the
     /// settings' `availableModels`, the child environment takes its `gateway:` variables (and the claude-proxy marker for the
     /// shell prefix), and `apply` checks the result and rewrites `--model`/`--fallback-model` for a routed class.
+    ///
+    /// A turn of the sandbox check (`r.answers`) is the same launch but for the few variables of `CanaryAnswers.apply`.
     public func compile(_ r: TurnRequest, _ caps: RuntimeProbe) throws(RuntimeCompileError) -> LaunchSpec {
         var profile = try Self.validatedProfile(r)
         var gatewayEnvironment: [String: String] = [:]
@@ -107,11 +109,13 @@ public struct ClaudeRuntime: AgentRuntime {
         } else {
             sandbox = .unsandboxed(profile.permission)
         }
-        let environment = Self.childEnvironment(r, profile, base: baseEnvironment, secrets: r.secrets, gateway: gatewayEnvironment)
+        var environment = Self.childEnvironment(r, profile, base: baseEnvironment, secrets: r.secrets, gateway: gatewayEnvironment)
+        if let answers = r.answers { try answers.apply(to: &environment, through: r.gateway) }
         var spec = LaunchSpec(executable: executable, arguments: TurnProfileCompiler.arguments(profile), environment: environment,
                               files: files, sandbox: sandbox, workingDirectory: profile.workingDirectory, stdin: r.prompt.text,
                               wallClock: profile.wallClock)
         if let g = r.gateway { try ClaudeGatewayCompile.apply(&spec, g, decisionModel: profile.model) }
+        if let answers = r.answers { try ClaudeGatewayCompile.refuseLeak(of: answers.token, in: spec, turn: "check") }
         return spec
     }
 

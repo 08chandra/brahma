@@ -123,6 +123,11 @@ public struct InitInfo: Equatable, Sendable {
     public var agents: [String]
     /// The init line's `skills` (namespaced `<plugin>:<skill>` for mounted extensions; 10b records them for `ext try`).
     public var skills: [String] = []
+    /// The init line's `plugins`, each as `SandboxCanary.pluginIdentity` judges it: `<name>@builtin` for one the CLI bundles,
+    /// `<name>@inline` for one the turn mounts, else a text no list holds.
+    var plugins: [String] = []
+    /// The names of its `mcp_servers`.
+    var mcpServers: [String] = []
 
     public init(sessionId: String, model: String, tools: [String], agents: [String], skills: [String] = []) {
         self.sessionId = sessionId; self.model = model; self.tools = tools; self.agents = agents; self.skills = skills

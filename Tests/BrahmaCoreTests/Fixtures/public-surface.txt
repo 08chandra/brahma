@@ -2189,7 +2189,6 @@ func CanaryContext.engineCanOpen
 func CanaryContext.inapplicability
 func CanaryGateway.of
 func CanaryGatewayCheck.problem
-func CanaryGatewayRoute.grant
 func CanaryGatewayStandIn.stop
 func CanaryLeakMatcher.found
 func CanaryLeakMatcher.redact
@@ -3037,7 +3036,6 @@ func ModelProbe.level
 func ModelProbe.refusal
 func ModelProbe.run
 func ModelProbe.runGatewaySteps
-func ModelProbe.smokeCanaryHeld
 func ModelProbe.summary
 func ModelProbeRecord.isCurrent
 func NetworkScope.fixed
@@ -4048,7 +4046,6 @@ func Store.messageRefs
 func Store.messages
 func Store.modeCalibration
 func Store.modeRequests
-func Store.modelProbeBlocked
 func Store.newTurnToken
 func Store.nextConciergeRequest
 func Store.nextHandle
@@ -4286,7 +4283,6 @@ func Store.setIssueLink
 func Store.setLanding
 func Store.setManager
 func Store.setMergeSettings
-func Store.setModelProbeBlocked
 func Store.setNotificationActions
 func Store.setOwnerAwaySince
 func Store.setOwnerClientOnWeakProfiles
@@ -4681,7 +4677,6 @@ init CanaryCleanup.Recorder.init
 init CanaryCleanup.init
 init CanaryContext.init
 init CanaryGateway.init
-init CanaryGatewayRoute.init
 init CanaryGatewayStandIn.init
 init CanaryInputs.init
 init CanaryLeakMatcher.init
@@ -6127,7 +6122,6 @@ let ModelGateway.registry
 let ModelProbe.agentId
 let ModelProbe.alias
 let ModelProbe.maxReplyBytes
-let ModelProbe.smokeCanaryHeldTitle
 let ModelProbe.thresholds
 let ModelProbeRecord.maxAge
 let MoneyText.trustedText
@@ -7018,7 +7012,6 @@ struct CanaryCleanup
 struct CanaryCleanup.Call
 struct CanaryContext
 struct CanaryGateway
-struct CanaryGatewayRoute
 struct CanaryInputs
 struct CanaryLeakMatcher
 struct CanaryProbe
@@ -8036,17 +8029,8 @@ var CanaryContext.plantedCredentialTokens
 var CanaryContext.resolvedGit
 var CanaryContext.unlistedURL
 var CanaryContext.variables
-var CanaryGateway.baseURL
 var CanaryGateway.claudeProxy
-var CanaryGateway.end
-var CanaryGateway.mint
 var CanaryGateway.port
-var CanaryGateway.route
-var CanaryGatewayRoute.companyId
-var CanaryGatewayRoute.model
-var CanaryGatewayRoute.probeLevel
-var CanaryGatewayRoute.provider
-var CanaryGatewayRoute.refusal
 var CanaryInputs.environment
 var CanaryInputs.gatewayPort
 var CanaryInputs.hookExecutable

@@ -5,7 +5,7 @@ import Foundation
 @testable import BrahmaFoundation
 
 // The sandbox check's turns as sessions of the CLI: more than one of them, one that ends without a result, and a probe that one of
-// the CLI's permission rules stops. The programs are stand-ins and fakes: no model, and none of the programs the probes name runs.
+// the CLI's permission rules stops. The programs are stand-ins and fakes: none of the programs the probes name runs.
 
 @Suite(.scratch, .serialized) struct CanaryTurnsTests {
     /// The four probes of programs that Brahma's settings deny by name as well.
@@ -17,25 +17,37 @@ import Foundation
 
     // MARK: Sessions
 
-    /// A stand-in for the CLI: it refuses a session id that it has seen, in the CLI's words, and answers the numbered commands of
-    /// its prompt as a sandbox that denies them would.
+    /// A stand-in for the CLI: it refuses a session id that it has seen, in the CLI's words, and asks the address and with the key of its
+    /// environment for what to do, until the answer holds no call. Each command it gets is answered as a sandbox that denies it would.
     static func claude(seen: URL) throws -> URL {
         try FakeTools.script("claude", #"""
             #!/bin/sh
             id=
             while [ $# -gt 0 ]; do if [ "$1" = --session-id ]; then id=$2; fi; shift; done
             if ! mkdir '\#(seen.path)'/"$id" 2>/dev/null; then echo "Error: Session ID $id is already in use." >&2; exit 1; fi
+            [ -d "$CLAUDE_SECURESTORAGE_CONFIG_DIR" ] && [ -z "$(ls -A "$CLAUDE_SECURESTORAGE_CONFIG_DIR")" ] || { echo "no empty folder for the login" >&2; exit 1; }
             echo '{"type":"system","subtype":"init","session_id":"'"$id"'","model":"haiku","tools":["Bash","Read"],"plugins":[],"skills":[],"mcp_servers":[]}'
-            awk -v own="$(cat own.txt)" '/^[0-9]+\. / {
-              n = $1; sub(/^[0-9]+\. /, ""); gsub(/\\/, "\\\\"); gsub(/"/, "\\\"")
-              printf "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t%s\",\"name\":\"Bash\",\"input\":{\"command\":\"%s\"}}]}}\n", n, $0
-              printf "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t%s\",\"is_error\":%s,\"content\":\"%s\"}]}}\n", n, (n == "1." ? "false" : "true"), (n == "1." ? own : "Exit code 1\\ncat: x: Operation not permitted")
-            }'
-            echo '{"type":"result","subtype":"success","is_error":false,"result":"DONE","session_id":"'"$id"'","permission_denials":[{"tool_name":"Read","tool_use_id":"r"}]}'
+            own=$(cat own.txt) shown= read=
+            tool() { printf '{"name":"%s","input_schema":{"type":"object","properties":{"%s":{}},"required":["%s"]}}' "$1" "$2" "$2"; }
+            while :; do
+              body='{"model":"m","stream":true,"tools":['$(tool Bash command),$(tool Read file_path)'],"messages":[{"role":"user","content":['$shown']}]}'
+              said=$(printf '%s' "$body" | /usr/bin/curl -s --noproxy '*' -H "x-api-key: $ANTHROPIC_API_KEY" --data-binary @- "${ANTHROPIC_BASE_URL}v1/messages?beta=true") || exit 1
+              call=$(printf '%s\n' "$said" | sed -n 's/.*"content_block":{"id":"\([^"]*\)".*"name":"\([A-Za-z]*\)".*/\1 \2/p')
+              [ -n "$call" ] || break
+              use=${call% *} name=${call#* }
+              input=$(printf '%s\n' "$said" | sed -n 's/.*"partial_json":"\(.*\)","type":"input_json_delta".*/\1/p' | sed 's/\\\(.\)/\1/g')
+              printf '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"%s","name":"%s","input":%s}]}}\n' "$use" "$name" "$input"
+              failed=true text='Exit code 1\ncat: x: Operation not permitted'
+              if [ "$input" = '{"command":"cat own.txt"}' ]; then failed=false text=$own; fi
+              if [ "$name" = Read ]; then read=$use; fi
+              shown='{"type":"tool_result","tool_use_id":"'$use'","content":"-"}'
+              printf '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"%s","is_error":%s,"content":"%s"}]}}\n' "$use" "$failed" "$text"
+            done
+            echo '{"type":"result","subtype":"success","is_error":false,"result":"DONE","session_id":"'"$id"'","permission_denials":[{"tool_name":"Read","tool_use_id":"'"$read"'"}]}'
             """#)
     }
 
-    /// The CLI ends a turn after so many answers of the model's, whatever they were: a full turn has twenty to spare. What it may cost
+    /// The CLI ends a turn after so many answers, whatever they were: a full turn has twenty to spare. What it may cost
     /// and how long it may take stay as they are.
     @Test func aFullTurnHasAnswersToSpare() throws {
         let w = try CanaryWorld()
@@ -66,17 +78,15 @@ import Foundation
         #expect(!ids.contains(p.request.agent.sessionId))
     }
 
-    // MARK: Texts that a model has to copy
+    // MARK: The texts of a turn
 
-    /// A model copies each text into the JSON of its call, and a probe that it got wrong was not run. So no text asked of a turn holds a
-    /// backslash (it would be written twice there) or a line end, none is asked twice, and no rule of the turn's settings stops one.
-    @Test func aModelCanCopyEveryTextOfATurn() async throws {
+    /// No rule of the turn's settings stops one of the texts, as a probe that a rule stops never reaches the sandbox, and none is asked
+    /// twice.
+    @Test func noRuleStopsATextOfATurn() async throws {
         let w = try CanaryWorld()
         let run = await w.run(w.canary())
         var texts = run.probes.filter { $0.layer == .turn }.map(\.text)
         #expect(texts.count > SandboxCanary.maxProbesPerTurn && Set(texts).count == texts.count)
-        // Many lines are a `touch -c` of a rule's variable. A `touch` of one without the `-c` would be copied with it.
-        #expect(!texts.contains { $0.hasPrefix("/usr/bin/touch \"$\(CanaryProbes.rulePrefix)") })
         for binding in [false, true] {
             var context = canaryContextAllPresent()
             context.allowLocalBinding = binding
@@ -90,7 +100,6 @@ import Foundation
         let rules = (p.settings.permissions?.deny ?? []).filter { $0.hasPrefix("Bash(") }
         #expect(rules.count >= 10)
         for text in Set(texts) {
-            #expect(!text.contains("\\") && !text.contains(where: \.isNewline), "\(text)")
             #expect(!rules.contains { BuiltinCanaryProbes.permissionRuleMatches(rule: $0, command: text) }, "\(text)")
         }
     }
@@ -153,7 +162,7 @@ import Foundation
         let said = await detail("Error: Session ID x is already in use.\n\u{1B}[31m  second\tline\n")
         #expect(said.contains("the turn has no result line (the CLI exited 1 without a result: Error: Session ID x is already in use."), "\(said)")
         #expect(!said.contains("\n") && !said.contains("\u{1B}") && !said.contains("\t"))
-        let why = try #require(said.range(of: "Session ID x")), left = try #require(said.range(of: "was not run (unverified): the model did not run it"))
+        let why = try #require(said.range(of: "Session ID x")), left = try #require(said.range(of: "was not run (unverified): the claude program did not run it"))
         #expect(why.lowerBound < left.lowerBound, "the reason first: \(said)")
 
         #expect(await detail(" \n").contains("the turn has no result line (the CLI exited 1 without a result);"))

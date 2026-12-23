@@ -65,7 +65,7 @@ TERM1="$(cat "$TMP/term1.path")"
 
 # 2 · Connect: `owner init` insists on an interactive terminal, so connect.sh runs under a pseudo-terminal.
 # The doctor must report no failure. Its canary items only warn here (no probe lines yet, as for a new reader), and
-# are not required to pass: the canary's second layer needs a real model, which the fake claude does not run.
+# are not required to pass: the canary's second layer needs the real claude program, and the fake one runs no probe.
 echo "== connect.sh"
 set +e
 PATH="$TERM1" /usr/bin/script -q /dev/null bash -eu "$Q/connect.sh" </dev/null >"$TMP/connect.out" 2>&1
@@ -89,7 +89,7 @@ grep -q '^hired 5 of 6; 1 seats vacant' "$TMP/company.out" || fail "first-compan
 grep -q '^sent to #general' "$TMP/company.out" || fail "first-company.sh: the owner's message was not sent"
 
 # TEST-ONLY step, not on the page: a new company runs Sandboxed, and a Sandboxed turn starts only after the sandbox
-# canary passed for the claude that runs it. The fake claude runs no model, so it can never pass the canary (the same
+# canary passed for the claude that runs it. The fake claude runs no probe, so it can never pass the canary (the same
 # reason scripts/smoke-app.sh sets this). /start tells real readers the Sandboxed/canary truth instead.
 PATH="$TERM1" brahma company profile Acme workspace
 

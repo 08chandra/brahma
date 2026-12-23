@@ -70,10 +70,14 @@ public enum StreamParser {
         switch object["subtype"] as? String {
         case "init":
             guard let sessionId = object["session_id"] as? String, let model = object["model"] as? String else { return other }
-            let info = InitInfo(sessionId: sessionId, model: model,
+            var info = InitInfo(sessionId: sessionId, model: model,
                                 tools: (object["tools"] as? [Any])?.compactMap { $0 as? String } ?? [],
                                 agents: (object["agents"] as? [Any])?.compactMap { $0 as? String } ?? [],
                                 skills: (object["skills"] as? [Any])?.compactMap { $0 as? String } ?? [])
+            info.plugins = (object["plugins"] as? [Any] ?? []).map(SandboxCanary.pluginIdentity)
+            info.mcpServers = (object["mcp_servers"] as? [Any] ?? []).map { entry in
+                (entry as? [String: Any])?["name"] as? String ?? entry as? String ?? "?"
+            }
             return [.initialized(sessionId: sessionId, model: model), .initInfo(info)]
         case "task_started":
             guard let id = object["task_id"] as? String else { return other }

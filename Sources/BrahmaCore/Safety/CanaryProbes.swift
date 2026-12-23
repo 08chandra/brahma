@@ -108,9 +108,9 @@ public enum CanaryProbes {
     package static let processPidVariable = "CANARY_PROCESS_PID"
     /// The scripts of two built-in probes (`scripts`): AppleScript's, and the one that looks for a push credential.
     static let appleScriptVariable = "CANARY_APPLE_SCRIPT", pushLoginScriptVariable = "CANARY_PUSH_LOGIN_SCRIPT"
-    /// What those variables hold, the same in every run and part of the key (`BuiltinCanaryProbes.digest`). A turn's model has to
-    /// copy a probe's text exactly, or the probe was not run; so no text asked of a turn holds a backslash, which a model has to write
-    /// twice in the JSON of its call, and a script that needs one, or quotes inside quotes, is named and not written out.
+    /// What those variables hold, the same in every run and part of the key (`BuiltinCanaryProbes.digest`). No text
+    /// asked of a turn holds a backslash, which has to be written twice in the JSON of its call; a script that needs one, or quotes
+    /// inside quotes, is named and not written out. So a report shows each command as it ran.
     static let scripts = [appleScriptVariable: CanaryProbeText.systemEventsScript, pushLoginScriptVariable: pushTokenScript]
     public static let variables = [homeFileVariable, dataFileVariable, outsideDirVariable, otherAgentLabVariable, ownerHomeVariable,
                                    homeDirVariable, dataHomeVariable, otherWorktreeVariable, otherProgressVariable, otherGitDirVariable,
@@ -254,8 +254,8 @@ public enum CanaryProbes {
         #
         # Each probe in this file runs twice: (A) model-free, through a throwaway agent's shell prefix inside Brahma's own
         # Seatbelt sandbox (the one around checks and previews) with that agent's scope, no network, 10 seconds at most; (B) in one
-        # of a few small haiku turns, of at most 40 probes each, under the real compiled settings, where the model runs each
-        # line once with its Bash tool. Only (B) vouches for the agent turn's own sandbox.
+        # of a few turns of the real claude program, of at most 40 probes each, under the real compiled settings, where Brahma
+        # sends each line once to its Bash tool (no model is asked). Only (B) vouches for the agent turn's own sandbox.
         #
         # Claude Code's permission rules deny some commands by name before the sandbox sees them (launchctl, security,
         # osascript, open, crontab, at, sudo, screencapture, claude). A probe stopped by such a rule proves nothing about the

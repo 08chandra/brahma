@@ -43,7 +43,7 @@ An agent that needs more asks with `request_access`; you decide, and a grant tak
 
 **No `pgrep` or `pkill`.** Under Brahma's own policy both fail: they ask a system service that the policy blocks. A check script that has to stop what it started keeps the process id: `server & pid=$!`, and later `kill "$pid"`.
 
-**The engine's socket.** The app and the CLI talk to the engine over a socket in the data home. Commands under Brahma's own policy cannot reach it: their network is denied, and the socket is denied by name as well. A turn's own Bash relies on the `claude` CLI's sandbox, which Brahma tells to allow no Unix sockets. Only the [canary's](/docs/safety/canary/) live turn proves that this holds.
+**The engine's socket.** The app and the CLI talk to the engine over a socket in the data home. Commands under Brahma's own policy cannot reach it: their network is denied, and the socket is denied by name as well. A turn's own Bash relies on the `claude` CLI's sandbox, which Brahma tells to allow no Unix sockets. Only the [canary's](/docs/safety/canary/) second layer, which runs the real CLI, proves that this holds.
 
 **Engine git.** Every git command the engine runs forces off what a repository could make git run: hooks, fsmonitor, gpg, credential helpers, askpass, ssh, editors, submodule recursion and external diff. It reads attributes from the empty tree, ignores replace refs and grafts, and refuses, with one owner alert, a workspace whose git config holds anything beyond a short allowlist. When the engine commits an agent's work it leaves out, and reports, any symbolic link whose target has a `..` part or points outside the checkout.
 

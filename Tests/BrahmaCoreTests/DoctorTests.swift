@@ -259,6 +259,25 @@ private func item(_ r: DoctorReport, _ name: String) -> DoctorItem? { r.items.fi
                                                                   "/Library/Managed Preferences/owner/com.anthropic.claudecode.plist"])
     }
 
+    /// The administrator's settings that say which login or service claude may take, wherever they stand: the names the sandbox check gives
+    /// as the likely reason when the program would not start on Brahma's answers.
+    @Test func theAdministratorsLoginRulesAreNamed() throws {
+        let dir = try tempDir()
+        let managed = dir.appending(path: "managed-settings.json"), dropIns = dir.appending(path: "managed-settings.d"), mdm = dir.appending(path: "m.plist")
+        func rules() -> [String] { Doctor.managedLoginRules(path: managed.path, preferences: [mdm.path]) }
+        #expect(rules() == [])
+        try Data(#"{"disableSideloadFlags":false,"forceLoginMethod":null}"#.utf8).write(to: managed)
+        #expect(rules() == [])
+        try Data(#"{"forceLoginMethod":"claudeai"}"#.utf8).write(to: managed)
+        #expect(rules() == ["forceLoginMethod"])
+        try FileManager.default.createDirectory(at: dropIns, withIntermediateDirectories: true)
+        try Data(#"{"forceLoginOrgUUID":"x"}"#.utf8).write(to: dropIns.appending(path: "10-org.json"))
+        try PropertyListSerialization.data(fromPropertyList: ["allowedProviders": ["firstParty"]], format: .xml, options: 0).write(to: mdm)
+        #expect(rules() == ["allowedProviders", "forceLoginMethod", "forceLoginOrgUUID"])
+        try Data("not json".utf8).write(to: managed)
+        #expect(rules() == ["allowedProviders", "forceLoginOrgUUID"], "what cannot be read is the doctor's to report")
+    }
+
     /// C1: exec-form hooks (and `onFailure`) are verified live on 2.1.312; an older CLI may run a hook without its arguments,
     /// which would let it fail open, so the minimum is 2.1.312.
     @Test func minimumVersionHasExecFormHooks() async {

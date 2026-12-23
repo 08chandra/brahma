@@ -77,6 +77,7 @@ import Glibc
         let call = try #require(HookCalls.begin(home: h.dir, agentId: h.eng.id))
         #expect(!h.left(h.eng))
         close(call.fd)   // what the kernel does when the hook dies
+        _ = HookCalls.settled(home: h.dir, agentId: h.eng.id, within: 20)   // a program another test starts just now holds a copy of it until it runs
         #expect(h.left(h.eng)); #expect(!h.left(h.other))
         #expect(h.decide(h.eng) == TaintPolicy.refusal(tool: "decide", source: TaintPolicy.uncheckedSource))
         #expect(h.decide(h.other)?.contains(TaintPolicy.uncheckedSource) != true)
@@ -96,6 +97,7 @@ import Glibc
         HookCalls.end(first)
         #expect(!h.left(h.eng), "the other is at work")
         close(second.fd)
+        _ = HookCalls.settled(home: h.dir, agentId: h.eng.id, within: 20)   // a program another test starts just now holds a copy of it until it runs
         #expect(h.left(h.eng)); #expect(h.files.count == 1)
     }
 

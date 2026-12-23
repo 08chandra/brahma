@@ -124,7 +124,7 @@ public enum ShellPrefix {
             for n in $(\(tools.env) | LC_ALL=C \(tools.sed) -n 's/^\\([A-Za-z_][A-Za-z0-9_]*\\)=.*/\\1/p'); do
               case "$keep" in *" $n "*) continue;; esac
               case "${n#GIT_CONFIG_KEY_}" in "$n"|'') ;; *[!0123456789]*) ;; *) continue;; esac
-              case "$n" in CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_*|SSH_AUTH_SOCK|AWS_*|*TOKEN*|*SECRET*|*KEY*|*token*|*secret*|*key*) unset "$n";; esac
+              case "$n" in CLAUDE_CODE_OAUTH_TOKEN|\(claudeOnly.joined(separator: "|"))|ANTHROPIC_*|SSH_AUTH_SOCK|AWS_*|*TOKEN*|*SECRET*|*KEY*|*token*|*secret*|*key*) unset "$n";; esac
             done
             export HOME='\(home)' XDG_CONFIG_HOME='\(home)/.config' XDG_CACHE_HOME='\(cache)/xdg'
             export GIT_CONFIG_GLOBAL='\(home)/.gitconfig' GIT_CONFIG_NOSYSTEM=1
@@ -135,22 +135,27 @@ public enum ShellPrefix {
             """
     }
 
+    /// Names that steer the turn's own `claude` (a gateway turn's, or the sandbox check's) and that no command of the turn gets, so
+    /// what a command finds is the same in every turn.
+    static let claudeOnly = ["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_SECURESTORAGE_CONFIG_DIR"]
+
     /// Plan X1 Task 12 (Ruling 64): a gateway turn's `claude` runs with the four proxy variables naming its claude proxy and
     /// `NO_PROXY` the loopback names (`ClaudeGatewayCompile`). Agent Bash keeps its own network path: when the turn's marker
-    /// (`BRAHMA_CLAUDE_PROXY`) is set, each proxy variable still holding the claude proxy (and each `NO_PROXY` still holding
-    /// the gateway's value) gets the owner's value back from `BRAHMA_BASE_<name>`, or is unset when the owner set none; a
+    /// (`BRAHMA_CLAUDE_PROXY`) is set, each proxy variable still holding the claude proxy (and each `NO_PROXY` still ending in
+    /// the names Brahma put there) gets the owner's value back from `BRAHMA_BASE_<name>`, or is unset when the owner set none; a
     /// value Claude Code's sandbox put there for the command is left alone. Then the marker and the carriers go. Every
-    /// `ANTHROPIC_*` (the turn token, the gateway's base URL and model names) is unset by the scrub after it.
+    /// `ANTHROPIC_*` (the turn token, the gateway's base URL and model names) is unset by the scrub after it. A turn of the sandbox
+    /// check behind the owner's proxy is undone here too (`CanaryAnswers.apply`).
     static var gatewayProxyDrop: String {
         let marker = ClaudeGatewayCompile.claudeProxyMarker
         let base = ClaudeGatewayCompile.baseProxyPrefix
         func restore(_ name: String, when value: String) -> String {
-            "  if [ \"${\(name):-}\" = \(value) ]; then if [ -n \"${\(base)\(name)+x}\" ]; then \(name)=\"$\(base)\(name)\"; "
-                + "export \(name); else unset \(name); fi; fi\n"
+            "  case \"${\(name):-}\" in \(value)) if [ -n \"${\(base)\(name)+x}\" ]; then \(name)=\"$\(base)\(name)\"; "
+                + "export \(name); else unset \(name); fi;; esac\n"
         }
         let names = ClaudeGatewayCompile.proxyNames + ClaudeGatewayCompile.noProxyNames
         let lines = ClaudeGatewayCompile.proxyNames.map { restore($0, when: "\"$\(marker)\"") }
-            + ClaudeGatewayCompile.noProxyNames.map { restore($0, when: "'\(ClaudeGatewayCompile.noProxy)'") }
+            + ClaudeGatewayCompile.noProxyNames.map { restore($0, when: "*'\(ClaudeGatewayCompile.noProxy)'") }
         return "if [ -n \"${\(marker):-}\" ]; then\n" + lines.joined()
             + "  unset \(marker) \(names.map { base + $0 }.joined(separator: " "))\nfi\n"
     }

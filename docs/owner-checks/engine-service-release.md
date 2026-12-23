@@ -58,7 +58,7 @@ engine and `Brahma` is the app.
 | 8 | Press **Load secrets**, and **Allow** each time. | One question for each secret and each phone-alert credential for `brahma`, then one for each secret for `Brahma`. The message goes away. |
 | 9 | In **Settings › Engine** press **Install**, if it is offered. | It says that the engine is running. macOS may say that a background item was added. |
 | 10 | In a new Terminal window enter the line below this table. Keep this window open until the end. Then enter `brahma engine status`. | `installed: loaded (dev.brahma.engine)` and `running: pid` with a number. |
-| 11 | Enter `brahma canary run`. It uses a little of your Claude plan. For the check it puts small dummy files into your home folder and into folders such as `~/.ssh`, and takes them away again. | The last line begins with `sandbox canary passed`, and no window asks you anything. Companies with the Sandboxed profile (the default) wait until this has passed once. |
+| 11 | Enter `brahma canary run`. It uses nothing of your Claude plan. For the check it puts small dummy files into your home folder and into folders such as `~/.ssh`, and takes them away again. | The last line begins with `sandbox canary passed`, and no window asks you anything. Companies with the Sandboxed profile (the default) wait until this has passed once. |
 | 12 | Enter `xcrun --kill-cache` once: your command line tools then start a fresh lookup cache. Enter `brahma engine restart`, then give an agent something to do. If you have no company yet, make one first. | No question, and the agent works. |
 | 13 | In the app save a new secret, for instance `CHECK_KEY` with any text. If you use phone alerts, press **Send test** there. | No question, nothing on hold. The test alert arrives. |
 

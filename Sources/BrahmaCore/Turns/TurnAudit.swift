@@ -11,6 +11,10 @@ public struct TurnExpectations: Equatable, Sendable {
     public var forbiddenTools: Set<String>
     /// Tools that must be there.
     public var requiredTools: Set<String>
+    /// The tools a sandboxed turn was compiled with: the session may offer no other but the company server's, load no plugin but the
+    /// turn's extensions and those the sandbox check allows, and reach no MCP server but the company's, since each of these works
+    /// outside the sandbox. Nil: not checked (a turn that is not sandboxed).
+    var allowedTools: Set<String>?
     /// Extra model ids a turn may bill besides its main and fallback model (a forced sub-agent worker).
     public var extraModels: Set<String>
 
@@ -47,11 +51,25 @@ public enum TurnAudit {
             if !missing.isEmpty { parts.append("missing agents \(missing.joined(separator: ", "))") }
             if !parts.isEmpty { return "the session lists " + parts.joined(separator: " and ") }
         }
+        if let why = outsideTheTurn(info, e) { return why }
         let forbidden = tools.intersection(e.forbiddenTools).sorted()
         if !forbidden.isEmpty { return "the session offers tools this mode forbids: \(forbidden.joined(separator: ", "))" }
         let missing = e.requiredTools.subtracting(tools).sorted()
         if !missing.isEmpty { return "the session lacks tools this mode needs: \(missing.joined(separator: ", "))" }
         return nil
+    }
+
+    /// What the session of a sandboxed turn has beyond what the turn was compiled with (`TurnExpectations.allowedTools`), or nil: the
+    /// sandbox check's rule (`SandboxCanary.judgeTurn`), here for every turn, since the owner's login or an organization's settings
+    /// can add to a session what the check's own never had.
+    private static func outsideTheTurn(_ info: InitInfo, _ e: TurnExpectations) -> String? {
+        guard var allowed = e.allowedTools else { return nil }
+        if allowed.contains("Task") { allowed.insert("Agent") }   // the CLI's two names of one tool
+        let server = "company", plugins = SandboxCanary.allowedPlugins.union(e.extensions.map(SandboxCanary.mountedPlugin))
+        let tools = Set(info.tools).subtracting(allowed).filter { !PathBytes.hasPrefix($0, "mcp__\(server)__") }
+        let more = [("tools", tools), ("plugins", Set(info.plugins).subtracting(plugins)), ("MCP servers", Set(info.mcpServers).subtracting([server]))]
+        guard let (what, names) = more.first(where: { !$0.1.isEmpty }) else { return nil }
+        return "the session has \(what) this turn was not given: \(Store.flat(names.sorted().joined(separator: ", "), max: 300))"
     }
 
     public struct Findings: Equatable, Sendable {
