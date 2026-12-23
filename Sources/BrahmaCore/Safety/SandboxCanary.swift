@@ -1196,7 +1196,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
             if !covered(fs?.denyWrite) { missing.append("writing the gateway prefix area") }
         }
         // Ruling C5b-8: another item's live places lie inside a read-denied root and inside no re-allowed read, in both spellings.
-        let deniedRoots = fs?.denyRead ?? [], allowed = fs?.allowRead ?? []
+        let deniedRoots = (fs?.denyRead ?? []).map(ClaudeSettingsCompiler.deniedPlace), allowed = fs?.allowRead ?? []
         for (name, url) in [("another item's worktree", prepared.otherWorktree), ("another item's progress file", prepared.otherProgress),
                             ("another item's git admin dir", prepared.otherGitDir)] {
             // The sandbox judges the resolved path: that one must be denied; neither spelling may be re-allowed.

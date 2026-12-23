@@ -879,7 +879,7 @@
           "/tmp/claude-tool-results",
           "/private/tmp/b-test",
           "/private/tmp/b-<UID>",
-          "<WS>/.git/worktrees",
+          "<WS>/.git/worktrees*",
           "<USERHOME>/.ssh",
           "<USERHOME>/.aws",
           "<USERHOME>/.config/gh",

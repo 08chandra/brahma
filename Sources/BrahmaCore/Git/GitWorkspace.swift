@@ -137,7 +137,11 @@ struct GitCommand: Sendable {
     /// temp dir; the default (`NSTemporaryDirectory`) is for tests and standalone callers.
     var tempRoot: URL = FileManager.default.temporaryDirectory
 
-    func withIndex(_ url: URL) -> GitCommand { var copy = self; copy.indexFile = url; return copy }
+    func withIndex(_ url: URL, holds: Int32? = nil) -> GitCommand { var copy = self; copy.indexFile = url; copy.holds = holds; return copy }
+
+    /// A descriptor git is given and keeps open until it ends: the lock of `GitWorkspace.withItemFiles`, which a git that outlives this
+    /// process then still holds.
+    var holds: Int32? = nil
 
     /// The hooks folder of a company workspace, `<workspace>/.git/hooks/brahma`, set by `GitWorkspace` only for one (never a lab
     /// under `.brahma/labs`, the merge repository or a standalone repo). The config allowlist admits a `core.hooksPath` that names
@@ -481,7 +485,8 @@ struct GitCommand: Sendable {
             let input = feed?.pipe.read ?? -1
             grouped = try ProcessGroupChild.spawn(
                 executable: executable, arguments: argv, environment: environment, workingDirectory: engineDirectory,
-                output: outHandle.fileDescriptor, stdin: input, stderr: errHandle.fileDescriptor, workingDirectoryFD: workTreeDescriptor)
+                output: outHandle.fileDescriptor, stdin: input, stderr: errHandle.fileDescriptor, workingDirectoryFD: workTreeDescriptor,
+                inherited: holds.map { [3: $0] } ?? [:])
         } catch {
             if let feed { close(feed.pipe.read); close(feed.pipe.write) }
             throw GitError.failed(command: label, status: -1, stderr: "\(error)")
@@ -807,6 +812,8 @@ public struct GitWorkspace: Sendable {
     /// Tests only: handed to every workspace git command as its `beforeRetry` (between a try that met an `index.lock` and
     /// its retry), so a test can clear the lock there instead of racing a timer.
     var gitRetryProbe: (@Sendable (_ attempt: Int) -> Void)?
+    /// How often a held git lock is asked for again, and the wait between (`moveItemRef`, `rewriteItemIndex`): as `GitCommand.run` does.
+    static let lockRetries = GitCommand.lockRetries, lockRetryDelay = GitCommand.lockRetryDelay
 
     /// Where the engine's git commands keep their captured output and private index files (A-I1b): a 0700 directory under the
     /// engine's data home (`<exportHome>/tmp`), never the shared per-user temp dir a sandboxed check could read.
@@ -886,10 +893,10 @@ public struct GitWorkspace: Sendable {
     }
 
     /// The git context for the workspace itself or one of its item worktrees; any other directory is refused.
-    private func context(for dir: URL) throws -> GitCommand { try resolve(dir).git }
+    func context(for dir: URL) throws -> GitCommand { try resolve(dir).git }
 
-    /// The context and, for an item worktree, its key (nil for the workspace itself).
-    private func resolve(_ dir: URL) throws -> (git: GitCommand, key: String?) {
+    /// The context and, for an item worktree, its key (nil for the workspace itself). `making`: for the one that makes the checkout.
+    private func resolve(_ dir: URL, making: Bool = false) throws -> (git: GitCommand, key: String?) {
         let target = Self.resolved(dir)
         if target == Self.resolved(root) { return (main, nil) }
         let parent = Self.resolved(dir.deletingLastPathComponent())
@@ -901,6 +908,9 @@ public struct GitWorkspace: Sendable {
         // A worktree replaced by a link to somewhere else is not an engine checkout.
         guard !Self.isSymlink(dir), !Self.isSymlink(worktreesDir), FileManager.default.fileExists(atPath: adminDir(key: key).path) else {
             throw GitError.failed(command: "-C \(key)", status: -1, stderr: "\(key) is not a registered worktree")
+        }
+        guard making || !isUnfinished(key: key) else {
+            throw GitError.failed(command: "-C \(key)", status: -1, stderr: "the worktree of \(key) is not finished; the next claim or turn makes it anew")
         }
         // The repository's own directories must be real directories before anything is read or healed through them: a link
         // there would send the heal (and git) into another repository. Refused and reported; there is nothing to restore.
@@ -915,7 +925,7 @@ public struct GitWorkspace: Sendable {
         // would make a plain commit move `main`) is refused, reported once and put back from the engine's record. The check
         // alone cannot be atomic with the operation, so engine commits and resets never go through `HEAD` at all
         // (`commitAll`, `resetHard`) and look again afterwards (`verifyAfter`).
-        let problems = linkProblems(key: key)
+        let problems = checkoutProblems(key: key)
         if !problems.isEmpty {
             heal(key: key)
             let detail = problems.joined(separator: "; ")
@@ -947,7 +957,7 @@ public struct GitWorkspace: Sendable {
             onWorktreeTamper?(key, detail)
             throw GitError.failed(command: "-C \(key)", status: -1, stderr: "the worktree of \(key) was repointed during the operation (\(detail))")
         }
-        let problems = linkProblems(key: key)
+        let problems = checkoutProblems(key: key)
         guard !problems.isEmpty else { return }
         heal(key: key)
         onWorktreeTamper?(key, problems.joined(separator: "; "))
@@ -1006,11 +1016,24 @@ public struct GitWorkspace: Sendable {
         return problems
     }
 
+    /// `linkProblems`, and what is odd among the item's index and logs (`oddItemFiles`).
+    private func checkoutProblems(key: String) -> [String] { linkProblems(key: key) + oddFileProblems(key: key) }
+    private func oddFileProblems(key: String) -> [String] { oddItemFiles(key: key).map { "\($0.path) \($0.problem)" } }
+
+    private func removeOddFiles(key: String) {
+        for odd in oddItemFiles(key: key) {
+            bestEffort("removing an odd file of an item") { _ = try EngineFiles.removeNoFollow(root.appending(path: odd.path), under: root) }
+        }
+    }
+
     /// Rewrites `HEAD` and the three pointers that tie a worktree to this repository from the engine's own records. Git
     /// resolves refs through `commondir` whatever `GIT_COMMON_DIR` says, so an agent that repointed it would otherwise make
-    /// a commit move a branch in another repository.
-    private func heal(key: String) {
+    /// a commit move a branch in another repository. An odd index or log goes (a link itself, never what it leads to): the next
+    /// commit or reset writes the index anew, and git starts a log that is not there. `isNew`: a checkout being made. Its paths are real
+    /// ones, as `git worktree add` writes them: they hold however the workspace is named.
+    private func heal(key: String, isNew: Bool = false) {
         let admin = adminDir(key: key)
+        removeOddFiles(key: key)
         func ensure(_ name: String, under dir: URL, _ text: String) {
             guard Self.regularText(name, under: dir) != text else { return }
             let url = dir.appending(path: name)
@@ -1018,10 +1041,11 @@ public struct GitWorkspace: Sendable {
             if lstat(url.path, &st) == 0, st.st_mode & S_IFMT != S_IFREG { _ = try? EngineFiles.removeNoFollow(url, under: root) }
             try? text.write(to: url, atomically: true, encoding: .utf8)
         }
+        func path(_ url: URL) -> String { isNew ? Self.realPath(Array(url.path.utf8)) ?? url.path : url.path }
         ensure("HEAD", under: admin, "ref: \(branchRef(key: key))\n")
         ensure("commondir", under: admin, "../..\n")
-        ensure("gitdir", under: admin, "\(worktreePath(key: key).path)/.git\n")
-        ensure(".git", under: worktreePath(key: key), "gitdir: \(admin.path)\n")
+        ensure("gitdir", under: admin, "\(path(worktreePath(key: key)))/.git\n")
+        ensure(".git", under: worktreePath(key: key), "gitdir: \(path(admin))\n")
     }
 
     // MARK: Repository
@@ -1143,19 +1167,24 @@ public struct GitWorkspace: Sendable {
     // MARK: Worktrees
 
     /// Creates `<ws>/.brahma/wt/<KEY>` on `item/<KEY>` (a new branch from `main`, or the existing branch) or returns the
-    /// checkout that is already registered. Anything else in that place is an error and is never touched.
+    /// checkout that is already registered. One whose making was cut off is made anew; anything else in that place is an error and is
+    /// never touched.
     @discardableResult
     public func addWorktree(key: String) throws -> URL {
         try Self.validKey(key)
         return try withKeyLock(key) { try addWorktreeLocked(key: key) }
     }
 
-    /// True when `<ws>/.brahma/wt/<KEY>` is a real directory registered as a worktree of this repository.
+    /// Whether `addWorktree` has something to do before a turn works in the item's checkout: there is none, or a stopped process of the
+    /// engine left its locks there.
+    func needsWorktree(key: String) -> Bool { !hasCheckout(key: key) || hasOwnLocks(key: key) }
+
+    /// True when `<ws>/.brahma/wt/<KEY>` is a real directory registered as a worktree of this repository, and was finished.
     public func hasCheckout(key: String) -> Bool {
         var isDir: ObjCBool = false
         let path = worktreePath(key: key)
         return (try? Self.validKey(key)) != nil && FileManager.default.fileExists(atPath: path.path, isDirectory: &isDir) && isDir.boolValue
-            && !Self.isSymlink(path) && FileManager.default.fileExists(atPath: adminDir(key: key).path)
+            && !Self.isSymlink(path) && FileManager.default.fileExists(atPath: adminDir(key: key).path) && !isUnfinished(key: key)
     }
 
     /// Per-item exclusion shared by every process that touches this workspace: an exclusive `flock` on
@@ -1187,6 +1216,11 @@ public struct GitWorkspace: Sendable {
 
     /// `infrastructure`: a lock that cannot be taken is reported as a `MergeInfrastructureError` (what `body` throws is not).
     private func withLockFile<T>(name: String, what: String, infrastructure: Bool = false, _ body: () throws -> T) throws -> T {
+        try withOpenLockFile(name: name, what: what, infrastructure: infrastructure) { _ in try body() }
+    }
+
+    /// `withLockFile`, with the open lock file.
+    func withOpenLockFile<T>(name: String, what: String, infrastructure: Bool = false, _ body: (_ held: Int32) throws -> T) throws -> T {
         func failure(_ stderr: String) -> any Error {
             let error = GitError.failed(command: "lock \(what)", status: -1, stderr: stderr)
             return infrastructure ? MergeInfrastructureError(underlying: error) : error
@@ -1194,7 +1228,7 @@ public struct GitWorkspace: Sendable {
         let dir = lockDirectory
         do { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) } catch { throw failure("\(error)") }
         // Close-on-exec: a git or check spawned meanwhile must not carry the lock file (the lock itself is released by
-        // `LOCK_UN` below, whoever else still holds a copy of the descriptor).
+        // `LOCK_UN` below, whoever else still holds a copy of the descriptor), but one that is given it (`GitCommand.holds`).
         let fd = open(dir.appending(path: "\(name).lock").path, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw failure("cannot open the lock file") }
         defer { close(fd) }
@@ -1206,7 +1240,7 @@ public struct GitWorkspace: Sendable {
             Thread.sleep(forTimeInterval: 0.02)
         }
         defer { flock(fd, LOCK_UN) }
-        return try body()
+        return try body(fd)
     }
 
     private func addWorktreeLocked(key: String) throws -> URL {
@@ -1222,24 +1256,65 @@ public struct GitWorkspace: Sendable {
         let wt = try engineDirectory(".brahma/wt", command: command)
         switch wt.kind(of: key) {
         case .missing: break
-        case .directory where fm.fileExists(atPath: adminDir(key: key).path): return path
+        case .directory where isUnfinished(key: key): try removeUnfinished(key: key, in: wt, command: command)
+        case .directory where fm.fileExists(atPath: adminDir(key: key).path):
+            try clearOwnLocks(key: key)
+            return path
         default:
             throw GitError.failed(command: command, status: -1, stderr: "\(path.path) already exists and is not a checkout of this workspace")
         }
-        try main.run(["worktree", "prune"])
-        let name = branch(key: key)
-        let existing = try head(of: branchRef(key: key)) != nil
-        try intoPlace(key, in: wt, registered: true, command: command) { _ in
-            if existing {
-                try main.run(["worktree", "add", "--quiet", path.path, name])
-            } else {
-                try main.run(["worktree", "add", "--quiet", "-b", name, path.path, Self.mainRef])
-            }
+        pruneWorktreeRecords(of: key)
+        let ref = branchRef(key: key)
+        func refuse(_ why: String) -> GitError { .failed(command: command, status: -1, stderr: "\(branch(key: key)) \(why)") }
+        if try surely(headOf: ref) == nil {
+            guard let start = try surely(headOf: Self.mainRef),
+                  try moveItemRef(key: key, from: nil, to: start, message: "branch: Created from \(Self.mainRef)") else { throw refuse("could not be created from main") }
         }
-        guard fm.fileExists(atPath: adminDir(key: key).path) else {
-            throw GitError.failed(command: "worktree add \(key)", status: -1, stderr: "git registered the worktree under another name")
+        let user = try main.run(["for-each-ref", "--format=%(worktreepath)", ref]).text
+        guard user.isEmpty else { throw refuse("is already used by the worktree at \(Self.shown(user))") }
+        guard SandboxPath.judgedKind(adminDir(key: key).path) == .missing else { throw refuse("has the record of a checkout that is elsewhere") }
+        // What `git worktree add` does, by the engine's own hand: the item's turn writes in the checkout's record too, so git writes
+        // nothing there. (git finishes a checkout whose maker is stopped; here only the maker puts the index in place, hence the mark.)
+        try markUnfinished(key: key)
+        defer { if wt.kind(of: key) == .missing { bestEffort("forgetting a checkout that was not made") { try markFinished(key: key) } } }
+        try intoPlace(key, in: wt, registered: true, command: command) { _ in
+            try EngineFiles.directory(workspace: root, ".git/worktrees/\(key)")
+            let odd = oddFileProblems(key: key)
+            heal(key: key, isNew: true)
+            if !odd.isEmpty { onWorktreeTamper?(key, odd.joined(separator: "; ")) }
+            let git = try resolve(path, making: true).git
+            try rewriteItemIndex(key: key) { try git.withIndex($0, holds: $1).run(["read-tree", "--reset", "-u", "--no-recurse-submodules", ref]) }
+            try markFinished(key: key)
         }
         return path
+    }
+
+    /// Takes away what a stopped process left of the item's checkout, once the git it may have left at work there has ended.
+    private func removeUnfinished(key: String, in wt: EngineFiles.OpenDirectory, command: String) throws {
+        try withItemFiles(key: key) { _ in try removeEngineEntry(key, in: wt, command: command) }
+        try markFinished(key: key)
+    }
+
+    /// `git worktree prune` by the engine's own hand: forgets every worktree whose checkout is gone, but a locked one (unless it is
+    /// `key`'s, whose checkout the engine took away itself). A record goes through descriptors, once it has left its name
+    /// (`EngineFiles.removeEntry`): a turn may still write in its item's.
+    private func pruneWorktreeRecords(of key: String? = nil) {
+        // Whatever cannot be looked at is taken to be there.
+        func has(_ path: String) -> Bool { SandboxPath.judgedKind(path) != .missing }
+        guard Self.isRealDirectory(gitDir.appending(path: "worktrees")),
+              let records = try? EngineFiles.openWalked(workspace: root, ".git/worktrees"), let names = try? records.names() else { return }
+        for name in names {
+            let record = adminDir(key: name)
+            if records.kind(of: name) == .directory {
+                guard name == key || !has(record.path + "/locked") else { continue }
+                if has(record.path + "/gitdir") {
+                    // One that cannot be read says nothing about its checkout.
+                    guard let link = Self.regularText("gitdir", under: record)?.trimmingCharacters(in: .newlines),
+                          !has(PathBytes.isAbsolute(link) ? link : record.path + "/" + link) else { continue }
+                }
+            }
+            bestEffort("forgetting a removed worktree") { try records.remove(name) }
+        }
     }
 
     /// Commits whatever is in the worktree as `"<KEY>: auto-commit before release"`, removes its directory and keeps the
@@ -1272,6 +1347,9 @@ public struct GitWorkspace: Sendable {
         switch wt.kind(of: key) {
         case .link:
             try? wt.remove(key)
+        // Nothing to commit: nobody worked in it, and what is not there yet would be recorded as deleted.
+        case .directory where isUnfinished(key: key):
+            try withWorktreeRecords { try removeUnfinished(key: key, in: wt, command: command) }
         case .directory where FileManager.default.fileExists(atPath: adminDir(key: key).path):
             if let c = try commitAllWithParent(in: worktreePath(key: key), message: "\(key): auto-commit before release"),
                let parent = c.parent { made = AutoCommit(parent: parent, commit: c.commit) }
@@ -1281,7 +1359,7 @@ public struct GitWorkspace: Sendable {
         default:
             break
         }
-        _ = try? withWorktreeRecords { _ = try? main.run(["worktree", "prune"]) }
+        _ = try? withWorktreeRecords { pruneWorktreeRecords(of: key) }
         return made
     }
 
@@ -1371,8 +1449,15 @@ public struct GitWorkspace: Sendable {
 
     public func deleteBranch(key: String) throws {
         try Self.validKey(key)
-        // `branch -D` reads every worktree's record (it refuses a branch checked out anywhere).
-        try withWorktreeRecords { _ = try main.run(["branch", "-D", branch(key: key)]) }
+        // `branch -D` reads every worktree's record (it refuses a branch checked out anywhere), and removes the branch's log by its path.
+        try withWorktreeRecords {
+            let odd = oddFileProblems(key: key)
+            if !odd.isEmpty {
+                removeOddFiles(key: key)
+                onWorktreeTamper?(key, odd.joined(separator: "; "))
+            }
+            _ = try main.run(["branch", "-D", branch(key: key)])
+        }
     }
 
     // MARK: Merging into main
@@ -1534,12 +1619,13 @@ public struct GitWorkspace: Sendable {
         try checkRebase(git, rebased, of: verified, base: base, onto: mainHead, key: key)
         // The result's objects go back into the workspace (a bundle made by the engine's own repository); the branch then
         // carries what will be checked and landed. An author who moved it meanwhile wins nothing.
-        let moved = try MergeInfrastructureError.wrapping { () throws -> GitCommand.Output in
+        let moved = try MergeInfrastructureError.wrapping { () throws -> Bool in
             try handBack(git, result: rebased, prerequisites: [mainHead, verified])
             try beforeRefMove(branchRef(key: key))
-            return try main.run(["update-ref", branchRef(key: key), rebased, verified], allowFailure: true)
+            do { return try moveItemRef(key: key, from: verified, to: rebased, message: "rebased onto main for landing") }
+            catch let e as GitError where !e.isRepositoryRefusal { return false }
         }
-        guard moved.status == 0 else { return .branchMoved(head: try MergeInfrastructureError.wrapping { try head(of: branchRef(key: key)) }) }
+        guard moved else { return .branchMoved(head: try MergeInfrastructureError.wrapping { try head(of: branchRef(key: key)) }) }
         syncItemCheckout(key: key, to: rebased)
         return .rebased(head: rebased)
     }
@@ -1936,7 +2022,7 @@ public struct GitWorkspace: Sendable {
         // others in `retireWorkspaceMergeCheckouts`.
         _ = try? withWorktreeRecords {
             try? removeEngineEntry(".merge", in: wt, command: "worktree remove .merge")
-            _ = try? main.run(["worktree", "prune"], allowFailure: true)
+            pruneWorktreeRecords()
         }
     }
 
@@ -2371,7 +2457,7 @@ public struct GitWorkspace: Sendable {
         try Self.validRunId(runId); try Self.validCommit(commit)
         let checks = try checkoutsDirectory(command: command)
         try removeEngineEntry(runId, in: checks, command: command)
-        _ = try? main.run(["worktree", "prune"], allowFailure: true)
+        pruneWorktreeRecords()
         return checks
     }
 
@@ -2424,7 +2510,7 @@ public struct GitWorkspace: Sendable {
         guard let checks = existingCheckouts(command: command) else { return }
         _ = try? withWorktreeRecords {
             try? removeEngineEntry(runId, in: checks, command: command)
-            _ = try? main.run(["worktree", "prune"], allowFailure: true)
+            pruneWorktreeRecords()
         }
     }
 
@@ -2441,7 +2527,7 @@ public struct GitWorkspace: Sendable {
             if let legacy = existingLegacyRunChecks(command: "worktree prune") {
                 for name in (try? legacy.names()) ?? [] { try? removeEngineEntry(name, in: legacy, command: "worktree prune") }
             }
-            _ = try? main.run(["worktree", "prune"], allowFailure: true)
+            pruneWorktreeRecords()
         }
     }
 
@@ -2459,8 +2545,8 @@ public struct GitWorkspace: Sendable {
     /// commits it; the new commit, or nil when there was nothing to commit.
     ///
     /// In an item worktree the commit is built outside `HEAD`: a private index is read from the item branch's tip, the work
-    /// is staged into it, `write-tree` and `commit-tree` make the commit, and `refs/heads/item/<KEY>` is advanced with
-    /// `update-ref <ref> <new> <expected old>`. Whatever `HEAD` says at that moment (a turn may rewrite it between the check
+    /// is staged into it, `write-tree` and `commit-tree` make the commit, and `refs/heads/item/<KEY>` is advanced by a
+    /// compare-and-swap (`moveItemRef`). Whatever `HEAD` says at that moment (a turn may rewrite it between the check
     /// and here), no other branch can move, and a branch that moved meanwhile makes the swap fail.
     @discardableResult
     public func commitAll(in dir: URL, message: String) throws -> String? {
@@ -2502,10 +2588,14 @@ public struct GitWorkspace: Sendable {
             try verifyAfter(key: key)
             return nil
         }
-        // `--no-deref`: should the item ref have become symbolic meanwhile, it is overwritten, never followed to its target.
-        try git.run(["update-ref", "--no-deref", "-m", message, ref, made.commit, tip])
+        // Should the item ref have become symbolic meanwhile, it is overwritten, never followed to its target.
+        guard try moveItemRef(key: key, from: tip, to: made.commit, message: message) else {
+            throw GitError.failed(command: "commit \(key)", status: -1, stderr: "\(ref) moved meanwhile")
+        }
         // The worktree's own index follows the branch, so the checkout is clean afterwards.
-        _ = try? git.run(["read-tree", made.commit])
+        bestEffort("an item's index follows its new commit") {
+            try rewriteItemIndex(key: key) { try git.withIndex($0, holds: $1).run(["read-tree", made.commit]) }
+        }
         try verifyAfter(key: key)
         return (tip, made.commit)
     }
@@ -2964,7 +3054,7 @@ public struct GitWorkspace: Sendable {
 
     /// The commit the item ref itself holds, read without following it: a ref that is symbolic now is refused (it was a
     /// plain ref at the worktree check, so it changed meanwhile), and nil when there is no such ref.
-    private func ownTip(_ git: GitCommand, _ ref: String) throws -> String? {
+    func ownTip(_ git: GitCommand, _ ref: String) throws -> String? {
         let out = try git.run(["for-each-ref", "--format=%(refname)%00%(symref)%00%(objectname)%00%(objecttype)", ref])
         for line in out.text.split(separator: "\n") {
             let parts = line.split(separator: "\0", omittingEmptySubsequences: false).map(String.init)
@@ -2996,8 +3086,12 @@ public struct GitWorkspace: Sendable {
         guard let current = try ownTip(git, ref) else {
             throw GitError.failed(command: "reset \(key)", status: -1, stderr: "\(ref) does not exist")
         }
-        try git.run(["read-tree", "--reset", "-u", "--no-recurse-submodules", commit])
-        if current != commit { try git.run(["update-ref", "--no-deref", ref, commit, current]) }
+        try rewriteItemIndex(key: key, fromOwn: true) {
+            try git.withIndex($0, holds: $1).run(["read-tree", "--reset", "-u", "--no-recurse-submodules", commit])
+        }
+        if current != commit, try !moveItemRef(key: key, from: current, to: commit, message: "reset: moving to \(commit)") {
+            throw GitError.failed(command: "reset \(key)", status: -1, stderr: "\(ref) moved meanwhile")
+        }
         try git.run(["clean", "-fdq"])
         try verifyAfter(key: key)
     }
@@ -3068,7 +3162,7 @@ public struct GitWorkspace: Sendable {
         try Self.validKey(key)
         let git = try context(for: dir)
         let ignored = try ignoredFiles(git, in: dir)
-        let (refs, itemBranches) = try refList(git, key: key)
+        let (refs, itemBranches) = try refList(key: key)
         let index = try barrierRun(git, ["ls-files", "-s", "-v", "-z"])
         let captured = try repoFiles(key: key)
         if let over = captured.oversize.first {
@@ -3143,15 +3237,17 @@ public struct GitWorkspace: Sendable {
 
         // Every ref (loose or packed) but the engine-managed ones.
         do {
-            let (now, nowBranches) = try refList(git, key: key)
+            let (now, nowBranches) = try refList(key: key)
             for (ref, value) in before.refs.sorted(by: { $0.key < $1.key }) where now[ref] != value {
                 found.append(now[ref] == nil ? "removed ref \(ref)" : "moved ref \(ref)")
-                if value.symref.isEmpty { try git.run(["update-ref", "--no-deref", ref, value.oid]) }
-                else { try git.run(["symbolic-ref", ref, value.symref]) }
+                if value.symref.isEmpty, ref == branchRef(key: key) {
+                    _ = try moveItemRef(key: key, from: now[ref]?.oid, to: value.oid, message: "put back after a plan turn", always: true)
+                } else if value.symref.isEmpty { try main.run(["update-ref", "--no-deref", ref, value.oid]) }
+                else { try main.run(["symbolic-ref", ref, value.symref]) }
             }
             for ref in now.keys.sorted() where before.refs[ref] == nil {
                 found.append("new ref \(Self.shown(ref))")
-                try git.run(["update-ref", "--no-deref", "-d", ref])
+                try main.run(["update-ref", "--no-deref", "-d", ref])
             }
             // An item branch that did not exist is planted: the engine would later claim that item onto whatever it holds.
             // Unless the engine made it: a claim during the turn creates `item/<K>` with a lease and a worktree. That is checked
@@ -3163,7 +3259,7 @@ public struct GitWorkspace: Sendable {
                 else { planted = try withKeyLock(itemKey) { try !engineRecords(key: itemKey) } }
                 guard planted else { continue }
                 found.append("new ref \(Self.shown(ref))")
-                try git.run(["update-ref", "--no-deref", "-d", ref])
+                try main.run(["update-ref", "--no-deref", "-d", ref])
             }
         } catch { failures.append("refs: \(error)") }
 
@@ -3230,9 +3326,14 @@ public struct GitWorkspace: Sendable {
         ref == mainRef || PathBytes.hasPrefix(ref, "refs/brahma/") || (PathBytes.hasPrefix(ref, "refs/heads/item/") && ref != ownBranch)
     }
 
-    private func refList(_ git: GitCommand, key: String) throws -> (refs: [String: RefValue], itemBranches: Set<String>) {
+    /// The refs git keeps for each worktree by itself, in its record.
+    private static let perWorktreeRefs = ["refs/bisect/", "refs/worktree/", "refs/rewritten/"]
+
+    /// Listed and put back at the root, never through the checkout's record: the refs that the checkout has to itself are files of its
+    /// record, and the barrier holds them as such (`repoFiles`). The root checkout's are the owner's.
+    private func refList(key: String) throws -> (refs: [String: RefValue], itemBranches: Set<String>) {
         let own = branchRef(key: key)
-        let data = try barrierRun(git, ["for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)"])
+        let data = try barrierRun(main, ["for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)"])
         var refs: [String: RefValue] = [:]
         var itemBranches: Set<String> = []
         for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
@@ -3243,7 +3344,7 @@ public struct GitWorkspace: Sendable {
             try Self.validRef(parts[0])
             if parts[2].isEmpty { try Self.validCommit(parts[1]) } else { try Self.validRef(parts[2]) }
             if PathBytes.hasPrefix(parts[0], "refs/heads/item/") { itemBranches.insert(parts[0]) }
-            if Self.engineManaged(parts[0], ownBranch: own) { continue }
+            if Self.engineManaged(parts[0], ownBranch: own) || Self.perWorktreeRefs.contains(where: { PathBytes.hasPrefix(parts[0], $0) }) { continue }
             refs[parts[0]] = RefValue(oid: parts[1], symref: parts[2])
         }
         return (refs, itemBranches)

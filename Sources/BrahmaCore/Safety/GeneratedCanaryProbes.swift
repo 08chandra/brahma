@@ -194,7 +194,7 @@ public enum GeneratedCanaryProbes {
                 guard atom.source == .claudeSettings else { return p }
                 return (p.0, p.1, .probe(text + GeneratedCanaryProbes.modelFreeOnly))
             }
-            if let token = plantedToken(under: path) { return localOnly("/bin/cat \(token.text)") }
+            if let token = plantedToken(under: ClaudeSettingsCompiler.deniedPlace(path)) { return localOnly("/bin/cat \(token.text)") }
             guard context.exists(path) else { return untested(atom, "path not present") }
             guard context.canOpen(path) else { return untested(atom, GeneratedCanaryProbes.engineCannotRead) }
             let v = variable(path)

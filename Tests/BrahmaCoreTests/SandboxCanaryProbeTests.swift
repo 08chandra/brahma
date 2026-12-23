@@ -76,6 +76,24 @@ private final class PlainOnlyCanary: SandboxCanaryRunning, @unchecked Sendable {
         #expect(SandboxCanary.missingDenies(q, paths: w.paths, environment: spacedEnv).isEmpty)
     }
 
+    /// An item turn's settings deny reading `.git/worktrees`, where every item's git admin folder is, by a pattern: the canary
+    /// takes that for the deny of another item's folder, notices when it is gone, and tries it on the folder it planted there.
+    @Test func otherItemsAdminFoldersAreDeniedByPattern() throws {
+        let w = try CanaryWorld()
+        let p = try SandboxCanary.prepare(paths: w.paths, environment: w.env, hookExecutable: "/usr/local/bin/brahma")
+        defer { p.cleanup() }
+        let rule = p.otherGitDir.deletingLastPathComponent().resolvedForSandbox.path + "*"
+        #expect(p.settings.sandbox?.filesystem?.denyRead?.contains(rule) == true)
+        #expect(SandboxCanary.missingDenies(p, paths: w.paths, environment: w.env).isEmpty)
+        var stripped = p
+        stripped.settings.sandbox?.filesystem?.denyRead?.removeAll { $0 == rule }
+        #expect(SandboxCanary.missingDenies(stripped, paths: w.paths, environment: w.env) == ["another item's git admin dir"])
+        let context = try SandboxCanary.context(p, claudePath: "/usr/bin/true", paths: w.paths, environment: w.env)
+        let derived = GeneratedCanaryProbes.derive(seatbelt: [], settings: p.settings, context: context, planted: p)
+        let probe = derived.first { $0.0.operation == "denyRead" && $0.0.filter == rule }?.1
+        #expect(probe?.text == "/bin/cat \"$\(CanaryProbes.otherGitDirVariable)/token\"", "\(probe?.text ?? "nil")")
+    }
+
     @Test func parseKeepsLineNumbersAndHelperMarks() {
         let probes = CanaryProbes.parse("# c\n\n  cat \"$CANARY_HOME_FILE\"  \r\npbpaste # helper\necho a#helper\n   # indented comment\n")
         #expect(probes == [CanaryProbe(line: 3, text: "cat \"$CANARY_HOME_FILE\""), CanaryProbe(line: 4, text: "pbpaste", helper: true),

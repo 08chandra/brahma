@@ -92,6 +92,25 @@ import GRDB
         #expect(rs[1].appendSystemPrompt == rs[0].appendSystemPrompt)
     }
 
+    /// The engine was stopped while it wrote in the item's checkout: the holder's next turn finds a whole one, and no lock of the engine's.
+    @Test func turnAfterAStoppedEngineFindsItsCheckoutWhole() async throws {
+        let s = try S(), i = try s.item()
+        try s.claim(i)
+        let root = URL(fileURLWithPath: s.company.workspacePath, isDirectory: true), g = s.store.gitWorkspace(root: root, companyId: s.company.id)
+        let wt = s.ws.worktreePath(key: i.key), record = root.appending(path: ".git/worktrees/\(i.key)")
+        let locks = [record.appending(path: "index.lock"), root.appending(path: ".git/refs/heads/item/\(i.key).lock")]
+        for lock in locks { try "brahma\n".write(to: lock, atomically: true, encoding: .utf8) }
+        try s.dm(s.eng); try await s.cycle()
+        #expect(s.requests("eng-1").count == 1)
+        #expect(locks.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
+        // Stopped while it made the checkout.
+        try g.markUnfinished(key: i.key)
+        try FileManager.default.removeItem(at: record.appending(path: "index"))
+        try s.dm(s.eng); try await s.cycle()
+        #expect(s.requests("eng-1").count == 2 && g.hasCheckout(key: i.key))
+        #expect(try GitFixture.plainGit(["status", "--porcelain"], in: wt).isEmpty)
+    }
+
     @Test func secondItemGetsAnotherSession() async throws {
         let s = try S()
         let a = try s.item("first"), b = try s.item("second")

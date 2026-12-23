@@ -1509,7 +1509,7 @@ public actor Orchestrator {
                 if c.lease != nil, let leased = c.item {
                     let g = store.gitWorkspace(root: workspace, companyId: company.id)
                     let wt = g.worktreePath(key: leased.key)
-                    if !g.hasCheckout(key: leased.key) {
+                    if g.needsWorktree(key: leased.key) {
                         let key = leased.key
                         do {
                             try await blocking.tryRun { try g.addWorktree(key: key) }
