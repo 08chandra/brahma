@@ -2518,7 +2518,13 @@ public actor Orchestrator {
             }
         }
         let outcome = end.outcome
-        await noteOutcome(agentId: agent.id, infra: infra, interrupted: outcome == .interrupted, keepCooldown: infraDelayed, now: now)
+        if let decided, let provider = Self.routedModel(decided)?.provider {
+            // A gateway turn: what failed is its provider's, never the owner's login or line. The engine's rules do not see it.
+            attempt { try noteProviderOutcome(provider, infra: infra, end: end, agent: agent, now: now) }
+            await noteOutcome(agentId: agent.id, infra: .none, interrupted: true, keepCooldown: infraDelayed || infra != .none, now: now)
+        } else {
+            await noteOutcome(agentId: agent.id, infra: infra, interrupted: outcome == .interrupted, keepCooldown: infraDelayed, now: now)
+        }
     }
 
     /// `markTainted`, and when that write fails the flag file (fail closed, M2) before the error ends the turn.
