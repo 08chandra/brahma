@@ -181,6 +181,62 @@ import GRDB
         #expect(try !session.store.startsOnCleanGround(agentId: session.eng.id, itemId: nil))
     }
 
+    /// Another unfinished item that the agent works on, is assigned or reviews counts as the one its turn is on does. The listing says so.
+    @Test(arguments: ["works on", "is assigned", "reviews"]) func anotherItemOfTheAgentCounts(_ role: String) throws {
+        let w = try W()
+        let other = try w.store.hire(companyId: w.company.id, name: "eng-2", role: "engineer", model: "sonnet")
+        let agent = role == "works on" ? w.eng : other
+        let second = try w.item()
+        let first = try w.store.createWorkItem(companyId: w.company.id, by: .owner, draft: WorkItemDraft(
+            type: .task, title: "First", checkSpec: CheckSpec(command: "true", paths: ["src/b"]), status: .ready), now: w.world.clock.now)
+        _ = try CompanyTools(store: w.store, companyId: w.company.id, agentId: other.id).call(name: "claim_lease", arguments: ["key": .string(first.key)])
+        if role == "is assigned" {
+            try w.exec("DELETE FROM workLease WHERE itemId = ?", [second.id])
+            try w.exec("UPDATE workItem SET ownerId = ? WHERE id = ?", [agent.id, second.id])
+        }
+        if role == "reviews" { try w.exec("UPDATE workItem SET reviewerId = ? WHERE id = ?", [agent.id, second.id]) }
+        func clean() throws -> Bool { try w.store.startsOnCleanGround(agentId: agent.id, itemId: first.id) }
+        #expect(try clean())
+        try w.exec("UPDATE workItem SET taintedOrigin = 1 WHERE id = ?", [second.id])
+        #expect(try !clean(), "nothing about the first item is marked")
+        try w.exec("UPDATE workItem SET status = 'done' WHERE id = ?", [second.id])
+        #expect(try clean(), "a finished item counts no more")
+        #expect(CompanyNetwork.listing(company: w.company)[1].contains("an unfinished item that it works on, is assigned or reviews"))
+    }
+
+    /// The way back for an agent that was marked before the company was closed, as the README and the site give it: Brahma refuses it a
+    /// request, so its next session is a fresh one, and the owner clears its lab before that starts. The clear alone changes nothing.
+    @Test func aFreshSessionAndThenTheClearedLabEndAMark() async throws {
+        let w = try W(closed: false)
+        let (store, company, eng) = (w.store, w.company.id, w.eng.id)
+        func clearLab() throws -> Bool { try store.clearLabTaint(companyId: company, agentId: eng, owner: .test) }
+        @Sendable func ask() throws {
+            #expect(throws: ToolError.self) {
+                try CompanyTools(store: store, companyId: company, agentId: eng)
+                    .call(name: "request_from_owner", arguments: ["title": .string("One question"), "question": .string("Which one?")])
+            }
+        }
+        try await w.turn(["npm test"])
+        try w.set(closed: true)
+        #expect(try clearLab())
+        #expect(try await !Self.saysClosed(w.turn(["npm test"])), "its session is still marked")
+        #expect(try store.labTaint(agentId: eng) != nil, "and marks the lab again")
+
+        // Refused in its turn, it starts afresh; with the lab still marked, its commands mark the new session.
+        try await w.turn([], first: ask)
+        #expect(try !w.fresh().sessionTainted && store.labTaint(agentId: eng) != nil)
+        #expect(try await !Self.saysClosed(w.turn(["npm test"])))
+        #expect(try w.fresh().sessionTainted)
+
+        try await w.turn([], first: ask)
+        #expect(try clearLab())
+        for _ in 1...2 {
+            #expect(try await Self.saysClosed(w.turn()))
+            #expect(try w.sources() == "" && !w.fresh().sessionTainted && store.labTaint(agentId: eng) == nil)
+        }
+        #expect(try store.asks(companyId: company).isEmpty, "no question reached the owner")
+    }
+
     /// An unmarked item whose branch holds a commit of a marked session is no clean ground for who works on it or reads it.
     @Test func aBranchWithCommitsOfAMarkedSessionIsNotClean() throws {
         let w = try W()

@@ -15,8 +15,8 @@
 
 - **Close:** `brahma network <company> close`, or the switch at the top of **Network** in **Settings › Company**. Do it before the
   company's first turns.
-- **Look:** `brahma network <company>` starts with `Network: closed` or `Network: open`. For a closed company it also names the
-  grants that still open a host, and says when turns on Workspace or Full are not closed.
+- **Look:** `brahma network <company>` says `Network: closed` or `Network: open` right under the company's name. For a closed
+  company it also names the grants that still open a host, and says when turns on Workspace or Full are not closed.
 - **Open again:** `brahma network <company> open`, or the same switch. The company gets back the hosts and the local setting it had.
 
 A turn that is running keeps the network it started with. A running preview is started again when you close. The first turn after
@@ -45,15 +45,30 @@ marks it, whatever the command is. This still does:
 
 Commands count as in an open company:
 
-- when the agent's session or its lab is marked already, or its item is marked or holds commits of a marked session. The mark of a
-  lab stays until you clear it with `brahma lab clear-taint`;
+- when the agent's session or its lab is marked already, or its item is marked or holds commits of a marked session. Another
+  unfinished item that the agent works on, is assigned or reviews counts like its own;
 - on the Workspace and Full profiles, in turns on a provider key, and on a Mac with managed settings for Claude Code;
 - when a command asks to run outside the sandbox.
 
+## The way back for a marked agent
+
+An item's mark ends when the item is done. A session and a lab keep theirs, and clearing the lab alone does not help: the marked
+session marks it again. Once the agent's marked items are done, this order works:
+
+1. **Ask it for a question:** `brahma say <company> @<handle> "Ask me one question with request_from_owner, and do nothing else."`
+   Brahma refuses that to a marked session. That is what makes the agent's next session a fresh one.
+2. **Pause it while that turn runs:** `brahma pause <company> <handle>`. It answers `will pause after its current turn`.
+3. **Clear its lab when the turn is over,** after a look at what is in it: `brahma lab clear-taint <company> <handle>`.
+4. **Wake it:** `brahma wake <company> <handle>`.
+
+If the agent runs commands before its lab is cleared, the new session is marked too: begin again. If the question reaches you, the
+session was not marked, and only the lab needs clearing.
+
 ## Known limits
 
-- **Closing later takes no mark away.** A lab that was marked while the company was open stays marked until you clear it, and an item
-  until it is done. For their agents commands count as before until then. So close the network before the first turns.
+- **Closing later takes no mark away.** What was marked while the company was open stays marked: an item until it is done, a session
+  and a lab until you go the way above. For their agents commands count as before until then. So close the network before the first
+  turns.
 - **Only Sandboxed is closed.** Turns on Workspace or Full reach what your account reaches, and so do the checks and previews of a
   company on Full.
 - **A grant opens the network again for that agent's turns.** A review and an audit get no granted host. But a reviewer who runs the

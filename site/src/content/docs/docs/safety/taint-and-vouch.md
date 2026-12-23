@@ -31,9 +31,20 @@ If you close a company's network (`brahma network <company> close`), a Bash comm
 
 The strict rule for commands stays:
 
-- for an agent whose lab carries a mark, until you clear it with `brahma lab clear-taint`, and on an item that carries one or holds commits of a tainted session, until the item is done. So close the network before the company's first turns;
+- for an agent whose session or lab carries a mark, or whose item does or holds commits of a tainted session. Another unfinished item that the agent works on, is assigned or reviews counts like its own, until it is done. So close the network before the company's first turns;
 - on the Workspace and Full profiles, for turns through the model gateway, and on a Mac with managed Claude settings;
 - for a turn that has a host all the same, by a grant or from an extension you installed. That turn is tainted from its start. A review or audit turn gets no granted host and no taint by the grant.
+
+**The way back for a marked agent.** Clearing its lab alone does not help: its tainted session marks the lab again. Once its marked items are done, this order works:
+
+```text
+brahma say <company> @<handle> "Ask me one question with request_from_owner, and do nothing else."
+brahma pause <company> <handle>              while that turn runs: the agent rests after it
+brahma lab clear-taint <company> <handle>    when the turn is over, after a look at the lab
+brahma wake <company> <handle>
+```
+
+Brahma refuses a tainted session the question, and that is what makes the agent's next session a fresh one. If the agent runs commands before its lab is cleared, the new session is tainted too: begin again. If the question reaches you, the session was not tainted, and only the lab needs clearing.
 
 A turn there has no WebFetch and no WebSearch, unless you grant it a web domain. Everything else that taints a session does so in a closed company too: other MCP servers, third-party extensions, `EXTERNAL` resources, tainted pages and facts.
 

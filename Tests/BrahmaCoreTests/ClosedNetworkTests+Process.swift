@@ -9,7 +9,8 @@ import Foundation
     @Test func closeAndOpen() throws {
         let h = try CLIGateHome()
         func closed() throws -> Bool { try #require(try h.store.company(id: h.company.id)).networkClosed }
-        #expect(try h.run(["network", "acme"]).stdout.contains("Network: open"))
+        // The network stands right under the company's name.
+        #expect(try h.run(["network", "acme"]).stdout.hasPrefix("Acme\nNetwork: open\n"))
         var r = try h.run(["network", "acme", "close"])
         #expect(try r.status == 0 && r.stdout.contains("Network: closed.") && r.stdout.contains("brahma network <company> open") && closed(), "\(r)")
         #expect(!r.stdout.contains("registry.npmjs.org") && !r.stdout.contains("Grants that still open a host"))
@@ -17,6 +18,7 @@ import Foundation
         #expect(!r.stdout.contains("are not closed"))
         #expect(try h.run(["company", "profile", "acme", "workspace", "--role", "engineer"]).status == 0)
         r = try h.run(["network", "acme"])
+        #expect(r.stdout.hasPrefix("Acme\nNetwork: closed."), "\(r)")
         #expect(r.stdout.contains("\nTurns on Workspace or Full are not closed.\n") && r.stdout.contains("engineer: workspace"), "\(r)")
         // The grants that still open a host are named.
         _ = try CompanyTools(store: h.store, companyId: h.company.id, agentId: h.agent.id)

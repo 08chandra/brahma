@@ -93,7 +93,7 @@ brahma why <company>
 
 **Fix.** Decide first whether the denial is right. The sandbox denies the home folder, the data home, credentials, other companies' workspaces, `/Volumes`, writes outside the turn's own places, hosts off the allowlist and helper programs; [The sandbox](/docs/safety/sandbox/) lists them. If the agent needs the thing:
 
-- Everything outside, when `brahma network <company>` starts with `Network: closed`: you closed the company's network, and `brahma network <company> open` opens it again.
+- Everything outside, when `brahma network <company>` says `Network: closed` right under the company's name: you closed the company's network, and `brahma network <company> open` opens it again.
 - A host: `brahma network <company> add <domain>` (`--web` for a WebFetch domain), or approve the agent's request with `brahma access approve <company> A-<n> --scope once|item|agent|role|company --duration turn|sprint|always`. A grant takes effect from the agent's next turn.
 - A directory to read: approve the agent's `request_access` the same way.
 - A tool outside the toolchain's read-only places: `brahma network <company> toolchain add <path>`.

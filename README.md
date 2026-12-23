@@ -589,8 +589,10 @@ WebSearch, and its commands neither listen on this Mac nor connect to what liste
 longer taints a session: `npm test`, `node -e` or several git commands in one line have no host to bring anything in from, so an
 engineer and a reviewer run the tests and go on. What to know:
 
-- Close it before the company's first turns. An agent whose lab is marked, or whose item is marked or holds commits of a tainted
-  session, keeps the strict rule for commands until you clear the lab mark (`brahma lab clear-taint`) or the item is done.
+- Close it before the company's first turns. An agent keeps the strict rule for commands while its session or its lab is
+  marked, or while its item, or another unfinished item that it works on, is assigned or reviews, is marked or holds commits of
+  a tainted session. An item counts until it is done. For the other two, clearing the lab alone does not help: the tainted
+  session marks it again. "The way back for a marked agent" below gives the order that works.
 - It holds for the Sandboxed profile, on a Claude subscription. Turns on Workspace or Full, turns through the model gateway and
   turns on a Mac with managed Claude settings keep the strict rule. Turns on Workspace or Full are not closed at all, and
   `brahma network <company>` says so when the company or one of its roles is on such a profile.
@@ -604,6 +606,19 @@ engineer and a reviewer run the tests and go on. What to know:
 - Closing covers hosts and what listens on this Mac. The temp folders a sandboxed turn shares with other programs stay readable.
 - A turn that runs while you close or open the network keeps what it started with. For the sandbox check a closed network is a
   case of its own: the first turn after closing waits until the check has passed for it, and Brahma runs the check by itself.
+
+The way back for a marked agent, once its marked items are done:
+
+```
+brahma say <company> @<handle> "Ask me one question with request_from_owner, and do nothing else."
+brahma pause <company> <handle>              while that turn runs: the agent rests after it
+brahma lab clear-taint <company> <handle>    when the turn is over, after a look at the lab
+brahma wake <company> <handle>
+```
+
+Brahma refuses a tainted session the question, and that is what makes the agent's next session a fresh one. If the agent runs
+commands before its lab is cleared, the new session is tainted too: begin again. If the question reaches you, the session was
+not tainted, and only the lab needs clearing.
 
 **Sandbox checks.** `brahma doctor` reports `sandbox-backend`, `sandbox-canary-local`, `sandbox-canary`,
 `sandbox-helpers`, `sandbox-rules` (deny rules no probe tests, warn-only) and `claude-build` (the claude build the canary
@@ -689,8 +704,8 @@ owner, approve anything.
 Deciding which shell commands reach the network is done by a command classifier, and **the classifier is advisory**: it
 errs towards tainting, but it is not the wall. On the Sandboxed profile the network allowlist is the real wall: a command
 the classifier misses still reaches only the allowlisted hosts. In a company whose network is closed (`brahma network
-<company> close`) a sandboxed turn has no host unless you grant one, so its commands do not taint it, unless its agent's lab or
-its item is marked already.
+<company> close`) a sandboxed turn has no host unless you grant one, so its commands do not taint it, unless its agent or an
+unfinished item of that agent is marked already.
 
 **Lab marks.** Each agent has a lab, a scratch repository it builds extensions in. Once a tainted session has worked in a
 lab, the lab carries a sticky mark: every extension proposed from it goes to you and mounts as third-party. A tainted turn
