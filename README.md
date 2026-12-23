@@ -585,14 +585,16 @@ brahma network <company> toolchain add|rm <path>  an extra read-only toolchain p
 `sandbox-helpers`, `sandbox-rules` (deny rules no probe tests, warn-only) and `claude-build` (the claude build the canary
 last passed against the installed one). Before a sandboxed turn starts, its key must have passed the sandbox canary: the
 claude CLI build, the probe set (the built-in and generated probes, the canary profile's shape, your optional probe file),
-the turn's shape, the macOS version and the macOS build. The canary runs by itself: at engine start for the shape of each
-running sandboxed company (or the default shape), and again whenever a key changes (checked every 60 awake seconds: a
-claude or macOS update, an edited probe file), one run at a time, backing off after failures, never under your stop. You
-see nothing unless it fails: then agents in sandboxed companies wait and you get a sandbox-check alert naming the reason
-(a probe that got through, a leak, a refused probe file). Workspace and Full companies run. A run in which a probe got
+the settings your organization gives your claude, the turn's shape, the macOS version and the macOS build. The canary
+runs by itself: at engine start for the shape of each running sandboxed company (or the default shape), and again
+whenever a key changes (checked every 60 awake seconds: a claude or macOS update, an edited probe file, changed settings
+of your organization), one run at a time, backing off after failures, never under your stop. You see nothing unless it
+fails: then agents in sandboxed companies wait and you get a sandbox-check alert naming the reason (a probe that got
+through, a leak, a refused probe file). Workspace and Full companies run. A run in which a probe got
 through, or whose session had a tool, plugin or MCP server Brahma does not allow, also ends the earlier pass of its key, so
-sandboxed agents wait until it passes again; a run that proves nothing (no network, a probe did not run) is noted as
-failed and leaves the pass.
+sandboxed agents wait until it passes again; a run that proves nothing (claude ended early, a probe did not run) is noted as
+failed and leaves the pass. Under some rules of an administrator or an organization the canary cannot run, and sandboxed
+companies stay paused: see [The sandbox canary](site/src/content/docs/docs/safety/canary.md).
 
 **Hold claude updates.** `brahma settings claude-updates hold` (or "Hold claude updates for agents" in the menu bar
 menu) makes every `claude` Brahma starts carry `DISABLE_AUTOUPDATER=1`, so Brahma's agents never update the CLI under

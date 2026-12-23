@@ -49,7 +49,7 @@ The sandbox-check alert appears as an engine alert in the company, quoting the f
 - **The model-free layer does not vouch for agent turns.** It vouches for Brahma's own Seatbelt profile, the one around checks and previews. Only the second layer vouches for the turn's sandbox.
 - **It does not build fan-out shapes.** An Ultra (workflow) turn's shape is not built, so the canary reports `not run` for it.
 - **A pass is for one key.** A new `claude` build, a changed probe file or a different turn shape needs a new pass.
-- **A pass ends when a probe gets through.** If a later run of the same key reaches something it must not, or its session has a tool, plugin or MCP server Brahma does not allow, sandboxed agents wait until that key passes again. A run that proves nothing, because there was no network or a probe did not run, is noted as failed and leaves the earlier pass.
+- **A pass ends when a probe gets through.** If a later run of the same key reaches something it must not, or its session has a tool, plugin or MCP server Brahma does not allow, sandboxed agents wait until that key passes again. A run that proves nothing, because the `claude` CLI ended early or a probe did not run, is noted as failed and leaves the earlier pass.
 - **It does not gate Workspace or Full companies.** They run whether or not the canary has passed.
 - **Helper probes are warn-only.** A `# helper` line that succeeds shows under `sandbox-helpers` as a warning and does not block.
 - **It does not test your login or a model.** Brahma answers its turns itself. Whether your login or your provider's key works shows in the short test turn of [`brahma doctor`](/docs/cli/doctor/) and in your agents' turns.

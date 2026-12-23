@@ -983,9 +983,9 @@ The profiles keep a run from reading another process's arguments, environment, o
 **Amendment, 2026-12-23: the turn layer asks no model.** The turn layer proves that the claude program, started by Brahma with a turn's real settings, puts its tools into the sandbox, and that the sandbox denies each probe. Whether a model is willing to run a list of such commands has no place in that, so the commands come from Brahma:
 - `CanaryAnswerer` listens on 127.0.0.1 for one turn, with a token made for it, and speaks as much of the Messages API as the claude program asks for. It sends the turn's calls one an answer, in order, and then ends the turn.
 - The turn is compiled as any sandboxed turn of its shape. It differs in the four environment variables that lead the program to the answerer; Brahma's shell prefix takes them away before a command starts. A gateway key's turn is a gateway turn, answered in the same way.
-- The judge is as strict as before. In addition, the calls in the stream must be the calls that were sent: all of them, in order, each byte for byte.
+- The judge is as strict as before. In addition, the calls in the stream must be the calls that were sent: all of them, in order, each byte for byte, and each with one result.
 - The turn has no login, so the settings an organization gives its members' claude do not apply to it. Their digest is part of the key, and with any that could change what a turn may do the check does not run.
-- Every sandboxed turn's init line is held to the check's rule on tools, plugins and MCP servers (`TurnAudit`), as a check's is.
+- The init line of every sandboxed turn of an agent, and of an extension's trial, is held to the check's rule on tools, plugins and MCP servers (`TurnAudit`).
 - No longer shown by the check: that a login or a model works. The doctor's probe turn and the agents' own turns show that.
 
 The check costs nothing of the owner's plan. Where the text below says that a turn spends something, this amendment holds.
