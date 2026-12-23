@@ -1,0 +1,84 @@
+# Release notes: a closed network (draft)
+
+## What changes for you
+
+- **You can close a company's network.** That is for a project that needs nothing from outside while it is built. The company's
+  agents on the Sandboxed profile, its checks and its previews then reach no host, unless you grant one.
+- **Running the tests no longer holds an agent up there.** Brahma cannot tell from a command such as `npm test`, `node -e` or
+  several git commands in one line what it brings in. In an open company it therefore counts the session as one that read outside
+  content: until its next fresh session the agent can propose nothing to you, and a reviewer who ran the tests cannot give the
+  verdict. In a closed company these commands have no host to bring anything in from, so they no longer count. An engineer and a
+  reviewer run the tests and go on.
+- **Nothing changes until you close one.** Every company you have stays open with this update, and so is each new one.
+
+## How to close and open
+
+- **Close:** `brahma network <company> close`, or the switch at the top of **Network** in **Settings › Company**. Do it before the
+  company's first turns.
+- **Look:** `brahma network <company>` starts with `Network: closed` or `Network: open`. For a closed company it also names the
+  grants that still open a host, and says when turns on Workspace or Full are not closed.
+- **Open again:** `brahma network <company> open`, or the same switch. The company gets back the hosts and the local setting it had.
+
+A turn that is running keeps the network it started with. A running preview is started again when you close. The first turn after
+closing waits until the sandbox check has passed for a closed network. Brahma runs that check by itself, and you can start it with
+`brahma canary run`.
+
+## What an agent can no longer do in it
+
+- **Reach a host from its shell.** `npm install <package>`, or `git fetch` from a server, fails.
+- **Listen on this Mac, or connect to what listens on it.** A test that starts a server fails.
+- **Use WebFetch and WebSearch.** Its turns do not have them, unless you grant a web domain.
+
+A check, the build of a preview and the build of a release get no host from the company's lists either. One that has to download
+packages first, as `npm ci` mostly does, fails. The agent can still ask you for access, and all its work on files, in git and with
+its team goes on as before.
+
+## What marks a session, and what no longer does
+
+A marked session is one that counts as having read outside content. In a closed company a command in the sandbox's shell no longer
+marks it, whatever the command is. This still does:
+
+- a call of WebFetch or WebSearch, also one that is refused;
+- another MCP server, or a third-party extension;
+- a message, a page or an item that comes from a marked session, and a resource that came from outside (`EXTERNAL`);
+- a host that you granted the agent, or that an extension you installed declares: that turn is marked from its start.
+
+Commands count as in an open company:
+
+- when the agent's session or its lab is marked already, or its item is marked or holds commits of a marked session. The mark of a
+  lab stays until you clear it with `brahma lab clear-taint`;
+- on the Workspace and Full profiles, in turns on a provider key, and on a Mac with managed settings for Claude Code;
+- when a command asks to run outside the sandbox.
+
+## Known limits
+
+- **Closing later takes no mark away.** A lab that was marked while the company was open stays marked until you clear it, and an item
+  until it is done. For their agents commands count as before until then. So close the network before the first turns.
+- **Only Sandboxed is closed.** Turns on Workspace or Full reach what your account reaches, and so do the checks and previews of a
+  company on Full.
+- **A grant opens the network again for that agent's turns.** A review and an audit get no granted host. But a reviewer who runs the
+  tests of an item from a marked session cannot give the verdict; one who only reads it can. If nothing is to be marked, grant no
+  host. A web domain you grant gives the turn WebFetch and WebSearch back. A lasting grant of a host also counts for a web or
+  backend preview that the agent set up.
+- **An iOS preview** you approved runs its app in the Simulator, outside the sandbox. That app keeps its network.
+- **Shared temp folders.** Closing covers hosts and what listens on this Mac. The temp folders that a sandboxed turn shares with
+  other programs stay readable.
+- **What is not closed at all.** Claude Code itself still talks to Claude: without that there is no turn. And Brahma still does
+  what you set up or approve, such as pushing a branch for a pull request, or a deploy.
+- **npm** asks its registry about updates by itself. The refusal can show as an extra note after `npm init` or `npm test`, and does
+  no harm.
+- **Going back to an older version.** This update changes Brahma's data, and an older Brahma does not open it. The way back is
+  [the one of the last release](engine-service.md#known-limits). An older Brahma knows no closed network: every company is open
+  there.
+- **Not yet seen by us:** the sandbox check with the real Claude Code for a closed company, and the switch in the app's window.
+
+## Tests
+
+The whole test suite was run once with this update, some 7,200 tests. Left out were the few that use the real Keychain, the
+clipboard, the login services or a window, and some tests of the sandbox check and of the checks' own sandbox. Three tests did not
+pass. Two of them fail because of the separate test home and settings that we use. The third is a test that the sandbox refuses a
+connection: the same connection without the sandbox, made for comparison, failed once. It then passed six times out of six.
+
+An engineer and a reviewer of a closed company were also run with the real Claude Code and scripted answers. The engineer wrote a
+small module, ran its tests, committed and handed in. The reviewer ran the tests and approved. Neither session was marked. The
+commands in between that tried a host, or a program that listens on this Mac, were refused.

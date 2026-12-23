@@ -592,16 +592,18 @@ engineer and a reviewer run the tests and go on. What to know:
 - Close it before the company's first turns. An agent whose lab is marked, or whose item is marked or holds commits of a tainted
   session, keeps the strict rule for commands until you clear the lab mark (`brahma lab clear-taint`) or the item is done.
 - It holds for the Sandboxed profile, on a Claude subscription. Turns on Workspace or Full, turns through the model gateway and
-  turns on a Mac with managed Claude settings keep the strict rule.
+  turns on a Mac with managed Claude settings keep the strict rule. Turns on Workspace or Full are not closed at all, and
+  `brahma network <company>` says so when the company or one of its roles is on such a profile.
 - Other MCP servers and third-party extensions taint a session as before.
 - What needs a host fails: `npm install <package>`, `git fetch`. So does a test that starts a server on this Mac.
 - A host you grant an agent (`brahma access approve`), or one an extension you installed declares, still opens for its turn;
   that turn is then tainted from its start. A web domain you grant also gives the turn WebFetch and WebSearch back. A review or
   audit turn gets no granted host and no taint by the grant. A check gets no granted host either; a preview gets those that a
   lasting grant gives the agent who set it up. `brahma network <company>` names the grants.
+- An iOS preview you approved runs its app in the Simulator, outside the sandbox: that app keeps its network.
 - Closing covers hosts and what listens on this Mac. The temp folders a sandboxed turn shares with other programs stay readable.
-- A turn that runs while you close or open the network keeps what it started with. The first turn after a change waits for the
-  sandbox check, which runs again for the new settings.
+- A turn that runs while you close or open the network keeps what it started with. For the sandbox check a closed network is a
+  case of its own: the first turn after closing waits until the check has passed for it, and Brahma runs the check by itself.
 
 **Sandbox checks.** `brahma doctor` reports `sandbox-backend`, `sandbox-canary-local`, `sandbox-canary`,
 `sandbox-helpers`, `sandbox-rules` (deny rules no probe tests, warn-only) and `claude-build` (the claude build the canary
