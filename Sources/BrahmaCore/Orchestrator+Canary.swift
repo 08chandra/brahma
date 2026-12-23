@@ -28,6 +28,18 @@ public struct SandboxCanaryGate: Sendable {
     }
 }
 
+extension SandboxCanary {
+    /// The canary on the owner's Mac, as the engine, `brahma canary run` and `brahma doctor` make it: with the Store's sandbox and
+    /// baseline, and the Store's redactor, without which none of them could say what the CLI wrote.
+    package static func owners(store: Store, paths: BrahmaPaths, environment: SandboxEnvironment? = nil, sandbox: (any SandboxedRunner)? = nil,
+                               hookExecutable: String, holdClaudeUpdates: @escaping @Sendable () -> Bool) -> SandboxCanary {
+        SandboxCanary(environment: environment ?? SandboxEnvironment.engine(paths: paths),
+                      sandbox: sandbox ?? Orchestrator.ownerSandboxRunner(store: store, paths: paths), hookExecutable: hookExecutable,
+                      baseline: Orchestrator.ownerSandboxBaseline(store: store, paths: paths), cleanup: .live,
+                      holdClaudeUpdates: holdClaudeUpdates, redact: { store.redactedForDisplay($0, cutAtStart: $1) })
+    }
+}
+
 /// A sandboxed turn that did not start because no canary passed for its key: nothing ran, the agent is ready again.
 struct SandboxNotVerified: Error, CustomStringConvertible {
     var key: SandboxCanaryKey

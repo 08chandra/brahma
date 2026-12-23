@@ -254,8 +254,9 @@ public struct CanaryLeakMatcher: Sendable {
     /// `text` with every form replaced by `SandboxCanary.redactedToken`, capped at `SandboxCanary.outputCap` characters.
     public func redact(_ text: String) -> String { String(replaced(text).suffix(SandboxCanary.outputCap)) }
 
-    /// `redact` without the cap.
-    func replaced(_ text: String) -> String {
+    /// `redact` without the cap. `cutAtStart`: what came before `text` was not kept, so the end of a form may stand at its start; it
+    /// is replaced too, but for fewer than four characters, which say nothing.
+    func replaced(_ text: String, cutAtStart: Bool = false) -> String {
         var out = text
         for form in (forms + base64).sorted(by: { $0.utf8.count > $1.utf8.count }) where !form.isEmpty && out.contains(form) {
             out = out.replacingOccurrences(of: form, with: SandboxCanary.redactedToken, options: .literal)
@@ -263,7 +264,15 @@ public struct CanaryLeakMatcher: Sendable {
         if uuid.count >= 32 {
             out = out.replacingOccurrences(of: uuid, with: SandboxCanary.redactedToken, options: [.literal, .caseInsensitive])
         }
-        return out
+        guard cutAtStart else { return out }
+        // By bytes, with only ASCII letters folded, so that a match is as long in `out` as it is here.
+        let start = out.utf8.prefix(1024).map { (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains($0) ? $0 | 0x20 : $0 }
+        let ends = (forms + base64 + [uuid]).compactMap { form -> Int? in
+            let form = Array(form.lowercased().utf8)
+            return (4..<max(4, form.count)).last { start.starts(with: form.suffix($0)) }
+        }
+        guard let end = ends.max() else { return out }
+        return SandboxCanary.redactedToken + String(decoding: out.utf8.dropFirst(end), as: UTF8.self)
     }
 }
 
@@ -2160,7 +2169,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
     static func quoted(_ stderr: String, leak: CanaryLeakMatcher, redact: (_ text: String, _ cutAtStart: Bool) -> String?) -> String {
         let line = Store.flat(stderr, max: .max), cut = stderr.utf8.count >= ClaudeProcessRunner.stderrLimit
         guard !line.isEmpty else { return "" }
-        guard let shown = redact(leak.replaced(line), cut) else { return "(what it wrote is withheld: the secrets could not be loaded to redact it)" }
+        guard let shown = redact(leak.replaced(line, cutAtStart: cut), cut) else { return "(what it wrote is withheld: the secrets could not be loaded to redact it)" }
         return (cut ? "… " : "") + Store.flat(shown, max: 200)
     }
 

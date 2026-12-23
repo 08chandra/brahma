@@ -65,9 +65,7 @@ struct CanaryGroup: ParsableCommand {
             let hook = Bundle.main.executablePath ?? CommandLine.arguments[0]
             let claude = try ExtLint.claudePath() ?? "claude"
             let held = store.holdClaudeUpdatesForSpawn()
-            let canary = SandboxCanary(environment: SandboxEnvironment.engine(paths: paths), sandbox: Orchestrator.ownerSandboxRunner(store: store, paths: paths),
-                                       hookExecutable: hook, baseline: Orchestrator.ownerSandboxBaseline(store: store, paths: paths),
-                                       cleanup: .live, holdClaudeUpdates: { held }, redact: { store.redactedForDisplay($0, cutAtStart: $1) })
+            let canary = SandboxCanary.owners(store: store, paths: paths, hookExecutable: hook, holdClaudeUpdates: { held })
             // The shapes the engine asks for (`SandboxCanary.shapes(of:)`, which the engine's automatic runs use too): each
             // running sandboxed company's standard work turn (its network), else the default one. Companies whose turns compile
             // to the same shape share one run.

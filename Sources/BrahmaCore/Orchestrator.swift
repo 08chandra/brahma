@@ -447,12 +447,8 @@ public actor Orchestrator {
         self.claudePath = claudePath
         // The real CLI is always gated; a fake runner only when the host asks for it.
         self.sandboxCanary = sandboxCanary ?? (runner is ClaudeProcessRunner
-            ? SandboxCanaryGate(canary: SandboxCanary(environment: sandboxEnvironment,
-                                                      sandbox: Orchestrator.ownerSandboxRunner(store: store, paths: paths),
-                                                      hookExecutable: mcpExecutable,
-                                                      baseline: Orchestrator.ownerSandboxBaseline(store: store, paths: paths),
-                                                      cleanup: .live, holdClaudeUpdates: { store.holdClaudeUpdatesForSpawn() },
-                                                      redact: { store.redactedForDisplay($0, cutAtStart: $1) }),
+            ? SandboxCanaryGate(canary: SandboxCanary.owners(store: store, paths: paths, environment: sandboxEnvironment, hookExecutable: mcpExecutable,
+                                                             holdClaudeUpdates: { store.holdClaudeUpdatesForSpawn() }),
                                 runner: runner, claudePath: claudePath)
             : nil)
         self.checkRunner = checkRunner

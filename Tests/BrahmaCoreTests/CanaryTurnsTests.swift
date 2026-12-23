@@ -166,9 +166,49 @@ import Foundation
         let cut = await detail(String((Self.value.dropFirst(20) + " kept words " + tail).prefix(ClaudeProcessRunner.stderrLimit)))
         #expect(!cut.contains(Self.value.suffix(12)) && cut.contains("kept words"), "\(cut)")
 
+        // The end of a planted token, as written, in small letters or encoded, where the kept part begins inside it. Fewer than four
+        // characters of one say nothing, and text that only looks a little like it stays.
+        let encoded = Data(p.token.utf8).base64EncodedString().replacingOccurrences(of: "=", with: "")
+        for (form, least) in [(p.token, 4), (p.token.lowercased(), 4), (encoded, 12)] {
+            for kept in [least, 13, 35, 36, 45, form.utf8.count - 1] {
+                let cut = await detail(String((form.suffix(kept) + " kept words " + tail).prefix(ClaudeProcessRunner.stderrLimit)))
+                #expect(!cut.contains(form.suffix(kept)) && cut.contains("[redacted canary token]") && cut.contains("kept words"), "\(kept) of \(form): \(cut)")
+            }
+        }
+        #expect(await detail(String((p.token.suffix(3) + " kept words " + tail).prefix(ClaudeProcessRunner.stderrLimit))).contains("result: … \(p.token.suffix(3)) kept words"))
+        #expect(await detail("\(p.token.suffix(12)) whole text").contains("result: \(p.token.suffix(12)) whole text"), "nothing was cut")
+
         // Values that are not loaded withhold all of it.
         let held = await detail("Error: \(Self.value)", locked)
         #expect(held.contains("(the CLI exited 1 without a result: (what it wrote is withheld: the secrets could not be loaded to redact it))"), "\(held)")
+    }
+
+    /// The whole run hands what the CLI wrote to the canary's own redactor, and the item quotes what comes back.
+    @Test func aWholeRunSaysWhatTheCLIWrote() async throws {
+        let w = try CanaryWorld(), store = try Self.store()
+        let runner = FakeTurnRunner()
+        runner.defaultScript = .init(events: [], error: TurnError.exitedWithoutResult(code: 1, stderrTail: "Error: no room for \(Self.value)\n"))
+        var canary = w.canary()
+        canary.redact = { store.redactedForDisplay($0, cutAtStart: $1) }
+        let item = try w.item(await w.run(canary, runner: runner), "sandbox-canary")
+        #expect(item.status == .fail && item.detail.contains("(the CLI exited 1 without a result: Error: no room for [redacted PAY_TOKEN])"), "\(item.detail)")
+    }
+
+    /// The canary that the engine makes for the real CLI has the Store's redactor, and so has the one of `brahma canary run` and of
+    /// `brahma doctor`, which are made in the same place.
+    @Test func theOwnersCanaryHasTheStoresRedactor() throws {
+        let store = try Self.store(), locked = try Self.store(loaded: false)
+        let paths = BrahmaPaths(home: try tempDir(), workspaces: try tempDir())
+        let long = Self.value.dropFirst(20) + " and \(Self.value)"
+        for (store, whole, cut) in [(store, "\(Self.value.dropFirst(20)) and [redacted PAY_TOKEN]", "[redacted PAY_TOKEN] and [redacted PAY_TOKEN]"), (locked, nil, nil)] {
+            let engine = Orchestrator(store: store, runner: ClaudeProcessRunner(claudePath: "/nonexistent/claude"), paths: paths, mcpExecutable: "/usr/local/bin/brahma")
+            let canaries = [engine.sandboxCanary?.canary as? SandboxCanary, SandboxCanary.owners(store: store, paths: paths, hookExecutable: "/usr/local/bin/brahma", holdClaudeUpdates: { false })]
+            for canary in canaries {
+                let redact = try #require(canary).redact
+                #expect(redact(String(long), false) == whole)
+                #expect(redact(String(long), true) == cut)
+            }
+        }
     }
 
     /// `brahma canary run` takes the owner's stored values out of an item too, and withholds it when it cannot.

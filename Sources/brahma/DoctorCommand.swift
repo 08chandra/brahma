@@ -38,10 +38,8 @@ struct Doctor: AsyncParsableCommand {
             report = await BrahmaCore.Doctor.run(claudePath: claude, runner: ClaudeProcessRunner(),
                                                  exec: BrahmaCore.Doctor.exec(holdClaudeUpdates: held),
                                                  hookExecutable: hook, sandbox: sandbox,
-                                                 canary: SandboxCanary(environment: SandboxEnvironment.engine(paths: paths), sandbox: sandbox, hookExecutable: hook,
-                                                                       baseline: Orchestrator.ownerSandboxBaseline(store: store, paths: paths),
-                                                                       cleanup: .live, holdClaudeUpdates: { held },
-                                                                       redact: { store.redactedForDisplay($0, cutAtStart: $1) }),
+                                                 canary: SandboxCanary.owners(store: store, paths: paths, sandbox: sandbox, hookExecutable: hook,
+                                                                              holdClaudeUpdates: { held }),
                                                  canaryPaths: paths, holdClaudeUpdates: held)
         } else {
             // The frozen version line stays as it was (CLI output is additive only); why claude was not found is a line of its
