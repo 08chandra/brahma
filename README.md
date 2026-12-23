@@ -577,10 +577,10 @@ brahma network <company> close|open               close the whole network, or op
 ```
 
 **A closed network.** A project that needs nothing from outside while it is built can have its network closed. In a closed
-company a sandboxed turn, an engine-run check and a preview reach no host at all. A turn has no WebFetch and no WebSearch, and its
-commands neither listen on this Mac nor connect to what listens on it. In return, ordinary work in the shell no longer taints a
-session: `npm test`, `node -e` or several git commands in one line have no host to bring anything in from, so an engineer and a
-reviewer run the tests and go on. What to know:
+company a sandboxed turn, an engine-run check and a preview reach no host, unless you grant one. A turn has no WebFetch and no
+WebSearch, and its commands neither listen on this Mac nor connect to what listens on it. In return, ordinary work in the shell no
+longer taints a session: `npm test`, `node -e` or several git commands in one line have no host to bring anything in from, so an
+engineer and a reviewer run the tests and go on. What to know:
 
 - Close it before the company's first turns. An agent whose lab is marked, or whose item is marked or holds commits of a tainted
   session, keeps the strict rule for commands until you clear the lab mark (`brahma lab clear-taint`) or the item is done.
@@ -589,9 +589,9 @@ reviewer run the tests and go on. What to know:
 - Other MCP servers and third-party extensions taint a session as before.
 - What needs a host fails: `npm install <package>`, `git fetch`. So does a test that starts a server on this Mac.
 - A host you grant an agent (`brahma access approve`), or one an extension you installed declares, still opens for its turn;
-  that turn is then tainted from its start. A review or audit turn gets no granted host and no taint by the grant. A check gets
-  no granted host either; a preview gets those that a lasting grant gives the agent who set it up. `brahma network <company>`
-  names the grants.
+  that turn is then tainted from its start. A web domain you grant also gives the turn WebFetch and WebSearch back. A review or
+  audit turn gets no granted host and no taint by the grant. A check gets no granted host either; a preview gets those that a
+  lasting grant gives the agent who set it up. `brahma network <company>` names the grants.
 - Closing covers hosts and what listens on this Mac. The temp folders a sandboxed turn shares with other programs stay readable.
 - A turn that runs while you close or open the network keeps what it started with. The first turn after a change waits for the
   sandbox check, which runs again for the new settings.

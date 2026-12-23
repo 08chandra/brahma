@@ -14,7 +14,7 @@ public final class SettingsModel {
     /// The switch that closes the whole network (`brahma network <company> close`).
     package static let networkClosedText: Shown = .engine("""
         Closed: sandboxed turns, checks and previews reach nothing on this Mac and no host but one you grant, whatever is listed below. \
-        WebFetch and WebSearch are off, and offline shell work does not mark a session
+        WebFetch and WebSearch are off unless you grant a web domain, and offline shell work does not mark a session
         """)
     /// The local binding switch: Claude Code's sandbox gives the second half with the first.
     public static let localBindingText: Shown = .engine("Agents may listen on this Mac (dev servers, test fixtures) and connect to programs that listen on it")
