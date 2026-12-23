@@ -74,6 +74,18 @@
   when git could not write one of the files it was not asked either: the work was saved, but nothing named the place. Brahma now
   asks first, and takes nothing out when it cannot ask. If you miss files from before, `git for-each-ref refs/brahma/quarantine/`
   in the company's folder lists all that was saved.
+- **Agents on Sandboxed could not commit.** With recent versions of Claude Code (seen from 2.1.352 on), git refused when such an
+  agent used `git add`, `git commit` or `git rebase` in its own working folder. No work was lost: Brahma itself commits what is in
+  that folder when the agent hands the work in or gives it back. But agents spent turns on an error that they could not solve. Now
+  they can commit, amend and rebase on their own branch.
+- **A half-made working folder counted as finished.** When the Mac lost power just as Brahma made an agent's working folder, the
+  files that were not there yet looked deleted, and Brahma's next commit on that branch could record that. Brahma now makes such a
+  folder anew. A lock that a stopped Brahma left on an item's git files no longer holds that item up either.
+- **The sandbox check could not pass with the current Claude Code,** so agents on Sandboxed waited. The check took some of Claude
+  Code's ordinary answers for failures, and three small parts that came with 2.1.355 for something foreign. It knows them now. If
+  a later Claude Code brings something that Brahma does not know, the check fails again until there is a Brahma that does.
+- **The doctor missed a tool that was not meant to be there.** `brahma doctor` said `the CLI lacks Skill` with every recent Claude
+  Code. The doctor's own test turn runs without that tool, as most turns do, and it no longer asks for it.
 - **Sandboxed tests and agents now keep a lookup cache of their own for command line tools,** and leave yours alone. The
   engine takes no answer from yours either, and no git or backup tool from your temporary folder. With Xcode, the first use of
   a tool in a test takes half a second to a second and a half longer. After the update, run `xcrun --kill-cache` once in Terminal.
@@ -100,6 +112,9 @@
 - **Files that git ignores in the main checkout,** such as `.env`. When main brings a file of the same name, that one replaces
   yours: as approved work lands, and as Brahma resets the checkout to main. Brahma keeps no copy of yours, so keep one outside
   that folder.
+- **Programs that listen on your Mac.** Agents on Sandboxed may start test servers, unless you turn that off. Claude Code then also
+  lets them connect to other programs that listen on this Mac; the setting did not say so before, and does now.
+  `brahma network <company> local off` turns both off.
 - **Two copies of Brahma.** When the login service names another copy of Brahma, is turned off, and no engine is running,
   opening this app starts this app's engine before you have answered which one to use. The copy of your data made before the
   update is the way back (see above).
@@ -119,4 +134,6 @@
 ## Tests
 
 The engine service's 250 tests were run ten times in a row, and all of them passed each time. Corrections followed in other parts of
-Brahma, none in the engine service's own code. On the final version the 250 tests were run again, and all of them passed.
+Brahma, among them the doctor, which the engine runs as it starts. After them the 250 tests were run again, in a home folder made for
+that run: 249 passed, and one cannot pass there, because it asks for the real home folder of the account. A sandboxed agent's turn
+was also run with the real Claude Code and scripted answers: the agent committed, amended and rebased its work, and handed it in.

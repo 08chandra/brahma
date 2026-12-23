@@ -542,8 +542,8 @@ Switching a company back to Sandboxed does not rule out a process an earlier Wor
   config, hooks, `info/` and `main` ref, are write-denied;
 - reach hosts outside its allowlist: Bash's network is limited by Claude Code's own sandbox network allowlist
   (`sandbox.network.allowedDomains`), set from the company's Bash list plus the agent's granted domains. Turns do not go
-  through Brahma's egress proxy. WebFetch has its own list. Anthropic's domains are never allowed. Listening on loopback
-  is off unless you turn it on;
+  through Brahma's egress proxy. WebFetch has its own list. Anthropic's domains are never allowed. Unless you turn it
+  off (`local off`), agents may also listen on this Mac, for test servers, and connect to programs that listen on it;
 - use helper programs that act outside the sandbox: the Keychain, the pasteboard, screen capture, `open` (LaunchServices),
   `osascript` (Apple events), accessibility, privacy (TCC) services, preference writes (cfprefsd) and disk mounting
   (DiskArbitration and `mount_*`).
@@ -736,6 +736,7 @@ next turn until it releases the item or the item is done. Every other secret is 
   xcrun's lookup cache in that folder is the exception: turns and checks can read it and not write it, and keep lookups of
   their own (with Xcode selected, the first use of a tool in a check takes half a second to a second and a half longer).
   After updating from an earlier version, run `xcrun --kill-cache` once to start a fresh one.
+- An agent's turn on an item writes into the git object store that the whole company shares, so keep backups on.
 - The Keychain asks once per secret after each rebuild or update. Choose Allow.
 - **The sandbox canary checks what its probes ask.** The built-in and generated probes run by themselves; a deny rule no probe can test is listed by `sandbox-rules`, never dropped.
   Ultra's V-9 gate is still pending.
