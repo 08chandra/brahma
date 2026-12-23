@@ -1274,7 +1274,7 @@ public struct GitWorkspace: Sendable {
                   try moveItemRef(key: key, from: nil, to: start, message: "branch: Created from \(Self.mainRef)") else { throw refuse("could not be created from main") }
         }
         let user = try main.run(["for-each-ref", "--format=%(worktreepath)", ref]).text
-        guard user.isEmpty else { throw refuse("is already used by the worktree at \(Self.shown(user))") }
+        guard user.isEmpty else { throw refuse("is already used by the worktree at '\(Self.shown(user))'") }
         guard SandboxPath.judgedKind(adminDir(key: key).path) == .missing else { throw refuse("has the record of an earlier checkout, .git/worktrees/\(key), which cannot be taken away") }
         // What `git worktree add` does, by the engine's own hand: the item's turn writes in the checkout's record too, so git writes
         // nothing there. (git finishes a checkout whose maker is stopped; here only the maker puts the index in place, hence the mark.)

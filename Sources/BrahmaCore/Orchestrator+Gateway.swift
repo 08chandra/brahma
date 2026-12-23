@@ -356,7 +356,7 @@ extension Orchestrator {
             what = "does not answer the turns of @\(agent.name)"
         }
         try store.alertOwnerWhilePending(companyId: company.id, reason: reason, text: "\(Store.flat(company.name, max: 100)): the provider \(provider) "
-                                         + "\(what). Brahma keeps trying, and holds nothing else for it. The last turn said: \(Store.flat(said, max: 200))", now: now)
+                                         + "\(what). Brahma keeps trying, and holds nothing else for it. The last turn said: \(Store.flat(try store.redact(said), max: 200))", now: now)
     }
 
     /// The turn's auth decided again for `newClass` (a re-selection after the decision changed the model's class): the new

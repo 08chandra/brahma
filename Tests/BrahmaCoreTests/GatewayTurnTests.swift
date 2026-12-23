@@ -288,6 +288,31 @@ import Glibc
         #expect(try alerts(c).allSatisfy { $0.status == .answered })
     }
 
+    /// The turn's words in that alert are shortened after a stored value is taken out of them, so no beginning of one stays.
+    @Test func aProvidersFailureIsToldWithoutAStoredValue() async throws {
+        let rig = try await Rig()
+        defer { Task { await rig.stop() } }
+        let (c, eng) = try rig.company(.apiKey)
+        let start = "Credit balance is too low ", value = "sk_test_crossing_the_cut_0123456789"
+        try rig.store.setSecret(companyId: c.id, name: "STRIPE_KEY", value: value, isTest: false, vault: rig.vault)
+        let said = start + String(repeating: "x", count: 180 - start.count) + " " + value
+        let failing = FakeTurnRunner.Script(make: { r in
+            [.initialized(sessionId: r.agent.sessionId, model: "m"),
+             .result(TurnResult(isError: true, subtype: "error_during_execution", text: said, costUSD: nil, apiErrorStatus: 400, sessionId: r.agent.sessionId))]
+        })
+        rig.world.fake.script("eng", failing, failing)
+        try rig.world.dm(c, eng)
+        for n in 1...2 {
+            await rig.world.orchestrator.tick()
+            _ = try await rig.launch(eng, count: n)
+            try await rig.settle()
+            rig.world.clock.advance(20)
+        }
+        let told = try rig.store.events(afterId: 0).filter { $0.companyId == c.id && $0.text.contains("The last turn said: \(start)") }
+        #expect(told.count == 1)
+        #expect(told.allSatisfy { !$0.text.contains(value.prefix(12)) }, "\(told.map(\.text))")
+    }
+
     /// Two refusals of the owner's own login in a row hold the engine, whatever a gateway turn did in between.
     @Test func aGatewayTurnSaysNothingAboutTheLogin() async throws {
         let rig = try await Rig()
