@@ -210,11 +210,17 @@ extension CompanyNetwork {
         "Your own domains and the local setting are kept for when you open it again (brahma network <company> open).",
     ]
 
+    /// The second line of a closed company whose own profile, or a role's, is not Sandboxed.
+    private static let notAllClosed = "Turns on Workspace or Full are not closed."
+
     /// The effective lists a company's sandboxed turns get, defaults marked `(default)` (`brahma network <co>`).
     public static func listing(company: Company) -> [String] {
         let scope = scope(company: company, grantDomains: [], grantWebDomains: [])
         let bashDefaults = Set(defaultRegistries), webDefaults = Set(defaultRegistries + defaultDocs)
         var lines = company.networkClosed ? closedNotes : ["Network: open"]
+        if company.networkClosed, ([company.permissionProfile] + company.roleProfiles.values).contains(where: { $0 != .sandboxed }) {
+            lines.insert(notAllClosed, at: 1)
+        }
         lines.append("Bash egress (sandboxed turns and checks):")
         lines += scope.allowedDomains.isEmpty ? ["  (none)"] : scope.allowedDomains.map { "  \($0)" + (bashDefaults.contains($0) ? " (default)" : "") }
         lines.append("WebFetch:")

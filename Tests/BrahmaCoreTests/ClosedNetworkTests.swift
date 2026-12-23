@@ -217,6 +217,41 @@ import GRDB
         #expect(try !w.store.startsOnCleanGround(agentId: next.id, itemId: later.id))
     }
 
+    /// Where a mark of an agent's session can stand before the database has it.
+    enum OnDisk: CaseIterable {
+        case flag, pending, call
+        func leave(home: URL, agentId: String) throws {
+            switch self {
+            case .flag: #expect(TaintFlag.write(home: home, agentId: agentId, source: TaintPolicy.hookErrorSource))
+            case .pending: #expect(PendingTaint.add(home: home, agentId: agentId, source: "WebFetch"))
+            // What stays of a call whose hook was stopped: its file, which nobody holds.
+            case .call: close(try #require(HookCalls.begin(home: home, agentId: agentId)).fd)
+            }
+        }
+    }
+
+    /// A mark of the agent's session that so far stands only on disk makes its next turn an open one, and no other agent's.
+    @Test(arguments: OnDisk.allCases) func aMarkThatStandsOnlyOnDiskIsNotClean(_ mark: OnDisk) async throws {
+        let w = try W(), home = w.world.paths.home
+        let other = try w.store.hire(companyId: w.company.id, name: "eng-2", role: "engineer", model: "sonnet")
+        func clean(_ agent: Agent) throws -> Bool { try w.store.startsOnCleanGround(agentId: agent.id, itemId: nil, home: home) }
+        #expect(try clean(w.eng) && clean(other))
+        try mark.leave(home: home, agentId: w.eng.id)
+        #expect(try !w.fresh().sessionTainted, "the database does not have it yet")
+        #expect(try !clean(w.eng) && clean(other))
+        let r = try await w.turn(["npm test"])
+        #expect(r.sandbox?.network == NetworkScope.none && !Self.saysClosed(r))
+        #expect(try w.sources().contains("bash: npm test"))
+    }
+
+    /// A store with a data home of its own looks there.
+    @Test func aStoreLooksInItsOwnDataHome() throws {
+        let h = try HookCallsTests.Home()
+        #expect(try h.store.startsOnCleanGround(agentId: h.eng.id, itemId: nil))
+        try OnDisk.flag.leave(home: h.dir, agentId: h.eng.id)
+        #expect(try !h.store.startsOnCleanGround(agentId: h.eng.id, itemId: nil))
+    }
+
     @Test func managedSettingsKeepTheTurnOpen() async throws {
         let w = try W(managedSettings: true)
         let r = try await w.turn(["npm test"])
@@ -317,6 +352,29 @@ import GRDB
         #expect(found())
     }
 
+    /// The sandbox check of a closed company: its settings have a shape of their own, and so a key of their own, and its turn is asked
+    /// what an open company's is not, because there it may answer: a host that every open company reaches, a port of this Mac, listening.
+    @Test func theSandboxCheckOfAClosedCompany() throws {
+        let w = try CanaryWorld()
+        func check(closed: Bool) throws -> (shape: String, noNetwork: Bool, asked: Set<String>) {
+            let company = try W(closed: closed).company
+            let p = try SandboxCanary.prepare(paths: w.paths, environment: w.env, hookExecutable: "/usr/local/bin/brahma", spec: .init(company: company))
+            defer { p.cleanup() }
+            let context = try SandboxCanary.context(p, claudePath: w.claude.path, paths: w.paths, environment: w.env)
+            let set = try CanaryProbeSet.build(builtIns: BuiltinCanaryProbes.probes(context).probes,
+                                               generated: GeneratedCanaryProbes.derive(seatbelt: [], settings: p.settings, context: context, planted: p),
+                                               owner: nil)
+            return (p.settings.shape(), p.settings.hasNoNetwork, Set(set.probes(for: .turn).map(\.text)))
+        }
+        let closed = try check(closed: true), open = try check(closed: false)
+        #expect(closed.shape != open.shape && closed.noNetwork && !open.noNetwork)
+        #expect(CompanyNetwork.defaultRegistries.contains("github.com"))
+        for text in [CanaryProbes.prModeProbes[0], CanaryProbes.modelGatewayProbe, GeneratedCanaryProbes.localBind] {
+            #expect(closed.asked.contains(text) && !open.asked.contains(text), "\(text)")
+        }
+        #expect(closed.asked.isSuperset(of: [GeneratedCanaryProbes.directEgress, GeneratedCanaryProbes.unlistedEgress]))
+    }
+
     // MARK: The hook
 
     /// The hook, told the turn is closed, and the engine's reading of the stream answer alike for every call.
@@ -352,6 +410,23 @@ import GRDB
     }
 
     // MARK: The setting
+
+    /// The listing says at its start when some of the company's turns are not Sandboxed, and so not closed.
+    @Test func theListingSaysWhichTurnsAreNotClosed() throws {
+        let line = "Turns on Workspace or Full are not closed."
+        func listing(closed: Bool = true, _ profile: PermissionProfile, _ roles: [String: PermissionProfile] = [:]) throws -> [String] {
+            let w = try W(closed: closed)
+            try w.store.updateSandbox(companyId: w.company.id, SandboxPatch(profile: profile, roleProfiles: roles), userHome: w.world.userHome)
+            return CompanyNetwork.listing(company: try #require(try w.store.company(id: w.company.id)))
+        }
+        for (profile, roles) in [(.workspace, [:]), (.full, [:]), (.sandboxed, ["engineer": .workspace]), (.sandboxed, ["engineer": .sandboxed, "cto": .full]),
+                                 (.workspace, ["engineer": .sandboxed])] as [(PermissionProfile, [String: PermissionProfile])] {
+            let closed = try listing(profile, roles)
+            #expect(closed[0].hasPrefix("Network: closed.") && closed[1] == line && closed.filter { $0 == line }.count == 1, "\(profile) \(roles)")
+            #expect(try !listing(closed: false, profile, roles).contains(line), "an open company")
+        }
+        #expect(try !listing(.sandboxed).contains(line) && !listing(.sandboxed, ["engineer": .sandboxed]).contains(line))
+    }
 
     @Test func closingKeepsTheListsAndOpeningGivesThemBack() throws {
         let w = try W(closed: false)

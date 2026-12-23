@@ -444,8 +444,11 @@ extension Store {
     /// Whether nothing a turn of the agent starts with was left by a session that read outside content: neither its session nor its lab
     /// is marked (`labTaint`: the company's and the machine's marks count), nor its item (`itemId`), nor another unfinished item whose
     /// worktree it reads (`liveReaderItemKeys`), and the branch of neither holds a commit such a session made (`reviewDiffTaint`: one
-    /// that cannot be read counts as holding one). Blocking (git).
-    package func startsOnCleanGround(agentId: String, itemId: String?) throws -> Bool {
+    /// that cannot be read counts as holding one). A mark of its session that so far stands only on disk counts too (`hasMarkOnDisk`);
+    /// `home`: the data home it is looked for in, else the store's. Blocking (git, files).
+    package func startsOnCleanGround(agentId: String, itemId: String?, home: URL? = nil) throws -> Bool {
+        // Before the database: a mark on its way there is written before its file goes.
+        if let home = home ?? dataHome, Self.hasMarkOnDisk(agentId: agentId, home: home) { return false }
         guard let agent = try agent(id: agentId), !agent.sessionTainted, try labTaint(agentId: agentId) == nil,
               let company = try company(id: agent.companyId) else { return false }
         let git = gitWorkspace(root: URL(fileURLWithPath: company.workspacePath, isDirectory: true), companyId: company.id)
@@ -458,6 +461,13 @@ extension Store {
             item.carriesTaint || (item.id == itemId || TaintFlag.exists(git.worktreePath(key: item.key)))
                 && reviewDiffTaint(companyId: company.id, itemKey: item.key, commit: nil) != nil
         }
+    }
+
+    /// Whether a mark of the agent's session stands on disk, where the post-tool hook leaves what it could not record: its flag file, a
+    /// source that waits to be recorded (`PendingTaint`), or a call it did not finish (`HookCalls`). An id that names no file counts.
+    private static func hasMarkOnDisk(agentId: String, home: URL) -> Bool {
+        guard let flag = TaintFlag.url(home: home, agentId: agentId), let pending = PendingTaint.url(home: home, agentId: agentId) else { return true }
+        return TaintFlag.exists(flag) || TaintFlag.exists(pending) || HookCalls.left(home: home, agentId: agentId)
     }
 
     // MARK: Import mark (Plan L Task 14)

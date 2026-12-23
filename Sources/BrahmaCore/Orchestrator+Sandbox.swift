@@ -155,10 +155,10 @@ extension Orchestrator {
     /// open, and they are judged by their text. Only on the subscription: a gateway turn is always open.
     nonisolated func isClosed(_ settings: ClaudeSettings, route: AuthRoute, agent: Agent, item: WorkItem?) async -> Bool {
         guard route == .subscription, settings.hasNoNetwork else { return false }
-        let (store, managed) = (self.store, sandboxEnvironment.hasManagedSettings)
+        let (store, home, managed) = (self.store, paths.home, sandboxEnvironment.hasManagedSettings)
         return await blocking.run {
             guard !managed() else { return false }
-            do { return try store.startsOnCleanGround(agentId: agent.id, itemId: item?.id) } catch { return false }
+            do { return try store.startsOnCleanGround(agentId: agent.id, itemId: item?.id, home: home) } catch { return false }
         }
     }
 

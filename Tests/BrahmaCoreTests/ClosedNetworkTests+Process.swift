@@ -13,6 +13,11 @@ import Foundation
         var r = try h.run(["network", "acme", "close"])
         #expect(try r.status == 0 && r.stdout.contains("Network: closed.") && r.stdout.contains("brahma network <company> open") && closed(), "\(r)")
         #expect(!r.stdout.contains("registry.npmjs.org") && !r.stdout.contains("Grants that still open a host"))
+        // One role is not Sandboxed: its turns are not closed, and the command says so.
+        #expect(!r.stdout.contains("are not closed"))
+        #expect(try h.run(["company", "profile", "acme", "workspace", "--role", "engineer"]).status == 0)
+        r = try h.run(["network", "acme"])
+        #expect(r.stdout.contains("\nTurns on Workspace or Full are not closed.\n") && r.stdout.contains("engineer: workspace"), "\(r)")
         // The grants that still open a host are named.
         _ = try CompanyTools(store: h.store, companyId: h.company.id, agentId: h.agent.id)
             .call(name: "request_access", arguments: ["kind": .string("network_domain"), "value": .string("api.example.com"), "reason": .string("I need it")])
