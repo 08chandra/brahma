@@ -182,8 +182,8 @@ extension PostToolHook {
 
     /// `brahma hook post-tool`: `handle` under a deadline, with the call's file standing from before its input is read until its
     /// result is recorded. At the deadline (`HookDeadline`) the hook-error flag takes its place; a hook the kernel ends leaves it.
-    package static func run(database: String, agentId: String, environment: [String: String], deadline: Double = PostToolHook.deadline,
-                           input: () -> Data) -> Outcome {
+    package static func run(database: String, agentId: String, environment: [String: String], closed: Bool = false,
+                           deadline: Double = PostToolHook.deadline, input: () -> Data) -> Outcome {
         guard TaintFlag.isSafeId(agentId) else { return .refused("--agent is not an agent id") }
         if let turnAgent = environment["BRAHMA_AGENT_ID"], turnAgent != agentId { return .refused("--agent does not match this turn's agent") }
         let home = URL(fileURLWithPath: database).deletingLastPathComponent()
@@ -197,7 +197,7 @@ extension PostToolHook {
             return recorded ? 0 : 1
         }) {
             attended(database: database, agentId: agentId, home: home, input: input, began: { state.call = $0 }) {
-                handle(stdin: $0, database: database, agentId: agentId, environment: environment)
+                handle(stdin: $0, database: database, agentId: agentId, environment: environment, closed: closed)
             }
         }
     }

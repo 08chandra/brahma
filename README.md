@@ -548,7 +548,8 @@ Switching a company back to Sandboxed does not rule out a process an earlier Wor
 - reach hosts outside its allowlist: Bash's network is limited by Claude Code's own sandbox network allowlist
   (`sandbox.network.allowedDomains`), set from the company's Bash list plus the agent's granted domains. Turns do not go
   through Brahma's egress proxy. WebFetch has its own list. Anthropic's domains are never allowed. Unless you turn it
-  off (`local off`), agents may also listen on this Mac, for test servers, and connect to programs that listen on it;
+  off (`local off`), agents may also listen on this Mac, for test servers, and connect to programs that listen on it.
+  `brahma network <company> close` takes all of this away;
 - use helper programs that act outside the sandbox: the pasteboard, screen capture, `open` (LaunchServices),
   `osascript` (Apple events), accessibility, privacy (TCC) services, preference writes (cfprefsd) and disk mounting
   (DiskArbitration and `mount_*`).
@@ -572,7 +573,24 @@ brahma network <company>                          the effective lists (defaults 
 brahma network <company> add|rm <domain> [--web]  a Bash egress domain (--web: a WebFetch domain)
 brahma network <company> local on|off             whether agents may listen on this Mac and connect to programs that listen on it
 brahma network <company> toolchain add|rm <path>  an extra read-only toolchain path
+brahma network <company> close|open               close the whole network, or open it again with the lists it had
 ```
+
+**A closed network.** A project that needs nothing from outside while it is built can have its network closed. In a closed
+company a sandboxed turn, an engine-run check and a preview reach no host at all, and a turn's commands neither listen on this
+Mac nor connect to what listens on it. In return, ordinary work in the shell no longer taints a session: `npm test`, `node -e` or
+several git commands in one line can bring nothing in, so an engineer and a reviewer run the tests and go on. What to know:
+
+- Close it before the company's first turns. An agent whose lab is marked, or whose item is, keeps the strict rule for commands
+  until you clear the lab mark (`brahma lab clear-taint`) or the item is done.
+- It holds for the Sandboxed profile, on a Claude subscription. Turns on Workspace or Full, turns through the model gateway and
+  turns on a Mac with managed Claude settings keep the strict rule.
+- WebFetch, WebSearch, other MCP servers and third-party extensions taint a session as before.
+- What needs a host fails: `npm install <package>`, `git fetch`. So does a test that starts a server on this Mac.
+- A host you grant an agent (`brahma access approve`), or one an extension you installed declares, still opens for its turn;
+  that turn is then tainted from its start.
+- A turn that runs while you close or open the network keeps what it started with. The first turn after a change waits for the
+  sandbox check, which runs again for the new settings.
 
 **Sandbox checks.** `brahma doctor` reports `sandbox-backend`, `sandbox-canary-local`, `sandbox-canary`,
 `sandbox-helpers`, `sandbox-rules` (deny rules no probe tests, warn-only) and `claude-build` (the claude build the canary
@@ -656,7 +674,9 @@ owner, approve anything.
 
 Deciding which shell commands reach the network is done by a command classifier, and **the classifier is advisory**: it
 errs towards tainting, but it is not the wall. On the Sandboxed profile the network allowlist is the real wall: a command
-the classifier misses still reaches only the allowlisted hosts.
+the classifier misses still reaches only the allowlisted hosts. In a company whose network is closed (`brahma network
+<company> close`) a sandboxed turn has no host at all, so its commands do not taint it, unless its agent's lab or its item is
+marked already.
 
 **Lab marks.** Each agent has a lab, a scratch repository it builds extensions in. Once a tainted session has worked in a
 lab, the lab carries a sticky mark: every extension proposed from it goes to you and mounts as third-party. A tainted turn

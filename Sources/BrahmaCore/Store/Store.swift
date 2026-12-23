@@ -434,6 +434,7 @@ public final class Store: Sendable {
                 kept.allowedDomains = stored.allowedDomains
                 kept.webDomains = stored.webDomains
                 kept.allowLocalBinding = stored.allowLocalBinding
+                kept.networkClosed = stored.networkClosed
                 kept.toolchainReadPaths = stored.toolchainReadPaths
                 kept.ultraShare = stored.ultraShare
                 // The smoke check and the red-main bug change only through `setSmokeCheck` and the engine's smoke runs.

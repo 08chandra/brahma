@@ -1854,7 +1854,8 @@ public actor Orchestrator {
                 let probe = TurnProfileCompiler.profile(for: try turnRequest(mcpConfigPath: Self.gateMCPPlaceholder))
                 var fanOut = Set(probe.tools ?? probe.allowedTools)
                 fanOut.insert("Workflow")
-                let preTainted = TaintPolicy.preTaint(tools: fanOut, network: sandboxed?.scope.network, hookVerified: await postToolGateVerified())
+                let closed = isClosed(probe.settings, route: authRoute, agent: agent, item: sandboxed?.item)
+                let preTainted = TaintPolicy.preTaint(tools: fanOut, closed: closed, hookVerified: await postToolGateVerified())
                 let flagged = TaintFlag.url(home: paths.home, agentId: agent.id).map(TaintFlag.exists) ?? true
                     || HookCalls.left(home: paths.home, agentId: agent.id)
                 let stored = ((try? store.agent(id: agent.id)) ?? nil)?.sessionTainted ?? true
@@ -1977,6 +1978,13 @@ public actor Orchestrator {
                 try await requireSandboxVerified(gate: gate, settings: compiled.settings, agent: agent, company: company,
                                                  launch: CanaryShape.launch(mode), auth: authRoute)
             }
+            // Whether the turn is closed is found here, once, from the settings it will run with: a change of the company's network
+            // while it runs changes neither them nor this. In a closed company a turn that has a network all the same is marked.
+            var closed = isClosed(compiled.settings, route: authRoute, agent: agent, item: sandboxed?.item)
+            if company.networkClosed, sandboxed != nil, !compiled.settings.hasNoNetwork {
+                try markTaintedOrFlag(agent: agent, source: TaintPolicy.closedCompanySource)
+                taintMarked = true
+            }
             // Plan L Task 14 (fix round 1, S1): every turn of an imported company the owner has not trusted (work, plan, review,
             // audit) reads the imported tree, so it is tainted at launch with the import's source, wherever it was scheduled from.
             if let imported = try store.importTaint(companyId: company.id) {
@@ -1989,7 +1997,7 @@ public actor Orchestrator {
             if compiled.settings.enableWorkflows == true { builtins.insert("Workflow") }
             if !builtins.isDisjoint(with: ["Task", "Agent", "Workflow"]) {
                 let verified = await postToolGateVerified()
-                if TaintPolicy.preTaint(tools: builtins, network: sandboxed?.scope.network, hookVerified: verified) {
+                if TaintPolicy.preTaint(tools: builtins, closed: closed, hookVerified: verified) {
                     try markTaintedOrFlag(agent: agent, source: TaintPolicy.preTaintSource)
                     taintMarked = true
                 }
@@ -2019,6 +2027,13 @@ public actor Orchestrator {
             }
             // Ruling 45: a tainted turn's grant loses every provider-side tool for good.
             if let g = gatewayTurn, taintMarked || agent.sessionTainted { engineGateway?.registry.markTainted(g.token) }
+            // A turn marked at its launch is an open one. The hook of a closed one is told so, in the request and the settings alike.
+            closed = closed && !taintMarked
+            if closed {
+                request.postToolHook = TaintPolicy.postToolHook(executable: mcpExecutable, database: paths.database.path, agentId: agent.id,
+                                                                closed: true)
+                compiled = TurnProfileCompiler.profile(for: request)
+            }
             let settingsText = try TurnProfileCompiler.settingsJSON(compiled)
             try await blocking.tryRun { try SettingsFile.write(settingsText, to: settingsFile) }
             // A review session is never recorded as the agent's own.
@@ -2096,7 +2111,7 @@ public actor Orchestrator {
                         // The backup taint path (Task 10): every tool call, the sub-agents' and workflow agents' included. Every
                         // source is recorded, not only the first (2d): a verdict's exemption depends on all of them.
                         let companyId = agent.companyId
-                        if let source = TaintPolicy.source(toolName: name, toolInput: input, publisher: { id in
+                        if let source = TaintPolicy.source(toolName: name, toolInput: input, closed: closed, publisher: { id in
                             (try? store.extensionPublisher(companyId: companyId, extId: id)) ?? nil
                         }), recordedSources.insert(source).inserted {
                             try markTaintedOrFlag(agent: agent, source: source)

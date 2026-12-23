@@ -914,6 +914,8 @@ import GRDB
         #expect(try !flagged(SandboxPatch(roleProfiles: [:])), "the role widened back")
         #expect(try flagged(SandboxPatch(allowLocalBinding: false)), "local binding withdrawn")
         #expect(try !flagged(SandboxPatch(allowLocalBinding: true)), "local binding given")
+        #expect(try flagged(.network(closed: true)), "the network closed")
+        #expect(try !flagged(.network(closed: false)), "the network opened")
         #expect(try !flagged(SandboxPatch(toolchainReadPaths: ["/opt/homebrew", "/opt/local"])), "toolchain read paths added")
         #expect(try flagged(SandboxPatch(toolchainReadPaths: ["/opt/homebrew"])), "a toolchain read path removed")
         // The profile: the running Full preview restarts, in the sandbox.

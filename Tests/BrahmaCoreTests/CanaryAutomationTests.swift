@@ -143,10 +143,12 @@ struct AutoWorld {
     }
 
     /// B14: at engine start the canary runs for the running sandboxed company's shape before any agent asks; the owner sees
-    /// nothing on a pass, and the agent's first turn launches without waiting.
-    @Test func automaticRunAtFirstLaunch() async throws {
+    /// nothing on a pass, and the agent's first turn launches without waiting. The same with the company's network closed, which is a
+    /// shape of its own.
+    @Test(arguments: [false, true]) func automaticRunAtFirstLaunch(closedNetwork: Bool) async throws {
         let w = try AutoWorld(passes: true)
         let company = try w.world.company("Vault", profile: .sandboxed)
+        if closedNetwork { try w.world.store.updateSandbox(companyId: company.id, .network(closed: true), userHome: w.world.userHome) }
         let eng = try w.world.hire(company, "eng-1", role: "engineer")
         try await w.start()
         #expect(w.canary.keys.count == 1, "exactly one canary for the company's shape, with no agent asking")

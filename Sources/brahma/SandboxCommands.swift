@@ -47,10 +47,11 @@ struct Network: ParsableCommand {
             brahma network <co> add|rm <domain> [--web]  Bash egress domain (--web: WebFetch domain)
             brahma network <co> local on|off             whether agents may listen on this Mac and connect to programs that listen on it
             brahma network <co> toolchain add|rm <path>  an extra read-only toolchain path (absolute or ~/...)
+            brahma network <co> close|open               close the network: no host and nothing on this Mac, and offline work marks no session
             """)
 
     @Argument var company: String
-    @Argument(help: "add|rm <domain>, local on|off, or toolchain add|rm <path>.") var words: [String] = []
+    @Argument(help: "add|rm <domain>, local on|off, toolchain add|rm <path>, close or open.") var words: [String] = []
     @Flag(help: "The WebFetch list instead of Bash egress.") var web = false
 
     enum Action: Equatable {
@@ -58,11 +59,14 @@ struct Network: ParsableCommand {
         case domain(SandboxListEdit)
         case local(Bool)
         case toolchain(SandboxListEdit)
+        case closed(Bool)
     }
 
     static func action(_ words: [String], web: Bool) throws -> Action {
         switch words.count {
         case 0: return .list
+        case 1 where words[0] == "close" && !web: return .closed(true)
+        case 1 where words[0] == "open" && !web: return .closed(false)
         case 2 where words[0] == "add": return .domain(.add(words[1]))
         case 2 where words[0] == "rm": return .domain(.remove(words[1]))
         case 2 where words[0] == "local" && !web:
@@ -79,7 +83,7 @@ struct Network: ParsableCommand {
             }
         default: break
         }
-        throw ValidationError("expected nothing, 'add|rm <domain>', 'local on|off' or 'toolchain add|rm <path>'"
+        throw ValidationError("expected nothing, 'add|rm <domain>', 'local on|off', 'toolchain add|rm <path>', 'close' or 'open'"
                               + (web ? " (--web goes only with add|rm)" : ""))
     }
 
@@ -98,6 +102,7 @@ struct Network: ParsableCommand {
             case .domain(let edit): try store.editSandbox(companyId: c.id) { try .domains(edit, web: web, company: $0) }
             case .local(let on): try store.updateSandbox(companyId: c.id, SandboxPatch(allowLocalBinding: on))
             case .toolchain(let edit): try store.editSandbox(companyId: c.id) { try .toolchain(edit, company: $0) }
+            case .closed(let closed): try store.updateSandbox(companyId: c.id, .network(closed: closed))
             }
         } catch {
             throw fail("\(error)")

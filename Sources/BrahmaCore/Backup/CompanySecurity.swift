@@ -55,6 +55,7 @@ public enum CompanySecurity {
         allowList("allowedDomains", \.allowedDomains, "network domains"),
         allowList("webDomains", \.webDomains, "web domains"),
         ordered("allowLocalBinding", \.allowLocalBinding, "local listening", rank: { $0 ? 1 : 0 }, show: { $0 ? "allowed" : "off" }),
+        ordered("networkClosed", \.networkClosed, "network", rank: { $0 ? 0 : 1 }, show: { $0 ? "closed" : "open" }),
         // Merging.
         ordered("autoMergeSmall", \.autoMergeSmall, "auto-merge", rank: { $0 ? 1 : 0 }, show: { $0 ? "on" : "off" }),
         // Landing (Plan X8): `local` keeps every commit on this machine; `pr` pushes to GitHub, and engine-merge lets the engine

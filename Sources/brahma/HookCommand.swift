@@ -41,12 +41,13 @@ struct HookGroup: ParsableCommand {
 
         @Option(help: "Path to the SQLite database.") var db: String
         @Option(help: "The turn's agent id.") var agent: String
+        @Flag(help: "The turn has no network: its shell commands bring nothing in from outside.") var closed = false
 
         func run() throws {
             // Ruling C6-3: a turn's hook is an agent process before anything opens a Store.
             OwnerPrincipal.enterAgentProcess()
             signal(SIGPIPE, SIG_IGN)
-            let outcome = PostToolHook.run(database: db, agentId: agent, environment: ProcessInfo.processInfo.environment) {
+            let outcome = PostToolHook.run(database: db, agentId: agent, environment: ProcessInfo.processInfo.environment, closed: closed) {
                 FileHandle.standardInput.readDataToEndOfFile()
             }
             switch outcome {

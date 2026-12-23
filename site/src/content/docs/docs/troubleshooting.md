@@ -86,13 +86,14 @@ If the prompt is for the owner key (service `dev.brahma.owner`) rather than a se
 
 ```text
 brahma doctor                 sandbox-backend, sandbox-canary-local, sandbox-canary, sandbox-helpers
-brahma network <company>      the effective Bash and WebFetch lists, loopback, toolchain paths
+brahma network <company>      open or closed, the effective Bash and WebFetch lists, loopback, toolchain paths
 brahma access <company>       open access requests
 brahma why <company>
 ```
 
 **Fix.** Decide first whether the denial is right. The sandbox denies the home folder, the data home, credentials, other companies' workspaces, `/Volumes`, writes outside the turn's own places, hosts off the allowlist and helper programs; [The sandbox](/docs/safety/sandbox/) lists them. If the agent needs the thing:
 
+- Everything outside, when `brahma network <company>` starts with `Network: closed`: you closed the company's network, and `brahma network <company> open` opens it again.
 - A host: `brahma network <company> add <domain>` (`--web` for a WebFetch domain), or approve the agent's request with `brahma access approve <company> A-<n> --scope once|item|agent|role|company --duration turn|sprint|always`. A grant takes effect from the agent's next turn.
 - A directory to read: approve the agent's `request_access` the same way.
 - A tool outside the toolchain's read-only places: `brahma network <company> toolchain add <path>`.

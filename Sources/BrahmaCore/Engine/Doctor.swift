@@ -76,6 +76,15 @@ public enum Doctor {
         [managedPreferencesPath, "/Library/Managed Preferences/\(user)/com.anthropic.claudecode.plist"]
     }
 
+    /// Whether this Mac has managed settings anywhere claude reads them: the file, its drop-in folder, the MDM profiles, and what an
+    /// organization's server sent, kept in claude's own folder. One that may be there counts, readable or not.
+    package static func hasManagedSettings(path: String = managedSettingsPath, preferences: [String] = managedPreferencePaths(),
+                                           configDir: URL = TranscriptSource.fromEnvironment().configDir) -> Bool {
+        let file = URL(fileURLWithPath: path, isDirectory: false)
+        return ([file, file.deletingLastPathComponent().appending(path: "managed-settings.d"), configDir.appending(path: "remote-settings.json")]
+            + preferences.map { URL(fileURLWithPath: $0, isDirectory: false) }).contains(where: TaintFlag.exists)
+    }
+
     /// Runs an executable with arguments and returns its stdout, or nil when it cannot run; throws `ExecTimedOut` when it hangs. Injected by tests.
     public typealias Exec = @Sendable (_ executable: String, _ arguments: [String]) async throws -> String?
 

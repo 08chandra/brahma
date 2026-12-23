@@ -28,17 +28,17 @@ import GRDB
         let store = try Store.inMemory()
         var strict = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: try tempDir())
         strict.autonomy = .everything; strict.permissionProfile = .sandboxed; strict.roleProfiles = ["engineer": .sandboxed]
-        strict.allowLocalBinding = false; strict.autoMergeSmall = false; strict.status = .paused
+        strict.allowLocalBinding = false; strict.networkClosed = true; strict.autoMergeSmall = false; strict.status = .paused
         strict.allowedDomains = ["a.example.com"]; strict.webDomains = []; strict.toolchainReadPaths = []
         var loose = strict
         loose.autonomy = .auto; loose.permissionProfile = .full; loose.roleProfiles = ["engineer": .full, "designer": .workspace]
-        loose.allowLocalBinding = true; loose.autoMergeSmall = true; loose.status = .running
+        loose.allowLocalBinding = true; loose.networkClosed = false; loose.autoMergeSmall = true; loose.status = .running
         loose.allowedDomains = ["a.example.com", "b.example.com"]; loose.webDomains = ["docs.example.com"]; loose.toolchainReadPaths = ["~/sdk"]
         for (live, restored) in [(strict, loose), (loose, strict)] {
             let (merged, _) = CompanySecurity.stricter(live: live, restored: restored)
             #expect(merged.autonomy == .everything); #expect(merged.permissionProfile == .sandboxed)
             #expect(merged.profile(forRole: "engineer") == .sandboxed); #expect(merged.profile(forRole: "designer") == .sandboxed)
-            #expect(!merged.allowLocalBinding); #expect(!merged.autoMergeSmall); #expect(merged.status == .paused)
+            #expect(!merged.allowLocalBinding && merged.networkClosed); #expect(!merged.autoMergeSmall); #expect(merged.status == .paused)
             #expect(merged.allowedDomains == ["a.example.com"]); #expect(merged.webDomains.isEmpty); #expect(merged.toolchainReadPaths.isEmpty)
         }
         let (_, lines) = CompanySecurity.stricter(live: strict, restored: loose)

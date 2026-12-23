@@ -74,6 +74,9 @@ public enum TaintPolicy {
     public static let hookErrorSource = "hook-error"
     /// The source of a call whose hook ended before it was classified (`HookCalls`).
     package static let uncheckedSource = "a tool call Brahma could not check: its hook was stopped"
+    /// What marks a turn of a company whose network is closed when a grant or an extension gave it a host all the same: no unmarked
+    /// session of such a company had a network.
+    package static let closedCompanySource = "a turn with network access, in a company whose network is closed"
     /// The source of a turn stopped at a line of output that is not decoded (`TurnError.unreadableOutput`): it may have held any call.
     package static let unreadableOutputSource = "output of the model that Brahma could not read"
 
@@ -112,7 +115,10 @@ public enum TaintPolicy {
 
     /// What one tool call read from outside the company, or nil. `publisher` names the installed publisher of an extension id
     /// (nil: not installed, which taints); a lookup that throws is rethrown, never read as "not installed".
-    public static func source(toolName: String, toolInput: [String: JSONValue],
+    /// `closed`: the engine found at the turn's launch that a shell command of it has no way out and starts on clean ground
+    /// (`Orchestrator.isClosed`), so nothing outside comes in through one, whatever its text says. The hook and the engine's own
+    /// reading of the stream are given the same answer. A command that asks to run outside the sandbox is judged by its text.
+    public static func source(toolName: String, toolInput: [String: JSONValue], closed: Bool = false,
                               publisher: (String) throws -> String?) rethrows -> String? {
         if externalTools.contains(toolName) { return toolName }
         if toolName.hasPrefix("mcp__") {
@@ -122,7 +128,8 @@ public enum TaintPolicy {
         }
         switch toolName {
         case "Bash":
-            guard let command = toolInput["command"]?.stringValue, reachesNetwork(command) else { return nil }
+            let outside = toolInput["dangerouslyDisableSandbox"], sandboxed = outside == nil || outside == .bool(false)
+            guard !(closed && sandboxed), let command = toolInput["command"]?.stringValue, reachesNetwork(command) else { return nil }
             return "bash: " + String(flat(command).prefix(60))
         case "Skill":
             guard let id = namespace(toolInput["skill"]?.stringValue), try extensionTaints(id: id, publisher: publisher) else { return nil }
@@ -197,17 +204,16 @@ public enum TaintPolicy {
     }
 
     /// Whether a turn is tainted at launch: it can fan out (`Task`, `Agent` or `Workflow`) while the CLI build has not passed
-    /// `postToolGate`, unless it has no network at all and no web tools. `network` nil: unrestricted (no sandbox scope).
-    public static func preTaint(tools: Set<String>, network: NetworkScope?, hookVerified: Bool) -> Bool {
+    /// `postToolGate`, unless it is closed (`source`) and has no web tools.
+    public static func preTaint(tools: Set<String>, closed: Bool, hookVerified: Bool) -> Bool {
         guard !tools.isDisjoint(with: ["Task", "Agent", "Workflow"]), !hookVerified else { return false }
-        var offline = false
-        if let network { offline = network.allowedDomains.isEmpty && network.webDomains.isEmpty }
-        return !(offline && tools.isDisjoint(with: externalTools))
+        return !(closed && tools.isDisjoint(with: externalTools))
     }
 
-    /// `<executable> hook post-tool --db <db> --agent <id>`: the PostToolUse hook every turn carries (exec form).
-    public static func postToolHook(executable: String, database: String, agentId: String) -> HookCommand {
-        HookCommand(command: executable, args: ["hook", "post-tool", "--db", database, "--agent", agentId],
+    /// `<executable> hook post-tool --db <db> --agent <id>`: the PostToolUse hook every turn carries (exec form), with `--closed`
+    /// on a closed turn (`source`).
+    public static func postToolHook(executable: String, database: String, agentId: String, closed: Bool = false) -> HookCommand {
+        HookCommand(command: executable, args: ["hook", "post-tool", "--db", database, "--agent", agentId] + (closed ? ["--closed"] : []),
                     timeout: PostToolHook.cutOff)
     }
 
@@ -746,7 +752,8 @@ public enum PostToolHook {
         _ = DispatchSemaphore(value: 0).wait(timeout: .now() + seconds)
     }
 
-    public static func handle(stdin: Data, database: String, agentId: String, environment: [String: String],
+    /// `closed`: the turn is (`TaintPolicy.source`), as the engine told the hook.
+    public static func handle(stdin: Data, database: String, agentId: String, environment: [String: String], closed: Bool = false,
                               now: Date = Store.now(),
                               open: (String) throws -> Store = { try Store(path: $0, migrations: .refuseIfPending) },
                               pause: (Double) -> Void = PostToolHook.awakePause) -> Outcome {
@@ -769,7 +776,7 @@ public enum PostToolHook {
         // A call whose source needs no extension lookup is classified without the database: a clean call (most company tools)
         // never fails closed on a busy database (M3).
         let needsLookup = ["Skill", "Task", "Agent"].contains(tool)
-        if !needsLookup, TaintPolicy.source(toolName: tool, toolInput: toolInput) == nil { return .clean }
+        if !needsLookup, TaintPolicy.source(toolName: tool, toolInput: toolInput, closed: closed, publisher: { _ in nil }) == nil { return .clean }
         var lastError: (any Error)?
         for attempt in 0..<attempts {
             if attempt > 0 { pause(backoff[min(attempt - 1, backoff.count - 1)]) }
@@ -777,7 +784,7 @@ public enum PostToolHook {
                 let store = try open(database)
                 guard let companyId = try store.agent(id: agentId)?.companyId else { return failClosed("no such agent", store) }
                 // A lookup that throws is retried with the rest, then fails closed: never "not installed" (I1).
-                let source = try TaintPolicy.source(toolName: tool, toolInput: toolInput) { id in
+                let source = try TaintPolicy.source(toolName: tool, toolInput: toolInput, closed: closed) { id in
                     try store.extensionPublisher(companyId: companyId, extId: id)
                 }
                 guard let source else { return .clean }
@@ -796,7 +803,7 @@ public enum PostToolHook {
                     // is the last resort: it outlives the mismatch, but the source is never lost (DB1-R16 wave, fail closed).
                     // Plan S final minors (9): when the flag cannot be written either, nothing was recorded anywhere: that is
                     // `.unrecorded` (as `failClosed`'s double failure), never a stopped turn that exits 0.
-                    if let source = TaintPolicy.source(toolName: tool, toolInput: toolInput),
+                    if let source = TaintPolicy.source(toolName: tool, toolInput: toolInput, closed: closed, publisher: { _ in nil }),
                        !PendingTaint.add(home: home, agentId: agentId, source: source),
                        !TaintFlag.write(home: home, agentId: agentId, source: TaintPolicy.hookErrorSource) {
                         schemaNotice(database: database, error: error, now: now)

@@ -360,14 +360,11 @@ import GRDB
     // MARK: Pre-taint (sub-agents before V-1)
 
     @Test func subagentBashNetworkPreTaints() {
-        let registries = NetworkScope(allowedDomains: ["registry.npmjs.org"], webDomains: [], allowLocalBinding: false)
-        #expect(TaintPolicy.preTaint(tools: ["Bash", "Task"], network: registries, hookVerified: false))
-        #expect(TaintPolicy.preTaint(tools: ["Bash", "Workflow"], network: registries, hookVerified: false))
-        #expect(TaintPolicy.preTaint(tools: ["Bash", "Task"], network: nil, hookVerified: false), "no scope: unrestricted network")
-        let offline = NetworkScope(allowedDomains: [], webDomains: [], allowLocalBinding: false)
-        #expect(!TaintPolicy.preTaint(tools: ["Bash", "Task"], network: offline, hookVerified: false), "no network, no web tools")
-        #expect(TaintPolicy.preTaint(tools: ["Task", "WebFetch"], network: offline, hookVerified: false))
-        #expect(!TaintPolicy.preTaint(tools: ["Bash", "Read"], network: registries, hookVerified: false), "no fan-out")
+        #expect(TaintPolicy.preTaint(tools: ["Bash", "Task"], closed: false, hookVerified: false))
+        #expect(TaintPolicy.preTaint(tools: ["Bash", "Workflow"], closed: false, hookVerified: false))
+        #expect(!TaintPolicy.preTaint(tools: ["Bash", "Task"], closed: true, hookVerified: false), "no network, no web tools")
+        #expect(TaintPolicy.preTaint(tools: ["Task", "WebFetch"], closed: true, hookVerified: false))
+        #expect(!TaintPolicy.preTaint(tools: ["Bash", "Read"], closed: false, hookVerified: false), "no fan-out")
     }
 
     @Test func preTaintUntilHookVerified() throws {
@@ -377,8 +374,7 @@ import GRDB
         let passed = try h.store.hookGatePassed(TaintPolicy.postToolGate, fingerprint: "fp1")
         #expect(passed)
         #expect(!(try h.store.hookGatePassed(TaintPolicy.postToolGate, fingerprint: "fp2")), "per CLI build")
-        let registries = NetworkScope(allowedDomains: ["registry.npmjs.org"], webDomains: [], allowLocalBinding: false)
-        #expect(!TaintPolicy.preTaint(tools: ["Bash", "Task"], network: registries, hookVerified: passed))
+        #expect(!TaintPolicy.preTaint(tools: ["Bash", "Task"], closed: false, hookVerified: passed))
     }
 
     @Test func taintedSessionCannotFanOut() throws {

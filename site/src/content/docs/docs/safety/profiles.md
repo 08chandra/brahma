@@ -37,7 +37,7 @@ The engine applies the profile to every turn it starts.
 
 ## In the app
 
-**Settings › Company** has a **Permissions** panel: the profile for every agent turn, a confirmation before Full, and per-role overrides. A `Full access` chip shows while the company or any role is on `full`. Its **Network** panel holds the Bash egress domains, WebFetch domains, local binding and toolchain read paths. The New company sheet creates companies on the default, `sandboxed`.
+**Settings › Company** has a **Permissions** panel: the profile for every agent turn, a confirmation before Full, and per-role overrides. A `Full access` chip shows while the company or any role is on `full`. Its **Network** panel holds the switch that closes the network, the Bash egress domains, WebFetch domains, local binding and toolchain read paths. The New company sheet creates companies on the default, `sandboxed`.
 
 ## From the CLI
 

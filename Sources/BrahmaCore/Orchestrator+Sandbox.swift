@@ -22,6 +22,8 @@ public struct SandboxEnvironment: Sendable {
     /// The other home of this machine's owner, when there are two (`EngineUserHome.otherHome`): a turn is denied it as it is
     /// denied `userHome`. Nothing is planted, swept or written there.
     package var otherHome: URL?
+    /// Whether claude finds managed settings here, which may open hosts Brahma does not know of. Tests pass their own.
+    package var hasManagedSettings: @Sendable () -> Bool = { Doctor.hasManagedSettings() }
     /// Why the owner's home is not known (`EngineUserHome`); while it is set no engine starts and no turn or canary is prepared.
     package var problem: String?
 
@@ -146,6 +148,14 @@ extension Orchestrator {
         return ([paths.home] + ProtectedPaths.defaults(userHome: sandboxEnvironment.userHome) + others + extensionPlaces + backups + otherHome)
             .flatMap { [$0, $0.resolvedForSandbox] }
             .filter { seen.insert(SandboxPath.key($0.path)).inserted }
+    }
+
+    /// Whether a turn that will run with `settings` is closed: a shell command of it has no way out, and nothing it starts with was
+    /// left by a session that read outside content. Then its commands do not mark the session (`TaintPolicy.source`); in doubt it is
+    /// open, and they are judged by their text. Only on the subscription: a gateway turn is always open.
+    nonisolated func isClosed(_ settings: ClaudeSettings, route: AuthRoute, agent: Agent, item: WorkItem?) -> Bool {
+        guard route == .subscription, settings.hasNoNetwork, !sandboxEnvironment.hasManagedSettings() else { return false }
+        do { return try store.startsOnCleanGround(agentId: agent.id, itemId: item?.id) } catch { return false }
     }
 
     /// `<runDir>/turns`: where every turn's leader is recorded (`TurnRecords`).

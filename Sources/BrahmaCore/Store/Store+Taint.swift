@@ -441,6 +441,18 @@ extension Store {
         }
     }
 
+    /// Whether nothing a turn of the agent starts with was left by a session that read outside content: neither its session nor its lab
+    /// is marked (`labTaint`: the company's and the machine's marks count), nor its item (`itemId`), nor another unfinished item whose
+    /// worktree it reads (`liveReaderItemKeys`).
+    package func startsOnCleanGround(agentId: String, itemId: String?) throws -> Bool {
+        guard let agent = try agent(id: agentId), !agent.sessionTainted, try labTaint(agentId: agentId) == nil else { return false }
+        let read = try liveReaderItemKeys(companyId: agent.companyId, agentId: agentId)
+        return try writer.read { db in
+            try !WorkItem.fetchAll(db, sql: "SELECT * FROM workItem WHERE companyId = ? AND status <> 'done'", arguments: [agent.companyId])
+                .contains { $0.carriesTaint && ($0.id == itemId || read.contains($0.key)) }
+        }
+    }
+
     // MARK: Import mark (Plan L Task 14)
 
     /// An imported company's mark (owner ruling 2026-11-12: everything imported is outside content): the company lab mark (S31)

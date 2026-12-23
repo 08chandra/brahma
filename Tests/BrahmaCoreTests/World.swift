@@ -83,7 +83,7 @@ struct World {
          releaseDeps: ReleaseDependencies = .fake(), mcpEnvironment: [String: String]? = nil,
          modelProbe: ModelProbeGate? = nil, gateway: EngineGateway? = nil, gatewayProblem: String? = nil,
          ownerPresence: OwnerPresence = .present, runner: (any TurnRunning)? = nil, claudeTmpRoot: URL? = nil,
-         otherHome: URL? = nil, root: URL? = nil, clock: TestClock = TestClock()) throws {
+         otherHome: URL? = nil, managedSettings: Bool = false, root: URL? = nil, clock: TestClock = TestClock()) throws {
         self.clock = clock
         self.store = try store ?? Store.inMemory()
         try self.store.setPlanTier(.max20x)   // Plan 1 tests assume the 2/6/16 mode caps
@@ -100,6 +100,7 @@ struct World {
         var environment = SandboxEnvironment(userHome: userHome, darwinUserTemp: nil, shell: "/bin/zsh",
                                              canSeeSandboxes: canSeeSandboxes, claudeTmpRoot: claudeTmpRoot)
         environment.otherHome = otherHome
+        environment.hasManagedSettings = { managedSettings }
         orchestrator = Orchestrator(store: self.store, runner: runner ?? fake, paths: paths, config: config,
                                     mcpExecutable: "/usr/local/bin/brahma", profile: profile,
                                     sandboxEnvironment: environment,

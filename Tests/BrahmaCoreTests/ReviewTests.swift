@@ -18,9 +18,10 @@ import GRDB
         var ws: GitWorkspace { GitWorkspace(root: root) }
 
         /// `autoMergeSmall`: the company's auto-merge switch (off for a new company), switched on as the owner would.
-        init(store: Store? = nil, memory: (any MemoryPressureSource)? = nil, autoMergeSmall: Bool = true) throws {
+        init(store: Store? = nil, memory: (any MemoryPressureSource)? = nil, autoMergeSmall: Bool = true, closedNetwork: Bool = false) throws {
             let w = try World(store: store, memory: memory)
-            let c = try w.company("Acme")
+            let c = try w.company("Acme", profile: closedNetwork ? .sandboxed : .workspace)
+            if closedNetwork { try w.store.updateSandbox(companyId: c.id, .network(closed: true), userHome: w.userHome) }
             if autoMergeSmall { try w.store.setAutoMergeSmall(companyId: c.id, true) }
             func hire(_ n: String, _ role: String, _ manager: Agent? = nil) throws -> Agent {
                 try w.store.hire(companyId: c.id, name: n, role: role, model: "sonnet", managerId: manager?.id)
@@ -640,6 +641,22 @@ import GRDB
         try await r.cycle()
         let review = try #require(try r.world.turns(r.rev).first { $0.kind == .review }, "the review turn ran")
         #expect(review.taintSource == "import: example.com" && review.taintedAt != nil)
+    }
+
+    /// In a company whose network is closed a reviewer runs the tests and then decides: its commands brought nothing in.
+    @Test func aReviewerRunsTheTestsAndDecidesInAClosedCompany() async throws {
+        let r = try R(closedNetwork: true)
+        let i = try await r.verified()
+        let (tools, args) = (r.reviewTools(r.rev, i), ["key": .string(i.key), "decision": .string("approve"), "notes": .string("npm test passes")] as [String: JSONValue])
+        r.world.fake.script("rev", .init(sideEffect: { _ in _ = try tools.call(name: "review", arguments: args) }, make: { req in
+            [.initialized(sessionId: req.agent.sessionId, model: "sonnet"), .toolCall(name: "Bash", input: ["command": .string("npm test")]),
+             .toolCall(name: "Bash", input: ["command": .string("git add -A && git status")]),
+             .result(TurnResult(isError: false, subtype: "success", text: "done", costUSD: 0.01, apiErrorStatus: nil, sessionId: req.agent.sessionId))]
+        }))
+        try await r.cycle()
+        #expect(try r.world.turns(r.rev).filter { $0.kind == .review }.map(\.taintSource) == [nil])
+        #expect(try !r.world.agent(r.rev).sessionTainted)
+        #expect(try r.events(i, .reviewApproved).first?.actorId == r.rev.id)
     }
 
     @Test func reviewTurnRunsWhilePaceClosed() async throws {

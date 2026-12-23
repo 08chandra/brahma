@@ -2100,11 +2100,13 @@ $ brahma hook post-tool --help
 [stdout]
 OVERVIEW: Brahma's PostToolUse taint hook (Task 10).
 
-USAGE: brahma hook post-tool --db <db> --agent <agent>
+USAGE: brahma hook post-tool --db <db> --agent <agent> [--closed]
 
 OPTIONS:
   --db <db>               Path to the SQLite database.
   --agent <agent>         The turn's agent id.
+  --closed                The turn has no network: its shell commands bring
+                          nothing in from outside.
   -h, --help              Show help information.
 
 [stderr]
@@ -2454,13 +2456,15 @@ brahma network <co> local on|off             whether agents may listen on this
 Mac and connect to programs that listen on it
 brahma network <co> toolchain add|rm <path>  an extra read-only toolchain path
 (absolute or ~/...)
+brahma network <co> close|open               close the network: no host and
+nothing on this Mac, and offline work marks no session
 
 USAGE: brahma network <company> [<words> ...] [--web]
 
 ARGUMENTS:
   <company>
-  <words>                 add|rm <domain>, local on|off, or toolchain add|rm
-                          <path>.
+  <words>                 add|rm <domain>, local on|off, toolchain add|rm
+                          <path>, close or open.
 
 OPTIONS:
   --web                   The WebFetch list instead of Bash egress.

@@ -102,6 +102,13 @@ import GRDB
         await s.settings.setLocalBinding(false)
         #expect(s.settings.localBinding == false)
         #expect(try s.w.store.company(id: s.w.company.id)?.allowLocalBinding == false)
+        // The switch that closes the network.
+        #expect(!s.settings.networkClosed)
+        await s.settings.setNetworkClosed(true)
+        #expect(s.settings.networkClosed && s.settings.error == nil)
+        #expect(try s.w.store.company(id: s.w.company.id)?.networkClosed == true)
+        await s.settings.setNetworkClosed(false)
+        #expect(!s.settings.networkClosed)
     }
 
     @Test func toolchainOverlapErrorShown() async throws {

@@ -11,6 +11,11 @@ public final class SettingsModel {
     /// Under the Workspace and Full options of the profile chooser (5L-3).
     /// Plan G12a: engine text, drawn as `Shown`.
     public static let workspaceCaveat: Shown = .engine("Resource scopes and lab privacy are enforced only by Brahma's tools; an agent's shell can read them.")
+    /// The switch that closes the whole network (`brahma network <company> close`).
+    package static let networkClosedText: Shown = .engine("""
+        Closed: sandboxed turns, checks and previews reach no host and nothing on this Mac, whatever is listed below. \
+        Offline shell work then does not mark a session
+        """)
     /// The local binding switch: Claude Code's sandbox gives the second half with the first.
     public static let localBindingText: Shown = .engine("Agents may listen on this Mac (dev servers, test fixtures) and connect to programs that listen on it")
     /// The confirmation shown before Full is applied.
@@ -71,6 +76,8 @@ public final class SettingsModel {
     /// Owner-added WebFetch domains.
     var webDomains: [String] { company?.webDomains ?? [] }
     public var localBinding: Bool { company?.allowLocalBinding ?? true }
+    /// Whether the owner closed the company's network: the lists and the local switch then wait until it is opened.
+    package var networkClosed: Bool { company?.networkClosed ?? false }
     var toolchainPaths: [String] { company?.toolchainReadPaths ?? [] }
     /// The built-in Bash egress domains (registries), which cannot be removed.
     var defaultDomains: [String] { CompanyNetwork.defaultRegistries.sorted() }
@@ -199,6 +206,11 @@ public final class SettingsModel {
     public func setLocalBinding(_ on: Bool) async {
         guard let companyId else { return }
         _ = await sandbox(companyId, SandboxPatch(allowLocalBinding: on))
+    }
+
+    package func setNetworkClosed(_ closed: Bool) async {
+        guard let companyId else { return }
+        _ = await sandbox(companyId, .network(closed: closed))
     }
 
     /// An extra read-only toolchain path (absolute or `~/…`), checked as a turn's scope would check it: a path overlapping

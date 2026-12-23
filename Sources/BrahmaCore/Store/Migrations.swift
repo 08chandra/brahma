@@ -656,6 +656,7 @@ package enum Migrations {
         registerPlanX6a(&m)
         registerPlanS(&m)
         registerPlanP(&m)
+        registerNetwork(&m)
         return m
     }
 

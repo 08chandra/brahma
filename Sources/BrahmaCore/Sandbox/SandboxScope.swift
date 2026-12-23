@@ -141,9 +141,12 @@ public enum CompanyNetwork {
 
     /// Bash domains = registries ∪ owner-added ∪ grants; web domains = registries ∪ docs ∪ owner-added web ∪ web grants.
     /// Lowercased (a trailing dot dropped), deduped, sorted. Not validated here: `SandboxScope.validate` refuses a forbidden
-    /// or invalid domain.
+    /// or invalid domain. A closed company (`Company.networkClosed`) has the grants' domains alone, and no local listening.
     public static func scope(company: Company, grantDomains: [String], grantWebDomains: [String]) -> NetworkScope {
         func set(_ lists: [String]...) -> [String] { Array(Set(lists.joined().map(SandboxDomains.normalize))).sorted() }
+        if company.networkClosed {
+            return NetworkScope(allowedDomains: set(grantDomains), webDomains: set(grantWebDomains), allowLocalBinding: false)
+        }
         return NetworkScope(allowedDomains: set(defaultRegistries, company.allowedDomains, grantDomains),
                             webDomains: set(defaultRegistries, defaultDocs, company.webDomains, grantWebDomains),
                             allowLocalBinding: company.allowLocalBinding)

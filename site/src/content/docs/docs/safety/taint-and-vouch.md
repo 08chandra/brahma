@@ -25,6 +25,20 @@ Only you clear taint. That act is called **vouching**.
 
 **The classifier is advisory.** Deciding which shell commands reach the network is done by a command classifier. It errs towards tainting: ordinary local commands such as `git stash`, `cd x && git status`, or variables in commands taint a session. It is not the wall. On the Sandboxed profile the network allowlist is the wall.
 
+### A company with a closed network
+
+If you close a company's network (`brahma network <company> close`), a Bash command of a sandboxed turn does not taint its session, whatever it runs: it has no host to reach and nothing on this Mac to connect to. `npm test`, `node -e` and several git commands in one line are then ordinary work, and a reviewer who ran the tests can give the verdict.
+
+The strict rule for commands stays:
+
+- for an agent whose lab carries a mark, until you clear it with `brahma lab clear-taint`, and on an item that carries one, until the item is done. So close the network before the company's first turns;
+- on the Workspace and Full profiles, for turns through the model gateway, and on a Mac with managed Claude settings;
+- for a turn that has a host all the same, by a grant or from an extension you installed. That turn is tainted from its start.
+
+Everything else that taints a session does so in a closed company too: WebFetch, WebSearch, other MCP servers, third-party extensions, `EXTERNAL` resources, tainted pages and facts.
+
+### Marks, grants and vouching
+
 **Lab marks.** Each agent has a lab, a scratch repository it builds extensions in. Once a tainted session has worked in a lab, the lab carries a sticky mark: every extension proposed from it goes to you and mounts as third-party. A tainted turn on the Workspace or Full profile marks every lab in its company (a company mark, which new hires inherit). On Full it also leaves a machine-wide mark, since it could write any company's labs. Only you clear marks, after checking what is in the labs:
 
 ```text

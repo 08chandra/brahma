@@ -52,6 +52,9 @@ public struct Company: Codable, Equatable, Sendable, FetchableRecord, Persistabl
     /// Whether agent processes may listen on loopback (dev servers, test fixtures). In a sandboxed turn they may then connect to
     /// whatever listens on it, too.
     public var allowLocalBinding: Bool = true
+    /// The owner closed the company's network (`"vN-closed-network"`): sandboxed turns, checks and previews have no host of the lists
+    /// above and no local listening; the lists are kept for when it is opened again. Grants still add their hosts.
+    package var networkClosed: Bool = false
     /// Extra read-only toolchain paths (absolute or `~/…`), readable on every turn when they exist.
     public var toolchainReadPaths: [String] = []
     /// The share of the company's weekly share (in $LE) its Ultra runs may use (`"v5-modes"`, Task 14u). Changed only by
@@ -128,6 +131,7 @@ public struct Company: Codable, Equatable, Sendable, FetchableRecord, Persistabl
         allowedDomains: [String] = [],
         webDomains: [String] = [],
         allowLocalBinding: Bool = true,
+        networkClosed: Bool = false,
         toolchainReadPaths: [String] = [],
         ultraShare: Double = UltraCaps.max5x.share,
         smokeCheck: CheckSpec? = nil,
@@ -169,6 +173,7 @@ public struct Company: Codable, Equatable, Sendable, FetchableRecord, Persistabl
         self.allowedDomains = allowedDomains
         self.webDomains = webDomains
         self.allowLocalBinding = allowLocalBinding
+        self.networkClosed = networkClosed
         self.toolchainReadPaths = toolchainReadPaths
         self.ultraShare = ultraShare
         self.smokeCheck = smokeCheck

@@ -168,8 +168,8 @@ private let subagentGates = ["L-2", "V-2", "V-3", "V-5"]
                                      fingerprint: try g.fingerprint(), now: g.world.clock.now)
         #expect(r.passed)
         #expect(await g.world.orchestrator.postToolGateVerified())
-        #expect(TaintPolicy.preTaint(tools: Set(BuiltinTools.withTask), network: nil, hookVerified: false))
-        #expect(!TaintPolicy.preTaint(tools: Set(BuiltinTools.withTask), network: nil, hookVerified: true))
+        #expect(TaintPolicy.preTaint(tools: Set(BuiltinTools.withTask), closed: false, hookVerified: false))
+        #expect(!TaintPolicy.preTaint(tools: Set(BuiltinTools.withTask), closed: false, hookVerified: true))
     }
 
     @Test func reviewAndAuditNeverFanOutBeforeV1() async throws {

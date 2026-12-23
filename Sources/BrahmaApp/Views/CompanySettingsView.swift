@@ -179,6 +179,11 @@ private struct NetworkPanel: View {
     var body: some View {
         Panel(title: "Network") {
             VStack(alignment: .leading, spacing: BrahmaTheme.spaceM) {
+                Toggle(isOn: Binding(get: { settings.networkClosed }, set: { on in Task { await settings.setNetworkClosed(on) } })) {
+                    Text(shown: SettingsModel.networkClosedText).font(BrahmaTheme.body).foregroundStyle(BrahmaTheme.text0)
+                }
+                .toggleStyle(.switch).tint(BrahmaTheme.accent).controlSize(.small)
+                Hairline()
                 list(title: "Bash egress domains", owner: settings.gatedDomains(web: false), defaults: settings.gatedDefaultDomains(web: false), web: false, text: $domain)
                 Hairline()
                 list(title: "WebFetch domains", owner: settings.gatedDomains(web: true), defaults: settings.gatedDefaultDomains(web: true), web: true, text: $webDomain)

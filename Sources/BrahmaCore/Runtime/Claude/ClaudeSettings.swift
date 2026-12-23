@@ -104,6 +104,15 @@ public struct ClaudeSettings: Codable, Equatable, Sendable {
 
     public init() {}
 
+    /// Whether these settings leave a shell command no way out: the sandbox on for every command, no host in either list, and no local
+    /// listening (`Company.allowLocalBinding`).
+    package var hasNoNetwork: Bool {
+        guard let sandbox, sandbox.enabled == true, sandbox.failIfUnavailable == true, sandbox.allowUnsandboxedCommands == false,
+              let network = sandbox.network else { return false }
+        return network.allowedDomains == [] && network.allowLocalBinding == false && network.allowAllUnixSockets == false
+            && !(permissions?.allow ?? []).contains { $0.hasPrefix("WebFetch") }
+    }
+
     /// Compact JSON, keys sorted, slashes unescaped: the bytes of the settings file. Throws rather than ever producing a
     /// smaller file (an empty one would be an unsandboxed turn).
     public func json() throws -> String {

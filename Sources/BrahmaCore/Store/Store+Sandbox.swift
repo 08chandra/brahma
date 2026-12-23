@@ -8,12 +8,20 @@ public struct SandboxPatch: Equatable, Sendable {
     public var allowedDomains: [String]?
     public var webDomains: [String]?
     public var allowLocalBinding: Bool?
+    package var networkClosed: Bool?
     public var toolchainReadPaths: [String]?
 
     public init(profile: PermissionProfile? = nil, roleProfiles: [String: PermissionProfile]? = nil, allowedDomains: [String]? = nil,
                 webDomains: [String]? = nil, allowLocalBinding: Bool? = nil, toolchainReadPaths: [String]? = nil) {
         self.profile = profile; self.roleProfiles = roleProfiles; self.allowedDomains = allowedDomains
         self.webDomains = webDomains; self.allowLocalBinding = allowLocalBinding; self.toolchainReadPaths = toolchainReadPaths
+    }
+
+    /// The company's network closed, or open again with the lists it had.
+    package static func network(closed: Bool) -> SandboxPatch {
+        var patch = SandboxPatch()
+        patch.networkClosed = closed
+        return patch
     }
 }
 
@@ -51,6 +59,7 @@ extension Store {
             if let allowed { company.allowedDomains = allowed }
             if let web { company.webDomains = web }
             if let binding = patch.allowLocalBinding { company.allowLocalBinding = binding }
+            if let closed = patch.networkClosed { company.networkClosed = closed }
             if let reads = patch.toolchainReadPaths { company.toolchainReadPaths = reads }
         }
         // Validated from a fetched copy, outside the write transaction (it reads the file system).
@@ -89,8 +98,8 @@ extension Store {
     }
 
     /// Whether `new` narrows anything of `old`'s sandbox: the company's profile, the effective profile of any role (the company's
-    /// narrowed by the role's), an allowed or web domain removed, local binding withdrawn, a toolchain read path removed. A
-    /// change that only widens (or changes nothing) is not a narrowing.
+    /// narrowed by the role's), an allowed or web domain removed, local binding withdrawn, the network closed, a toolchain read path
+    /// removed. A change that only widens (or changes nothing) is not a narrowing.
     static func sandboxNarrowed(from old: Company, to new: Company) -> Bool {
         func narrower(_ a: PermissionProfile, than b: PermissionProfile) -> Bool { a != b && PermissionProfile.narrower(a, b) == a }
         func effective(_ c: Company, _ role: String) -> PermissionProfile { PermissionProfile.narrower(c.permissionProfile, c.profile(forRole: role)) }
@@ -99,7 +108,7 @@ extension Store {
             return true
         }
         if !Set(old.allowedDomains).isSubset(of: new.allowedDomains) || !Set(old.webDomains).isSubset(of: new.webDomains) { return true }
-        if old.allowLocalBinding && !new.allowLocalBinding { return true }
+        if old.allowLocalBinding && !new.allowLocalBinding || !old.networkClosed && new.networkClosed { return true }
         return !Set(old.toolchainReadPaths).isSubset(of: new.toolchainReadPaths)
     }
 
@@ -124,7 +133,8 @@ extension Store {
 
     static func sameSandbox(_ a: Company, _ b: Company) -> Bool {
         a.permissionProfile == b.permissionProfile && a.roleProfiles == b.roleProfiles && a.allowedDomains == b.allowedDomains
-            && a.webDomains == b.webDomains && a.allowLocalBinding == b.allowLocalBinding && a.toolchainReadPaths == b.toolchainReadPaths
+            && a.webDomains == b.webDomains && a.allowLocalBinding == b.allowLocalBinding && a.networkClosed == b.networkClosed
+            && a.toolchainReadPaths == b.toolchainReadPaths
     }
 }
 
@@ -190,16 +200,25 @@ extension SandboxPatch {
 }
 
 extension CompanyNetwork {
+    /// What the owner reads first about a closed company.
+    private static let closedNotes = [
+        "Network: closed. Sandboxed turns, checks and previews reach no host, and nothing that listens on this Mac.",
+        "A shell command of such a turn does not mark its session as having read outside content, unless the agent or its item is marked already.",
+        "A turn that runs now keeps the network it started with. A turn that gets a host by a grant or from an extension is marked.",
+        "Your own domains and the local setting are kept for when you open it again (brahma network <company> open).",
+    ]
+
     /// The effective lists a company's sandboxed turns get, defaults marked `(default)` (`brahma network <co>`).
     public static func listing(company: Company) -> [String] {
         let scope = scope(company: company, grantDomains: [], grantWebDomains: [])
         let bashDefaults = Set(defaultRegistries), webDefaults = Set(defaultRegistries + defaultDocs)
-        var lines = ["Bash egress (sandboxed turns and checks):"]
-        lines += scope.allowedDomains.map { "  \($0)" + (bashDefaults.contains($0) ? " (default)" : "") }
+        var lines = company.networkClosed ? closedNotes : ["Network: open"]
+        lines.append("Bash egress (sandboxed turns and checks):")
+        lines += scope.allowedDomains.isEmpty ? ["  (none)"] : scope.allowedDomains.map { "  \($0)" + (bashDefaults.contains($0) ? " (default)" : "") }
         lines.append("WebFetch:")
-        lines += scope.webDomains.map { "  \($0)" + (webDefaults.contains($0) ? " (default)" : "") }
-        lines.append("Local binding: " + (company.allowLocalBinding ? "on (default): agents may" : "off: agents may not")
-                     + " listen on this Mac \(company.allowLocalBinding ? "and" : "or") connect to programs that listen on it")
+        lines += scope.webDomains.isEmpty ? ["  (none)"] : scope.webDomains.map { "  \($0)" + (webDefaults.contains($0) ? " (default)" : "") }
+        lines.append("Local binding: " + (scope.allowLocalBinding ? "on (default): agents may" : "off: agents may not")
+                     + " listen on this Mac \(scope.allowLocalBinding ? "and" : "or") connect to programs that listen on it")
         lines.append("Toolchain read paths:")
         lines += company.toolchainReadPaths.isEmpty ? ["  (none)"] : company.toolchainReadPaths.map { "  \($0)" }
         var profile = "Profile: \(company.permissionProfile.rawValue)" + (company.permissionProfile == .sandboxed ? " (default)" : "")
