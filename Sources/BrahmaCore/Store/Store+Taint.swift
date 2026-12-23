@@ -443,13 +443,20 @@ extension Store {
 
     /// Whether nothing a turn of the agent starts with was left by a session that read outside content: neither its session nor its lab
     /// is marked (`labTaint`: the company's and the machine's marks count), nor its item (`itemId`), nor another unfinished item whose
-    /// worktree it reads (`liveReaderItemKeys`).
+    /// worktree it reads (`liveReaderItemKeys`), and the branch of neither holds a commit such a session made (`reviewDiffTaint`: one
+    /// that cannot be read counts as holding one). Blocking (git).
     package func startsOnCleanGround(agentId: String, itemId: String?) throws -> Bool {
-        guard let agent = try agent(id: agentId), !agent.sessionTainted, try labTaint(agentId: agentId) == nil else { return false }
+        guard let agent = try agent(id: agentId), !agent.sessionTainted, try labTaint(agentId: agentId) == nil,
+              let company = try company(id: agent.companyId) else { return false }
+        let git = gitWorkspace(root: URL(fileURLWithPath: company.workspacePath, isDirectory: true), companyId: company.id)
         let read = try liveReaderItemKeys(companyId: agent.companyId, agentId: agentId)
-        return try writer.read { db in
-            try !WorkItem.fetchAll(db, sql: "SELECT * FROM workItem WHERE companyId = ? AND status <> 'done'", arguments: [agent.companyId])
-                .contains { $0.carriesTaint && ($0.id == itemId || read.contains($0.key)) }
+        let items = try writer.read { db in
+            try WorkItem.fetchAll(db, sql: "SELECT * FROM workItem WHERE companyId = ? AND status <> 'done'", arguments: [agent.companyId])
+        }.filter { $0.id == itemId || read.contains($0.key) }
+        // One the agent is only assigned to or will review has no worktree yet, and nothing in it to read.
+        return !items.contains { item in
+            item.carriesTaint || (item.id == itemId || TaintFlag.exists(git.worktreePath(key: item.key)))
+                && reviewDiffTaint(companyId: company.id, itemKey: item.key, commit: nil) != nil
         }
     }
 

@@ -659,6 +659,51 @@ import GRDB
         #expect(try r.events(i, .reviewApproved).first?.actorId == r.rev.id)
     }
 
+    /// A host granted to the whole company opens no review turn of a closed one, so the reviewer still decides.
+    @Test func aReviewerDecidesInAClosedCompanyWithAGrantedHost() async throws {
+        let r = try R(closedNetwork: true)
+        _ = try r.tools(r.eng).call(name: "request_access", arguments: ["kind": .string("network_domain"), "value": .string("api.example.com"),
+                                                                         "reason": .string("I need it")])
+        let ask = try #require(try r.store.asks(companyId: r.company.id).last { $0.kind == .grant })
+        _ = try r.store.approveAccess(askId: ask.id, scope: .company, duration: .always, note: "ok",
+                                      environment: SandboxEnvironment(userHome: r.world.userHome, darwinUserTemp: nil, shell: "/bin/zsh"), owner: .test)
+        let i = try await r.verified()
+        let (tools, args) = (r.reviewTools(r.rev, i), ["key": .string(i.key), "decision": .string("approve"), "notes": .string("read the diff")] as [String: JSONValue])
+        r.world.fake.script("rev", .init(sideEffect: { _ in _ = try tools.call(name: "review", arguments: args) }))
+        for _ in 0..<4 where try r.events(i, .reviewApproved).isEmpty { try await r.cycle() }
+        let request = try #require(r.world.fake.requests.last { $0.agent.id == r.rev.id && $0.kind == .review })
+        #expect(request.sandbox?.network == NetworkScope.none)
+        #expect(try r.world.turns(r.rev).filter { $0.kind == .review }.allSatisfy { $0.taintSource != TaintPolicy.closedCompanySource })
+        #expect(try r.events(i, .reviewApproved).first?.actorId == r.rev.id)
+    }
+
+    /// The review of marked work is marked at its launch, so it is an open turn: `npm test` is a source of its own there, and the
+    /// verdict is refused. So it is when only the submission is marked and the ground is clean.
+    @Test(arguments: ["UPDATE workItem SET taintedOrigin = 1 WHERE id = ?",
+                      "UPDATE workItemEvent SET taintedOrigin = 1 WHERE itemId = ? AND kind = 'submitted'"])
+    func aReviewOfMarkedWorkInAClosedCompanyKeepsTheRule(_ mark: String) async throws {
+        let r = try R(closedNetwork: true)
+        let i = try await r.verified()
+        try r.exec(mark, [i.id])
+        let (store, rev, tools) = (r.store, r.rev.id, r.reviewTools(r.rev, i))
+        let args: [String: JSONValue] = ["key": .string(i.key), "decision": .string("approve"), "notes": .string("npm test passes")]
+        r.world.fake.script("rev", .init(sideEffect: { request in
+            // What the turn's hook does, with what the request tells it, before the agent has the command's output.
+            let source = TaintPolicy.source(toolName: "Bash", toolInput: ["command": .string("npm test")],
+                                            closed: request.postToolHook?.args.contains("--closed") == true, publisher: { _ in nil })
+            #expect(source == "bash: npm test")
+            if let source { try store.markTainted(agentId: rev, source: source) }
+            #expect(throws: (any Error).self) { try tools.call(name: "review", arguments: args) }
+        }, make: { req in
+            [.initialized(sessionId: req.agent.sessionId, model: "sonnet"), .toolCall(name: "Bash", input: ["command": .string("npm test")]),
+             .result(TurnResult(isError: false, subtype: "success", text: "done", costUSD: 0.01, apiErrorStatus: nil, sessionId: req.agent.sessionId))]
+        }))
+        try await r.cycle()
+        let request = try #require(r.world.fake.requests.first { $0.agent.id == rev && $0.kind == .review })
+        #expect(request.sandbox?.network == NetworkScope.none && request.postToolHook?.args.contains("--closed") == false)
+        #expect(try r.events(i, .reviewApproved).isEmpty)
+    }
+
     @Test func reviewTurnRunsWhilePaceClosed() async throws {
         let r = try R()
         var co = r.company; co.usageMode = .max; try r.store.updateCompany(co)

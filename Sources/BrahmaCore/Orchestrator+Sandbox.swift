@@ -153,9 +153,13 @@ extension Orchestrator {
     /// Whether a turn that will run with `settings` is closed: a shell command of it has no way out, and nothing it starts with was
     /// left by a session that read outside content. Then its commands do not mark the session (`TaintPolicy.source`); in doubt it is
     /// open, and they are judged by their text. Only on the subscription: a gateway turn is always open.
-    nonisolated func isClosed(_ settings: ClaudeSettings, route: AuthRoute, agent: Agent, item: WorkItem?) -> Bool {
-        guard route == .subscription, settings.hasNoNetwork, !sandboxEnvironment.hasManagedSettings() else { return false }
-        do { return try store.startsOnCleanGround(agentId: agent.id, itemId: item?.id) } catch { return false }
+    nonisolated func isClosed(_ settings: ClaudeSettings, route: AuthRoute, agent: Agent, item: WorkItem?) async -> Bool {
+        guard route == .subscription, settings.hasNoNetwork else { return false }
+        let (store, managed) = (self.store, sandboxEnvironment.hasManagedSettings)
+        return await blocking.run {
+            guard !managed() else { return false }
+            do { return try store.startsOnCleanGround(agentId: agent.id, itemId: item?.id) } catch { return false }
+        }
     }
 
     /// `<runDir>/turns`: where every turn's leader is recorded (`TurnRecords`).
@@ -268,6 +272,9 @@ extension Orchestrator {
                 // an alias or a file is where the directory was) is revoked and the owner told; one that is missing for now or
                 // newly overlaps a protected place is only left out of this turn. The turn runs either way.
                 var grants = try store.activeGrants(agent: agent, itemId: item?.id, kind: kind)
+                // In a closed company a granted host marks its turn at the launch, and a marked turn cannot decide: a review or
+                // an audit there gets none.
+                if company.networkClosed, kind.isReview { grants.removeAll { $0.kind == .networkDomain || $0.kind == .webDomain } }
                 var dropped: [(ref: String, state: Grants.PathState)] = []
                 for g in grants {
                     let state = Grants.pathState(g, company: company, paths: paths, environment: env, otherWorkspaces: others,

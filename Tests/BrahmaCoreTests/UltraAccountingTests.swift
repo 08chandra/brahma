@@ -253,6 +253,17 @@ enum BrahmaToolsForUltra {
         #expect(!(u.g.requests().last?.prompt.contains("multi-agent orchestration") ?? true), "no Ultra digest line")
     }
 
+    /// The same run in a company whose network is closed: nothing it starts can read from outside, so it needs no hook gate.
+    @Test func aClosedCompanysUltraRunNeedsNoHookGate() async throws {
+        let u = try UltraWorld(tag: "aClosedCompanysUltraRunNeedsNoHookGate", hookVerified: false)
+        try u.store.updateSandbox(companyId: u.company.id, .network(closed: true), userHome: u.world.userHome)
+        try u.approveRun()
+        u.scriptUltraSuccess(cost: 0.5)
+        try await u.runToUltraTurn()
+        let t = try u.lastTurn()
+        #expect(t.mode == "ultra" && t.taintSource == nil, "\(t.mode ?? "-"): \(t.modeReason ?? "-")")
+    }
+
     /// X1 Task 15 fix round 2 (the T14 re-decision wiring, round-1 re-review): an Ultra run keeps the item session's Sonnet; its
     /// canary key never passes, so the launch re-selects the computed rung, which floor R3 puts on Opus — another model class than
     /// the one the auth was decided for. On the subscription the new decision is adopted (it used to be retried forever) and the

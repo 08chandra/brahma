@@ -31,11 +31,11 @@ If you close a company's network (`brahma network <company> close`), a Bash comm
 
 The strict rule for commands stays:
 
-- for an agent whose lab carries a mark, until you clear it with `brahma lab clear-taint`, and on an item that carries one, until the item is done. So close the network before the company's first turns;
+- for an agent whose lab carries a mark, until you clear it with `brahma lab clear-taint`, and on an item that carries one or holds commits of a tainted session, until the item is done. So close the network before the company's first turns;
 - on the Workspace and Full profiles, for turns through the model gateway, and on a Mac with managed Claude settings;
-- for a turn that has a host all the same, by a grant or from an extension you installed. That turn is tainted from its start.
+- for a turn that has a host all the same, by a grant or from an extension you installed. That turn is tainted from its start. A review or audit turn gets no granted host and no taint by the grant.
 
-Everything else that taints a session does so in a closed company too: WebFetch, WebSearch, other MCP servers, third-party extensions, `EXTERNAL` resources, tainted pages and facts.
+A turn there has no WebFetch and no WebSearch, unless you grant it a web domain. Everything else that taints a session does so in a closed company too: other MCP servers, third-party extensions, `EXTERNAL` resources, tainted pages and facts.
 
 ### Marks, grants and vouching
 

@@ -1854,7 +1854,7 @@ public actor Orchestrator {
                 let probe = TurnProfileCompiler.profile(for: try turnRequest(mcpConfigPath: Self.gateMCPPlaceholder))
                 var fanOut = Set(probe.tools ?? probe.allowedTools)
                 fanOut.insert("Workflow")
-                let closed = isClosed(probe.settings, route: authRoute, agent: agent, item: sandboxed?.item)
+                let closed = await isClosed(probe.settings, route: authRoute, agent: agent, item: sandboxed?.item)
                 let preTainted = TaintPolicy.preTaint(tools: fanOut, closed: closed, hookVerified: await postToolGateVerified())
                 let flagged = TaintFlag.url(home: paths.home, agentId: agent.id).map(TaintFlag.exists) ?? true
                     || HookCalls.left(home: paths.home, agentId: agent.id)
@@ -1980,7 +1980,7 @@ public actor Orchestrator {
             }
             // Whether the turn is closed is found here, once, from the settings it will run with: a change of the company's network
             // while it runs changes neither them nor this. In a closed company a turn that has a network all the same is marked.
-            var closed = isClosed(compiled.settings, route: authRoute, agent: agent, item: sandboxed?.item)
+            var closed = await isClosed(compiled.settings, route: authRoute, agent: agent, item: sandboxed?.item)
             if company.networkClosed, sandboxed != nil, !compiled.settings.hasNoNetwork {
                 try markTaintedOrFlag(agent: agent, source: TaintPolicy.closedCompanySource)
                 taintMarked = true

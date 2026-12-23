@@ -97,7 +97,7 @@ struct Network: ParsableCommand {
         do {
             switch action {
             case .list:
-                printListing(store, c)
+                try printListing(store, c)
                 return
             case .domain(let edit): try store.editSandbox(companyId: c.id) { try .domains(edit, web: web, company: $0) }
             case .local(let on): try store.updateSandbox(companyId: c.id, SandboxPatch(allowLocalBinding: on))
@@ -108,15 +108,20 @@ struct Network: ParsableCommand {
             throw fail("\(error)")
         }
         let updated = try store.company(id: c.id) ?? c
-        printListing(store, updated)
+        try printListing(store, updated)
     }
 
-    /// The company's name, then its listing: the headings are the engine's, the indented hosts and paths are gated.
-    private func printListing(_ store: Store, _ c: Company) {
+    /// The company's name, then its listing: the headings are the engine's, the indented hosts and paths are gated. A closed company's
+    /// ends with the live grants of a host.
+    private func printListing(_ store: Store, _ c: Company) throws {
         let gate = CLITextGate.of(store)
         print(gate.line(gate(c.name)))
         for line in CompanyNetwork.listing(company: c) {
             print(gate.line(line.hasPrefix("  ") ? "  " + gate(String(line.dropFirst(2))) : line))
         }
+        let hosts = c.networkClosed ? try store.grants(companyId: c.id).filter { $0.kind == .networkDomain || $0.kind == .webDomain } : []
+        guard !hosts.isEmpty else { return }
+        print("Grants that still open a host (brahma grants revoke <company> G-<n>):")
+        for g in hosts { print(gate.line("  \(g.ref) \(gate(g.value))")) }
     }
 }

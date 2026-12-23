@@ -53,6 +53,15 @@ import GRDB
             return item
         }
 
+        /// The agent asks for a host and the owner grants it.
+        func grant(_ kind: String, _ host: String, scope: GrantScope) throws {
+            _ = try CompanyTools(store: store, companyId: company.id, agentId: eng.id)
+                .call(name: "request_access", arguments: ["kind": .string(kind), "value": .string(host), "reason": .string("I need it")])
+            let ask = try #require(try store.asks(companyId: company.id).last { $0.kind == .grant })
+            _ = try store.approveAccess(askId: ask.id, scope: scope, duration: .sprint, note: "ok",
+                                        environment: SandboxEnvironment(userHome: world.userHome, darwinUserTemp: nil, shell: "/bin/zsh"), owner: .test)
+        }
+
         func exec(_ sql: String, _ args: StatementArguments) throws { try store.writer.write { try $0.execute(sql: sql, arguments: args) } }
     }
 
@@ -103,16 +112,40 @@ import GRDB
     @Test(arguments: [("network_domain", "api.example.com"), ("web_domain", "docs.example.com")])
     func aGrantedHostOpensTheTurnAndMarksIt(_ kind: String, _ host: String) async throws {
         let w = try W()
-        _ = try CompanyTools(store: w.store, companyId: w.company.id, agentId: w.eng.id)
-            .call(name: "request_access", arguments: ["kind": .string(kind), "value": .string(host), "reason": .string("I need it")])
-        let ask = try #require(try w.store.asks(companyId: w.company.id).last { $0.kind == .grant })
-        _ = try w.store.approveAccess(askId: ask.id, scope: .agent, duration: .sprint, note: "ok",
-                                      environment: SandboxEnvironment(userHome: w.world.userHome, darwinUserTemp: nil, shell: "/bin/zsh"), owner: .test)
+        try w.grant(kind, host, scope: .agent)
         let r = try await w.turn(["npm test"])
         let network = try #require(r.sandbox?.network)
         #expect(network.allowedDomains + network.webDomains == [host], "the grant's host alone")
         #expect(!Self.saysClosed(r))
         #expect(try w.sources().contains(TaintPolicy.closedCompanySource) && w.sources().contains("bash: npm test"))
+    }
+
+    /// A review and an audit get no host by a grant, so they are not marked for it; every other turn does.
+    @Test(arguments: [("network_domain", "api.example.com"), ("web_domain", "docs.example.com")])
+    func aReviewOfAClosedCompanyGetsNoGrantedHost(_ kind: String, _ host: String) async throws {
+        for closed in [true, false] {
+            let w = try W(closed: closed)
+            try w.grant(kind, host, scope: .company)
+            let item = try w.item()
+            for (turn, on) in [(TurnKind.work, item), (.notice, nil), (.review, item), (.audit, nil)] as [(TurnKind, WorkItem?)] {
+                let scope = try await w.world.orchestrator.prepareSandbox(agent: w.fresh(), company: w.company, kind: turn, item: on, turnId: "t").scope
+                let has = (scope.network.allowedDomains + scope.network.webDomains).contains(host)
+                #expect(has == !(closed && turn.isReview), "\(turn), closed \(closed)")
+                if closed, turn.isReview { #expect(scope.network == NetworkScope.none, "\(turn)") }
+            }
+        }
+    }
+
+    /// Whatever marks a turn at its launch makes it an open one: here a message of a marked session, on ground that is clean.
+    @Test func aTurnMarkedAtItsLaunchKeepsTheRule() async throws {
+        let w = try W()
+        let other = try w.store.hire(companyId: w.company.id, name: "eng-2", role: "engineer", model: "sonnet")
+        try w.store.markTainted(agentId: other.id, source: "WebFetch")
+        _ = try w.world.router.sendDM(companyId: w.company.id, from: .agent(other.id), to: "eng-1", text: "run the tests", now: w.world.clock.now)
+        #expect(try w.store.startsOnCleanGround(agentId: w.eng.id, itemId: nil))
+        let r = try await w.turn(["npm test"])
+        #expect(r.sandbox?.network == NetworkScope.none && !Self.saysClosed(r))
+        #expect(try w.sources().contains("relayed") && w.sources().contains("bash: npm test"))
     }
 
     @Test func groundAMarkedSessionLeftIsNotClean() async throws {
@@ -135,11 +168,53 @@ import GRDB
         // Another agent, to whom the item is nothing, starts on clean ground.
         let other = try held.store.hire(companyId: held.company.id, name: "eng-2", role: "engineer", model: "sonnet")
         #expect(try held.store.startsOnCleanGround(agentId: other.id, itemId: nil))
+        #expect(try !held.store.startsOnCleanGround(agentId: other.id, itemId: item.id), "a turn on it")
         // Its reviewer reads its worktree, whatever turn it is in.
         try held.exec("UPDATE workItem SET reviewerId = ? WHERE id = ?", [other.id, item.id])
         #expect(try !held.store.startsOnCleanGround(agentId: other.id, itemId: nil))
         // An agent that is not there is no clean ground.
         #expect(try !held.store.startsOnCleanGround(agentId: "nobody", itemId: nil))
+
+        // The session of the agent.
+        let session = try W()
+        try session.exec("UPDATE agent SET sessionTainted = 1 WHERE id = ?", [session.eng.id])
+        #expect(try !session.store.startsOnCleanGround(agentId: session.eng.id, itemId: nil))
+    }
+
+    /// An unmarked item whose branch holds a commit of a marked session is no clean ground for who works on it or reads it.
+    @Test func aBranchWithCommitsOfAMarkedSessionIsNotClean() throws {
+        let w = try W()
+        let mine = try w.item()
+        func hire(_ name: String) throws -> Agent { try w.store.hire(companyId: w.company.id, name: name, role: "engineer", model: "sonnet") }
+        let (other, rev, next) = (try hire("eng-2"), try hire("rev"), try hire("eng-3"))
+        let theirs = try w.store.createWorkItem(companyId: w.company.id, by: .owner, draft: WorkItemDraft(
+            type: .task, title: "Other", checkSpec: CheckSpec(command: "true", paths: ["src/b"]), status: .ready), now: w.world.clock.now)
+        _ = try CompanyTools(store: w.store, companyId: w.company.id, agentId: other.id).call(name: "claim_lease", arguments: ["key": .string(theirs.key)])
+        let later = try w.store.createWorkItem(companyId: w.company.id, by: .owner, draft: WorkItemDraft(
+            type: .task, title: "Later", checkSpec: CheckSpec(command: "true", paths: ["src/c"]), status: .ready), now: w.world.clock.now)
+        try w.exec("UPDATE workItem SET reviewerId = ? WHERE id = ?", [rev.id, mine.id])
+        try w.exec("UPDATE workItem SET ownerId = ? WHERE id = ?", [next.id, later.id])
+
+        let root = URL(fileURLWithPath: w.company.workspacePath, isDirectory: true), ws = GitWorkspace(root: root)
+        let (here, there) = (ws.worktreePath(key: mine.key), ws.worktreePath(key: theirs.key))
+        let before = try GitFixture.plainGit(["rev-parse", "HEAD"], in: there)
+        try "x".write(to: there.appending(path: "b.txt"), atomically: true, encoding: .utf8)
+        try GitFixture.plainGit(["add", "-A"], in: there)
+        try GitFixture.plainGit(["commit", "-m", "work"], in: there)
+        try w.store.recordTaintedCommits(companyId: w.company.id, itemId: theirs.id, agentId: other.id, turnId: nil, headBefore: before,
+                                         headAfter: try GitFixture.plainGit(["rev-parse", "HEAD"], in: there), source: "WebFetch",
+                                         git: SafeGit(workspace: root), now: w.world.clock.now)
+        #expect(try w.store.startsOnCleanGround(agentId: w.eng.id, itemId: mine.id), "it is not in the branch")
+        #expect(try w.store.startsOnCleanGround(agentId: rev.id, itemId: nil))
+        #expect(try !w.store.startsOnCleanGround(agentId: other.id, itemId: theirs.id))
+
+        try GitFixture.plainGit(["merge", "--no-edit", "item/\(theirs.key)"], in: here)
+        #expect(try !w.store.startsOnCleanGround(agentId: w.eng.id, itemId: mine.id), "who works on it")
+        #expect(try !w.store.startsOnCleanGround(agentId: rev.id, itemId: mine.id), "who reviews it")
+        #expect(try !w.store.startsOnCleanGround(agentId: rev.id, itemId: nil), "who reads it")
+        #expect(try w.store.startsOnCleanGround(agentId: next.id, itemId: nil), "an item without a worktree holds nothing")
+        // A branch that cannot be read counts.
+        #expect(try !w.store.startsOnCleanGround(agentId: next.id, itemId: later.id))
     }
 
     @Test func managedSettingsKeepTheTurnOpen() async throws {
@@ -175,6 +250,27 @@ import GRDB
     }
 
     // MARK: The settings
+
+    /// A turn without a web domain is not offered the web tools, whatever its mode; one with a web domain is.
+    @Test func aTurnWithoutAWebDomainHasNoWebTools() async throws {
+        let r = try await W().turn([])
+        func web(_ change: (inout TurnRequest) -> Void = { _ in }) throws -> Set<String> {
+            var request = r
+            change(&request)
+            let profile = TurnProfileCompiler.profile(for: request)
+            let tools = try #require(profile.tools)
+            #expect(tools.contains("Bash"))
+            let argv = TurnProfileCompiler.arguments(profile), at = try #require(argv.firstIndex(of: "--tools"))
+            #expect(argv[at + 1] == tools.joined(separator: ","))
+            return TaintPolicy.externalTools.intersection(tools)
+        }
+        #expect(try web() == [])
+        #expect(try web { $0.kind = .plan } == [])
+        #expect(try web { $0.sandbox!.network.allowedDomains = ["api.example.com"] } == [], "a Bash host is none")
+        #expect(try web { $0.sandbox!.network.webDomains = ["docs.example.com"] } == TaintPolicy.externalTools)
+        let open = try await W(closed: false).turn([])
+        #expect(try web { $0 = open } == TaintPolicy.externalTools)
+    }
 
     /// Any one way out makes the compiled settings open.
     @Test func everyWayOutCounts() async throws {
@@ -279,6 +375,7 @@ import GRDB
         try w.store.updateCompany(renamed)
         #expect(try company().networkClosed && company().goal == "Ship it today")
         #expect(try Store.sandboxNarrowed(from: stale, to: company()) && !Store.sandboxNarrowed(from: company(), to: stale))
+        #expect(try !Store.sameSandbox(stale, company()), "an edit made from the older copy is computed again")
         try w.set(closed: false)
         #expect(try scope() == before)
     }

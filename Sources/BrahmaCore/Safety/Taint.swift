@@ -74,8 +74,8 @@ public enum TaintPolicy {
     public static let hookErrorSource = "hook-error"
     /// The source of a call whose hook ended before it was classified (`HookCalls`).
     package static let uncheckedSource = "a tool call Brahma could not check: its hook was stopped"
-    /// What marks a turn of a company whose network is closed when a grant or an extension gave it a host all the same: no unmarked
-    /// session of such a company had a network.
+    /// What marks a turn of a company whose network is closed when a grant or an extension gave it a host all the same: no turn that
+    /// started while the company was closed had a network and stayed unmarked.
     package static let closedCompanySource = "a turn with network access, in a company whose network is closed"
     /// The source of a turn stopped at a line of output that is not decoded (`TurnError.unreadableOutput`): it may have held any call.
     package static let unreadableOutputSource = "output of the model that Brahma could not read"

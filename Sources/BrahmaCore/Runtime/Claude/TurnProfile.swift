@@ -226,6 +226,8 @@ public enum TurnProfileCompiler {
             p.addDirs = scope.readOnlyDirs.map(\.path)
             // Claude's own temp files (its TMPDIR) in the agent's home, not the shared `/tmp/claude-<uid>`.
             if let tmp = scope.claudeTmp { p.environment["CLAUDE_CODE_TMPDIR"] = tmp.path }
+            // A turn without any web domain, which only a closed company has (`CompanyNetwork.scope`), is not offered the web tools.
+            if scope.network.webDomains.isEmpty { p.tools?.removeAll(where: TaintPolicy.externalTools.contains) }
         }
         if let prefix = r.shellPrefix { p.environment["CLAUDE_CODE_SHELL_PREFIX"] = prefix }
     }

@@ -12,7 +12,14 @@ import Foundation
         #expect(try h.run(["network", "acme"]).stdout.contains("Network: open"))
         var r = try h.run(["network", "acme", "close"])
         #expect(try r.status == 0 && r.stdout.contains("Network: closed.") && r.stdout.contains("brahma network <company> open") && closed(), "\(r)")
-        #expect(!r.stdout.contains("registry.npmjs.org"))
+        #expect(!r.stdout.contains("registry.npmjs.org") && !r.stdout.contains("Grants that still open a host"))
+        // The grants that still open a host are named.
+        _ = try CompanyTools(store: h.store, companyId: h.company.id, agentId: h.agent.id)
+            .call(name: "request_access", arguments: ["kind": .string("network_domain"), "value": .string("api.example.com"), "reason": .string("I need it")])
+        let ask = try #require(try h.store.asks(companyId: h.company.id).last { $0.kind == .grant })
+        let grant = try h.store.approveAccess(askId: ask.id, scope: .company, duration: .always, note: "ok", owner: .test)
+        r = try h.run(["network", "acme"])
+        #expect(r.stdout.contains("Grants that still open a host") && r.stdout.contains("  \(grant.ref) api.example.com"), "\(r)")
         r = try h.run(["network", "acme", "open"])
         #expect(try r.status == 0 && r.stdout.contains("Network: open") && r.stdout.contains("registry.npmjs.org (default)") && !closed(), "\(r)")
         for words in [["close", "--web"], ["closed"], ["close", "now"]] {

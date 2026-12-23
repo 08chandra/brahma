@@ -130,6 +130,26 @@ import Glibc
         #expect(!FileManager.default.fileExists(atPath: prefix), "the turn's prefix is removed at its end")
     }
 
+    /// A company whose network is closed: a gateway turn is an open one all the same, and a shell command of it is judged by its text.
+    @Test func aGatewayTurnOfAClosedCompanyKeepsTheRule() async throws {
+        let rig = try await Rig()
+        defer { Task { await rig.stop() } }
+        let (c, eng) = try rig.company(.apiKey)
+        var patch = SandboxPatch.network(closed: true)
+        patch.profile = .sandboxed
+        try rig.store.updateSandbox(companyId: c.id, patch, userHome: rig.world.userHome)
+        rig.world.fake.script("eng", FakeTurnRunner.Script(make: { r in
+            [.initialized(sessionId: r.agent.sessionId, model: "sonnet"), .toolCall(name: "Bash", input: ["command": .string("npm test")]),
+             .result(TurnResult(isError: false, subtype: "success", text: "done", costUSD: 0.01, apiErrorStatus: nil, sessionId: r.agent.sessionId))]
+        }))
+        try rig.world.dm(c, eng)
+        let request = try await rig.launch(eng, count: 1)
+        try await rig.settle()
+        #expect(request.gateway != nil && request.sandbox?.network == NetworkScope.none, "a gateway turn without a host")
+        #expect(request.postToolHook?.args.contains("--closed") == false)
+        #expect(try rig.world.agent(eng).taintSources == "bash: npm test")
+    }
+
     /// The token ends with its turn: the next call with it is refused 401, and no live token is left.
     @Test func tokenRevokedAtTurnEnd() async throws {
         let rig = try await Rig()

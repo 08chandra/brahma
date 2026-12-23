@@ -577,18 +577,22 @@ brahma network <company> close|open               close the whole network, or op
 ```
 
 **A closed network.** A project that needs nothing from outside while it is built can have its network closed. In a closed
-company a sandboxed turn, an engine-run check and a preview reach no host at all, and a turn's commands neither listen on this
-Mac nor connect to what listens on it. In return, ordinary work in the shell no longer taints a session: `npm test`, `node -e` or
-several git commands in one line can bring nothing in, so an engineer and a reviewer run the tests and go on. What to know:
+company a sandboxed turn, an engine-run check and a preview reach no host at all. A turn has no WebFetch and no WebSearch, and its
+commands neither listen on this Mac nor connect to what listens on it. In return, ordinary work in the shell no longer taints a
+session: `npm test`, `node -e` or several git commands in one line have no host to bring anything in from, so an engineer and a
+reviewer run the tests and go on. What to know:
 
-- Close it before the company's first turns. An agent whose lab is marked, or whose item is, keeps the strict rule for commands
-  until you clear the lab mark (`brahma lab clear-taint`) or the item is done.
+- Close it before the company's first turns. An agent whose lab is marked, or whose item is marked or holds commits of a tainted
+  session, keeps the strict rule for commands until you clear the lab mark (`brahma lab clear-taint`) or the item is done.
 - It holds for the Sandboxed profile, on a Claude subscription. Turns on Workspace or Full, turns through the model gateway and
   turns on a Mac with managed Claude settings keep the strict rule.
-- WebFetch, WebSearch, other MCP servers and third-party extensions taint a session as before.
+- Other MCP servers and third-party extensions taint a session as before.
 - What needs a host fails: `npm install <package>`, `git fetch`. So does a test that starts a server on this Mac.
 - A host you grant an agent (`brahma access approve`), or one an extension you installed declares, still opens for its turn;
-  that turn is then tainted from its start.
+  that turn is then tainted from its start. A review or audit turn gets no granted host and no taint by the grant. A check gets
+  no granted host either; a preview gets those that a lasting grant gives the agent who set it up. `brahma network <company>`
+  names the grants.
+- Closing covers hosts and what listens on this Mac. The temp folders a sandboxed turn shares with other programs stay readable.
 - A turn that runs while you close or open the network keeps what it started with. The first turn after a change waits for the
   sandbox check, which runs again for the new settings.
 
@@ -675,8 +679,8 @@ owner, approve anything.
 Deciding which shell commands reach the network is done by a command classifier, and **the classifier is advisory**: it
 errs towards tainting, but it is not the wall. On the Sandboxed profile the network allowlist is the real wall: a command
 the classifier misses still reaches only the allowlisted hosts. In a company whose network is closed (`brahma network
-<company> close`) a sandboxed turn has no host at all, so its commands do not taint it, unless its agent's lab or its item is
-marked already.
+<company> close`) a sandboxed turn has no host unless you grant one, so its commands do not taint it, unless its agent's lab or
+its item is marked already.
 
 **Lab marks.** Each agent has a lab, a scratch repository it builds extensions in. Once a tainted session has worked in a
 lab, the lab carries a sticky mark: every extension proposed from it goes to you and mounts as third-party. A tainted turn

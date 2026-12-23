@@ -202,9 +202,10 @@ extension SandboxPatch {
 extension CompanyNetwork {
     /// What the owner reads first about a closed company.
     private static let closedNotes = [
-        "Network: closed. Sandboxed turns, checks and previews reach no host, and nothing that listens on this Mac.",
-        "A shell command of such a turn does not mark its session as having read outside content, unless the agent or its item is marked already.",
-        "A turn that runs now keeps the network it started with. A turn that gets a host by a grant or from an extension is marked.",
+        "Network: closed. Sandboxed turns, checks and previews reach no host, and nothing that listens on this Mac. WebFetch and WebSearch are off.",
+        "A shell command of such a turn does not mark its session as having read outside content, unless the agent, its item or a commit on the item's branch is marked already.",
+        "A host you grant an agent, or one an extension declares, still opens for its turn, which is then marked; a review or an audit gets none.",
+        "A turn that runs now keeps the network it started with.",
         "Your own domains and the local setting are kept for when you open it again (brahma network <company> open).",
     ]
 

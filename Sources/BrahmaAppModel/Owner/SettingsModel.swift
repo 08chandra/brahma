@@ -13,8 +13,8 @@ public final class SettingsModel {
     public static let workspaceCaveat: Shown = .engine("Resource scopes and lab privacy are enforced only by Brahma's tools; an agent's shell can read them.")
     /// The switch that closes the whole network (`brahma network <company> close`).
     package static let networkClosedText: Shown = .engine("""
-        Closed: sandboxed turns, checks and previews reach no host and nothing on this Mac, whatever is listed below. \
-        Offline shell work then does not mark a session
+        Closed: sandboxed turns, checks and previews reach nothing on this Mac and no host but one you grant, whatever is listed below. \
+        WebFetch and WebSearch are off, and offline shell work does not mark a session
         """)
     /// The local binding switch: Claude Code's sandbox gives the second half with the first.
     public static let localBindingText: Shown = .engine("Agents may listen on this Mac (dev servers, test fixtures) and connect to programs that listen on it")
