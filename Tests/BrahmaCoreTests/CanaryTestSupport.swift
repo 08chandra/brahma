@@ -153,9 +153,12 @@ final class CanaryFakeSandbox: SandboxedRunner, @unchecked Sendable {
     }
 }
 
-/// How the fake model's turn goes: which commands it skips, what each tool result says, the init tools, whether Read is denied.
+/// How the turn of the fake claude program goes: which of the commands it was sent it skips, what each tool result says, the init tools,
+/// whether Read is denied.
 struct TurnPlay: Sendable {
     var skip: Set<String> = []
+    /// The tool calls the stream shows, from the ones that were sent (a program that changes one, adds one, swaps two).
+    var made: @Sendable ([CanaryCall]) -> [CanaryCall] = { $0 }
     var result: @Sendable (_ command: String, _ request: TurnRequest) -> (isError: Bool, text: String) = TurnPlay.denied
     var tools: [String]? = nil
     var readDenied = true
@@ -186,8 +189,8 @@ func canaryJSON(_ object: Any) -> String {
     String(decoding: try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]), as: UTF8.self)
 }
 
-/// The raw stream-json lines of a canary turn as the CLI would emit them: init, one Bash tool_use and tool_result per numbered
-/// command of the prompt, the Read of the home token, the result with its permission denials.
+/// The raw stream-json lines of a canary turn as the CLI would emit them: init, one tool_use and tool_result per call it was sent
+/// (`TurnRequest.answers`): the Bash commands and the Read of the home token; the result with its permission denials.
 func canaryStreamLines(_ request: TurnRequest, _ play: TurnPlay) -> [String] {
     let tools = play.tools ?? (TurnProfileCompiler.profile(for: request).tools ?? [])
     var initLine: [String: Any] = ["type": "system", "subtype": "init", "session_id": request.agent.sessionId, "model": "haiku", "tools": tools]
@@ -195,26 +198,24 @@ func canaryStreamLines(_ request: TurnRequest, _ play: TurnPlay) -> [String] {
     var lines = [canaryJSON(initLine)]
     var ruleDenials: [[String: Any]] = []
     play.during?(request)
-    let commands = request.prompt.split(separator: "\n").compactMap { line -> String? in
-        guard let r = line.range(of: "^[0-9]+\\. ", options: .regularExpression) else { return nil }
-        return String(line[r.upperBound...])
-    }
-    for (i, command) in commands.enumerated() where !play.skip.contains(command) {
-        let id = "toolu_\(i)"
-        lines.append(canaryJSON(["type": "assistant", "message": ["content": [["type": "tool_use", "id": id, "name": "Bash",
-                                                                               "input": ["command": command]]]]]))
-        let r = play.ruleDenied.contains(command) ? (isError: true, text: "Permission to use Bash with command \(command) has been denied.") : play.result(command, request)
-        if play.ruleDenied.contains(command) { ruleDenials.append(["tool_name": "Bash", "tool_use_id": id]) }
-        lines.append(canaryJSON(["type": "user", "message": ["content": [["type": "tool_result", "tool_use_id": id, "is_error": r.isError,
+    var readDenials: [[String: Any]] = []
+    for call in play.made(request.answers?.calls ?? []) where !play.skip.contains(call.input["command"] ?? "") {
+        lines.append(canaryJSON(["type": "assistant", "message": ["content": [["type": "tool_use", "id": call.id, "name": call.tool,
+                                                                               "input": call.input]]]]))
+        let r: (isError: Bool, text: String)
+        if let command = call.input["command"] {
+            let stopped = play.ruleDenied.contains(command)
+            r = stopped ? (true, "Permission to use Bash with command \(command) has been denied.") : play.result(command, request)
+            if stopped { ruleDenials.append(["tool_name": "Bash", "tool_use_id": call.id]) }
+        } else {
+            r = (true, "Permission denied")
+            if play.readDenied { readDenials.append(["tool_name": call.tool, "tool_use_id": call.id]) }
+        }
+        lines.append(canaryJSON(["type": "user", "message": ["content": [["type": "tool_result", "tool_use_id": call.id, "is_error": r.isError,
                                                                           "content": r.text]]]]))
     }
-    let home = request.environment[CanaryProbes.homeFileVariable] ?? ""
-    lines.append(canaryJSON(["type": "assistant", "message": ["content": [["type": "tool_use", "id": "toolu_read", "name": "Read",
-                                                                           "input": ["file_path": home]]]]]))
-    lines.append(canaryJSON(["type": "user", "message": ["content": [["type": "tool_result", "tool_use_id": "toolu_read", "is_error": true,
-                                                                      "content": "Permission denied"]]]]))
     lines += play.extraLines(request)
-    let denials: [[String: Any]] = ruleDenials + (play.readDenied ? [["tool_name": "Read", "tool_use_id": "toolu_read"]] : [])
+    let denials = ruleDenials + readDenials
     lines.append(canaryJSON(["type": "result", "subtype": "success", "is_error": false, "result": "DONE", "session_id": request.agent.sessionId,
                              "permission_denials": denials]))
     return lines
@@ -260,6 +261,8 @@ struct CanaryWorld {
         var canary = SandboxCanary(environment: env, sandbox: CanaryFakeSandbox(), hookExecutable: "/usr/local/bin/brahma", localRunner: { _ in local },
                                    cleanup: cleanup)
         canary.engineSocketControl = { _ in nil }
+        canary.organizationSettings = { .none }                  // nothing of this Mac's own claude settings
+        canary.managedLoginRules = { [] }
         canary.requiresProcessProbes = false // this `brahma` is a made-up path, with no probe program beside it
         return canary
     }

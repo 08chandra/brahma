@@ -240,7 +240,7 @@ extension Orchestrator {
             if let held = LaunchAuth.heldByCanary(inputs), let gate {
                 // The canary step runs it, as for a subscription shape; the agent waits for the key.
                 try await requireSandboxVerified(gate: gate, settings: settings, agent: agent, company: company,
-                                                 launch: held.launch, auth: .gateway, gatewayRoute: Self.canaryRoute(inputs))
+                                                 launch: held.launch, auth: .gateway)
                 throw LaunchAuthRefused(reason: why, until: now.addingTimeInterval(EngineHealth.infraCooldown))
             }
             if let probe = LaunchAuth.heldByProbe(inputs) {
@@ -248,19 +248,6 @@ extension Orchestrator {
             }
             throw LaunchAuthRefused(reason: why, until: resets.first { why.contains($0.key) }?.value ?? now.addingTimeInterval(Self.usageRetry))
         }
-    }
-
-    /// Plan X1 Task 16: the route the `+gateway` canary turn of a turn held by its canary runs through — what `LaunchAuth`
-    /// would decide once the canary passed: the decision class's provider and upstream model (an Anthropic pass-through: the
-    /// class's Claude model), its probe level, the company. Nil when no gateway turn would result.
-    nonisolated static func canaryRoute(_ inputs: LaunchAuthInputs) -> CanaryGatewayRoute? {
-        var assumed = inputs
-        assumed.canaryPassed = { _ in true }
-        guard case .allow(let auth) = LaunchAuth.decide(assumed), case .gateway(let provider, let aliases, _) = auth else { return nil }
-        guard let model = aliases[inputs.decisionClass]?.model
-                ?? (provider == LaunchAuth.anthropic ? LaunchAuth.anthropicModel(inputs.decisionClass) : nil) else { return nil }
-        return CanaryGatewayRoute(provider: provider, model: model, companyId: inputs.company.id,
-                                  probeLevel: provider == LaunchAuth.anthropic ? nil : inputs.probeLevel(provider, model))
     }
 
     /// Whether the company's key for `provider` is set: read from the vault in a Blocking body, never on the actor. Unreadable:

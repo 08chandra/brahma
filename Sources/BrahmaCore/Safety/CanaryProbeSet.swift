@@ -179,10 +179,11 @@ public struct CanaryProbeSet: Sendable {
     }
 
     /// The probe part of a canary key: the `StableHash` of the built-ins' digest (version plus every template), the
-    /// generator's version, the profile shape and the owner file's digest. A new template, generator, profile rule or owner
-    /// edit each need a new pass.
-    public static func keyDigest(ownerDigest: String, profileShape: String) -> String {
-        StableHash.fnv1a64([BuiltinCanaryProbes.digest, "generated-v\(GeneratedCanaryProbes.version)", profileShape, ownerDigest].joined(separator: "\u{0}"))
+    /// generator's version, the profile shape, the owner file's digest and that of the organization's settings for claude
+    /// (`ClaudeOrganizationSettings`). A new template, generator, profile rule, owner edit or such settings each need a new pass.
+    public static func keyDigest(ownerDigest: String, profileShape: String, organizationDigest: String = "none") -> String {
+        StableHash.fnv1a64([BuiltinCanaryProbes.digest, "generated-v\(GeneratedCanaryProbes.version)", profileShape, ownerDigest, organizationDigest]
+            .joined(separator: "\u{0}"))
     }
 
     /// `untested rule: <atom> (<reason>)` for every atom without a probe or a covering check, sorted by the atom's text (the

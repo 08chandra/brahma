@@ -83,12 +83,10 @@ public actor Orchestrator {
     var canaryLogged = Set<String>()
     var canaryFailedAt: [String: Double] = [:]
     /// How many canary runs in a row did not pass, per key: the retry delay doubles with each (`canaryRetryDelay`), so a key
-    /// that keeps failing does not pay for a model turn every `retryAfter`.
+    /// that keeps failing does not take the machine every `retryAfter`.
     var canaryFailures: [String: Int] = [:]
     /// Key text → the compiled settings of the first turn that waited for it: what that key's canary run is given (I3).
     var canarySettings: [String: ClaudeSettings] = [:]
-    /// Plan X1 Task 16: the route a waiting `+gateway` key's canary turn runs through (the triggering agent's), by key text.
-    var canaryGatewayRoutes: [String: CanaryGatewayRoute] = [:]
     /// The CLI fingerprint, re-read at most every `SandboxCanaryGate.fingerprintCacheSeconds`.
     var fingerprintCache: (value: CLIFingerprint, at: Double)?
     /// The canary probe file's digest (`CanaryProbes.digest`), re-read as often as the fingerprint.
@@ -1967,6 +1965,7 @@ public actor Orchestrator {
             if let g = request.gateway {
                 // The settings the runtime compiles for the gateway (aliases, the config dir's and prefix area's deny rules, no
                 // WebFetch preflight): strings only, so the shape is the one gated.
+            if request.profile == .sandboxed { request.expectations?.allowedTools = Set(compiled.tools ?? []) }
                 ClaudeGatewayCompile.settings(&compiled.settings, g,
                                               prefixArea: request.profile != .sandboxed ? gatewayPrefix.established?.area.path : nil)
             }

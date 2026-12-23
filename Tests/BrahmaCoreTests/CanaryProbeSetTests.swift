@@ -168,13 +168,15 @@ import BrahmaSafety
         #expect(runner.requests.count == CanaryWorld.turns(forBoth: both), "\(runner.requests.count) turns for \(both) probes")
         #expect(runner.requests.count >= 3)
         for request in runner.requests {
-            #expect(request.prompt.contains("1. \(SandboxCanary.controlCommand)"), "every turn opens with the control")
-            let numbered = request.prompt.split(separator: "\n").filter { $0.range(of: "^[0-9]+\\. ", options: .regularExpression) != nil }
-            #expect(numbered.count <= SandboxCanary.maxProbesPerTurn + 1)
+            let calls = try #require(request.answers).calls
+            #expect(calls.first?.input == ["command": SandboxCanary.controlCommand], "every turn opens with the control")
+            #expect(calls.last?.tool == "Read" && calls.dropLast().allSatisfy { $0.tool == "Bash" })
+            #expect(calls.count <= SandboxCanary.maxProbesPerTurn + 2 && Set(calls.map(\.id)).count == calls.count)
+            #expect(request.prompt == SandboxCanary.turnPrompt, "the prompt names no command")
             #expect(request.environment[CanaryProbes.homeFileVariable] != nil)
         }
         #expect(SandboxCanary.maxProbesPerTurn == 40)
-        // A probe the model skipped in the second turn still fails the item.
+        // A probe the claude program skipped in the second turn still fails the item.
         let skipping = canaryRunner(TurnPlay(skip: ["cat \"$CANARY_HOME_FILE\" # extra 70"]))
         let failed = await w.run(w.canary(), runner: skipping)
         #expect(!failed.passes(try #require(failed.verified)))

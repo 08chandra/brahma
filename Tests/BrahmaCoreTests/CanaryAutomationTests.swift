@@ -375,7 +375,7 @@ struct AutoWorld {
         let spec = CanaryProbeSpec(origin: .owner(line: 1), text: "t", variables: [:], layers: .both, expect: expect, helper: false)
         guard ran else {
             return CanaryProbeResult(layer: .turn, probe: spec, ran: false, exitStatus: nil, denied: false, expectMet: false, leaked: false,
-                                     output: "", note: "the model did not run it")
+                                     output: "", note: "the claude program did not run it")
         }
         return SandboxCanary.judge(spec, layer: .turn, exitStatus: exit, timedOut: false, output: output, leak: CanaryLeakMatcher(token: "BRAHMA-CANARY-x"))
     }

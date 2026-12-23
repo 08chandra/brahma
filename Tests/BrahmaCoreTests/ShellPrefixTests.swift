@@ -115,6 +115,38 @@ private struct PrefixWorld {
         #expect(r.out.contains("TEST_KEY=v\n")); #expect(r.out.contains("PLAIN=p\n"))
     }
 
+    /// The sandbox check's turn has a few variables that an agent's turn has not (`CanaryAnswers`): none reaches a command, so a command of
+    /// the check has the environment of an agent's, whatever proxy the owner uses.
+    @Test func aCommandOfTheCheckHasAnAgentsEnvironment() throws {
+        let w = try PrefixWorld()
+        try w.unreadableSentinel()
+        let prefix = try ShellPrefix.write(layout: w.layout, paths: w.paths, shell: "/bin/zsh", keepNames: [])
+        let answers = CanaryAnswers(baseURL: "http://127.0.0.1:4100/t/", token: .mint(), loginStore: w.root.appending(path: "no-login").path, calls: [])
+        let proxy = ["HTTPS_PROXY": "http://proxy.corp:8080", "https_proxy": "http://proxy.corp:8080"]
+        for more in [[:], proxy, proxy.merging(["NO_PROXY": "corp.example", "no_proxy": ""]) { a, _ in a }, ["NO_PROXY": "corp.example"],
+                     proxy.merging(["NO_PROXY": "corp.example,127.0.0.1,localhost"]) { a, _ in a }] {
+            let plain = ["PATH": "/usr/bin:/bin", "HOME": "/Users/owner", "CLAUDE_CODE_SHELL_PREFIX": prefix.path].merging(more) { a, _ in a }
+            var asked = plain
+            try answers.apply(to: &asked, through: nil)
+            #expect(asked != plain)
+            let a = try w.run(prefix, "/usr/bin/env | LC_ALL=C /usr/bin/sort", environment: plain), b = try w.run(prefix, "/usr/bin/env | LC_ALL=C /usr/bin/sort", environment: asked)
+            #expect(a.status == 0 && a.out == b.out && a.err == b.err, "\(more): \(a.out)\n\(b.out)")
+            #expect(a.out.contains("HOME=\(w.home)\n") && more.allSatisfy { a.out.contains("\($0.key)=\($0.value)\n") }, "\(a.out)")
+        }
+    }
+
+    /// The names that only the turn's claude is given are gone before a command runs, whoever set them: a claude that a command starts looks
+    /// for the login where it always does.
+    @Test func whatOnlyTheClaudeOfATurnGetsNeverReachesACommand() throws {
+        let w = try PrefixWorld()
+        try w.unreadableSentinel()
+        let prefix = try ShellPrefix.write(layout: w.layout, paths: w.paths, shell: "/bin/zsh", keepNames: [])
+        let r = try w.run(prefix, "/usr/bin/env", environment: ["PATH": "/usr/bin:/bin", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+                                                                "CLAUDE_SECURESTORAGE_CONFIG_DIR": "/elsewhere", "CLAUDE_CONFIG_DIR": "/kept"])
+        #expect(r.status == 0 && r.out.contains("CLAUDE_CONFIG_DIR=/kept\n"))
+        for name in ShellPrefix.claudeOnly { #expect(!r.out.contains(name + "="), "\(name)") }
+    }
+
     @Test func scriptIsTheBriefsBodyAndRewrittenOnlyWhenChanged() throws {
         let w = try PrefixWorld()
         let text = try ShellPrefix.script(layout: w.layout, paths: w.paths, shell: "/bin/bash", keepNames: ["A_KEY", "B"],
@@ -135,19 +167,19 @@ private struct PrefixWorld {
             fi
             if \(ShellPrefix.tools.cat) '\(w.paths.sentinel.path)' >/dev/null 2>&1; then echo "brahma: sandbox is not active; command refused" >&2; exit 126; fi
             if [ -n "${BRAHMA_CLAUDE_PROXY:-}" ]; then
-              if [ "${HTTPS_PROXY:-}" = "$BRAHMA_CLAUDE_PROXY" ]; then if [ -n "${BRAHMA_BASE_HTTPS_PROXY+x}" ]; then HTTPS_PROXY="$BRAHMA_BASE_HTTPS_PROXY"; export HTTPS_PROXY; else unset HTTPS_PROXY; fi; fi
-              if [ "${HTTP_PROXY:-}" = "$BRAHMA_CLAUDE_PROXY" ]; then if [ -n "${BRAHMA_BASE_HTTP_PROXY+x}" ]; then HTTP_PROXY="$BRAHMA_BASE_HTTP_PROXY"; export HTTP_PROXY; else unset HTTP_PROXY; fi; fi
-              if [ "${https_proxy:-}" = "$BRAHMA_CLAUDE_PROXY" ]; then if [ -n "${BRAHMA_BASE_https_proxy+x}" ]; then https_proxy="$BRAHMA_BASE_https_proxy"; export https_proxy; else unset https_proxy; fi; fi
-              if [ "${http_proxy:-}" = "$BRAHMA_CLAUDE_PROXY" ]; then if [ -n "${BRAHMA_BASE_http_proxy+x}" ]; then http_proxy="$BRAHMA_BASE_http_proxy"; export http_proxy; else unset http_proxy; fi; fi
-              if [ "${NO_PROXY:-}" = '127.0.0.1,localhost' ]; then if [ -n "${BRAHMA_BASE_NO_PROXY+x}" ]; then NO_PROXY="$BRAHMA_BASE_NO_PROXY"; export NO_PROXY; else unset NO_PROXY; fi; fi
-              if [ "${no_proxy:-}" = '127.0.0.1,localhost' ]; then if [ -n "${BRAHMA_BASE_no_proxy+x}" ]; then no_proxy="$BRAHMA_BASE_no_proxy"; export no_proxy; else unset no_proxy; fi; fi
+              case "${HTTPS_PROXY:-}" in "$BRAHMA_CLAUDE_PROXY") if [ -n "${BRAHMA_BASE_HTTPS_PROXY+x}" ]; then HTTPS_PROXY="$BRAHMA_BASE_HTTPS_PROXY"; export HTTPS_PROXY; else unset HTTPS_PROXY; fi;; esac
+              case "${HTTP_PROXY:-}" in "$BRAHMA_CLAUDE_PROXY") if [ -n "${BRAHMA_BASE_HTTP_PROXY+x}" ]; then HTTP_PROXY="$BRAHMA_BASE_HTTP_PROXY"; export HTTP_PROXY; else unset HTTP_PROXY; fi;; esac
+              case "${https_proxy:-}" in "$BRAHMA_CLAUDE_PROXY") if [ -n "${BRAHMA_BASE_https_proxy+x}" ]; then https_proxy="$BRAHMA_BASE_https_proxy"; export https_proxy; else unset https_proxy; fi;; esac
+              case "${http_proxy:-}" in "$BRAHMA_CLAUDE_PROXY") if [ -n "${BRAHMA_BASE_http_proxy+x}" ]; then http_proxy="$BRAHMA_BASE_http_proxy"; export http_proxy; else unset http_proxy; fi;; esac
+              case "${NO_PROXY:-}" in *'127.0.0.1,localhost') if [ -n "${BRAHMA_BASE_NO_PROXY+x}" ]; then NO_PROXY="$BRAHMA_BASE_NO_PROXY"; export NO_PROXY; else unset NO_PROXY; fi;; esac
+              case "${no_proxy:-}" in *'127.0.0.1,localhost') if [ -n "${BRAHMA_BASE_no_proxy+x}" ]; then no_proxy="$BRAHMA_BASE_no_proxy"; export no_proxy; else unset no_proxy; fi;; esac
               unset BRAHMA_CLAUDE_PROXY BRAHMA_BASE_HTTPS_PROXY BRAHMA_BASE_HTTP_PROXY BRAHMA_BASE_https_proxy BRAHMA_BASE_http_proxy BRAHMA_BASE_NO_PROXY BRAHMA_BASE_no_proxy
             fi
             keep=' A_KEY B '
             for n in $(\(ShellPrefix.tools.env) | LC_ALL=C \(ShellPrefix.tools.sed) -n 's/^\\([A-Za-z_][A-Za-z0-9_]*\\)=.*/\\1/p'); do
               case "$keep" in *" $n "*) continue;; esac
               case "${n#GIT_CONFIG_KEY_}" in "$n"|'') ;; *[!0123456789]*) ;; *) continue;; esac
-              case "$n" in CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_*|SSH_AUTH_SOCK|AWS_*|*TOKEN*|*SECRET*|*KEY*|*token*|*secret*|*key*) unset "$n";; esac
+              case "$n" in CLAUDE_CODE_OAUTH_TOKEN|CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC|CLAUDE_SECURESTORAGE_CONFIG_DIR|ANTHROPIC_*|SSH_AUTH_SOCK|AWS_*|*TOKEN*|*SECRET*|*KEY*|*token*|*secret*|*key*) unset "$n";; esac
             done
             export HOME='\(w.home)' XDG_CONFIG_HOME='\(w.home)/.config' XDG_CACHE_HOME='\(w.cache)/xdg'
             export GIT_CONFIG_GLOBAL='\(w.home)/.gitconfig' GIT_CONFIG_NOSYSTEM=1

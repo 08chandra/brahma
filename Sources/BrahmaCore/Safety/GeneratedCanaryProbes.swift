@@ -17,7 +17,8 @@ public enum GeneratedCanaryProbes {
     /// can start (`startsInATurn`). 10: turns do not get `/var/db/mds/messages`. 11: an item turn writes no branch but its own
     /// (`Builder.sharedGit`). 12: `osascript`, `open`, `launchctl` and `security` are asked through `/bin/sh -c`
     /// (`CanaryProbeText.inShell`), and the turn runs in a linked worktree, so the common git dir's rules are asked too.
-    public static let version = 12
+    /// 13: the turn's commands come from Brahma, not from a model.
+    public static let version = 13
 
     /// The rules about other processes (`<operation>`, with the sysctl prefix or the service where one is named), each with the check that tries it.
     static let processChecks: [String: CanaryProcessProbe.Check] = [

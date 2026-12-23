@@ -175,13 +175,7 @@ public enum ClaudeGatewayCompile {
         for name in ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN"] where spec.environment[name] != nil {
             throw .invalid("the gateway turn's environment carries \(name); it was not started")
         }
-        let token = g.token.value
-        let leaks = spec.environment.filter { $0.key != "ANTHROPIC_API_KEY" && $0.value.contains(token) }.keys.sorted()
-            + spec.arguments.filter { $0.contains(token) }.map { _ in "argv" }
-            + spec.files.filter { String(decoding: $0.contents, as: UTF8.self).contains(token) }.map(\.path)
-        if let leak = leaks.first {
-            throw .invalid("the gateway turn's token would reach \(leak); it was not started")
-        }
+        try refuseLeak(of: g.token, in: spec, turn: "gateway")
         removeRefusedTools(&spec.arguments)
         guard let c = ModelClass.of(family: ModelAllowlist.family(decisionModel)), let alias = g.aliases[c] else { return }
         for flag in ["--model", "--fallback-model"] {
@@ -189,6 +183,17 @@ public enum ClaudeGatewayCompile {
                 throw .invalid("the gateway turn's argv has no \(flag)")
             }
             spec.arguments[i + 1] = alias
+        }
+    }
+
+    /// Refuses a launch that holds the turn's token anywhere but in `ANTHROPIC_API_KEY`.
+    static func refuseLeak(of token: GatewayToken, in spec: LaunchSpec, turn: String) throws(RuntimeCompileError) {
+        let token = token.value
+        let leaks = spec.environment.filter { $0.key != "ANTHROPIC_API_KEY" && $0.value.contains(token) }.keys.sorted()
+            + spec.arguments.filter { $0.contains(token) }.map { _ in "argv" }
+            + spec.files.filter { String(decoding: $0.contents, as: UTF8.self).contains(token) }.map(\.path)
+        if let leak = leaks.first {
+            throw .invalid("the \(turn) turn's token would reach \(leak); it was not started")
         }
     }
 

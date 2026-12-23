@@ -81,9 +81,9 @@ struct UltraWorld {
     }
 }
 
-/// The init tools an Ultra session offers.
+/// The init tools an Ultra session offers before F7-agents passed: no `Task`, no web tools.
 enum BrahmaToolsForUltra {
-    static let tools = BuiltinTools.ultra + ["mcp__company__post"]
+    static let tools = BuiltinTools.ultraBeforeF7 + ["mcp__company__post"]
 }
 
 @Suite(.scratch, .serialized) struct UltraAccountingTests {

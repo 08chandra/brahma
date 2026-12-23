@@ -12,8 +12,9 @@ public struct SandboxCanaryGate: Sendable {
     public var osVersion: @Sendable () -> String
     /// The fingerprint is a `stat`, cached this many awake seconds (the probe file's digest too).
     public var fingerprintCacheSeconds: Double = 5
-    /// The probe set's digest (`CanaryProbeSet.keyDigest`: the built-in templates, the generator, the canary profile's shape and
-    /// the owner's optional probe file): part of every canary key, so a new template, rule or owner edit needs a new pass.
+    /// The probe set's digest (`CanaryProbeSet.keyDigest`: the built-in templates, the generator, the canary profile's shape, the
+    /// owner's optional probe file and the organization's settings for claude): part of every canary key, so a change of any needs a
+    /// new pass.
     public var probesDigest: @Sendable (BrahmaPaths) -> String = { SandboxCanary.keyDigest(paths: $0, baseline: nil) }
     /// The macOS build (`kern.osversion`, S7c addendum §5): part of every canary key.
     public var macOSBuild: @Sendable () -> String = { MacOSBuild.current() }
@@ -100,24 +101,20 @@ extension Orchestrator {
     /// `CanaryShape.launch`), which has a key of its own. `auth`: a gateway turn's shape is its own key too (`+gateway`, Plan X1
     /// Task 14, spec §8.1.2).
     nonisolated func requireSandboxVerified(gate: SandboxCanaryGate, settings: ClaudeSettings, agent: Agent, company: Company,
-                                            launch: String? = nil, auth: AuthRoute = .subscription,
-                                            gatewayRoute: CanaryGatewayRoute? = nil) async throws {
+                                            launch: String? = nil, auth: AuthRoute = .subscription) async throws {
         let key: SandboxCanaryKey
         do { key = try await canaryKey(gate: gate, shape: Self.canaryShapeKey(settings, launch: launch, auth: auth)) } catch {
             throw SandboxRefusal(reason: "\(error)")
         }
         if try store.sandboxVerified(key) { return }
-        await waitForCanary(key, settings: settings, agent: agent, company: company, gatewayRoute: gatewayRoute)
+        await waitForCanary(key, settings: settings, agent: agent, company: company)
         throw SandboxNotVerified(key: key)
     }
 
     /// The wait is logged once per key in the engine log (B14: the owner sees nothing unless the canary fails).
-    private func waitForCanary(_ key: SandboxCanaryKey, settings: ClaudeSettings, agent: Agent, company: Company,
-                               gatewayRoute: CanaryGatewayRoute?) {
+    private func waitForCanary(_ key: SandboxCanaryKey, settings: ClaudeSettings, agent: Agent, company: Company) {
         canaryWaiting[agent.id] = key
         if canarySettings[key.text] == nil { canarySettings[key.text] = settings }
-        // Plan X1 Task 16: the latest triggering agent's route runs a `+gateway` key's canary turn.
-        if let gatewayRoute { canaryGatewayRoutes[key.text] = gatewayRoute }
         if canaryLogged.insert(key.text).inserted {
             log("sandbox not verified (claude \(key.cliVersion ?? "?"), new settings shape, probe set or macOS update); checking")
         }
@@ -345,7 +342,6 @@ extension Orchestrator {
         let gone = Set(canaryFailedAt.keys).subtracting(live)
         canaryFailedAt = canaryFailedAt.filter { live.contains($0.key) }
         canaryFailures = canaryFailures.filter { live.contains($0.key) }
-        canaryGatewayRoutes = canaryGatewayRoutes.filter { live.contains($0.key) }
         if !gone.isEmpty { settleCanaryFailures { gone.contains($0.text) } }
     }
 
@@ -435,8 +431,8 @@ extension Orchestrator {
         if let failed = canaryFailedAt[key.text],
            AwakeTime.uptime() - failed < Self.canaryRetryDelay(retryAfter: gate.retryAfter, failures: canaryFailures[key.text] ?? 1) { return }
         let paths = self.paths, settings = canarySettings[key.text], spec = canarySpecs[key.text]
-        // Plan X1 Task 16: the engine's gateway (its port for the `model-gateway` probe; a `+gateway` key's route).
-        let gateway = engineGateway.map { CanaryGateway.of($0, route: canaryGatewayRoutes[key.text]) }
+        // Plan X1 Task 16: the engine's gateway (its port for the `model-gateway` probe; its claude proxy for a `+gateway` key's turn).
+        let gateway = engineGateway.map(CanaryGateway.of)
         healthTasks[Self.canaryTaskName(key)] = Task.detached { [self] in
             // The asking turn's settings when an agent asked; otherwise the standard work turn the engine wants verified (S7c).
             let run: CanaryRun
@@ -505,7 +501,6 @@ extension Orchestrator {
             canaryFailedAt[key.text] = nil
             canaryFailures[key.text] = nil
             canarySettings[key.text] = nil
-            canaryGatewayRoutes[key.text] = nil
             canarySpecs[key.text] = nil
             canaryWanted[key.text] = nil
             canaryStaleSpecKeys = canaryStaleSpecKeys.filter { $0.value != key }
@@ -555,7 +550,6 @@ extension Orchestrator {
             buildWaiting = buildWaiting.filter { canaryWaiting[$0.key] != nil }
             canaryWanted[key.text] = nil
             canarySettings[key.text] = nil
-            canaryGatewayRoutes[key.text] = nil
             canarySpecs[key.text] = nil
             canaryStaleSpecKeys = canaryStaleSpecKeys.filter { $0.value != key }
             if modelProbeCanaryWait == key { endModelProbeCanaryWait() }  // the next probe asks for the current key
