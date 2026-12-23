@@ -203,6 +203,30 @@ final class ProbeStepCanary: SandboxCanaryRunning, @unchecked Sendable {
         #expect(try rig.store.openProbeRequests().isEmpty)
     }
 
+    /// The settings file the smoke turn names is there when it starts, private, with what its launch compiles to.
+    @Test func smokeTurnFindsItsSettings() async throws {
+        let rig = try Rig()
+        final class Seen: @unchecked Sendable { let lock = NSLock(); var written: Data?, compiled: Data?, mode: Int? }
+        let seen = Seen(), home = rig.world.userHome
+        rig.fake.script(ProbeScratch.agentHandle, .init(sideEffect: { request in
+            let path = try #require(request.settingsFilePath)
+            let spec = try ClaudeRuntime(baseEnvironment: ["PATH": "/usr/bin:/bin", "HOME": home.path], userHome: home)
+                .compile(request, RuntimeProbe(runtime: RuntimeCatalog.claude))
+            seen.lock.withLock {
+                seen.written = FileManager.default.contents(atPath: path)
+                seen.compiled = spec.files.first { $0.path == path }?.contents
+                seen.mode = (try? FileManager.default.attributesOfItem(atPath: path)[.posixPermissions]) as? Int
+            }
+            try Rig.passingSmoke(request)
+        }))
+        let id = try rig.queue()
+        try await rig.cycle()
+        #expect(try rig.request(id).status == .done)
+        #expect(seen.written != nil && seen.written == seen.compiled)
+        #expect(seen.mode == 0o600)
+        #expect(try rig.scratchLeftovers() == [])
+    }
+
     @Test func smokeOnlyAfterGatewaySteps() async throws {
         let rig = try Rig(.init(wrongTools: ["get_weather", "set_alarm"]))
         rig.fake.script(ProbeScratch.agentHandle, .init(sideEffect: Rig.passingSmoke))
