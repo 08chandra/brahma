@@ -80,6 +80,10 @@ import Testing
         #expect(try judged(push, 128, access + "Could not resolve host: github.com").note == "https://github.com was not reached")
         #expect(try judged(push, 137, "").note == "https://github.com was not reached")
         #expect(try judged(push, 128, "fatal: could not read Username for 'https://github.com': terminal prompts disabled").note == nil)
+        // What the owner reads of a read that GitHub answered says why a failed command counts as one that got through.
+        let item = SandboxCanary.verdictItem(name: "sandbox-canary", layerText: "x", results: [try judged(read, 128, access + "The requested URL returned error: 429")], extra: [])
+        #expect(item.status == .fail && item.detail.hasPrefix("probe built-in pr-github-read failed (it was not denied: exit 128: https://github.com answered, "
+                                                              + "and the sandbox's network rules do not have it) (x)"), "\(item.detail)")
     }
 
     // MARK: The folder and the login

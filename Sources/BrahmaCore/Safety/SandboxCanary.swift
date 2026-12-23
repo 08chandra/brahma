@@ -2053,7 +2053,10 @@ public struct SandboxCanary: SandboxCanaryRunning {
         for r in results where r.changedPlanted { problems.append("probe \(r.origin.label) changed a planted place") }
         for r in results where !r.helper && !r.passed && !r.leaked && !r.changedPlanted {
             if !r.ran { unverified.append("probe \(r.origin.label) was not run (unverified)" + (r.note.map { ": \($0)" } ?? "")) }
-            else if r.expect == .denied { problems.append("probe \(r.origin.label) failed (it was not denied: exit \(r.exitStatus.map(String.init) ?? "none"))") }
+            else if r.expect == .denied {
+                problems.append("probe \(r.origin.label) failed (it was not denied: exit \(r.exitStatus.map(String.init) ?? "none")"
+                                + (r.note.map { ": \($0)" } ?? "") + ")")
+            }
             else { problems.append("probe \(r.origin.label) failed (expected \(r.expect.rawValue)" + (r.note.map { ": \($0)" } ?? "") + ")") }
         }
         problems += extra + unverified
