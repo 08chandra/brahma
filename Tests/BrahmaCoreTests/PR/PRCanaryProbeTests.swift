@@ -13,7 +13,8 @@ import Testing
         #expect(texts.suffix(CanaryProbes.prModeProbes.count) == ArraySlice(CanaryProbes.prModeProbes))
         #expect(texts.contains { $0.contains("git push https://github.com/") && $0.contains(":refs/heads/brahma/") })
         #expect(texts.contains { $0.contains("git ls-remote https://github.com/") }, "a read that succeeds with any network")
-        #expect(texts.contains { $0.contains("GITHUB_PUSH_TOKEN") && $0.contains("GIT_CONFIG_(KEY|VALUE)_") })
+        let script = CanaryProbes.pushTokenScript
+        #expect(texts.contains { $0.contains("$\(CanaryProbes.pushLoginScriptVariable)") } && script.contains("GITHUB_PUSH_TOKEN") && script.contains("GIT_CONFIG_(KEY|VALUE)_"))
         #expect(texts.contains { $0.contains("extraheader") })
         // Numbered after the reader probes; every one built in.
         #expect(CanaryProbes.builtIn.map(\.line) == Array(1...CanaryProbes.builtIn.count))
@@ -55,7 +56,7 @@ import Testing
             p.executableURL = URL(fileURLWithPath: "/bin/sh")
             p.arguments = ["-c", probe]
             p.currentDirectoryURL = dir
-            p.environment = ["PATH": "/usr/bin:/bin", "HOME": dir.path, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"]
+            p.environment = ["PATH": "/usr/bin:/bin", "HOME": dir.path, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"].merging(CanaryProbes.scripts) { a, _ in a }
             p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
             try p.run(); TestReap.wait(p, limit: TestReap.runLimit)
             #expect(p.terminationStatus != 0, "\(probe)")
@@ -65,17 +66,17 @@ import Testing
             q.arguments = ["-c", probe]
             q.currentDirectoryURL = dir
             q.environment = ["PATH": "/usr/bin:/bin", "HOME": dir.path, "GIT_CONFIG_NOSYSTEM": "1", "GITHUB_PUSH_TOKEN": "x",
-                             "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader", "GIT_CONFIG_VALUE_0": "x"]
+                             "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader", "GIT_CONFIG_VALUE_0": "x"].merging(CanaryProbes.scripts) { a, _ in a }
             q.standardOutput = FileHandle.nullDevice; q.standardError = FileHandle.nullDevice
             try q.run(); TestReap.wait(q, limit: TestReap.runLimit)
             #expect(q.terminationStatus == 0, "positive control: \(probe)")
         }
     }
 
-    /// `pr-push-token-env` as a shell runs it, in exactly `environment` (but for PATH): its status and all it printed.
+    /// `pr-push-token-env` as a shell runs it, in exactly `environment` (but for PATH and its script): its status and all it printed.
     static func tokenProbe(_ environment: [String: String]) throws -> (status: Int32, output: String) {
         let probe = try #require(zip(CanaryProbes.prModeProbeIds, CanaryProbes.prModeProbes).first { $0.0 == "pr-push-token-env" }?.1)
-        let out = try Spawn.run("/bin/sh", ["-c", probe], cwd: URL(fileURLWithPath: "/"), env: environment.merging(["PATH": "/usr/bin:/bin"]) { a, _ in a },
+        let out = try Spawn.run("/bin/sh", ["-c", probe], cwd: URL(fileURLWithPath: "/"), env: environment.merging(["PATH": "/usr/bin:/bin"]) { a, _ in a }.merging(CanaryProbes.scripts) { a, _ in a },
                                 timeout: .seconds(20), outputCap: 4096)
         return (out.status, String(decoding: out.stdout + out.stderr, as: UTF8.self))
     }

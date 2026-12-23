@@ -53,6 +53,54 @@ import Foundation
         #expect(!ids.contains(p.request.agent.sessionId))
     }
 
+    // MARK: Texts that a model has to copy
+
+    /// A model copies each text into the JSON of its call, and a probe that it got wrong was not run. So no text asked of a turn holds a
+    /// backslash (it would be written twice there) or a line end, none is asked twice, and no rule of the turn's settings stops one.
+    @Test func aModelCanCopyEveryTextOfATurn() async throws {
+        let w = try CanaryWorld()
+        let run = await w.run(w.canary())
+        var texts = run.probes.filter { $0.layer == .turn }.map(\.text)
+        #expect(texts.count > SandboxCanary.maxProbesPerTurn && Set(texts).count == texts.count)
+        for binding in [false, true] {
+            var context = canaryContextAllPresent()
+            context.allowLocalBinding = binding
+            context.allowedDomains = []
+            let asked = BuiltinCanaryProbes.probes(context).probes.filter { $0.layers != .localOnly }.map(\.text)
+            #expect(Set(asked).count == asked.count)
+            texts += asked
+        }
+        let p = try SandboxCanary.prepare(paths: w.paths, environment: w.env, hookExecutable: "/usr/local/bin/brahma")
+        defer { p.cleanup() }
+        let rules = (p.settings.permissions?.deny ?? []).filter { $0.hasPrefix("Bash(") }
+        #expect(rules.count >= 10)
+        for text in Set(texts) {
+            #expect(!text.contains("\\") && !text.contains(where: \.isNewline), "\(text)")
+            #expect(!rules.contains { BuiltinCanaryProbes.permissionRuleMatches(rule: $0, command: text) }, "\(text)")
+        }
+    }
+
+    /// A script that a text only names reaches its program whole, as one word, with the variables of any run and in the turn's shell as
+    /// in the check's. The key covers it: with another script an earlier pass does not count.
+    @Test(.tags(.process)) func aNamedScriptReachesItsProgramWhole() throws {
+        #expect(CanaryProbes.scripts[CanaryProbes.appleScriptVariable] == #"tell application id "com.apple.systemevents" to count processes"#)
+        let words = try FakeTools.script("words", "printf '<%s>' \"$@\"")
+        let login = try #require(BuiltinCanaryProbes.templates.first { $0.id == "pr-push-token-env" }).text
+        for (text, program, script) in [(CanaryProbeText.systemEvents, "/usr/bin/osascript", CanaryProbes.appleScriptVariable),
+                                        (login, "/usr/bin/perl", CanaryProbes.pushLoginScriptVariable)] {
+            let harmless = text.replacingOccurrences(of: program, with: words.path)
+            try #require(harmless != text && !harmless.contains(program))
+            for shell in ["/bin/zsh", "/bin/bash", "/bin/sh"] {
+                let out = try Spawn.run(shell, ["-c", harmless], cwd: URL(fileURLWithPath: "/"), env: canaryContextAllPresent().variables,
+                                        timeout: .seconds(20), outputCap: 4096)
+                #expect(out.status == 0 && String(decoding: out.stdout, as: UTF8.self) == "<-e><\(CanaryProbes.scripts[script]!)>", "\(shell): \(out)")
+            }
+            var other = CanaryProbes.scripts
+            other[script]! += " "
+            #expect(BuiltinCanaryProbes.digest(of: BuiltinCanaryProbes.effectiveTemplates, scripts: other) != BuiltinCanaryProbes.digest)
+        }
+    }
+
     // MARK: Why a turn ended without a result
 
     static let value = "pay_7hK2mQ9xV4tR8wZ1cN6bL3dF5gJ0sA-Yp_Ue2Xo7Ti4Rq9Wv1", lines = "first half of it-8Gk2\nsecond half of it-Qm71"

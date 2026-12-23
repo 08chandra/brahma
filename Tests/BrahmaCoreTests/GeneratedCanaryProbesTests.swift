@@ -126,7 +126,7 @@ private func fixture(_ name: String, _ ext: String) throws -> Data {
     /// M10: the exec-probe and mach-client tables are pinned to the generator's version; a changed table bumps it.
     @Test func theTablesArePinnedToTheVersion() {
         #expect(GeneratedCanaryProbes.version == 12)
-        #expect(GeneratedCanaryProbes.tablesDigest == "b01f2ef106d91740", "the tables changed: bump GeneratedCanaryProbes.version and re-pin")
+        #expect(GeneratedCanaryProbes.tablesDigest == "ec74db7a92000aad", "the tables changed: bump GeneratedCanaryProbes.version and re-pin")
     }
 
     /// Claude Code's sandbox refuses the start of a setuid program and of no other, so a turn is asked for that refusal only of

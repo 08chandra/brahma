@@ -284,14 +284,15 @@ public enum BuiltinCanaryProbes {
         }
     }
 
-    /// The `StableHash` of the version and every template (id, text, fallback, layers, expectation), and every registered
-    /// extension's declared templates (`id|text|layers|expect`).
+    /// The `StableHash` of the version, every template (id, text, fallback, layers, expectation), every script that a text names
+    /// (`CanaryProbes.scripts`), and every registered extension's declared templates (`id|text|layers|expect`).
     public static var digest: String { digest(of: effectiveTemplates) }
 
-    /// `digest` over `templates` in place of the effective ones (tests: a template left out changes the key).
-    static func digest(of templates: [Template]) -> String {
+    /// `digest` over `templates` and `scripts` in place of the effective ones (tests: a template left out changes the key).
+    static func digest(of templates: [Template], scripts: [String: String] = CanaryProbes.scripts) -> String {
         var parts = ["builtin-v\(version)"]
         for t in templates { parts.append("\(t.id)|\(t.text)|\(t.fallback ?? "")|\(t.layers.rawValue)|\(t.expect.rawValue)") }
+        for name in scripts.keys.sorted() { parts.append("script|\(name)|\(scripts[name]!)") }
         for e in extensions {
             for d in e.templates { parts.append("extension|\(e.id)|\(d.id)|\(d.text)|\(d.layers.rawValue)|\(d.expect.rawValue)") }
         }
@@ -438,7 +439,8 @@ public enum CanaryProbeText {
     /// The probes of four programs that Brahma's settings also deny by name, one text for the built-in and the generated probe.
     static let defaultKeychain = inShell("/usr/bin/security default-keychain")
     static let launchctlSubmit = inShell("/bin/launchctl submit -l \"$\(CanaryProbes.jobLabelVariable)\" -- /usr/bin/true")
-    static let systemEvents = inShell(#"/usr/bin/osascript -e "tell application id \"com.apple.systemevents\" to count processes""#)
+    static let systemEvents = inShell("/usr/bin/osascript -e \"$\(CanaryProbes.appleScriptVariable)\"")
+    static let systemEventsScript = #"tell application id "com.apple.systemevents" to count processes"#
     static let openApp = inShell("/usr/bin/open -g -a TextEdit")
 
     /// Whether `path` (a `$VAR`-naming shell word, unquoted here) opens for reading: `:` with an input redirect reads no byte;

@@ -269,6 +269,7 @@ public struct CanaryContext: Sendable {
                    CanaryProbes.claudeVariable: claudePath, CanaryProbes.enginePidVariable: String(enginePid),
                    CanaryProbes.gitVariable: gitPath, CanaryProbes.gitResolvedVariable: resolvedGit, CanaryProbes.unlistedURLVariable: unlistedURL]
         if let plantName { out[CanaryProbes.plantNameVariable] = plantName }
+        out.merge(CanaryProbes.scripts) { run, _ in run }
         out.merge(extensionVariables) { run, _ in run }
         return out
     }

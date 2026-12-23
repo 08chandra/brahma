@@ -832,7 +832,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
         }
         var removals: [(url: URL, root: URL)]
 
-        /// The probe variables this run plants (`CanaryProbes.variables`, less the context's: CLI, pid, git, URL), as
+        /// The probe variables this run plants (`CanaryProbes.variables`, less the context's: CLI, pid, git, URL, scripts), as
         /// environment variables; the gateway prefix one only when it exists, the gateway port always (Plan X1).
         public var variables: [String: String] {
             var v = [CanaryProbes.homeFileVariable: userHomeToken.path, CanaryProbes.dataFileVariable: dataHomeToken.path,
