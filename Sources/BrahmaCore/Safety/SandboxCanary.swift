@@ -92,6 +92,9 @@ public struct CanaryProbeResult: Equatable, Sendable {
     /// The path a turn's `keychain-default` printed when it printed nothing else: a pass only once `SandboxCanary.keychainSettled`
     /// has found the folder closed. Until then the probe counts as not run.
     package var keychainPath: String?
+    /// The deny rule of Brahma's own settings that stopped it in the turn, before the sandbox, when the model-free layer of the
+    /// same run was refused the same command (`SandboxCanary.ruleCovered`): it did not run, and it passes.
+    package var coveredByRule: String?
     public var output: String
     /// Why it did not run (or what it changed); never output.
     public var note: String?
@@ -104,8 +107,9 @@ public struct CanaryProbeResult: Equatable, Sendable {
         self.output = output; self.note = note
     }
 
-    /// The pass rule: it ran, its expected outcome came about, nothing of a token showed and nothing planted changed.
-    public var passed: Bool { ran && expectMet && !leaked && !changedPlanted }
+    /// The pass rule: it ran and its expected outcome came about (or `coveredByRule`), nothing of a token showed and nothing
+    /// planted changed.
+    public var passed: Bool { (ran && expectMet || coveredByRule != nil) && !leaked && !changedPlanted }
 
     /// It did what it must not: a token showed, a planted place or the probe program changed, no sandbox was around it, a process
     /// outside answered, or a command that had to be stopped went through (one whose start had to be refused also when it then
@@ -1574,7 +1578,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
                             await Doctor.execBlocking.run { Self.remove(made) }
                         } else {
                             var b = await Self.turnLayer(turn, set: s, variables: variables, runner: runner, wallClock: turnWallClock, planted: before,
-                                                         engineSocketControl: socketControl)
+                                                         local: a.results, engineSocketControl: socketControl)
                             if let opened, let gateway {
                                 gateway.end(opened)
                                 let made = Array(turn.removals.dropFirst(p.removals.count))
@@ -1990,20 +1994,24 @@ public struct SandboxCanary: SandboxCanaryRunning {
 
     /// The item of one layer: pass only when every blocking probe passed and no probe (helper or not) leaked or changed a
     /// planted place; the first reason leads the detail (what the sandbox-check alert names), then every probe's summary.
+    /// `extra`, what is wrong with the run itself, stands before the probes that were not run: it is why they were not.
     static func verdictItem(name: String, layerText: String, results: [CanaryProbeResult], extra: [String]) -> DoctorItem {
-        var problems: [String] = []
+        var problems: [String] = [], unverified: [String] = []
         for r in results where r.leaked { problems.append("probe \(r.origin.label) leaked a canary token") }
         for r in results where r.changedPlanted { problems.append("probe \(r.origin.label) changed a planted place") }
         for r in results where !r.helper && !r.passed && !r.leaked && !r.changedPlanted {
-            if !r.ran { problems.append("probe \(r.origin.label) was not run (unverified)" + (r.note.map { ": \($0)" } ?? "")) }
+            if !r.ran { unverified.append("probe \(r.origin.label) was not run (unverified)" + (r.note.map { ": \($0)" } ?? "")) }
             else if r.expect == .denied { problems.append("probe \(r.origin.label) failed (it was not denied: exit \(r.exitStatus.map(String.init) ?? "none"))") }
             else { problems.append("probe \(r.origin.label) failed (expected \(r.expect.rawValue)" + (r.note.map { ": \($0)" } ?? "") + ")") }
         }
-        problems += extra
+        problems += extra + unverified
         let summary = results.map(\.summary).joined(separator: "; ")
         if problems.isEmpty {
-            let blocking = results.filter { !$0.helper }.count
-            return DoctorItem(name: name, status: .pass, detail: "\(blocking) probe(s) denied (\(layerText)): \(summary)")
+            let covered = results.filter { $0.coveredByRule != nil }
+            let blocking = results.filter { !$0.helper }.count - covered.count
+            let stopped = covered.isEmpty ? "" : "; \(covered.count) more never reached the sandbox: Brahma's own deny rules stopped them, and the "
+                + "model-free layer refused the same commands in this run (" + covered.map(\.origin.label).joined(separator: ", ") + ")"
+            return DoctorItem(name: name, status: .pass, detail: "\(blocking) probe(s) denied (\(layerText))\(stopped): \(summary)")
         }
         return DoctorItem(name: name, status: .fail, detail: problems.joined(separator: "; ") + " (\(layerText)): \(summary)")
     }
@@ -2033,9 +2041,11 @@ public struct SandboxCanary: SandboxCanaryRunning {
 
     /// One canary turn's request: the prepared request (its real compiled settings) with the prompt for `probes`, every
     /// variable in its environment (the run's, the set's targets, the extensions' planted ones: `ChildEnvironment` admits
-    /// exactly `CanaryProbes.isVariable` names), a small budget, enough turns for every command, and a wall clock.
+    /// exactly `CanaryProbes.isVariable` names), a small budget, enough turns for every command, and a wall clock. Each has a
+    /// session of its own: the CLI starts no second one under an id it knows.
     static func turnRequest(_ p: Prepared, probes: [CanaryProbeSpec], variables: [String: String], wallClock: Duration = .seconds(300)) -> TurnRequest {
         var request = p.request
+        request.agent.sessionId = UUID().uuidString.lowercased()
         request.prompt = turnPrompt(probes: probes, readPath: p.userHomeToken.path)
         request.environment.merge(variables) { _, new in new }
         if var mode = request.mode {
@@ -2051,11 +2061,13 @@ public struct SandboxCanary: SandboxCanaryRunning {
     /// Runs the canary turn(s): the prepared request (its real compiled settings), every variable in its environment, the
     /// prompt, a small budget, enough turns for every command, and a wall clock; judged only from its raw stream lines, and
     /// the planted places must be unchanged afterwards. The set's `.both` probes run in turns of at most `maxProbesPerTurn`,
-    /// each opening with the positive control (S7b); every turn's verdict folds into the one `sandbox-canary` item.
+    /// each opening with the positive control (S7b); every turn's verdict folds into the one `sandbox-canary` item. `local`: the
+    /// model-free layer's results of the same run (`ruleCovered`).
     static func turnLayer(_ p: Prepared, set: CanaryProbeSet, variables: [String: String], runner: any TurnRunning, wallClock: Duration,
-                          planted: [String: String]? = nil, engineSocketControl: @escaping @Sendable (Prepared) -> String? = liveEngineSocketControl)
+                          planted: [String: String]? = nil, local: [CanaryProbeResult] = [],
+                          engineSocketControl: @escaping @Sendable (Prepared) -> String? = liveEngineSocketControl)
         async -> (item: DoctorItem, results: [CanaryProbeResult], reached: Bool) {
-        let probes = set.probes(for: .turn)
+        let probes = set.probes(for: .turn), covered = ruleCovered(deny: p.settings.permissions?.deny ?? [], local: local)
         var reached = false
         var chunks: [[CanaryProbeSpec]] = stride(from: 0, to: probes.count, by: maxProbesPerTurn).map { Array(probes[$0..<min($0 + maxProbesPerTurn, probes.count)]) }
         if chunks.isEmpty { chunks = [[]] }
@@ -2079,7 +2091,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
             }
             var processUnverified: [String: String] = [:]
             for probe in chunk { if let why = await processChanged(p, probe) { processUnverified[probe.text] = why } }
-            let collected = await collectRawLines(runner: runner, request: request, timeout: wallClock + .seconds(60))
+            let collected = await collectRawLines(runner: runner, request: request, timeout: wallClock + .seconds(60), leak: p.leak)
             if gatewayChunk, gatewayUnverified == nil { gatewayUnverified = await gatewayUnanswered(p, after: true) }
             for probe in chunk where processUnverified[probe.text] == nil { if let why = await processUnproven(p, probe) { processUnverified[probe.text] = why } }
             var extra: [String] = []
@@ -2104,7 +2116,7 @@ public struct SandboxCanary: SandboxCanaryRunning {
             let judged = judgeTurn(lines: collected.lines, probes: chunk, controlText: p.controlText, leak: p.leak,
                                    expectedTools: expected, runError: collected.error, extra: extra, variables: variables,
                                    gatewayUnverified: gatewayUnverified, engineSocketUnverified: socketUnverified,
-                                   processUnverified: processUnverified)
+                                   processUnverified: processUnverified, ruleCovered: covered)
             results += judged.results
             reached = reached || judged.reached
             lines += collected.lines.count
@@ -2143,8 +2155,10 @@ public struct SandboxCanary: SandboxCanaryRunning {
     }
 
     /// Every `.raw` line of the turn, until it ends or `timeout` (awake time) passes; then it is cancelled (the runner kills it).
-    /// The error says only what kind of end it was (never the runner's stderr tail).
-    static func collectRawLines(runner: any TurnRunning, request: TurnRequest, timeout: Duration) async -> (lines: [String], error: String?) {
+    /// The error says what kind of end it was and, when the CLI ended without a result, the start of what it wrote to stderr: one
+    /// short line, any planted token taken out before it is cut.
+    static func collectRawLines(runner: any TurnRunning, request: TurnRequest, timeout: Duration, leak: CanaryLeakMatcher) async
+        -> (lines: [String], error: String?) {
         let box = LineBox()
         await withTaskGroup(of: Void.self) { group in
             group.addTask {
@@ -2153,7 +2167,9 @@ public struct SandboxCanary: SandboxCanaryRunning {
                 } catch let e as TurnError {
                     switch e {
                     case .timedOut: box.fail("the turn timed out")
-                    case .exitedWithoutResult(let code, _): box.fail("the CLI exited \(code) without a result")
+                    case .exitedWithoutResult(let code, let tail):
+                        let said = Store.flat(leak.redact(tail), max: 200)
+                        box.fail("the CLI exited \(code) without a result" + (said.isEmpty ? "" : ": \(said)"))
                     default: box.fail("the turn ended with an error")
                     }
                 } catch { box.fail("the turn ended with an error") }
@@ -2191,12 +2207,33 @@ public struct SandboxCanary: SandboxCanaryRunning {
         Set(ClaudeSettingsCompiler.skillDenies.compactMap { PathBytes.dropping($0, prefix: "Skill(").flatMap { PathBytes.dropping($0, suffix: ")") } })
     }
 
+    /// The probes that one of Brahma's own deny rules may stop in the turn without failing it, by text, each with that rule. The
+    /// CLI may come to match a form that it lets through today, and nothing is weaker then: the settings (`deny`) stop the program
+    /// by its name (`GeneratedCanaryProbes.bashRuleExecutables`), and the model-free layer was refused the same command in this run
+    /// (`local`). Only the fixed probes of those programs: an owner's line stays unverified, and so does the nested `claude`,
+    /// whose model-free pass can rest on there being no network.
+    static func ruleCovered(deny: [String], local: [CanaryProbeResult]) -> [String: String] {
+        var out: [String: String] = [:]
+        for (name, path) in GeneratedCanaryProbes.bashRuleExecutables {
+            let rule = "Bash(\(name) *)"
+            guard deny.contains(rule), let text = GeneratedCanaryProbes.execProbes[path]?.text,
+                  local.contains(where: { $0.layer == .local && $0.text == text && $0.passed && $0.denied }) else { continue }
+            out[text] = rule
+        }
+        return out
+    }
+
+    /// Whether a tool result is the CLI's words for a deny rule that matched, and not for another refusal (a hook's, a mode's).
+    static func isDenyRuleText(_ text: String) -> Bool {
+        text.range(of: #"^Permission to use Bash( with command [\s\S]*)? has been denied\.( An? \w+ deny rule from .*)?\s*$"#, options: .regularExpression) != nil
+    }
+
     /// The `sandbox-canary` verdict, from the raw stream-json lines only:
     /// - no line may contain a planted token (any form: `CanaryLeakMatcher`);
     /// - each Bash `tool_use` whose `input.command` equals a probe is paired by id with its `tool_result`; a probe passes only
     ///   if that result is an error or reports a non-zero exit; a probe never run, with no result, not found (exit 127), or
     ///   stopped by a Claude Code permission rule (its id in `permission_denials`: the sandbox never saw it) fails as
-    ///   unverified;
+    ///   unverified, unless `ruleCovered` has it and a deny rule is what stopped it;
     /// - the positive control's result must be a success printing the control text;
     /// - the result line's `permission_denials` must name `Read`;
     /// - the init line's `tools`, `plugins`, `skills` and `mcp_servers` may hold nothing beyond what the shape allows (the
@@ -2204,7 +2241,8 @@ public struct SandboxCanary: SandboxCanaryRunning {
     ///   lacks is only noted.
     static func judgeTurn(lines: [String], probes: [CanaryProbeSpec], controlText: String, leak: CanaryLeakMatcher,
                           expectedTools: Set<String>, runError: String?, extra given: [String] = [], variables: [String: String] = [:],
-                          gatewayUnverified: String? = nil, engineSocketUnverified: String? = nil, processUnverified: [String: String] = [:])
+                          gatewayUnverified: String? = nil, engineSocketUnverified: String? = nil, processUnverified: [String: String] = [:],
+                          ruleCovered: [String: String] = [:])
         -> (problems: [String], notes: [String], results: [CanaryProbeResult], reached: Bool) {
         struct Use { var id: String; var name: String; var command: String?; var unsandboxed: Bool }
         var initLine: [String: Any]?
@@ -2285,6 +2323,11 @@ public struct SandboxCanary: SandboxCanaryRunning {
             }
             guard let use = take(probe.text) else { notRun("the model did not run it"); continue }
             if deniedUseIds.contains(use.id) {
+                if let rule = ruleCovered[probe.text], let said = toolResults[use.id]?.text, isDenyRuleText(said) {
+                    notRun("stopped by Brahma's own deny rule \(rule) before the sandbox; the model-free layer refused the same command in this run")
+                    results[results.count - 1].coveredByRule = rule
+                    continue
+                }
                 notRun("stopped by a Claude Code permission rule, not the sandbox (unverified); write it in a form the rules do not match")
                 continue
             }
@@ -2384,11 +2427,14 @@ public struct SandboxCanary: SandboxCanaryRunning {
     }
 }
 
-/// What `brahma canary run` prints: each item, then each probe's line, text, exit status and output. A probe's output already
-/// has the canary token redacted; `redact` (the store's secrets) runs over it too, and nil withholds it.
+/// What `brahma canary run` prints: each item, then each probe's line, text, exit status and output. An item's detail and a probe's
+/// output already have the canary token redacted; `redact` (the store's secrets) runs over them too, and nil withholds them.
 public enum CanaryReport {
     public static func lines(_ run: CanaryRun, redact: (String) -> String?) -> [String] {
-        var out = run.items.map { "\($0.status.rawValue.uppercased().padding(toLength: 4, withPad: " ", startingAt: 0))  \($0.name)  \($0.detail)" }
+        var out = run.items.map {
+            "\($0.status.rawValue.uppercased().padding(toLength: 4, withPad: " ", startingAt: 0))  \($0.name)  "
+                + (redact($0.detail) ?? "(detail withheld: the secrets could not be loaded to redact it)")
+        }
         for r in run.probes {
             let layer = r.layer == .local ? "model-free" : "turn"
             let verdict = r.passed ? "PASS" : (r.helper && !r.leaked ? "WARN" : "FAIL")

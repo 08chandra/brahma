@@ -552,7 +552,7 @@ extension Orchestrator {
         var bad = run.items.filter { $0.status != .pass }.map { "\($0.name): \($0.detail)" }
         if run.verified != key, !run.items.isEmpty { bad.append("canary shape differs from the turn's (nothing recorded)") }
         let detail = bad.isEmpty ? "the canary reported nothing" : bad.joined(separator: "; ")
-        log("sandbox canary did not pass: \(detail)")
+        log("sandbox canary did not pass: \(store.redactedForDisplay(detail) ?? "(detail withheld: the secrets could not be loaded to redact it)")")
         // Shown first as it is, in case it cannot be recorded; then as the Store has it.
         gauges.set(canary: .init(passed: false, detail: "the last check failed", at: now))
         // A probe that got through says the sandbox does not hold for the key asked for and for the one the run had.

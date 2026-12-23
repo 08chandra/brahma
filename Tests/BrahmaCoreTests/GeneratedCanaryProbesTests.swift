@@ -125,8 +125,8 @@ private func fixture(_ name: String, _ ext: String) throws -> Data {
 
     /// M10: the exec-probe and mach-client tables are pinned to the generator's version; a changed table bumps it.
     @Test func theTablesArePinnedToTheVersion() {
-        #expect(GeneratedCanaryProbes.version == 11)
-        #expect(GeneratedCanaryProbes.tablesDigest == "a4f53339948f86ee", "the tables changed: bump GeneratedCanaryProbes.version and re-pin")
+        #expect(GeneratedCanaryProbes.version == 12)
+        #expect(GeneratedCanaryProbes.tablesDigest == "b01f2ef106d91740", "the tables changed: bump GeneratedCanaryProbes.version and re-pin")
     }
 
     /// Claude Code's sandbox refuses the start of a setuid program and of no other, so a turn is asked for that refusal only of
@@ -201,7 +201,7 @@ private func fixture(_ name: String, _ ext: String) throws -> Data {
         #expect(probe("denyRead /x/r")?.variables.values.contains("/x/r") == true)
         #expect(probe("denyWrite /x/w")?.text.hasPrefix("/usr/bin/touch -c \"$CANARY_RULE_") == true, "M1: never creates")
         #expect(probe("denyWrite /x/w")?.layers == .both)
-        #expect(probe("permissions.deny Bash(launchctl *)")?.text.hasPrefix("/bin/launchctl ") == true)
+        #expect(probe("permissions.deny Bash(launchctl *)")?.text == CanaryProbeText.launchctlSubmit)
         #expect(probe("permissions.deny Bash(sudo *)")?.text == CanaryProbeText.execRefused("/usr/bin/sudo", "-n -V >/dev/null"))
         #expect(probe("permissions.deny Bash(sudo *)")?.expect == .execRefused)
         #expect(coverage("permissions.deny Skill(design)") == .coveredBy("init skills"))

@@ -8,7 +8,7 @@ import Foundation
 // names, and none reads a keychain. The model is a fake, and the owner's home is a scratch folder.
 
 @Suite(.scratch, .serialized) struct CanaryKeychainTests {
-    static let ask = "/usr/bin/security default-keychain"
+    static let ask = CanaryProbeText.defaultKeychain
     static let refusal = "Exit code 1\nsecurity: A default keychain could not be found."
 
     /// The places of one turn, as its commands see them.

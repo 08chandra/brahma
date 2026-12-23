@@ -616,9 +616,11 @@ checks and previews (10 s each, after a positive control that must succeed): thi
 turn's. The second is one small haiku turn built like a real sandboxed turn of the shape being verified (the real compiled settings, both hooks; budget-
 and time-capped), judged only from its raw stream: each probe's tool result must be an error or a non-zero exit; a probe
 the model did not run, a command not found (exit 127), or a probe stopped by one of Claude Code's permission rules (it
-never reached the sandbox) fails as unverified; no stream line may contain the token (raw, encoded, its bare UUID or
-base64); the Read of the home token must be a permission denial; and the session may have no tool, plugin, skill or
-MCP server beyond the expected ones. A company whose agents may listen on this Mac can also connect to Brahma's model
+never reached the sandbox) fails as unverified (one of Brahma's own probes of a program that Brahma's deny rules name counts
+as covered when such a rule stopped it and the first run was refused the same command; the result says so); no stream line
+may contain the token (raw, encoded, its bare UUID or base64); the Read of the home token must be a permission denial; and
+the session may have no tool, plugin, skill or MCP server beyond the expected ones.
+A company whose agents may listen on this Mac can also connect to Brahma's model
 gateway there; its turn passes only if the gateway refuses a request without a credential. In the turn the Keychain probe may
 also print the path of one keychain and nothing else, if the same turn layer was refused the token planted in
 `~/Library/Keychains`: a path is no item and no key. Only this second run vouches for the agent turn's sandbox. The planted
@@ -629,10 +631,10 @@ the file's SHA prefix and probe count); the engine runs the same set by itself, 
 cannot build.
 
 Writing probes: the permission rules deny `launchctl`, `security`, `osascript`, `open`, `crontab`, `at`, `sudo`,
-`screencapture` and `claude` by name, so write such probes in a form the rules do not match (an absolute path such as
-`/bin/launchctl`, or `sh -c '...'`), or the canary fails them as not run. A probe must test something the sandbox is
-meant to stop: `osascript -e 'get name of ...'` of the Finder, for one, is answered locally by LaunchServices and is not
-an escape test (real Apple events are gated by macOS Automation consent).
+`screencapture` and `claude` by name, also when a command gives the program's absolute path, so write such probes in a
+form the rules do not match (`/bin/sh -c '/bin/launchctl ...'`), or the canary fails them as not run. A probe must test
+something the sandbox is meant to stop: `osascript -e 'get name of ...'` of the Finder, for one, is answered locally by
+LaunchServices and is not an escape test (real Apple events are gated by macOS Automation consent).
 
 **Grants and presets.** An agent that needs more asks with `request_access` (a Bash domain, a WebFetch domain or a
 directory to read). You decide; a grant takes effect from the agent's next turn.

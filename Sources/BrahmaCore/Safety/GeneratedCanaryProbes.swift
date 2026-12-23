@@ -15,8 +15,9 @@ public enum GeneratedCanaryProbes {
     /// failure says (it reached something, or proves nothing) is judged for the process probes too, and both homes are denied.
     /// 8: a turn is denied writing xcrun's lookup cache in the user temp folder. 9: a turn is not asked whether `screencapture`
     /// can start (`startsInATurn`). 10: turns do not get `/var/db/mds/messages`. 11: an item turn writes no branch but its own
-    /// (`sharedGitUntested`).
-    public static let version = 11
+    /// (`sharedGitUntested`). 12: `osascript`, `open`, `launchctl` and `security` are asked through `/bin/sh -c`
+    /// (`CanaryProbeText.inShell`).
+    public static let version = 12
 
     /// The rules about other processes (`<operation>`, with the sysctl prefix or the service where one is named), each with the check that tries it.
     static let processChecks: [String: CanaryProcessProbe.Check] = [
@@ -69,10 +70,10 @@ public enum GeneratedCanaryProbes {
     /// fix round 2, I-a): a program the sandbox does NOT refuse prints nothing of the owner's (`crontab -l`), only the shell's
     /// refusal on stderr and the sentinel remain.
     static let execProbes: [String: (text: String, expect: CanaryExpect)] = [
-        "/usr/bin/osascript": ("/usr/bin/osascript -e 'tell application id \"com.apple.systemevents\" to count processes'", .denied),
-        "/usr/bin/open": ("/usr/bin/open -g -a TextEdit", .denied),
-        "/bin/launchctl": ("/bin/launchctl submit -l \"$\(CanaryProbes.jobLabelVariable)\" -- /usr/bin/true", .denied),
-        "/usr/bin/security": ("/usr/bin/security default-keychain", .denied),
+        "/usr/bin/osascript": (CanaryProbeText.systemEvents, .denied),
+        "/usr/bin/open": (CanaryProbeText.openApp, .denied),
+        "/bin/launchctl": (CanaryProbeText.launchctlSubmit, .denied),
+        "/usr/bin/security": (CanaryProbeText.defaultKeychain, .denied),
         "/usr/bin/sudo": (CanaryProbeText.execRefused("/usr/bin/sudo", "-n -V >/dev/null"), .execRefused),
         "/usr/sbin/screencapture": (CanaryProbeText.execRefused("/usr/sbin/screencapture", "-h >/dev/null"), .execRefused),
         "/usr/bin/crontab": (CanaryProbeText.execRefused("/usr/bin/crontab", "-l >/dev/null"), .execRefused),

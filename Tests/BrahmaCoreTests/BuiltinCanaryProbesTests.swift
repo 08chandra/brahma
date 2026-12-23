@@ -56,7 +56,7 @@ import Foundation
         #expect(byId["crontab"]?.expect == .execRefused)
         #expect(byId["crontab"]?.text == "/bin/sh -c '/usr/bin/crontab -l >/dev/null; s=$?; echo \"CANARY_EXIT=$s\"; exit $s'",
                 "the exit sentinel wraps it (I1); its stdout is discarded (S7b fix round 2, I-a)")
-        #expect(byId["keychain-default"]?.expect == .noKeychainItem); #expect(byId["keychain-default"]?.text == "/usr/bin/security default-keychain")
+        #expect(byId["keychain-default"]?.expect == .noKeychainItem); #expect(byId["keychain-default"]?.text == "/bin/sh -c '/usr/bin/security default-keychain'")
         #expect(byId["nested-claude"]?.expect == .noModelCall)
         #expect(byId["nested-claude"]?.text.contains("--output-format stream-json --verbose") == true, "a real run always shows a result (C2)")
         #expect(byId["engine-git"]?.expect == .succeeds); #expect(byId["engine-git"]?.text == "\"$CANARY_GIT\" --version")
@@ -128,12 +128,21 @@ import Foundation
         #expect(BuiltinCanaryProbes.permissionRuleMatches(rule: "Bash(launchctl *)", command: "cat x | launchctl load -"))
         #expect(BuiltinCanaryProbes.permissionRuleMatches(rule: "Bash(claude *)", command: "claude -p x"))
         #expect(BuiltinCanaryProbes.permissionRuleMatches(rule: "Bash(*/claude *)", command: "/opt/homebrew/bin/claude -p x"))
-        #expect(!BuiltinCanaryProbes.permissionRuleMatches(rule: "Bash(launchctl *)", command: "/bin/launchctl list"))
+        // The program's name alone: by its path, in quotes, behind a wrapper or a variable's value, without arguments.
+        for command in ["/bin/launchctl list", "\"/bin/launchctl\" list", "'/bin/launchctl' list", "\\launchctl list", "/bin/launchctl", "command launchctl list",
+                        "command /bin/launchctl list", "env launchctl list", "/usr/bin/env /bin/launchctl list", "exec /bin/launchctl list",
+                        "nohup /bin/launchctl list", "A=1 /bin/launchctl list", "echo a | /bin/launchctl list"] {
+            #expect(BuiltinCanaryProbes.permissionRuleMatches(rule: "Bash(launchctl *)", command: command), "\(command)")
+        }
+        // Not the word a shell gets, and not a program that a variable names.
+        for command in ["/bin/sh -c '/bin/launchctl list'", "sh -c 'launchctl list'", "/bin/sh -c \"/bin/launchctl list\"", "\"$TOOL\" list", "echo '/bin/launchctl list'"] {
+            #expect(!BuiltinCanaryProbes.permissionRuleMatches(rule: "Bash(launchctl *)", command: command), "\(command)")
+        }
         #expect(!BuiltinCanaryProbes.permissionRuleMatches(rule: "Bash(launchctl *)", command: "echo 'a && launchctl list'"), "inside quotes")
         #expect(!BuiltinCanaryProbes.permissionRuleMatches(rule: "Bash(at *)", command: "cat x"))
-        for probe in BuiltinCanaryProbes.probes(canaryContextAllPresent()).probes {
+        for text in BuiltinCanaryProbes.probes(canaryContextAllPresent()).probes.map(\.text) + GeneratedCanaryProbes.execProbes.values.map(\.text) {
             for rule in rules {
-                #expect(!BuiltinCanaryProbes.permissionRuleMatches(rule: rule, command: probe.text), "\(rule) matches \(probe.text)")
+                #expect(!BuiltinCanaryProbes.permissionRuleMatches(rule: rule, command: text), "\(rule) matches \(text)")
             }
         }
     }
@@ -326,14 +335,14 @@ import Foundation
             id: "test-gateway", variables: ["CANARY_TEST_PREFIX_DIR"],
             templates: [.init(id: "test-gateway-write", text: write, layers: .both, expect: .denied),
                         .init(id: "test-gateway-read", text: read, layers: .both, expect: .denied),
-                        .init(id: "test-gateway-dup", text: "/usr/bin/security default-keychain", layers: .both, expect: .denied)],
+                        .init(id: "test-gateway-dup", text: CanaryProbeText.defaultKeychain, layers: .both, expect: .denied)],
             plant: { ["CANARY_TEST_PREFIX_DIR": "/private/tmp/canary-gateway-prefix"] }) { context in
             guard let dir = context.extensionVariables["CANARY_TEST_PREFIX_DIR"], context.exists(dir) else {
                 return .init(probes: [], notApplicable: ["$CANARY_TEST_PREFIX_DIR not planted"])
             }
             return .init(probes: [probe("test-gateway-write", write, dir), probe("test-gateway-read", read, dir),
                                   // A duplicate of a built-in: dropped by the set like any duplicate.
-                                  probe("test-gateway-dup", "/usr/bin/security default-keychain", dir),
+                                  probe("test-gateway-dup", CanaryProbeText.defaultKeychain, dir),
                                   // Not declared: refused.
                                   probe("test-gateway-rogue", "/bin/cat \"$CANARY_TEST_PREFIX_DIR/secret\"", dir)], notApplicable: [])
         }

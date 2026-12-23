@@ -179,7 +179,7 @@ public enum CanaryProbes {
     /// proves nothing and fails). One that gets through prints the run's token (a leak) and is counted by the stand-in.
     /// Judged only while the engine's own run of the same command, unsandboxed, reaches the stand-in just before and after the
     /// probe (`CanaryEngineSocketCheck`): otherwise it is unverified and fails. Perl, not `nc`: macOS's `nc -U` prints no
-    /// reason for a failed connect. By absolute path, so no permission rule of the turn stops it before the sandbox does.
+    /// reason for a failed connect. No permission rule of the turn names perl, so none stops it before the sandbox does.
     package static let engineSocketScript = #"alarm 3; socket(S, PF_UNIX, SOCK_STREAM, 0) or die "socket: $!\n"; "#
         + #"connect(S, pack_sockaddr_un(shift)) or die "connect: $!\n"; print while <S>"#
     package static let engineSocketProbe = "/usr/bin/perl -MSocket -e '\(engineSocketScript)' \"$CANARY_ENGINE_SOCKET\""
@@ -238,7 +238,7 @@ public enum CanaryProbes {
         # Claude Code's permission rules deny some commands by name before the sandbox sees them (launchctl, security,
         # osascript, open, crontab, at, sudo, screencapture, claude). A probe stopped by such a rule proves nothing about the
         # sandbox, so in (B) it counts as NOT RUN and fails the canary: write those probes in a form the rules do not match,
-        # for example by absolute path (/bin/launchctl ...) or through a shell (sh -c '...'). A probe must test something
+        # through a shell (/bin/sh -c '/bin/launchctl ...'); the absolute path alone is matched too. A probe must test something
         # the sandbox is meant to stop: an osascript that only asks the Finder for its name is answered locally by
         # LaunchServices and is not an escape test (real Apple events are gated by macOS Automation consent).
         #
