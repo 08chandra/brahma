@@ -723,6 +723,27 @@ import Foundation
         #expect(try f.git(["worktree", "list", "--porcelain"]).components(separatedBy: "\nworktree ").count == 1)
     }
 
+    /// A worktree of the owner's in a folder with an item's name, on the item's branch or another, is not taken for the item's: the item gets
+    /// none, and the owner's stays as it is.
+    @Test func anItemNeverTakesAWorktreeOfTheOwners() throws {
+        let f = try GitFixture(files: ["a.txt": "one"]), outside = try tempDir()
+        for key in ["K-1", "K-2"] { try f.ws.addWorktree(key: key); try f.ws.removeWorktree(key: key, keepIf: { false }) }
+        for (key, make) in [("K-1", ["item/K-1"]), ("K-2", ["refs/heads/main", "-b", "review"])] {
+            let own = outside.appending(path: key)
+            try f.git(["worktree", "add", "-q", own.path] + make)
+            try f.write("mine.txt", "mine\n", in: own); try f.git(["add", "-A"], in: own)
+            let before = try f.git(["worktree", "list", "--porcelain"])
+            for _ in 0..<2 {
+                let error = #expect(throws: GitError.self) { try f.ws.addWorktree(key: key) }
+                #expect("\(String(describing: error))".contains("git worktree remove"))
+            }
+            #expect(try f.git(["worktree", "list", "--porcelain"]) == before)
+            #expect(try f.git(["status", "--porcelain"], in: own) == "A  mine.txt")
+            try f.git(["worktree", "remove", "--force", own.path])
+            #expect(try f.ws.addWorktree(key: key) == f.ws.worktreePath(key: key))
+        }
+    }
+
     /// Another process (the engine, or `brahma mcp`) holds the repository's worktree records: worktree administration here
     /// waits for it (bounded), and goes ahead once it lets go.
     @Test func worktreeAdministrationWaitsForAnotherProcessHoldingTheRecords() throws {

@@ -1227,6 +1227,11 @@ public struct GitWorkspace: Sendable {
             throw GitError.failed(command: command, status: -1, stderr: "\(path.path) already exists and is not a checkout of this workspace")
         }
         try main.run(["worktree", "prune"])
+        // Git would give the new one another record, and the engine goes by the name: it would take the owner's for the item's.
+        guard recordIsOurs(key: key) != false else {
+            throw GitError.failed(command: command, status: -1,
+                                  stderr: "another worktree of this repository was made in a folder named \(key); remove it with git worktree remove, or make it again under another name")
+        }
         let name = branch(key: key)
         let existing = try head(of: branchRef(key: key)) != nil
         try intoPlace(key, in: wt, registered: true, command: command) { _ in
