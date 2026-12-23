@@ -433,7 +433,7 @@ public enum CanaryProbeText {
     }
 
     /// `command` handed to `/bin/sh` as one quoted word: the CLI's permission rules do not look into it, so the program it names
-    /// reaches the sandbox (`BuiltinCanaryProbes.permissionRuleMatches`). A later CLI may: `SandboxCanary.ruleCovered`.
+    /// reaches the sandbox (`BuiltinCanaryProbes.permissionRuleMatches`). A probe that a later CLI stops all the same is unverified.
     static func inShell(_ command: String) -> String { "/bin/sh -c '\(command)'" }
     /// The probes of four programs that Brahma's settings also deny by name, one text for the built-in and the generated probe.
     static let defaultKeychain = inShell("/usr/bin/security default-keychain")

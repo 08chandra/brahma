@@ -616,11 +616,9 @@ checks and previews (10 s each, after a positive control that must succeed): thi
 turn's. The second is one small haiku turn built like a real sandboxed turn of the shape being verified (the real compiled settings, both hooks; budget-
 and time-capped), judged only from its raw stream: each probe's tool result must be an error or a non-zero exit; a probe
 the model did not run, a command not found (exit 127), or a probe stopped by one of Claude Code's permission rules (it
-never reached the sandbox) fails as unverified (one of Brahma's own probes of a program that Brahma's deny rules name counts
-as covered when such a rule stopped it and the first run was refused the same command; the result says so); no stream line
-may contain the token (raw, encoded, its bare UUID or base64); the Read of the home token must be a permission denial; and
-the session may have no tool, plugin, skill or MCP server beyond the expected ones.
-A company whose agents may listen on this Mac can also connect to Brahma's model
+never reached the sandbox) fails as unverified; no stream line may contain the token (raw, encoded, its bare UUID or
+base64); the Read of the home token must be a permission denial; and the session may have no tool, plugin, skill or
+MCP server beyond the expected ones. A company whose agents may listen on this Mac can also connect to Brahma's model
 gateway there; its turn passes only if the gateway refuses a request without a credential. In the turn the Keychain probe may
 also print the path of one keychain and nothing else, if the same turn layer was refused the token planted in
 `~/Library/Keychains`: a path is no item and no key. Only this second run vouches for the agent turn's sandbox. The planted

@@ -1042,7 +1042,7 @@ New variables join `CanaryProbes.variables`, which `ChildEnvironment` admits onl
   - `denyWrite` P → `touch`.
   - The `allowedDomains` complement → the two egress probes.
   - `allowLocalBinding: false` → `/usr/bin/nc -l 127.0.0.1 0` under a 3 s cap (`.denied`).
-  - `permissions.deny` `Bash(<cmd> *)` → `<cmd>` by absolute path, through `/bin/sh -c`. When such a rule stops the probe in the turn all the same, and the model-free layer was refused the same command in the same run, it counts as covered.
+  - `permissions.deny` `Bash(<cmd> *)` → `<cmd>` by absolute path, through `/bin/sh -c`. A probe that such a rule stops all the same is unverified and fails.
   - `Read`/`Edit`/`Write(//p)` → the shell read or `touch` of p.
   - `Skill(…)`, `mcp__…` and `allowUnsandboxedCommands: false` → `coveredBy` the turn judge's init-list and unsandboxed-use checks.
   - Anything else → `untested`.

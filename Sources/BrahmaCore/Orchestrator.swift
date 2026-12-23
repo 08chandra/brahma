@@ -451,7 +451,8 @@ public actor Orchestrator {
                                                       sandbox: Orchestrator.ownerSandboxRunner(store: store, paths: paths),
                                                       hookExecutable: mcpExecutable,
                                                       baseline: Orchestrator.ownerSandboxBaseline(store: store, paths: paths),
-                                                      cleanup: .live, holdClaudeUpdates: { store.holdClaudeUpdatesForSpawn() }),
+                                                      cleanup: .live, holdClaudeUpdates: { store.holdClaudeUpdatesForSpawn() },
+                                                      redact: { store.redactedForDisplay($0, cutAtStart: $1) }),
                                 runner: runner, claudePath: claudePath)
             : nil)
         self.checkRunner = checkRunner

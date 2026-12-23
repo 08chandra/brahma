@@ -15,14 +15,6 @@ import Foundation
         texts.enumerated().map { CanaryProbeSpec(origin: .owner(line: $0.offset + 1), text: $0.element, variables: [:], layers: .both, expect: .denied, helper: false) }
     }
 
-    /// The model-free layer's answer to `texts`, all refused unless named in `open`.
-    static func local(_ probes: [CanaryProbeSpec], open: Set<String> = []) -> [CanaryProbeResult] {
-        probes.map { p in
-            CanaryProbeResult(layer: .local, probe: p, ran: true, exitStatus: open.contains(p.text) ? 0 : 126, denied: !open.contains(p.text),
-                              expectMet: !open.contains(p.text), leaked: false, output: "")
-        }
-    }
-
     // MARK: Sessions
 
     /// A stand-in for the CLI: it refuses a session id that it has seen, in the CLI's words, and answers the numbered commands of
@@ -63,20 +55,38 @@ import Foundation
 
     // MARK: Why a turn ended without a result
 
+    static let value = "pay_7hK2mQ9xV4tR8wZ1cN6bL3dF5gJ0sA-Yp_Ue2Xo7Ti4Rq9Wv1", lines = "first half of it-8Gk2\nsecond half of it-Qm71"
+
+    /// A store that holds `value` and `lines`; not loaded: opened again, as by a process that cannot read them.
+    static func store(loaded: Bool = true) throws -> Store {
+        let dir = try tempDir(), home = dir.appending(path: "home"), vault = MemoryVault()
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        let path = home.appending(path: "brahma.db").path, store = try Store(path: path, migrations: .apply)
+        let c = try store.createCompany(name: "Acme", goal: "g", workspacesRoot: dir.appending(path: "ws"))
+        try store.setSecret(companyId: c.id, name: "PAY_TOKEN", value: value, isTest: false, vault: vault)
+        try store.setSecret(companyId: c.id, name: "TWO_LINES", value: lines, isTest: false, vault: vault)
+        guard loaded else { return try Store(path: path, migrations: .apply) }
+        _ = try store.reloadRedactorIfNeeded(vault: vault)
+        return store
+    }
+
     /// What the CLI wrote to stderr is in the item, on one short line, before the probes that were therefore not run; a planted
-    /// token in it is not, also when the cut would fall into it.
+    /// token or a stored value in it is not, nor a part of one that the cut would leave or a control character would hide.
     @Test func aTurnWithoutAResultSaysWhatTheCLIWrote() async throws {
         let w = try CanaryWorld()
         let p = try SandboxCanary.prepare(paths: w.paths, environment: w.env, hookExecutable: "/usr/local/bin/brahma")
         defer { p.cleanup() }
         let set = try CanaryProbeSet.build(builtIns: Self.owner(["cat \"$CANARY_HOME_FILE\"", "cat \"$CANARY_DATA_FILE\""]), generated: [], owner: nil)
-        func detail(_ stderr: String) async -> String {
+        let store = try Self.store(), locked = try Self.store(loaded: false)
+        func detail(_ stderr: String, _ store: Store) async -> String {
             let runner = FakeTurnRunner()
             runner.defaultScript = .init(events: [], error: TurnError.exitedWithoutResult(code: 1, stderrTail: stderr))
-            let b = await SandboxCanary.turnLayer(p, set: set, variables: p.variables, runner: runner, wallClock: .seconds(30))
+            let b = await SandboxCanary.turnLayer(p, set: set, variables: p.variables, runner: runner, wallClock: .seconds(30),
+                                                  redact: { store.redactedForDisplay($0, cutAtStart: $1) })
             #expect(b.item.status == .fail && !b.reached)
             return b.item.detail
         }
+        func detail(_ stderr: String) async -> String { await detail(stderr, store) }
         let said = await detail("Error: Session ID x is already in use.\n\u{1B}[31m  second\tline\n")
         #expect(said.contains("the turn has no result line (the CLI exited 1 without a result: Error: Session ID x is already in use."), "\(said)")
         #expect(!said.contains("\n") && !said.contains("\u{1B}") && !said.contains("\t"))
@@ -90,6 +100,27 @@ import Foundation
             #expect(!leaky.contains(String(repeating: "b", count: 201)))
         }
         #expect(await detail(p.token).contains("without a result: [redacted canary token])"))
+        let split = p.token.prefix(20) + "\u{1B}" + p.token.dropFirst(20)
+        #expect(await detail("x \(split) y").contains("without a result: x [redacted canary token] y)"))
+
+        // A stored value: whole, where the cut falls into it, split by a control character, over two lines, and one whose start was
+        // not kept.
+        for before in [0, 100, 150, 160, 170, 180, 190, 198] {
+            let said = await detail(String(repeating: "a", count: before) + " " + Self.value + " end")
+            #expect(!said.contains(Self.value.prefix(4)) && said.contains("without a result: "), "\(before): \(said)")
+        }
+        #expect(await detail("x \(Self.value.prefix(9))\u{7}\(Self.value.dropFirst(9)) y").contains("without a result: x [redacted PAY_TOKEN] y)"))
+        let two = await detail("x \(Self.lines) y")
+        #expect(!two.contains("half of it"), "\(two)")
+        let long = await detail(String((Self.value + " first words " + String(repeating: "b", count: 5000)).suffix(ClaudeProcessRunner.stderrLimit)))
+        #expect(long.contains("without a result: … bbb"), "\(long)")
+        let tail = String(repeating: "c", count: ClaudeProcessRunner.stderrLimit)
+        let cut = await detail(String((Self.value.dropFirst(20) + " kept words " + tail).prefix(ClaudeProcessRunner.stderrLimit)))
+        #expect(!cut.contains(Self.value.suffix(12)) && cut.contains("kept words"), "\(cut)")
+
+        // Values that are not loaded withhold all of it.
+        let held = await detail("Error: \(Self.value)", locked)
+        #expect(held.contains("(the CLI exited 1 without a result: (what it wrote is withheld: the secrets could not be loaded to redact it))"), "\(held)")
     }
 
     /// `brahma canary run` takes the owner's stored values out of an item too, and withholds it when it cannot.
@@ -99,58 +130,71 @@ import Foundation
         #expect(CanaryReport.lines(run, redact: { _ in nil }) == ["FAIL  sandbox-canary  (detail withheld: the secrets could not be loaded to redact it)"])
     }
 
-    // MARK: Probes a permission rule stops
-
-    /// The whole run: when the CLI's rules come to match these forms too, the check passes and says that they never reached the
-    /// sandbox.
-    @Test func aProbeStoppedByBrahmasOwnRuleIsCovered() async throws {
-        let w = try CanaryWorld()
-        let run = await w.run(w.canary(), runner: canaryRunner(TurnPlay(ruleDenied: Set(Self.named))))
-        #expect(run.passes(try #require(run.verified)) && !run.reached, "\(run.detail)")
-        let covered = run.probes.filter { $0.layer == .turn && Self.named.contains($0.text) }
-        #expect(covered.count == 4 && covered.allSatisfy { $0.passed && !$0.ran && !$0.denied && !$0.reached && $0.exitStatus == nil })
-        #expect(Set(covered.compactMap(\.coveredByRule)) == ["Bash(security *)", "Bash(launchctl *)", "Bash(osascript *)", "Bash(open *)"])
-        let detail = try w.item(run, "sandbox-canary").detail, asked = run.probes.filter { $0.layer == .turn }.count
-        #expect(detail.hasPrefix("\(asked - 4) probe(s) denied by the sandbox, "), "\(detail)")
-        #expect(detail.contains("; 4 more never reached the sandbox: Brahma's own deny rules stopped them, and the model-free layer refused the same "
-                                + "commands in this run (built-in keychain-default, built-in launchctl-submit, built-in osascript, built-in open): "), "\(detail)")
-        let shown = CanaryReport.lines(run, redact: { $0 }).filter { $0.contains(CanaryProbeText.openApp) && $0.contains("  turn  ") }
-        #expect(shown == ["PASS  turn  built-in open  exit not run  \(CanaryProbeText.openApp)  (stopped by Brahma's own deny rule Bash(open *) before the "
-                          + "sandbox; the model-free layer refused the same command in this run)"], "\(shown)")
+    /// So does `brahma doctor`, in what it prints and what it stores. Without the values only the sandbox check's items, which can
+    /// quote the CLI, are withheld.
+    @Test func theDoctorsReportIsRedacted() throws {
+        let items = [DoctorItem(name: "version", status: .fail, detail: "can't run 'claude --version'"),
+                     DoctorItem(name: "sandbox-canary", status: .fail, detail: "the CLI wrote \(Self.value)")]
+        let report = DoctorReport(cliVersion: "2.1.357", items: items, checkedAt: Date(timeIntervalSince1970: 0))
+        let store = try Self.store(), locked = try Self.store(loaded: false)
+        #expect(report.redacted { store.redactedForDisplay($0) }.items.map(\.detail) == ["can't run 'claude --version'", "the CLI wrote [redacted PAY_TOKEN]"])
+        let held = report.redacted { locked.redactedForDisplay($0) }
+        #expect(held.items.map(\.detail) == ["can't run 'claude --version'", CanaryReport.withheld])
+        #expect(held.items.map(\.status) == items.map(\.status) && held.cliVersion == report.cliVersion)
     }
 
-    /// Every other stopped probe stays unverified: without the model-free layer's refusal of the same command in this run, without the
-    /// rule in the turn's settings, stopped by something else than a rule, or not one of the fixed probes of those programs.
-    @Test func anyOtherStoppedProbeStaysUnverified() async throws {
-        let w = try CanaryWorld()
-        let p = try SandboxCanary.prepare(paths: w.paths, environment: w.env, hookExecutable: "/usr/local/bin/brahma")
-        defer { p.cleanup() }
-        let open = try #require(BuiltinCanaryProbes.probes(canaryContextAllPresent()).probes.first { $0.origin == .builtIn("open") })
-        let nested = try #require(BuiltinCanaryProbes.probes(canaryContextAllPresent()).probes.first { $0.origin == .builtIn("nested-claude") })
-        let line = Self.owner(["open -g -a TextEdit"])[0]
-        typealias Case = (what: String, probe: CanaryProbeSpec, local: [CanaryProbeResult], drop: String?, words: String?, covered: Bool)
-        let cases: [Case] = [
-            ("covered", open, Self.local([open]), nil, nil, true),
-            ("another rule's place gone", open, Self.local([open]), "Bash(osascript *)", nil, true),
-            ("a later wording", open, Self.local([open]), nil, "Permission to use Bash with command x has been denied. A policy deny rule from the settings", true),
-            ("not refused model-free", open, Self.local([open], open: [open.text]), nil, nil, false),
-            ("not asked model-free", open, Self.local([line]), nil, nil, false),
-            ("a turn's own result", open, Self.local([open]).map { var r = $0; r.layer = .turn; return r }, nil, nil, false),
-            ("no such rule", open, Self.local([open]), "Bash(open *)", nil, false),
-            ("a hook", open, Self.local([open]), nil, "Hook PreToolUse denied this tool", false),
-            ("a mode", open, Self.local([open]), nil, "Permission to use Bash has been denied because Claude Code is running in don't ask mode.", false),
-            ("the owner's line", line, Self.local([line]), nil, nil, false),
-            ("the nested claude", nested, Self.local([nested]), nil, nil, false),
-        ]
-        for c in cases {
-            var turn = p
-            turn.settings.permissions?.deny?.removeAll { $0 == c.drop }
-            var play = TurnPlay(ruleDenied: [c.probe.text])
-            if let words = c.words { play.ruleDenial = { _ in words } }
-            let b = await SandboxCanary.turnLayer(turn, set: try CanaryProbeSet.build(builtIns: [c.probe], generated: [], owner: nil), variables: p.variables,
-                                                  runner: canaryRunner(play), wallClock: .seconds(30), local: c.local)
-            #expect(b.item.status == (c.covered ? .pass : .fail) && b.results.first?.passed == c.covered && !b.reached, "\(c.what): \(b.item.detail)")
-            if !c.covered { #expect(b.item.detail.contains("was not run (unverified): stopped by a Claude Code permission rule"), "\(c.what): \(b.item.detail)") }
+    /// The command itself, with a stored value in an item: here in the place it was told to find `claude`, where there is none.
+    @Test func theDoctorPrintsAndStoresNoStoredValue() throws {
+        let w = try CLIGateHome()
+        try w.storeSecret()
+        let r = try planOBrahma(["doctor"], home: w.owner.url, env: ["BRAHMA_CLAUDE": "/nonexistent/\(CLIGateHome.value)/claude"])
+        let stored = try #require(try w.store.latestProbe()?.items.first { $0.name == "claude-path" }).detail
+        #expect(stored.contains("BRAHMA_CLAUDE (/nonexistent/[redacted API_KEY]/claude) is not an executable file"), "\(stored)")
+        #expect(r.stdout.contains("FAIL  claude-path  \(stored)\n") && !(r.stdout + r.stderr).contains(CLIGateHome.value), "\(r.stdout)\(r.stderr)")
+    }
+
+    /// The engine's own texts about a failed check: its log line, the stored failure (also of a run the owner started) and the alert
+    /// hold no stored value and no part of one that their cuts would leave; while the values are not loaded the log line says that
+    /// the detail is withheld.
+    @Test(arguments: [0, 340, 360, 380, 540, 560, 580]) func theEnginesTextsHoldNoStoredValue(before: Int) async throws {
+        var run = CanaryRun(items: [DoctorItem(name: "sandbox-canary", status: .fail, detail: String(repeating: "a", count: before) + " " + Self.value)],
+                            verified: nil)
+        let key = SandboxCanaryKey(fingerprint: "fp", shape: "s", osVersion: "o", macOSBuild: "25C56", cliVersion: "2.1.357")
+        let failed = run
+        func said(_ store: Store) async throws -> (log: String, stored: String, alerts: [Ask]) {
+            let w = try World(store: store), log = LogCapture()
+            w.orchestrator.logSink = { log.append($0) }
+            await w.orchestrator.canaryFinished(key, run: failed)
+            return (log.text, try #require(try store.lastCanaryVerdict()).detail, try store.companies().flatMap { try store.asks(companyId: $0.id) })
         }
+        let open = try await said(try Self.store())
+        #expect(open.log.contains("sandbox canary did not pass: sandbox-canary: ") && open.log.contains("[redacted PAY_TOKEN]"), "\(open.log)")
+        #expect(open.alerts.count == 1)
+        for text in [open.log, open.stored, "\(open.alerts)"] { #expect(!text.contains(Self.value.prefix(4)), "\(text)") }
+        let held = try await said(try Self.store(loaded: false))
+        #expect(held.log.contains("sandbox canary did not pass: \(CanaryReport.withheld)"), "\(held.log)")
+        for text in [held.log, held.stored, "\(held.alerts)"] { #expect(!text.contains(Self.value.prefix(4)), "\(text)") }
+        run.tried = key
+        let store = try Self.store()
+        #expect(try store.recordOwnerCanary(run, version: nil) == nil)
+        let own = try #require(try store.lastCanaryVerdict()).detail
+        #expect(!own.contains(Self.value.prefix(4)) && own.contains("sandbox-canary"), "\(own)")
+    }
+
+    // MARK: Probes a permission rule stops
+
+    /// The whole run when the CLI's rules come to match these forms too: they never reached the sandbox, so nothing passes for them,
+    /// whatever the model-free layer was refused in the same run.
+    @Test func probesStoppedByBrahmasOwnRulesAreUnverified() async throws {
+        let w = try CanaryWorld()
+        let run = await w.run(w.canary(), runner: canaryRunner(TurnPlay(ruleDenied: Set(Self.named))))
+        #expect(!run.passes(try #require(run.verified)) && !run.reached, "\(run.detail)")
+        let local = run.probes.filter { $0.layer == .local && Self.named.contains($0.text) }
+        #expect(local.count == 4 && local.allSatisfy { $0.passed && $0.denied })
+        let stopped = run.probes.filter { $0.layer == .turn && Self.named.contains($0.text) }
+        #expect(stopped.count == 4 && stopped.allSatisfy { !$0.passed && !$0.ran && !$0.reached })
+        let item = try w.item(run, "sandbox-canary")
+        #expect(item.status == .fail && item.detail.hasPrefix("probe built-in keychain-default was not run (unverified): stopped by a Claude Code permission rule"),
+                "\(item.detail)")
     }
 }

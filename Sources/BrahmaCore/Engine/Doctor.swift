@@ -43,6 +43,16 @@ public struct DoctorReport: Codable, Equatable, Sendable {
     }
 
     public var ok: Bool { !items.contains { $0.status == .fail } }
+
+    /// The report as `brahma doctor` prints and stores it: the stored values out of every item. While they are not loaded (`redact`
+    /// gives nil) the sandbox check's items, which can quote what the CLI wrote, are withheld; the others stay as they are.
+    package func redacted(by redact: (String) -> String?) -> DoctorReport {
+        var out = self
+        for i in out.items.indices {
+            out.items[i].detail = redact(items[i].detail) ?? (items[i].name.hasPrefix("sandbox-") ? CanaryReport.withheld : items[i].detail)
+        }
+        return out
+    }
 }
 
 /// Checks that the installed `claude` still behaves the way the engine's argv and parsing assume.

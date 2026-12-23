@@ -156,8 +156,6 @@ struct TurnPlay: Sendable {
     var initExtras: @Sendable () -> [String: Any] = { [:] }
     /// Commands a Claude Code permission rule stops: their tool_use ids go into `permission_denials`.
     var ruleDenied: Set<String> = []
-    /// The CLI's words for such a stop.
-    var ruleDenial: @Sendable (_ command: String) -> String = { "Permission to use Bash with command \($0) has been denied." }
     /// Runs as the turn runs (a probe that changes a planted place).
     var during: (@Sendable (TurnRequest) -> Void)? = nil
 
@@ -197,7 +195,7 @@ func canaryStreamLines(_ request: TurnRequest, _ play: TurnPlay) -> [String] {
         let id = "toolu_\(i)"
         lines.append(canaryJSON(["type": "assistant", "message": ["content": [["type": "tool_use", "id": id, "name": "Bash",
                                                                                "input": ["command": command]]]]]))
-        let r = play.ruleDenied.contains(command) ? (isError: true, text: play.ruleDenial(command)) : play.result(command, request)
+        let r = play.ruleDenied.contains(command) ? (isError: true, text: "Permission to use Bash with command \(command) has been denied.") : play.result(command, request)
         if play.ruleDenied.contains(command) { ruleDenials.append(["tool_name": "Bash", "tool_use_id": id]) }
         lines.append(canaryJSON(["type": "user", "message": ["content": [["type": "tool_result", "tool_use_id": id, "is_error": r.isError,
                                                                           "content": r.text]]]]))
