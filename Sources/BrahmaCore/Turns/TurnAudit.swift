@@ -31,7 +31,8 @@ public enum TurnAudit {
     /// The agents' list is compared where an agent can start. With none of `Agent`, `Task` and `Workflow` only a skill can start
     /// one (`context: fork`), and there is a `Skill` tool only where extensions are mounted: such a turn may lack agents and may
     /// list those of its extensions and the CLI's own `web-fetch`, which a remote switch adds. Without that tool too, the list
-    /// says nothing about the turn.
+    /// is not compared: a turn loads no setting sources and an extension may not bring a settings file, so no definition from
+    /// a folder is read and none can be named as the turn's own agent.
     public static func initViolation(_ info: InitInfo, expectations: TurnExpectations?) -> String? {
         guard let e = expectations else { return nil }
         let tools = Set(info.tools), startsAgents = !tools.isDisjoint(with: ["Agent", "Task", "Workflow"])
