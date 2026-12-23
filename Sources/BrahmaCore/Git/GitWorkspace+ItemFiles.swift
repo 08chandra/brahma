@@ -30,25 +30,79 @@ extension GitWorkspace {
         return odd
     }
 
+    // MARK: One process of the engine at a time
+
+    /// Exclusion for what the engine writes among the item's git files, across processes, in the engine's own folder. The git at work
+    /// for it holds the lock as well (`held`, `GitCommand.holds`): when its process is stopped and it goes on, the next one waits for it.
+    /// Taken after every other lock. (A key has no dot.)
+    func withItemFiles<T>(key: String, _ body: (_ held: Int32) throws -> T) throws -> T {
+        try withOpenLockFile(name: "\(key).git", what: "the git files of \(key)", body)
+    }
+
+    /// What is in each git lock file the engine takes. One with it, found under `withItemFiles`, is of a process that was stopped.
+    private static let ownLock = Data("brahma\n".utf8)
+    private func isOwnLock(on name: String, in dir: String) -> Bool {
+        EngineFiles.readNoFollow(root.appending(path: "\(dir)/\(name).lock"), under: root, limit: 64) == Self.ownLock
+    }
+
     /// Runs `body` while the engine holds git's lock on the file `name` of `dir` (`<name>.lock`), asked for as often as
     /// git is asked again. A link or odd file in the way of `body` is reported and refused as every git failure is.
-    private func withGitLock<T>(on name: String, in dir: String, _ body: () throws -> T) throws -> T {
+    private func withGitLock<T>(key: String, on name: String, in dir: String, _ body: (_ held: Int32) throws -> T) throws -> T {
         let lock = "\(name).lock"
         func failure(_ why: String) -> GitError { .failed(command: "lock \(dir)/\(name)", status: -1, stderr: why) }
-        do {
-            var attempt = 0
-            while try !EngineFiles.create(Data(), workspace: root, dir: dir, name: lock) {
-                attempt += 1
-                guard attempt <= Self.lockRetries else { throw failure("\(dir)/\(lock) exists: another git is at work there, or was stopped") }
-                gitRetryProbe?(attempt)
-                Thread.sleep(forTimeInterval: Self.lockRetryDelay)
+        return try withItemFiles(key: key) { held in
+            do {
+                var attempt = 0
+                while try !EngineFiles.create(Self.ownLock, workspace: root, dir: dir, name: lock) {
+                    attempt += 1
+                    guard attempt <= Self.lockRetries else { throw failure("\(dir)/\(lock) exists: another git is at work there, or was stopped") }
+                    if isOwnLock(on: name, in: dir) {
+                        try EngineFiles.remove(workspace: root, dir: dir, name: lock)
+                        continue
+                    }
+                    gitRetryProbe?(attempt)
+                    Thread.sleep(forTimeInterval: Self.lockRetryDelay)
+                }
+                defer { bestEffort("letting go of an item's git lock") { try EngineFiles.remove(workspace: root, dir: dir, name: lock) } }
+                return try body(held)
+            } catch let problem as UnsafeEngineFile {
+                onUnsafeEngineFile?(problem)
+                throw failure("\(problem)")
             }
-            defer { bestEffort("letting go of an item's git lock") { try EngineFiles.remove(workspace: root, dir: dir, name: lock) } }
-            return try body()
-        } catch let problem as UnsafeEngineFile {
-            onUnsafeEngineFile?(problem)
-            throw failure("\(problem)")
         }
+    }
+
+    /// Whether a git lock of the engine's own is on the item's branch or index: a process was stopped there, or is at work.
+    func hasOwnLocks(key: String) -> Bool { isOwnLock(on: key, in: Self.itemRefs) || isOwnLock(on: "index", in: Self.itemAdmin(key)) }
+
+    /// Takes away the git locks a stopped process of the engine left on the item, before a turn meets them. The index then follows the
+    /// branch, as that process would have had it.
+    func clearOwnLocks(key: String) throws {
+        if isOwnLock(on: key, in: Self.itemRefs) { try withGitLock(key: key, on: key, in: Self.itemRefs) { _ in } }
+        if isOwnLock(on: "index", in: Self.itemAdmin(key)) {
+            let git = try context(for: worktreePath(key: key))
+            try rewriteItemIndex(key: key) { try git.withIndex($0, holds: $1).run(["read-tree", branchRef(key: key)]) }
+        }
+    }
+
+    // MARK: A checkout that is being made
+
+    /// Beside the item's lock, in the engine's own folder: there from before the item's checkout is begun until all of it is in place.
+    private func unfinishedMark(_ key: String) -> URL { lockDirectory.appending(path: "\(key).unfinished") }
+
+    /// The item's checkout is being made, or the process that made it was stopped on the way: then it is no checkout, whatever is there,
+    /// and nobody has worked in it.
+    func isUnfinished(key: String) -> Bool { SandboxPath.judgedKind(unfinishedMark(key).path) == .file }
+
+    func markUnfinished(key: String) throws {
+        let mark = unfinishedMark(key)
+        guard try EngineFiles.createNoFollow(Data(), under: lockDirectory, mark.lastPathComponent) || isUnfinished(key: key) else {
+            throw GitError.failed(command: "worktree add \(key)", status: -1, stderr: "\(mark.path) cannot be written")
+        }
+    }
+
+    func markFinished(key: String) throws {
+        if case .blocked(let problem) = try EngineFiles.removeNoFollow(unfinishedMark(key), under: lockDirectory) { throw problem }
     }
 
     // MARK: The branch
@@ -63,10 +117,11 @@ extension GitWorkspace {
         guard let new = try surely(headOf: commit) else {
             throw GitError.failed(command: "update-ref \(ref)", status: -1, stderr: "\(commit) is not a commit of this repository")
         }
-        return try withGitLock(on: key, in: Self.itemRefs) {
+        return try withGitLock(key: key, on: key, in: Self.itemRefs) { _ in
             if always {
                 // Put back.
             } else if old == nil {
+                try removeEmptyFolder(key: key)
                 // A file that names no commit is an error here, never "no such branch".
                 guard try ownTip(main, ref) == nil, case .missing = try EngineFiles.entry(workspace: root, dir: Self.itemRefs, name: key) else { return false }
             } else {
@@ -77,6 +132,14 @@ extension GitWorkspace {
             bestEffort("an item branch's log") { try logItemMove(key: key, from: old, to: new, message: message) }
             return true
         }
+    }
+
+    /// An empty folder at the name of a branch is no branch: it goes, as git has it.
+    private func removeEmptyFolder(key: String) throws {
+        let refs = try EngineFiles.openWalked(workspace: root, Self.itemRefs)
+        guard refs.kind(of: key) == .directory, try refs.child(key).names().isEmpty else { return }
+        try refs.remove(key)
+        onWorktreeTamper?(key, "\(Self.itemRefs)/\(key) is a folder")
     }
 
     private func logItemMove(key: String, from old: String?, to new: String, message: String) throws {
@@ -95,22 +158,42 @@ extension GitWorkspace {
     // MARK: The index
 
     /// Under the lock of the checkout's index: `body`, whose git writes `index`, a file of the engine's own (new in its temp folder, gone
-    /// afterwards), then that index put in the place of the checkout's. `fromOwn`: it starts as a copy of the checkout's.
-    func rewriteItemIndex(key: String, fromOwn: Bool = false, _ body: (_ index: URL) throws -> Void) throws {
+    /// afterwards), and holds `held` (`withItemFiles`), then that index put in the place of the checkout's. `fromOwn`: it starts as a copy
+    /// of the checkout's.
+    func rewriteItemIndex(key: String, fromOwn: Bool = false, _ body: (_ index: URL, _ held: Int32) throws -> Void) throws {
         let admin = Self.itemAdmin(key), temp = gitTemp.lastPathComponent, mine = "brahma-item-\(UUID().uuidString).index"
         try BrahmaPaths.ensurePrivateDirectory(gitTemp)
         defer { bestEffort("removing a private index") { _ = try EngineFiles.removeNoFollow(gitTemp.appending(path: mine), under: gitTemp) } }
-        try withGitLock(on: "index", in: admin) {
+        try withGitLock(key: key, on: "index", in: admin) { held in
             // One that keeps a part of itself in another file (a split index, which no config the engine admits asks for) is not used.
-            if fromOwn, let own = try readIndex("\(admin)/index", under: root), own.data.range(of: Data("link\0".utf8)) == nil {
+            if fromOwn, let own = try readIndex("\(admin)/index", under: root), !Self.isSplitIndex(own.data) {
                 try writeIndex(own, dir: temp, name: mine, under: exportHome)
             }
-            try body(gitTemp.appending(path: mine))
+            try body(gitTemp.appending(path: mine), held)
             guard let made = try readIndex("\(temp)/\(mine)", under: exportHome) else {
                 throw GitError.failed(command: "read-tree", status: -1, stderr: "git wrote no index for \(key)")
             }
             if let odd = try writeIndex(made, dir: admin, name: "index", under: root) { onWorktreeTamper?(key, "\(admin)/index \(odd.problem)") }
         }
+    }
+
+    /// Whether an index has the extension `link`, which begins with the other file's checksum. Extensions (a name of 4 bytes, the length,
+    /// as many bytes) fill an index from its last entry to its own checksum: from a true one, length by length, that is reached. From a
+    /// path that ends in "link" it is not.
+    static func isSplitIndex(_ index: Data) -> Bool {
+        let bytes = [UInt8](index), checksums = [20, 32]
+        func next(_ at: Int) -> Int { at + 8 + bytes[at + 4..<at + 8].reduce(0) { $0 << 8 | Int($1) } }
+        for start in bytes.indices.dropLast(8) where bytes[start] == UInt8(ascii: "l") && bytes[start..<start + 4].elementsEqual("link".utf8) {
+            var at = next(start)
+            guard at >= start + 8 + checksums[0] else { continue }
+            // (git knows fewer than ten.)
+            for _ in 0..<32 {
+                if checksums.contains(bytes.count - at) { return true }
+                guard at + 8 <= bytes.count else { break }
+                at = next(at)
+            }
+        }
+        return false
     }
 
     /// An index and the times of its file: by them git knows which files may have changed since without showing it.

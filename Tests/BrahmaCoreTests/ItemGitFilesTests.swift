@@ -26,7 +26,7 @@ import Foundation
     enum Operation: String, CaseIterable, Sendable { case commit, reset }
 
     /// A workspace with the item K-1 one commit ahead of `main`, an uncommitted file in its checkout, and a folder of the owner's.
-    private struct World {
+    struct World {
         let f: GitFixture, wt: URL, main: String, first: String, owner: URL
         let tampers = GitWorkspaceTests.TamperLog()
         var ws: GitWorkspace
@@ -84,7 +84,7 @@ import Foundation
         }
     }
 
-    private static let ownersFolder = ["doc": "OWNER\n", "HEAD": "OWNER\n", "K-1": "OWNER\n"]
+    static let ownersFolder = ["doc": "OWNER\n", "HEAD": "OWNER\n", "K-1": "OWNER\n"]
 
     /// Does `step` over and over beside the engine.
     private final class Beside: @unchecked Sendable {
@@ -158,6 +158,43 @@ import Foundation
         #expect(try fm.attributesOfItem(atPath: kept.path)[.modificationDate] as? Date == old)
         #expect(try w.branch == w.main)
         #expect(try w.f.git(["status", "--porcelain"], in: w.wt) == "")
+    }
+
+    /// A path that ends like the name of that part of an index is none, wherever it ends: the reset goes by the checkout's own index.
+    @Test(arguments: 0..<8) func pathThatEndsInLinkIsNoSplitIndex(_ length: Int) throws {
+        let w = try World(), name = String(repeating: "k", count: length) + "link"
+        try w.f.write(name, "x", in: w.wt)
+        let tip = try #require(try w.ws.commitAll(in: w.wt, message: "work"))
+        let exclude = w.git.appending(path: "info/exclude")
+        try (String(contentsOf: exclude, encoding: .utf8) + "*.log\n").write(to: exclude, atomically: true, encoding: .utf8)
+        try w.f.write("0.log", "staged", in: w.wt)
+        try w.f.git(["add", "-f", "0.log"], in: w.wt)
+        try w.ws.resetHard(in: w.wt, to: tip)
+        #expect(!FileManager.default.fileExists(atPath: w.wt.appending(path: "0.log").path))
+        #expect(try w.f.git(["status", "--porcelain"], in: w.wt) == "")
+    }
+
+    /// The branch goes with its log, which git removes by its path.
+    @Test(arguments: [Planted.branchLog, .branchLogToNothing, .branchLogHardLink, .branchLogFolder])
+    func deletedBranchTakesNothingElseWithIt(_ what: Planted) throws {
+        let w = try World()
+        try w.ws.removeWorktree(key: "K-1", keepIf: { false })
+        try w.plant(what)
+        try w.ws.deleteBranch(key: "K-1")
+        #expect(try w.branch == nil && w.owned() == Self.ownersFolder)
+        #expect(w.tampers.all.count == 1 && w.tampers.all[0].hasPrefix("K-1: .git/\(what.place) "), "\(w.tampers.all)")
+    }
+
+    /// An empty folder at the name of a new item's branch goes, as git has it; one with a branch in it stays.
+    @Test func folderAtANewBranch() throws {
+        let w = try World(), refs = w.git.appending(path: "refs/heads/item")
+        try FileManager.default.createDirectory(at: refs.appending(path: "K-2"), withIntermediateDirectories: false)
+        try w.ws.addWorktree(key: "K-2")
+        #expect(try w.ws.head(of: "refs/heads/item/K-2") == w.main)
+        #expect(w.tampers.all == ["K-2: .git/refs/heads/item/K-2 is a folder"])
+        try w.f.git(["branch", "item/K-3/more", "main"])
+        #expect(throws: GitError.self) { try w.ws.addWorktree(key: "K-3") }
+        #expect(try w.ws.head(of: "refs/heads/item/K-3/more") == w.main)
     }
 
     // MARK: The checkout's record
@@ -339,6 +376,37 @@ import Foundation
         #expect(try w.branch == w.main && w.locks().isEmpty)
     }
 
+    // MARK: A process of the engine that was stopped on the way (`ItemGitFilesProcessTests`)
+
+    /// The engine's own git lock while its process is still there (or its git, which holds the descriptor on): it is not taken from it.
+    @Test func lockOfAProcessAtWorkIsKept() throws {
+        let w = try World(), index = w.git.appending(path: "worktrees/K-1/index.lock")
+        try "brahma\n".write(to: index, atomically: true, encoding: .utf8)
+        var ws = w.ws
+        ws.lockTimeout = 0.3
+        let held = open(ws.lockDirectory.appending(path: "K-1.git.lock").path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        try #require(held >= 0 && flock(held, LOCK_EX | LOCK_NB) == 0)
+        for step in [{ try ws.resetHard(in: w.wt, to: w.main) }, { _ = try ws.addWorktree(key: "K-1") }] {
+            #expect(throws: GitError.self) { try step() }
+        }
+        #expect(try w.branch == w.first && FileManager.default.fileExists(atPath: index.path))
+        close(held)
+        try ws.resetHard(in: w.wt, to: w.main)
+        #expect(try w.branch == w.main && w.locks().isEmpty)
+    }
+
+    /// A claim that fails leaves no word of an unfinished checkout, and one that was not begun is none.
+    @Test func claimThatFailedCanBeRepeated() throws {
+        let w = try World()
+        try w.ws.removeWorktree(key: "K-1", keepIf: { false })
+        var ws = w.ws
+        ws.checkoutProbe = { try? FileManager.default.moveItem(at: $0, to: $0.deletingLastPathComponent().appending(path: "K-7")) }
+        #expect(throws: GitError.self) { try ws.addWorktree(key: "K-1") }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: ws.lockDirectory.path).filter { !$0.hasSuffix(".lock") }.isEmpty)
+        try w.ws.addWorktree(key: "K-1")
+        #expect(try w.ws.hasCheckout(key: "K-1") && w.f.git(["status", "--porcelain"], in: w.wt) == "")
+    }
+
     /// Neither index nor logs, as after a cleaning: nothing odd, and the engine goes on.
     @Test(arguments: Operation.allCases)
     func missingIndexAndLogsAreOrdinary(_ operation: Operation) throws {
@@ -350,28 +418,5 @@ import Foundation
         #expect(try w.branch != w.first && w.f.git(["status", "--porcelain"], in: w.wt) == "")
         #expect(try w.f.git(["reflog", "show", "item/K-1"]).split(separator: "\n").count == 1)
         #expect(w.tampers.all.isEmpty)
-    }
-
-    /// A reset goes by the checkout's own index: what it staged goes, ignored or not, and a file that is as it should be is not written again.
-    @Test func resetGoesByTheCheckoutsOwnIndex() throws {
-        let w = try World()
-        let exclude = w.git.appending(path: "info/exclude")
-        try (String(contentsOf: exclude, encoding: .utf8) + "*.log\n").write(to: exclude, atomically: true, encoding: .utf8)
-        try w.f.write("staged.log", "staged", in: w.wt); try w.f.write("kept.log", "ignored", in: w.wt)
-        try w.f.git(["add", "-f", "staged.log"], in: w.wt)
-        func inode(_ name: String) throws -> Int? { try FileManager.default.attributesOfItem(atPath: w.wt.appending(path: name).path)[.systemFileNumber] as? Int }
-        // Changed right after git looked, to a text as long: only the index's own time tells git to look again.
-        let b = w.wt.appending(path: "b.txt")
-        try Data("two".utf8).write(to: b)
-        try w.f.git(["update-index", "-q", "--refresh"], in: w.wt)
-        try Data("2nd".utf8).write(to: b)
-        let untouched = try inode("a.txt")
-        Thread.sleep(forTimeInterval: 1.1)
-        try w.ws.resetHard(in: w.wt, to: w.first)
-        let left = Set(try FileManager.default.contentsOfDirectory(atPath: w.wt.path))
-        #expect(left == [".git", "a.txt", "b.txt", "kept.log"])
-        #expect(try String(contentsOf: b, encoding: .utf8) == "two")
-        #expect(try inode("a.txt") == untouched)
-        #expect(try w.f.git(["status", "--porcelain"], in: w.wt) == "")
     }
 }
