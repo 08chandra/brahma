@@ -2,8 +2,8 @@ import Foundation
 import GRDB
 
 /// A failed sandbox canary run whose key has not passed since (SVC-9 fix-check N4). It stands, whatever other keys pass and
-/// whether or not its alert was acknowledged, until that key passes, or until the engine no longer asks for the key and some
-/// other check has passed. The order is the order of the writes: no two times are compared.
+/// whether or not its alert was acknowledged, until that key passes, or until the engine no longer asks for the key and every key
+/// it does ask for has a pass. The order is the order of the writes: no two times are compared.
 struct CanaryFailure: Codable, Equatable {
     var fingerprint: String, shape: String, osVersion: String, macOSBuild: String
     /// When the run ended, and what it found (redacted): only shown.
@@ -83,17 +83,18 @@ extension Store {
         try setCanaryFailures(db, failures)
     }
 
-    /// The engine's look at the failures that stand: one of a key it asks for no longer (`unasked`) ends once another check has
-    /// passed, and one whose key has a pass (recorded while the failing run was going) ends as the gate takes that pass. Keys
-    /// are their `text`; `asked`: those the engine or an agent asks for now; `failing`: those this engine waits to try again.
-    /// With no failure left the open sandbox-check alert is answered. `allVerified`: every key asked for now has a pass; in a
-    /// store written before the failures were kept, which cannot say what failed, that answers an alert older than the newest
-    /// pass (nothing else would: a verified key is not run again), and the record starts.
-    func settleCanaryFailures(asked: Set<String>, failing: Set<String>, allVerified: Bool, now: Date,
+    /// The engine's look at the failures that stand: one of a key it asks for no longer (`unasked`) ends once every key asked for
+    /// now has a pass (`allVerified`), and one whose key has a pass (recorded while the failing run was going) ends as the gate
+    /// takes that pass. Keys are their `text`; `asked`: those the engine or an agent asks for now; `failing`: those this engine
+    /// waits to try again. With no failure left the open sandbox-check alert is answered. `look`: the engine just found out all it
+    /// asks for, so a pass from before the failure is enough (nothing else would end it: a verified key is not run again);
+    /// between two looks another check must have passed since. In a store written before the failures were kept, which cannot say
+    /// what failed, a look answers an alert older than the newest pass, and the record starts.
+    func settleCanaryFailures(asked: Set<String>, failing: Set<String>, allVerified: Bool, look: Bool, now: Date,
                               unasked: (SandboxCanaryKey) -> Bool) throws {
         try writer.write { db in
             guard let before = try Self.canaryFailures(db) else {
-                guard allVerified, failing.isEmpty, let alert = try Self.newestSandboxCheckAlert(db), alert.open,
+                guard look, allVerified, failing.isEmpty, let alert = try Self.newestSandboxCheckAlert(db), alert.open,
                       let passed = try Date.fetchOne(db, sql: "SELECT MAX(passedAt) FROM sandboxCanary"), passed > alert.raised else { return }
                 try Self.setCanaryFailures(db, [])
                 try resolveEngineAlerts(db, reasons: [EngineAlerts.sandboxCheckReason], now: now)
@@ -103,7 +104,7 @@ extension Store {
             for var failure in before {
                 let key = failure.key, isAsked = asked.contains(key.text)
                 if !isAsked, unasked(key) { failure.unasked = true }
-                if !isAsked, failure.unasked, failure.passedSince { continue }
+                if !isAsked, failure.unasked, allVerified, look || failure.passedSince { continue }
                 if !failing.contains(key.text), try Self.sandboxVerified(db, key) { continue }
                 failures.append(failure)
             }

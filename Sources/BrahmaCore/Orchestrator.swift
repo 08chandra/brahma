@@ -75,8 +75,19 @@ public actor Orchestrator {
     /// The canary key the last smoke turn's shape waited for (Ruling 70, Important 1): no probe is claimed until it passed, so
     /// a requeued probe does not spend steps 1–3 again on every tick while the canary runs or backs off.
     var modelProbeCanaryWait: SandboxCanaryKey?
-    /// Agent id → the canary key its last turn waited for: not launched again until that key passed.
-    var canaryWaiting: [String: SandboxCanaryKey] = [:]
+    /// Agent id → the canary key its last turn waited for: not launched again until that key passed. What is remembered of the wait
+    /// goes with its entry.
+    var canaryWaiting: [String: SandboxCanaryKey] = [:] {
+        didSet {
+            buildWaiting = buildWaiting.filter { canaryWaiting[$0.key] != nil }
+            canaryWaitSettings = canaryWaitSettings.filter { canaryWaiting[$0.key] != nil }
+        }
+    }
+    /// Agent id → the settings its key came from (`CanaryWaitSettings`), but for an agent that waits on the build (`buildWaiting`).
+    var canaryWaitSettings: [String: CanaryWaitSettings] = [:]
+    /// The agents that a look sent back to their gate, until they have asked there or passed it, and with no turn under way until the
+    /// next look: which key each of them needs is not known yet.
+    var canaryReturning = Set<String>()
     /// Keys whose wait was logged (once per key), and when each key's last canary failed (awake seconds).
     var canaryLogged = Set<String>()
     var canaryFailedAt: [String: Double] = [:]
@@ -2030,6 +2041,7 @@ public actor Orchestrator {
             }
             let settingsText = try TurnProfileCompiler.settingsJSON(compiled)
             try await blocking.tryRun { try SettingsFile.write(settingsText, to: settingsFile) }
+            await canaryGatePassed(agentId: agent.id)
             // A review session is never recorded as the agent's own.
             var sessionMarked = wasResume || review != nil || audit != nil
             sentRequest = request

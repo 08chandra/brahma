@@ -41,6 +41,26 @@ extension SandboxCanary {
     }
 }
 
+/// The settings a waiting agent's canary key came from, as far as they can change while it waits: when its next turn would have
+/// others, it goes back to its gate, which asks for the key of the present ones (`Orchestrator.waitSettingsChanged`). The key
+/// itself says which claude, probe set and macOS it is for. Not in here: what the agent does next (a review instead of its item, a
+/// plan first), and whether a provider can be used (its key, its caps, the probe of a model).
+struct CanaryWaitSettings: Sendable {
+    struct Turn: Equatable, Sendable {
+        var role: String, actingRole: String?, model: String
+        /// The mode a turn runs in decides on sub-agents, which are a shape of their own.
+        var usageMode: UsageMode
+        /// Whether the turn is the subscription's or goes through the gateway.
+        var billing: BillingMode, onItsKey: Bool, routes: [ModelRoute]
+        /// What opens a host in a closed company: the live grants of the agent, and the extensions. In an open one none changes the shape.
+        var grants: [String] = [], extensions: [CompanyExtension] = [], bindings: [ExtensionBinding] = []
+    }
+    var company: Company
+    var turn: Turn
+
+    func isSame(as other: Self) -> Bool { Store.sameSandbox(company, other.company) && turn == other.turn }
+}
+
 /// A sandboxed turn that did not start because no canary passed for its key: nothing ran, the agent is ready again.
 struct SandboxNotVerified: Error, CustomStringConvertible {
     var key: SandboxCanaryKey
@@ -114,11 +134,45 @@ extension Orchestrator {
     /// The wait is logged once per key in the engine log (B14: the owner sees nothing unless the canary fails).
     private func waitForCanary(_ key: SandboxCanaryKey, settings: ClaudeSettings, agent: Agent, company: Company) {
         canaryWaiting[agent.id] = key
+        attempt { canaryWaitSettings[agent.id] = try waitSettings(agent: agent, company: company) }
+        canaryReturning.remove(agent.id)
         if canarySettings[key.text] == nil { canarySettings[key.text] = settings }
         if canaryLogged.insert(key.text).inserted {
             log("sandbox not verified (claude \(key.cliVersion ?? "?"), new settings shape, probe set or macOS update); checking")
         }
         scheduleCanary(key)
+    }
+
+    /// The agent's turn starts: it needs no key any more.
+    func canaryGatePassed(agentId: String) { canaryReturning.remove(agentId) }
+
+    /// The settings the next turn of `agent` has now (`CanaryWaitSettings`).
+    private func waitSettings(agent: Agent, company: Company) throws -> CanaryWaitSettings {
+        let subscription = subscriptionOpen(companyId: company.id) && !Store.heldUnattended(company, ownerAway: recordedOwnerAway == true)
+        var turn = CanaryWaitSettings.Turn(role: agent.role, actingRole: agent.actingRole, model: agent.model, usageMode: company.usageMode,
+                                           billing: company.billingMode, onItsKey: company.billingMode == .fallback && !subscription,
+                                           routes: try store.routes(companyId: company.id))
+        if company.networkClosed {
+            turn.grants = try store.activeGrants(agent: agent, itemId: try store.lease(agentId: agent.id)?.itemId)
+                .filter { $0.kind == .networkDomain || $0.kind == .extension }.map(\.ref)
+            turn.extensions = try store.installedExtensions(companyId: company.id)
+            turn.bindings = try store.extensionBindings(companyId: company.id)
+        }
+        return CanaryWaitSettings(company: company, turn: turn)
+    }
+
+    /// Whether the agent waits with other settings than its next turn would have, or has no next turn (it was let go). An agent that
+    /// waits on the build waits with none: its key does not come from its company's settings (`buildWaitOver`).
+    private func waitSettingsChanged(agentId: String) -> Bool {
+        do {
+            guard let agent = try store.agent(id: agentId), agent.state != .killed, let company = try store.company(id: agent.companyId) else { return true }
+            guard buildWaiting[agentId] == nil else { return false }
+            let now = try waitSettings(agent: agent, company: company)
+            return canaryWaitSettings[agentId]?.isSame(as: now) != true
+        } catch {
+            log("sandbox canary watch: \(error)")
+            return false
+        }
     }
 
     // MARK: Automatic runs (Plan S Task S7c, addendum §6, B14)
@@ -188,7 +242,7 @@ extension Orchestrator {
             settleStaleSpec(entry.spec, key: key, verified: verified)
             guard !verified else { continue }
             wanted[key.text] = key
-            if canarySettings[key.text] == nil { canarySpecs[key.text] = entry.spec }
+            canarySpecs[key.text] = entry.spec
         }
         // A run that passed while a shape was compiling (the one suspension above) is not wanted again.
         for (text, key) in wanted {
@@ -197,16 +251,20 @@ extension Orchestrator {
             if passed { wanted[text] = nil }
         }
         canaryWanted = wanted
-        // Who waits for a key of another CLI build, probe set or macOS than now (an agent, a model probe) goes back to its gate, which
-        // asks for the current one: the old key would hold it until its back-off ends, up to hours after the current one passed.
+        // Who waits for a key of another CLI build, probe set or macOS than now (an agent, a model probe), or with other settings than
+        // its next turn would have, goes back to its gate, which asks for the current one: the old key would hold it until it passes.
         let now = current
         func outdated(_ key: SandboxCanaryKey) -> Bool {
             guard let now else { return false }
             return key.fingerprint != now.fingerprint || key.osVersion != now.osVersion || key.macOSBuild != now.macOSBuild
         }
-        canaryWaiting = canaryWaiting.filter { !outdated($0.value) }
-        buildWaiting = buildWaiting.filter { canaryWaiting[$0.key] != nil }
+        let returning = canaryWaiting.filter { outdated($0.value) || waitSettingsChanged(agentId: $0.key) }
+        canaryWaiting = canaryWaiting.filter { returning[$0.key] == nil }
+        canaryReturning = canaryReturning.filter { tasks[$0] != nil }.union(returning.keys)
         if let key = modelProbeCanaryWait, outdated(key) { modelProbeCanaryWait = nil }
+        // Their old settings go with them: a run of the same key for anybody else is built from what that one asks for.
+        let still = Set(canaryWaiting.values.map(\.text)).union([modelProbeCanaryWait?.text].compactMap { $0 })
+        for key in returning.values where !still.contains(key.text) { canarySettings[key.text] = nil }
         let live = Set(canaryWaiting.values.map(\.text)).union(wanted.keys)
         canarySpecs = canarySpecs.filter { live.contains($0.key) }
         // A stale-shape record (I-new) of a spec no turn uses any more is dropped. The standard turn stays while the hold is on
@@ -215,11 +273,13 @@ extension Orchestrator {
         let standardAsked = store.holdClaudeUpdatesForSpawn()
         canaryStaleSpecKeys = canaryStaleSpecKeys.filter { used.contains($0.key) || ($0.key == Self.specShapeCacheKey(.standard) && standardAsked) }
         pruneCanaryFailures()
-        // The look at the failures the Store remembers, also those of an earlier engine: of another CLI build, probe set or macOS
-        // than now, nobody asks any more; a key `brahma canary run` passed is settled with no agent waiting for it.
-        if now != nil { settleCanaryFailures(allVerified: allComputed && everyAskedKeyVerified(), unasked: outdated) }
         let stopped: Bool
         do { stopped = try store.engineStopped() != nil } catch { stopped = true }
+        // The look at the failures the Store remembers, also those of an earlier engine: one of another CLI build, probe set or macOS
+        // than now, and from the second look on (the agents had their chance to ask) one no agent and no company asks for, is asked for
+        // no longer; a key `brahma canary run` passed is settled with no agent waiting for it.
+        let looked = canaryWatches > 0 && !stopped
+        if now != nil { settleCanaryFailures(look: allComputed) { looked || outdated($0) } }
         guard !stopped, !engineStoppedNow else { return }
         for key in wanted.values.sorted(by: { $0.text < $1.text }) { scheduleCanary(key) }
     }
@@ -285,6 +345,7 @@ extension Orchestrator {
     private func waitForBuild(_ key: SandboxCanaryKey, cliKey: String, agent: Agent) {
         canaryWaiting[agent.id] = key
         buildWaiting[agent.id] = cliKey
+        canaryReturning.remove(agent.id)
         if canarySettings[key.text] == nil, canarySpecs[key.text] == nil { canarySpecs[key.text] = .standard }
         if canaryLogged.insert("build|" + cliKey).inserted {
             log("claude updates are held and this claude build (\(key.cliVersion ?? "?")) has no canary pass; its turns wait for the canary")
@@ -329,7 +390,6 @@ extension Orchestrator {
             freed = true
             log("sandbox canary pass found for a waiting key (recorded outside the engine); its agents start")
         }
-        buildWaiting = buildWaiting.filter { canaryWaiting[$0.key] != nil }
         pruneCanaryFailures()
         // The pinned alert is answered once no key that agents still wait on is failing (M2).
         if freed { settleCanaryFailures() }
@@ -358,8 +418,9 @@ extension Orchestrator {
             .union([modelProbeCanaryWait?.text].compactMap { $0 })
     }
 
-    /// Whether every one of them has a pass; a read that fails says no.
+    /// Whether every one of them has a pass, and no agent is on its way to its gate to ask for one; a read that fails says no.
     private func everyAskedKeyVerified() -> Bool {
+        guard canaryReturning.isEmpty else { return false }
         let keys = Array(canaryWanted.values) + Array(canaryWaiting.values) + Array(canaryStaleSpecKeys.values) + [modelProbeCanaryWait].compactMap { $0 }
         do { return try keys.allSatisfy { try store.sandboxVerified($0) } } catch {
             log("sandbox canary watch: \(error)")
@@ -368,10 +429,12 @@ extension Orchestrator {
     }
 
     /// The Store's recorded failures, seen by the engine (`Store.settleCanaryFailures`); the alert is answered and the status
-    /// follows with them. `unasked`: the keys nobody asks for any more; `allVerified`: a look found every asked key verified.
-    func settleCanaryFailures(allVerified: Bool = false, unasked: (SandboxCanaryKey) -> Bool = { _ in false }) {
-        let now = clock(), asked = askedCanaryKeys, failing = Set(canaryFailedAt.keys)
-        attempt { try store.settleCanaryFailures(asked: asked, failing: failing, allVerified: allVerified, now: now, unasked: unasked) }
+    /// follows with them. `unasked`: the keys nobody asks for any more; `look`: the engine just found out all it asks for.
+    func settleCanaryFailures(look: Bool = false, unasked: (SandboxCanaryKey) -> Bool = { _ in false }) {
+        let now = clock(), asked = askedCanaryKeys, failing = Set(canaryFailedAt.keys), allVerified = everyAskedKeyVerified()
+        attempt {
+            try store.settleCanaryFailures(asked: asked, failing: failing, allVerified: allVerified, look: look, now: now, unasked: unasked)
+        }
         showCanaryVerdict()
     }
 
@@ -391,7 +454,6 @@ extension Orchestrator {
         if let cliKey = buildWaiting[agent.id] {
             guard buildWaitOver(cliKey: cliKey) else { return true }
             canaryWaiting[agent.id] = nil
-            buildWaiting[agent.id] = nil
             pruneCanaryFailures()
             return false
         }
@@ -468,7 +530,6 @@ extension Orchestrator {
             let cliKey = run.cliKey ?? canaryCliKeys[key.text] ?? "unavailable"
             // The agents of this key, and those waiting on this build under the hold, start.
             canaryWaiting = canaryWaiting.filter { id, waited in waited != key && buildWaiting[id] != cliKey }
-            buildWaiting = buildWaiting.filter { canaryWaiting[$0.key] != nil }
             pruneCanaryFailures()
             // M2: answered only when no key that agents still wait on (or the engine wants) is failing.
             let resolve = canaryFailedAt.isEmpty
@@ -497,7 +558,6 @@ extension Orchestrator {
             canaryWanted[key.text] = nil
             canarySpecs[key.text] = nil
             canaryWaiting = canaryWaiting.filter { id, waited in waited != key || buildWaiting[id] == nil }
-            buildWaiting = buildWaiting.filter { canaryWaiting[$0.key] != nil }
             pruneCanaryFailures()
         }
         // The CLI build or macOS (its version or build, S7c) changed under the wait: this key can never be verified again, so
@@ -506,7 +566,6 @@ extension Orchestrator {
            verified.fingerprint != key.fingerprint || verified.osVersion != key.osVersion || verified.macOSBuild != key.macOSBuild {
             unasked = true
             canaryWaiting = canaryWaiting.filter { $0.value != key }
-            buildWaiting = buildWaiting.filter { canaryWaiting[$0.key] != nil }
             canaryWanted[key.text] = nil
             canarySettings[key.text] = nil
             canarySpecs[key.text] = nil

@@ -222,6 +222,10 @@ final class AskingProgram: TurnRunning, @unchecked Sendable {
         #expect(named.status == .fail && rule.lowerBound < calls.lowerBound, "\(named.detail)")
         #expect(await !detail(.endsAfter(0), []).detail.contains("administrator"))
         #expect(await detail(.honest, ["forceLoginMethod"]).status == .pass, "a turn that ran is judged by what it did")
+        // One that asked and offered no Bash tool has said why it ran nothing: the rule is not the reason.
+        let noBash = await detail(.hasNoBash, ["forceLoginMethod"])
+        #expect(noBash.status == .fail && noBash.detail.contains("the program offers no Bash tool (it offers Read)"), "\(noBash.detail)")
+        #expect(!noBash.detail.contains("administrator"), "\(noBash.detail)")
 
         // The same for a program that made no call and ended with a result line; its last words follow, as redacted as what it writes to stderr.
         let refused = await detail(.endsSaying(0, "Not logged in: sk-stored \(p.token)"), ["forceLoginMethod"])
