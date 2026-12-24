@@ -212,12 +212,16 @@ extension CompanyNetwork {
 
     /// The second line of a closed company whose own profile, or a role's, is not Sandboxed.
     private static let notAllClosed = "Turns on Workspace or Full are not closed."
+    /// What a closed company's listing adds on a Mac where no turn counts as closed (`Orchestrator.isClosed`).
+    private static let managedNote = "This Mac has managed settings for Claude Code, an administrator's or your organization's. "
+        + "With them shell commands mark a session as in an open company."
 
-    /// The effective lists a company's sandboxed turns get, defaults marked `(default)` (`brahma network <co>`).
-    public static func listing(company: Company) -> [String] {
+    /// The effective lists a company's sandboxed turns get, defaults marked `(default)` (`brahma network <co>`). `managedSettings`:
+    /// whether this Mac has some for claude (`Doctor.hasManagedSettings`).
+    public static func listing(company: Company, managedSettings: Bool = false) -> [String] {
         let scope = scope(company: company, grantDomains: [], grantWebDomains: [])
         let bashDefaults = Set(defaultRegistries), webDefaults = Set(defaultRegistries + defaultDocs)
-        var lines = company.networkClosed ? closedNotes : ["Network: open"]
+        var lines = company.networkClosed ? closedNotes + (managedSettings ? [managedNote] : []) : ["Network: open"]
         if company.networkClosed, ([company.permissionProfile] + company.roleProfiles.values).contains(where: { $0 != .sandboxed }) {
             lines.insert(notAllClosed, at: 1)
         }

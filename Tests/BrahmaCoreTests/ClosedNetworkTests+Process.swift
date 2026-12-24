@@ -14,6 +14,13 @@ import Foundation
         var r = try h.run(["network", "acme", "close"])
         #expect(try r.status == 0 && r.stdout.contains("Network: closed.") && r.stdout.contains("brahma network <company> open") && closed(), "\(r)")
         #expect(!r.stdout.contains("registry.npmjs.org") && !r.stdout.contains("Grants that still open a host"))
+        // Managed settings for claude keep its turns from counting as closed; the command says so, for a closed company only.
+        #expect(r.stdout.contains("managed settings") == Doctor.hasManagedSettings(configDir: h.owner.url))
+        let config = h.owner.url.appending(path: "claude-config", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: config, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: config.appending(path: "remote-settings.json"))
+        r = try planOBrahma(["network", "acme"], home: h.owner.url, env: ["CLAUDE_CONFIG_DIR": config.path])
+        #expect(r.status == 0 && r.stdout.contains("\nThis Mac has managed settings for Claude Code, an administrator's or your organization's. "), "\(r)")
         // One role is not Sandboxed: its turns are not closed, and the command says so.
         #expect(!r.stdout.contains("are not closed"))
         #expect(try h.run(["company", "profile", "acme", "workspace", "--role", "engineer"]).status == 0)

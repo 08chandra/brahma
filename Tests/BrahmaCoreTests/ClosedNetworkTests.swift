@@ -482,6 +482,12 @@ import GRDB
             #expect(try !listing(closed: false, profile, roles).contains(line), "an open company")
         }
         #expect(try !listing(.sandboxed).contains(line) && !listing(.sandboxed, ["engineer": .sandboxed]).contains(line))
+        // Nor does any turn count as closed on a Mac with managed settings for claude.
+        for closed in [true, false] {
+            let said = CompanyNetwork.listing(company: try W(closed: closed).company, managedSettings: true)
+            #expect(said.contains { $0.hasPrefix("This Mac has managed settings for Claude Code") } == closed)
+        }
+        #expect(try !listing(.sandboxed).contains { $0.contains("managed settings") })
     }
 
     @Test func closingKeepsTheListsAndOpeningGivesThemBack() throws {

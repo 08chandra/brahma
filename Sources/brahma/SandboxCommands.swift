@@ -116,7 +116,7 @@ struct Network: ParsableCommand {
     private func printListing(_ store: Store, _ c: Company) throws {
         let gate = CLITextGate.of(store)
         print(gate.line(gate(c.name)))
-        for line in CompanyNetwork.listing(company: c) {
+        for line in CompanyNetwork.listing(company: c, managedSettings: c.networkClosed && BrahmaCore.Doctor.hasManagedSettings()) {
             print(gate.line(line.hasPrefix("  ") ? "  " + gate(String(line.dropFirst(2))) : line))
         }
         let hosts = c.networkClosed ? try store.grants(companyId: c.id).filter { $0.kind == .networkDomain || $0.kind == .webDomain } : []
