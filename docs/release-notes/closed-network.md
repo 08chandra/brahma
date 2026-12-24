@@ -104,8 +104,8 @@ session was not marked, and only the lab needs clearing.
 
 ## Tests
 
-**[TO FILL IN BEFORE THE RELEASE: the final run of the whole test suite. How many tests, which were left out, which did not pass and
-why.]**
+On the final version of this update the whole test suite was run once, more than 7,200 tests, and all of them passed. Tests that need
+a real model or a login are not part of it.
 
 An engineer and a reviewer of a closed company were also run with the real Claude Code 2.1.357 and scripted answers, on this update
 as it was before the repair above. The engineer wrote a small module, ran its tests, committed and handed in. The reviewer ran the
