@@ -169,9 +169,9 @@ extension Orchestrator {
     /// Decides the turn's auth (`LaunchAuth.decide`) from the company, its routes, caps and keys, the probe records, the price
     /// book, the gateway, the canary and the owner's policy and presence. A refusal throws: a `+gateway` shape not yet canary-
     /// verified waits like any sandboxed turn (`SandboxNotVerified`, the canary is asked); an unprobed model has its probe queued
-    /// (`queueModelProbeIfNeeded`, never once per attempt); anything else is `LaunchAuthRefused`.
+    /// (`queueModelProbeIfNeeded`, never once per attempt); anything else is `LaunchAuthRefused`. `builtFrom`: as in `requireSandboxVerified`.
     nonisolated func decideAuth(agent: Agent, company: Company, model: String, request: TurnRequest,
-                                gate: SandboxCanaryGate?) async throws -> DecidedAuth {
+                                gate: SandboxCanaryGate?, builtFrom: CanaryWaitSettings? = nil) async throws -> DecidedAuth {
         let now = clock()
         guard let decisionClass = ModelClass.of(family: ModelAllowlist.family(model)) else {
             throw LaunchAuthRefused(reason: "the turn's model \(model) has no model class", until: now.addingTimeInterval(Self.usageRetry))
@@ -240,7 +240,7 @@ extension Orchestrator {
             if let held = LaunchAuth.heldByCanary(inputs), let gate {
                 // The canary step runs it, as for a subscription shape; the agent waits for the key.
                 try await requireSandboxVerified(gate: gate, settings: settings, agent: agent, company: company,
-                                                 launch: held.launch, auth: .gateway)
+                                                 launch: held.launch, auth: .gateway, builtFrom: builtFrom)
                 throw LaunchAuthRefused(reason: why, until: now.addingTimeInterval(EngineHealth.infraCooldown))
             }
             if let probe = LaunchAuth.heldByProbe(inputs) {

@@ -119,23 +119,24 @@ extension Orchestrator {
     /// key with `settings`, the wait is logged once per key, and `SandboxNotVerified` is thrown. A CLI that cannot be
     /// fingerprinted fails the turn (`SandboxRefusal`), never launches it. `launch`: the turn's fan-out shape (Task 14u,
     /// `CanaryShape.launch`), which has a key of its own. `auth`: a gateway turn's shape is its own key too (`+gateway`, Plan X1
-    /// Task 14, spec §8.1.2).
+    /// Task 14, spec §8.1.2). `builtFrom`: what the turn's sandbox was built from (`waitSettings`, read before it was).
     nonisolated func requireSandboxVerified(gate: SandboxCanaryGate, settings: ClaudeSettings, agent: Agent, company: Company,
-                                            launch: String? = nil, auth: AuthRoute = .subscription) async throws {
+                                            launch: String? = nil, auth: AuthRoute = .subscription,
+                                            builtFrom: CanaryWaitSettings? = nil) async throws {
         let key: SandboxCanaryKey
         do { key = try await canaryKey(gate: gate, shape: Self.canaryShapeKey(settings, launch: launch, auth: auth)) } catch {
             throw SandboxRefusal(reason: "\(error)")
         }
         if try store.sandboxVerified(key) { return }
-        await waitForCanary(key, settings: settings, agent: agent, company: company)
+        await waitForCanary(key, settings: settings, agent: agent, company: company, builtFrom: builtFrom)
         throw SandboxNotVerified(key: key)
     }
 
     /// The wait is logged once per key in the engine log (B14: the owner sees nothing unless the canary fails).
-    private func waitForCanary(_ key: SandboxCanaryKey, settings: ClaudeSettings, agent: Agent, company: Company) {
+    private func waitForCanary(_ key: SandboxCanaryKey, settings: ClaudeSettings, agent: Agent, company: Company, builtFrom: CanaryWaitSettings?) {
         canaryWaiting[agent.id] = key
-        attempt { canaryWaitSettings[agent.id] = try waitSettings(agent: agent, company: company) }
-        canaryReturning.remove(agent.id)
+        attempt { canaryWaitSettings[agent.id] = try builtFrom ?? waitSettings(agent: agent, company: company) }
+        canaryReturning[agent.id] = nil
         if canarySettings[key.text] == nil { canarySettings[key.text] = settings }
         if canaryLogged.insert(key.text).inserted {
             log("sandbox not verified (claude \(key.cliVersion ?? "?"), new settings shape, probe set or macOS update); checking")
@@ -144,10 +145,10 @@ extension Orchestrator {
     }
 
     /// The agent's turn starts: it needs no key any more.
-    func canaryGatePassed(agentId: String) { canaryReturning.remove(agentId) }
+    func canaryGatePassed(agentId: String) { canaryReturning[agentId] = nil }
 
     /// The settings the next turn of `agent` has now (`CanaryWaitSettings`).
-    private func waitSettings(agent: Agent, company: Company) throws -> CanaryWaitSettings {
+    func waitSettings(agent: Agent, company: Company) throws -> CanaryWaitSettings {
         let subscription = subscriptionOpen(companyId: company.id) && !Store.heldUnattended(company, ownerAway: recordedOwnerAway == true)
         var turn = CanaryWaitSettings.Turn(role: agent.role, actingRole: agent.actingRole, model: agent.model, usageMode: company.usageMode,
                                            billing: company.billingMode, onItsKey: company.billingMode == .fallback && !subscription,
@@ -175,6 +176,53 @@ extension Orchestrator {
         }
     }
 
+    /// Whether the engine asks by itself for the check the next turn of `agentId` needs, whatever settings that turn has now: it waited for
+    /// the check of a standard turn (`SandboxCanary.shapes`), and nothing gives its turns another shape than their company's. A granted
+    /// host in a closed company does, or a provider's key.
+    private func needsTheStandardTurn(_ agentId: String, _ key: SandboxCanaryKey) throws -> Bool {
+        guard let was = canaryWaitSettings[agentId], canarySpecShapes[Self.specShapeCacheKey(.init(company: was.company))] == key.shape,
+              let agent = try store.agent(id: agentId), let company = try store.company(id: agent.companyId),
+              company.permissionProfile == .sandboxed else { return false }
+        var turn = was.turn
+        turn.grants = []; turn.extensions = []; turn.bindings = []
+        return try waitSettings(agent: agent, company: company).turn == turn
+    }
+
+    /// Whether the agent comes to its gate with nobody doing anything for it: it has work, and waits at most for a slot or for a time to
+    /// pass.
+    private func comesToItsGate(_ agentId: String) throws -> Bool {
+        guard let agent = try store.agent(id: agentId), !agent.paused, let company = try store.company(id: agent.companyId),
+              company.status == .running, turnProfile(agent: agent, company: company) == .sandboxed else { return false }
+        switch (agent.state, agent.blocker) {
+        case (.ready, _), (.running, _), (.blocked, .usageLimit?), (.blocked, .turnBudget?), (.blocked, .retry?): return true
+        default: return false
+        }
+    }
+
+    /// The agent goes back to its gate (`canaryReturning`), where it asks for the key it needs now.
+    private func sendToItsGate(_ agentId: String, from key: SandboxCanaryKey) {
+        canaryReturning[agentId] = false
+        attempt { canaryReturning[agentId] = try needsTheStandardTurn(agentId, key) }
+    }
+
+    /// An engine that starts does not know who asked for the checks that failed under the one before. When one of them is not that of a
+    /// standard turn, which it asks for itself, every agent with work may need it, until it has been at its gate.
+    private func expectAgentsAtTheirGate() async {
+        guard sandboxCanary != nil else { return }
+        do {
+            let failed = try await store.writer.read { try Store.canaryFailures($0) ?? [] }.map(\.shape)
+            guard !failed.isEmpty else { return }
+            var standard = Set<String>()
+            for entry in SandboxCanary.shapes(of: try store.companies()) {
+                if let shape = await canarySpecShape(entry.spec) { standard.insert(shape) }
+            }
+            guard !standard.isSuperset(of: failed) else { return }
+            for agent in try store.agents(states: [.ready, .running, .blocked]) where try comesToItsGate(agent.id) { canaryReturning[agent.id] = false }
+        } catch {
+            log("sandbox canary watch: \(error)")
+        }
+    }
+
     // MARK: Automatic runs (Plan S Task S7c, addendum §6, B14)
 
     static let canaryWatchTask = "sandbox-canary-watch"
@@ -186,6 +234,7 @@ extension Orchestrator {
         canaryWatchedAt = AwakeTime.uptime()
         // The status shows a verdict from the start: the last one the Store remembers, until a run of this engine gives its own.
         attempt { if let last = try store.lastCanaryVerdict() { gauges.seed(canary: last) } }
+        await expectAgentsAtTheirGate()
         await refreshCanaryWants()
     }
 
@@ -259,8 +308,9 @@ extension Orchestrator {
             return key.fingerprint != now.fingerprint || key.osVersion != now.osVersion || key.macOSBuild != now.macOSBuild
         }
         let returning = canaryWaiting.filter { outdated($0.value) || waitSettingsChanged(agentId: $0.key) }
+        attempt { canaryReturning = try canaryReturning.filter { try tasks[$0.key] != nil || (!$0.value && comesToItsGate($0.key)) } }
+        for (id, key) in returning { sendToItsGate(id, from: key) }
         canaryWaiting = canaryWaiting.filter { returning[$0.key] == nil }
-        canaryReturning = canaryReturning.filter { tasks[$0] != nil }.union(returning.keys)
         if let key = modelProbeCanaryWait, outdated(key) { modelProbeCanaryWait = nil }
         // Their old settings go with them: a run of the same key for anybody else is built from what that one asks for.
         let still = Set(canaryWaiting.values.map(\.text)).union([modelProbeCanaryWait?.text].compactMap { $0 })
@@ -273,13 +323,12 @@ extension Orchestrator {
         let standardAsked = store.holdClaudeUpdatesForSpawn()
         canaryStaleSpecKeys = canaryStaleSpecKeys.filter { used.contains($0.key) || ($0.key == Self.specShapeCacheKey(.standard) && standardAsked) }
         pruneCanaryFailures()
+        // The look at the failures the Store remembers, also those of an earlier engine: one of another CLI build, probe set or macOS
+        // than now, and from the second look on one no agent and no company asks for, is asked for no longer (it stands all the same while
+        // an agent is on its way to its gate); a key `brahma canary run` passed is settled with no agent waiting for it.
+        if now != nil { settleCanaryFailures(look: allComputed) { canaryWatches > 0 || outdated($0) } }
         let stopped: Bool
         do { stopped = try store.engineStopped() != nil } catch { stopped = true }
-        // The look at the failures the Store remembers, also those of an earlier engine: one of another CLI build, probe set or macOS
-        // than now, and from the second look on (the agents had their chance to ask) one no agent and no company asks for, is asked for
-        // no longer; a key `brahma canary run` passed is settled with no agent waiting for it.
-        let looked = canaryWatches > 0 && !stopped
-        if now != nil { settleCanaryFailures(look: allComputed) { looked || outdated($0) } }
         guard !stopped, !engineStoppedNow else { return }
         for key in wanted.values.sorted(by: { $0.text < $1.text }) { scheduleCanary(key) }
     }
@@ -345,7 +394,7 @@ extension Orchestrator {
     private func waitForBuild(_ key: SandboxCanaryKey, cliKey: String, agent: Agent) {
         canaryWaiting[agent.id] = key
         buildWaiting[agent.id] = cliKey
-        canaryReturning.remove(agent.id)
+        canaryReturning[agent.id] = nil
         if canarySettings[key.text] == nil, canarySpecs[key.text] == nil { canarySpecs[key.text] = .standard }
         if canaryLogged.insert("build|" + cliKey).inserted {
             log("claude updates are held and this claude build (\(key.cliVersion ?? "?")) has no canary pass; its turns wait for the canary")
@@ -565,6 +614,7 @@ extension Orchestrator {
         if let verified = run.verified,
            verified.fingerprint != key.fingerprint || verified.osVersion != key.osVersion || verified.macOSBuild != key.macOSBuild {
             unasked = true
+            for (id, waited) in canaryWaiting where waited == key { sendToItsGate(id, from: key) }
             canaryWaiting = canaryWaiting.filter { $0.value != key }
             canaryWanted[key.text] = nil
             canarySettings[key.text] = nil

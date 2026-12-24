@@ -55,6 +55,12 @@ final class AutoCanary: SandboxCanaryRunning, @unchecked Sendable {
 extension Orchestrator {
     /// As if a model probe's smoke turn waited for `key`.
     func waitForSmoke(_ key: SandboxCanaryKey) { modelProbeCanaryWait = key }
+    /// One whole look, also while a turn runs (`waitUntilIdle` would wait for that): not one that had begun before.
+    func wholeLook() async {
+        await healthTasks[Self.canaryWatchTask]?.value
+        canaryWatch()
+        await healthTasks[Self.canaryWatchTask]?.value
+    }
     /// Nothing is remembered of a wait that is over, nor of a failure.
     var nothingIsLeft: Bool {
         canaryWaiting.isEmpty && buildWaiting.isEmpty && canaryWaitSettings.isEmpty && canaryReturning.isEmpty && canaryFailedAt.isEmpty && canarySettings.isEmpty
@@ -69,11 +75,13 @@ struct AutoWorld {
     let build: CanaryBox<String>
     let os = CanaryBox("Version 27.2")
     let rules = CanaryBox("")
+    /// Runs once, when a canary key is computed next: at an agent's gate, after its turn was prepared.
+    let atTheKey = CanaryBox<(@Sendable () throws -> Void)?>(nil)
 
     init(passes: Bool, watchSeconds: Double = 60, retryAfter: TimeInterval = 0, store: Store? = nil, vault: any SecretVault = MemoryVault(),
          gateway: EngineGateway? = nil) throws {
         let canary = AutoCanary(passes: passes)
-        let size = CanaryBox<Int64>(1000), build = CanaryBox("25C56"), os = self.os, rules = self.rules
+        let size = CanaryBox<Int64>(1000), build = CanaryBox("25C56"), os = self.os, rules = self.rules, atTheKey = self.atTheKey
         let claude = try FakeTools.script("claude", "# CanaryAutomationTests fixture\nexit 0")
         var gate = SandboxCanaryGate(canary: canary, runner: FakeTurnRunner(), claudePath: claude.path, retryAfter: retryAfter,
                                      fingerprint: { _ in CLIFingerprint(realPath: "/opt/claude/2.1.325", size: size.value, mtime: 7) })
@@ -81,7 +89,13 @@ struct AutoWorld {
         gate.canaryWatchSeconds = watchSeconds
         gate.macOSBuild = { build.value }
         gate.osVersion = { os.value }
-        gate.probesDigest = { SandboxCanary.keyDigest(paths: $0, baseline: nil) + rules.value }
+        gate.probesDigest = {
+            if let act = atTheKey.value {
+                atTheKey.value = nil
+                do { try act() } catch { Issue.record(error) }
+            }
+            return SandboxCanary.keyDigest(paths: $0, baseline: nil) + rules.value
+        }
         self.canary = canary; self.size = size; self.build = build
         world = try World(store: store, vault: vault, sandboxCanary: gate, gateway: gateway)
     }
@@ -128,6 +142,37 @@ struct AutoWorld {
         for _ in 0..<count { try await look(); try await world.cycle(); try await idle() }
     }
     func set(_ c: Company, _ patch: SandboxPatch) throws { try world.store.updateSandbox(companyId: c.id, patch, userHome: world.userHome) }
+    /// The owner lets `a` reach a host: in a closed company its turns then have a shape of their own.
+    func grantHost(_ c: Company, _ a: Agent) throws {
+        let store = world.store
+        _ = try CompanyTools(store: store, companyId: c.id, agentId: a.id).call(name: "request_access", arguments: [
+            "kind": .string("network_domain"), "value": .string("api.example.com"), "reason": .string("I need it")])
+        let ask = try #require(try store.asks(companyId: c.id).last { $0.kind == .grant })
+        _ = try store.approveAccess(askId: ask.id, scope: .agent, duration: .always, note: "ok",
+                                    environment: SandboxEnvironment(userHome: world.userHome, darwinUserTemp: nil, shell: "/bin/zsh"), owner: .test)
+    }
+    /// An agent whose check failed, and nobody but the agent asks for that check: it has a granted host in a closed company, or only
+    /// its role is Sandboxed. The standard check of the engine passed, and passes from here on, as every other.
+    func agentWithACheckOfItsOwn(byItsRole: Bool = false) async throws -> (company: Company, agent: Agent, key: SandboxCanaryKey) {
+        let company = try world.company("Vault", profile: byItsRole ? .workspace : .sandboxed)
+        let eng = try world.hire(company, "eng-1", role: "engineer")
+        if byItsRole {
+            try set(company, SandboxPatch(roleProfiles: ["engineer": .sandboxed]))
+            _ = try await shape(company, .network(closed: true))   // known, as when a Sandboxed company was closed once
+        }
+        try set(company, .network(closed: true))
+        try await start()
+        if !byItsRole { try grantHost(company, eng) }
+        canary.passes = false
+        try world.dm(company, eng, "go")
+        try await rounds()
+        let key = try #require(await world.orchestrator.canaryWaiting[eng.id])
+        #expect(await world.orchestrator.canaryWanted.isEmpty, "the engine does not ask for it")
+        #expect(try sandboxCheckAlerts(company, open: true).count == 1)
+        canary.passes = true
+        canary.failing = [key.shape]
+        return (company, eng, key)
+    }
     /// The shape of `c`'s standard turns once `patch` is made.
     func shape(_ c: Company, _ patch: SandboxPatch) async throws -> String {
         var c = c
@@ -707,17 +752,10 @@ struct AutoWorld {
         let company = try w.world.company("Vault", profile: .sandboxed), eng = try w.world.hire(company, "eng-1", role: "engineer")
         let open = try await w.shape(company, .network(closed: false)), closed = try await w.shape(company, .network(closed: true))
         try w.set(company, .network(closed: true))
-        func grant() throws {
-            _ = try CompanyTools(store: store, companyId: company.id, agentId: eng.id).call(name: "request_access", arguments: [
-                "kind": .string("network_domain"), "value": .string("api.example.com"), "reason": .string("I need it")])
-            let ask = try #require(try store.asks(companyId: company.id).last { $0.kind == .grant })
-            _ = try store.approveAccess(askId: ask.id, scope: .agent, duration: .always, note: "ok",
-                                        environment: SandboxEnvironment(userHome: w.world.userHome, darwinUserTemp: nil, shell: "/bin/zsh"), owner: .test)
-        }
         try await w.start()
         #expect(w.canary.shapes == [closed])
         if what == "a grant ends" {
-            try grant()
+            try w.grantHost(company, eng)
             w.canary.passes = false
         } else {
             // Its check passed once and fails from now on.
@@ -739,7 +777,7 @@ struct AutoWorld {
         w.canary.passes = true
         w.canary.failing = [waited]
         switch what {
-        case "a grant is given": try grant()
+        case "a grant is given": try w.grantHost(company, eng)
         case "a grant ends": _ = try store.revokeGrant(companyId: company.id, number: 1)
         default:
             let plugin = try PluginFixture(files: ["brahma.json": #"{"brahma": 1, "agentNetwork": ["docs.example.com"]}"#])
@@ -805,29 +843,212 @@ struct AutoWorld {
         #expect(try w.sandboxCheckAlerts(company, open: true).count == 1, "it has not asked yet")
         await w.world.orchestrator.tick()
         #expect(await eventually { w.requests(eng).count == 1 })
-        await w.world.orchestrator.canaryWatch()
+        await w.world.orchestrator.wholeLook()
         #expect(await w.world.orchestrator.runningCount() == 1)
         #expect(try w.sandboxCheckAlerts(company, open: true).isEmpty)
         gate.open()
         try await w.idle()
     }
 
-    /// An agent that is let go while it waits asks for nothing any more.
+    /// An agent that is let go while it waits asks for nothing any more, whatever its company's settings: nobody runs its check again, and
+    /// the alert ends.
     @Test func anAgentThatIsLetGoWaitsNoLonger() async throws {
+        let w = try AutoWorld(passes: true, watchSeconds: 0)
+        let (company, eng, key) = try await w.agentWithACheckOfItsOwn(byItsRole: true)
+        _ = try w.world.store.transition(agentId: eng.id, to: .killed, now: w.world.clock.now)
+        try await w.look()
+        #expect(await w.waitsFor(eng) == nil)
+        let runs = w.runs(key.shape)
+        try await w.rounds()
+        #expect(await w.world.orchestrator.nothingIsLeft)
+        #expect(try w.runs(key.shape) == runs && w.sandboxCheckAlerts(company, open: true).isEmpty)
+    }
+
+    /// Each setting that can give an agent's turns another shape sends it back to its gate, once: it asks again, and waits.
+    @Test(arguments: ["the usage mode", "the role", "the acting role", "the model", "a route", "who pays"]) func eachSettingCounts(_ what: String) async throws {
+        let w = try AutoWorld(passes: true, watchSeconds: 0, retryAfter: 3600)
+        let store = w.world.store
+        let company = try w.world.company("Vault", profile: .sandboxed), eng = try w.world.hire(company, "eng-1", role: "engineer")
+        try await w.start()
+        try w.forgetPasses()
+        w.canary.passes = false
+        try w.world.dm(company, eng, "go")
+        try await w.rounds()
+        #expect(await w.waitsFor(eng) != nil)
+        let turns = try w.world.turns(eng).count
+        func agent(_ column: String, _ value: String) throws {
+            try store.writer.write { db in try db.execute(sql: "UPDATE agent SET \(column) = ? WHERE id = ?", arguments: [value, eng.id]) }
+        }
+        switch what {
+        case "the usage mode":
+            var c = try #require(try store.company(id: company.id))
+            c.usageMode = c.usageMode == .max ? .low : .max
+            try store.updateCompany(c)
+        case "the role": try agent("role", "reviewer")
+        case "the acting role": try agent("actingRole", "ceo")
+        case "the model": try agent("model", "opus")
+        case "a route": try store.setRoute(ModelRoute(companyId: company.id, scope: .company, subject: "", modelClass: "medium", provider: "anthropic", model: "claude-opus-5-6"))
+        default: try store.setBillingMode(.fallback, companyId: company.id)
+        }
+        try await w.look()
+        #expect(await w.waitsFor(eng) == nil, "\(what)")
+        try await w.rounds()
+        #expect(await w.waitsFor(eng) != nil)
+        #expect(try w.world.turns(eng).count == turns + 1 && w.requests(eng).isEmpty, "\(what): once")
+    }
+
+    /// A grant that comes while the turn is prepared, after its sandbox was built without it: the turn waits for the check without the
+    /// grant, and the next look sends the agent back to its gate, as after any other change.
+    @Test func aGrantDuringTheLaunchCounts() async throws {
+        let w = try AutoWorld(passes: true, watchSeconds: 3600)
+        let company = try w.world.company("Vault", profile: .sandboxed), eng = try w.world.hire(company, "eng-1", role: "engineer")
+        let closed = try await w.shape(company, .network(closed: true))
+        try w.set(company, .network(closed: true))
+        try await w.start()
+        try w.forgetPasses()
+        w.canary.failing = [closed]
+        try w.world.dm(company, eng, "go")
+        w.atTheKey.value = { try w.grantHost(company, eng) }
+        try await w.world.cycle(); try await w.idle()
+        #expect(w.atTheKey.value == nil && w.requests(eng).isEmpty)
+        #expect(await w.waitsFor(eng) == closed)
+        await w.world.orchestrator.refreshCanaryWants()
+        #expect(await w.waitsFor(eng) == nil)
+        for _ in 0..<2 { try await w.idle(); try await w.world.cycle() }
+        try await w.idle()
+        #expect(w.requests(eng).count == 1 && w.requests(eng).first?.sandbox?.network.allowedDomains == ["api.example.com"])
+    }
+
+    // MARK: A check that only an agent asks for
+
+    /// An agent is sent back to its gate and has no turn for several looks, as with no free slot: its failure and the alert stay until it
+    /// has asked and its check has passed.
+    @Test(arguments: ["another domain", "another domain, for the role's profile", "another domain, under the owner's stop", "a new claude",
+                      "a new claude, seen by the run"])
+    func theAlertStaysWhileTheAgentHasNoTurn(_ what: String) async throws {
+        let w = try AutoWorld(passes: true, watchSeconds: 0)
+        let store = w.world.store
+        let (company, eng, key) = try await w.agentWithACheckOfItsOwn(byItsRole: what.hasSuffix("the role's profile"))
+        switch what {
+        case "a new claude": w.size.value += 1
+        case "a new claude, seen by the run":
+            var other = key
+            other.fingerprint = "another"
+            await w.world.orchestrator.canaryFinished(key, run: Self.failed(other, []))
+        default:
+            if what.hasSuffix("stop") { try store.emergencyStop(note: nil, by: "owner", now: w.world.clock.now) }
+            try w.set(company, SandboxPatch(allowedDomains: ["kept.example.com"]))
+        }
+        for i in 1...3 {
+            try await w.look()
+            #expect(await w.waitsFor(eng) == nil)
+            #expect(try w.sandboxCheckAlerts(company, open: true).count == 1, "\(what): look \(i)")
+            #expect(try await w.verdict("\(what): look \(i)")?.passed == false)
+        }
+        if what.hasSuffix("stop") { _ = try store.resumeAfterStop(now: w.world.clock.now) }
+        try await w.rounds()
+        #expect(await w.waitsFor(eng) == key.shape)
+        #expect(try w.sandboxCheckAlerts(company, open: true).count == 1 && w.sandboxCheckAlerts(company).count == 1, "\(what): the same alert")
+        w.canary.failing = []
+        try await w.rounds()
+        #expect(try w.requests(eng).count == 1 && w.sandboxCheckAlerts(company, open: true).isEmpty, "\(what)")
+        #expect(try await w.verdict("\(what): it passed")?.passed == true)
+        #expect(await w.world.orchestrator.nothingIsLeft)
+    }
+
+    /// The agent waited for the check of its company's standard turn, and its next turn needs one of its own: the owner closed the network,
+    /// and the agent has a granted host. That the closed network's own check has a pass does not end the alert.
+    @Test func theAlertStaysUntilTheAgentsOwnCheckHasPassed() async throws {
+        let w = try AutoWorld(passes: true, watchSeconds: 0)
+        let company = try w.world.company("Vault", profile: .sandboxed), eng = try w.world.hire(company, "eng-1", role: "engineer")
+        let open = try await w.shape(company, .network(closed: false))
+        w.canary.failing = [open]
+        try w.set(company, .network(closed: true))
+        try await w.start()
+        #expect(w.canary.keys.count == 1, "the closed network's check passed")
+        try w.grantHost(company, eng)
+        try w.set(company, .network(closed: false))
+        try w.world.dm(company, eng, "go")
+        try await w.rounds()
+        #expect(await w.waitsFor(eng) == open)
+        try w.set(company, .network(closed: true))
+        for i in 1...3 {
+            try await w.look()
+            #expect(try w.requests(eng).isEmpty && w.sandboxCheckAlerts(company, open: true).count == 1, "look \(i)")
+        }
+        try await w.rounds()
+        #expect(try w.requests(eng).count == 1 && w.sandboxCheckAlerts(company, open: true).isEmpty)
+        #expect(await w.world.orchestrator.nothingIsLeft)
+    }
+
+    /// The engine is started again before the agent asks. The new one cannot know who needs the check that failed: the failure stands as
+    /// long as an agent with work has not been at its gate, and ends at the second look when none has any.
+    @Test(arguments: [("it is ready", true), ("its turn was cut off", true), ("it waits out a limit", true), ("it waits for the owner", false),
+                      ("it is paused", false), ("its company is paused", false)])
+    func anEngineThatStartsWaitsForTheAgentsWithWork(_ how: String, stays: Bool) async throws {
+        let w = try AutoWorld(passes: true, watchSeconds: 0)
+        let store = w.world.store, now = w.world.clock.now
+        let (company, eng, key) = try await w.agentWithACheckOfItsOwn()
+        func setCompany(_ status: CompanyStatus) throws {
+            var c = try #require(try store.company(id: company.id))
+            c.status = status
+            try store.updateCompany(c)
+        }
+        switch how {
+        case "its turn was cut off": #expect(try store.beginTurn(agentId: eng.id, now: now) != nil)
+        case "it waits out a limit": _ = try store.transition(agentId: eng.id, to: .blocked, blocker: .usageLimit(until: now.addingTimeInterval(3600)), now: now)
+        case "it waits for the owner": _ = try store.transition(agentId: eng.id, to: .blocked, blocker: .owner(reason: "a question"), now: now)
+        case "it is paused": _ = try store.setPaused(agentId: eng.id, true, now: now)
+        case "its company is paused": try setCompany(.paused)
+        default: break
+        }
+        let again = try AutoWorld(passes: true, watchSeconds: 0, store: store)
+        again.canary.failing = [key.shape]
+        try await again.start()
+        #expect(try again.sandboxCheckAlerts(company, open: true).count == 1, "\(how): the first look")
+        for i in 2...4 {
+            try await again.look()
+            #expect(try again.sandboxCheckAlerts(company, open: true).isEmpty == !stays, "\(how): look \(i)")
+            #expect(try await again.verdict("\(how): look \(i)")?.passed == !stays)
+        }
+        #expect(again.runs(key.shape) == 0, "\(how): nobody has asked")
+        guard how == "it is ready" || how == "its company is paused" else { return }
+        try setCompany(.running)
+        try await again.rounds()
+        #expect(await again.waitsFor(eng) == key.shape)
+        #expect(again.requests(eng).isEmpty)
+        #expect(try again.sandboxCheckAlerts(company, open: true).count == 1 && again.sandboxCheckAlerts(company).count == (stays ? 1 : 2), "\(how)")
+        again.canary.failing = []
+        try await again.rounds()
+        #expect(try again.requests(eng).count == 1 && again.sandboxCheckAlerts(company, open: true).isEmpty)
+        #expect(await again.world.orchestrator.nothingIsLeft)
+    }
+
+    /// The check of a company's standard turn the engine asks for by itself: once the present one has passed, the alert ends although the
+    /// agents still wait for a slot, also after a start.
+    @Test(arguments: [false, true]) func aStandardTurnsCheckWaitsForNoAgent(startsAgain: Bool) async throws {
         let w = try AutoWorld(passes: true, watchSeconds: 0)
         let company = try w.world.company("Vault", profile: .sandboxed), eng = try w.world.hire(company, "eng-1", role: "engineer")
         try await w.start()
         w.canary.passes = false
         try w.set(company, .network(closed: true))
         try w.world.dm(company, eng, "go")
-        try await w.world.cycle(); try await w.idle()
-        let shape = try #require(await w.waitsFor(eng))
-        _ = try w.world.store.transition(agentId: eng.id, to: .killed, now: w.world.clock.now)
-        try w.set(company, .network(closed: false))
-        let runs = w.runs(shape)
         try await w.rounds()
-        #expect(await w.world.orchestrator.nothingIsLeft)
-        #expect(try w.runs(shape) == runs && w.sandboxCheckAlerts(company, open: true).isEmpty)
+        #expect(await w.waitsFor(eng) != nil)
+        #expect(try w.sandboxCheckAlerts(company, open: true).count == 1)
+        if startsAgain {
+            let again = try AutoWorld(passes: true, watchSeconds: 0, store: w.world.store)
+            again.size.value += 1
+            try await again.start()
+            try await again.look()
+            #expect(try again.requests(eng).isEmpty && again.sandboxCheckAlerts(company, open: true).isEmpty)
+            #expect(try await again.verdict("the new claude passed")?.passed == true)
+        } else {
+            try w.set(company, .network(closed: false))
+            for _ in 0..<2 { try await w.look() }
+            #expect(try w.requests(eng).isEmpty && w.sandboxCheckAlerts(company, open: true).isEmpty)
+            #expect(try await w.verdict("the present settings have a pass")?.passed == true)
+        }
     }
 
     /// An agent that waits for a tested claude build waits on whatever its company's settings become: they are not in its key.

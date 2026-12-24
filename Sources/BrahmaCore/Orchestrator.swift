@@ -85,9 +85,11 @@ public actor Orchestrator {
     }
     /// Agent id → the settings its key came from (`CanaryWaitSettings`), but for an agent that waits on the build (`buildWaiting`).
     var canaryWaitSettings: [String: CanaryWaitSettings] = [:]
-    /// The agents that a look sent back to their gate, until they have asked there or passed it, and with no turn under way until the
-    /// next look: which key each of them needs is not known yet.
-    var canaryReturning = Set<String>()
+    /// The agents on their way to their gate, until they have asked there or passed it: which key each of them needs is not known yet,
+    /// so no failure of a key that nobody asks for ends meanwhile. A look sends them there; an engine that starts on a failure counts
+    /// those with work (`expectAgentsAtTheirGate`). True: the engine asks for the agent's check by itself (`needsTheStandardTurn`), so
+    /// with no turn under way it counts only until the next look. False: it counts as long as it comes (`comesToItsGate`).
+    var canaryReturning: [String: Bool] = [:]
     /// Keys whose wait was logged (once per key), and when each key's last canary failed (awake seconds).
     var canaryLogged = Set<String>()
     var canaryFailedAt: [String: Double] = [:]
@@ -1429,6 +1431,8 @@ public actor Orchestrator {
             var sent = agent
             // The company's profile for this role, under the engine's ceiling.
             let profile = turnProfile(agent: agent, company: company)
+            // Read before its sandbox is built: a grant that comes while the turn is prepared is a change, should the turn have to wait.
+            let builtFrom = profile == .sandboxed && sandboxCanary != nil ? try await waitSettings(agent: agent, company: company) : nil
             // Plan S Task S7c (B17): the owner's hold on claude updates, read once for this turn's `claude` (its build gate and
             // its Ultra probe use this value too, M4). A hold that cannot be read refuses the turn (S7c fix round 1, M2).
             let holdClaudeUpdates: Bool
@@ -1776,7 +1780,7 @@ public actor Orchestrator {
             func decide() async throws {
                 decided = try await decideAuth(agent: agent, company: company, model: selectedModel,
                                                request: try turnRequest(mcpConfigPath: Self.gateMCPPlaceholder),
-                                               gate: profile == .sandboxed ? sandboxCanary : nil)
+                                               gate: profile == .sandboxed ? sandboxCanary : nil, builtFrom: builtFrom)
             }
             try await decide()
             // Ultra is the subscription's (its reservation counts in the five-hour window): a gateway turn runs the computed rung.
@@ -1808,7 +1812,7 @@ public actor Orchestrator {
             if let gate {
                 let settings = TurnProfileCompiler.profile(for: try turnRequest(mcpConfigPath: Self.gateMCPPlaceholder)).settings
                 try await requireSandboxVerified(gate: gate, settings: settings, agent: agent, company: company, launch: CanaryShape.launch(mode),
-                                                 auth: authRoute)
+                                                 auth: authRoute, builtFrom: builtFrom)
                 gatedShape = Self.canaryShapeKey(settings, launch: CanaryShape.launch(mode), auth: authRoute)
             }
             // The turn launches: its one-use grants are spent now, never by a turn that does not run. A turn that does not
@@ -1823,7 +1827,7 @@ public actor Orchestrator {
                 if prepared.grants.count != asked, let gate {
                     let settings = TurnProfileCompiler.profile(for: try turnRequest(mcpConfigPath: Self.gateMCPPlaceholder)).settings
                     try await requireSandboxVerified(gate: gate, settings: settings, agent: agent, company: company,
-                                                     launch: CanaryShape.launch(mode), auth: authRoute)
+                                                     launch: CanaryShape.launch(mode), auth: authRoute, builtFrom: builtFrom)
                     gatedShape = Self.canaryShapeKey(settings, launch: CanaryShape.launch(mode), auth: authRoute)
                 }
             }
@@ -1981,7 +1985,7 @@ public actor Orchestrator {
             // Backstop: the shape that runs is the shape that was gated (they differ only if a string-free field changed).
             if let gate, Self.canaryShapeKey(compiled.settings, launch: CanaryShape.launch(mode), auth: authRoute) != gatedShape {
                 try await requireSandboxVerified(gate: gate, settings: compiled.settings, agent: agent, company: company,
-                                                 launch: CanaryShape.launch(mode), auth: authRoute)
+                                                 launch: CanaryShape.launch(mode), auth: authRoute, builtFrom: builtFrom)
             }
             // Whether the turn is closed is found here, once, from the settings it will run with: a change of the company's network
             // while it runs changes neither them nor this. In a closed company a turn that has a network all the same is marked.
