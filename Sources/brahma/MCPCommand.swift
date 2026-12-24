@@ -165,9 +165,9 @@ struct MCP: ParsableCommand {
             try store.prepareForToolCall(vault: vault) { FileHandle.standardError.write(Data("brahma mcp: \($0)\n".utf8)) }
         }
         try? check()
-        // This process is believed to run outside the turn's sandbox: Claude Code starts it through the shell prefix, not as one of
-        // its Bash commands (`ShellPrefix.script`), and the engine puts no profile of its own around it. Probe (g) of
-        // LiveSandboxProbeTests settles it, and has not run yet. Rely on no sandbox here.
+        // This process runs outside the turn's sandbox: Claude Code starts it through the shell prefix, not as one of its Bash
+        // commands (`ShellPrefix.script`), and the engine puts no profile of its own around it. Probe (g) of LiveSandboxProbeTests
+        // found it there (run on 2583f690, with Claude Code 2.1.357). Rely on no sandbox here.
         // Plan S Task S10a: no helper runs in this process (it is in the agent's process tree); worktree diffs and status checks,
         // commits, publishes and worktree removals go to the engine, proven with this turn's token (S10-R2, S10b-R4).
         store.useEngineRoute(QueuedEngineRoute(store: store, companyId: company, agentId: me.id, turnId: context.turnId, token: token))

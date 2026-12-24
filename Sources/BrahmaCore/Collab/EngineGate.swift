@@ -3,9 +3,9 @@ import GRDB
 import BrahmaSafety
 
 /// Controller Ruling 48 (C3b fix round 2): inside a turn, the archive and PDF helpers never run in the agent's process tree.
-/// Whether `brahma mcp` is itself confined is not settled: this note used to say that it runs inside the turn's sandbox, where
-/// Seatbelt can't apply a second one (`sandbox_apply: Operation not permitted`); `ShellPrefix.script` says that Claude Code
-/// starts it outside. The design holds either way; probe (g) of LiveSandboxProbeTests decides, and has not run yet.
+/// `brahma mcp` itself runs outside the turn's sandbox, as `ShellPrefix.script` says: probe (g) of LiveSandboxProbeTests found it
+/// there (run on 2583f690, with Claude Code 2.1.357). The design does not rest on that: inside, Seatbelt could not apply a second
+/// sandbox (`sandbox_apply: Operation not permitted`).
 /// So, when the secret gate (or the text an `open_ref` shows) needs a helper, the tool queues a `gateRequest` that names
 /// only the ref (its `WorkRef`, never bytes or a path the tool chose) and the purpose, under the turn's id. The engine (its
 /// tick, outside every turn sandbox) answers it only while that

@@ -28,11 +28,11 @@ Before a sandboxed turn starts, the canary must have passed for its `claude` bui
 
 **Writing probes.** The `claude` CLI's permission rules deny `launchctl`, `security`, `osascript`, `open`, `crontab`, `at`, `sudo`, `screencapture` and `claude` by name, also when a command gives the program's absolute path. Write such probes in a form the rules do not match, `/bin/sh -c '/bin/launchctl ...'`, or the canary fails them as not run. A probe must test something the sandbox is meant to stop. `osascript -e 'get name of ...'` of the Finder, for one, is answered locally by LaunchServices and is not an escape test; real Apple events are gated by macOS Automation consent.
 
-**The alert.** When a sandboxed agent cannot start, the sandbox-check alert names the first reason: a probe that got through or was not run, a leak, or a refused probe file. When the `claude` CLI ended without a result, it quotes the start of what the CLI wrote. A failed verdict stands until what failed has passed: the alert is answered when no failed key is left. A pass of another turn shape, or acknowledging the alert, does not clear it.
+**The alert.** When a sandboxed agent cannot start, the sandbox-check alert names the first reason: a probe that got through or was not run, a leak, or a refused probe file. When the `claude` CLI ended without a result, it quotes the start of what the CLI wrote. A failed verdict stands until what failed has passed: the alert is answered when no failed key is left. A pass of another turn shape, or acknowledging the alert, does not clear it. When you change the company's settings after a failure, its agents ask for the check of the present settings within about a minute. The failure then ends once everything your agents still need has passed.
 
 ## In the app
 
-The sandbox-check alert appears as an engine alert in the company, quoting the first reason and each probe's summary (never a probe's output). It is resolved when everything that failed has passed.
+The sandbox-check alert appears as an engine alert in the company, quoting the first reason and each probe's summary (never a probe's output). It is resolved when everything that failed has passed, or is needed no more and the rest has passed.
 
 ## From the CLI
 

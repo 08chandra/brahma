@@ -16,7 +16,8 @@
 - **Close:** `brahma network <company> close`, or the switch at the top of **Network** in **Settings › Company**. Do it before the
   company's first turns.
 - **Look:** `brahma network <company>` says `Network: closed` or `Network: open` right under the company's name. For a closed
-  company it also names the grants that still open a host, and says when turns on Workspace or Full are not closed.
+  company it also names the grants that still open a host, and says when turns on Workspace or Full are not closed, and when this Mac
+  has managed settings for Claude Code (see below).
 - **Open again:** `brahma network <company> open`, or the same switch. The company gets back the hosts and the local setting it had.
 
 A turn that is running keeps the network it started with. A running preview is started again when you close. The first turn after
@@ -64,6 +65,15 @@ session marks it again. Once the agent's marked items are done, this order works
 If the agent runs commands before its lab is cleared, the new session is marked too: begin again. If the question reaches you, the
 session was not marked, and only the lab needs clearing.
 
+## What is repaired
+
+- **A failed sandbox check and changed settings.** When a company's check had failed and you then changed its network settings, its
+  agents went on waiting for the check of the old settings, and the alert stayed open. `brahma engine restart` was the way out. Now
+  the agents ask for the check of the present settings within about a minute, and the old one is not run again. The same goes for a
+  grant or an extension that opens a host in a closed company, and for a change of who pays for the turns.
+- **The alert about the check ends when it should.** It stays until everything your agents still need has passed. It also ends when
+  that had passed before, for example after a setting of your organization came and went.
+
 ## Known limits
 
 - **Closing later takes no mark away.** What was marked while the company was open stays marked: an item until it is done, a session
@@ -89,11 +99,12 @@ session was not marked, and only the lab needs clearing.
 
 ## Tests
 
-The whole test suite was run once with this update, some 7,200 tests. Left out were the few that use the real Keychain, the
-clipboard, the login services or a window, and some tests of the sandbox check and of the checks' own sandbox. Three tests did not
-pass. Two of them fail because of the separate test home and settings that we use. The third is a test that the sandbox refuses a
-connection: the same connection without the sandbox, made for comparison, failed once. It then passed six times out of six.
+**[TO FILL IN BEFORE THE RELEASE: the final run of the whole test suite. How many tests, which were left out, which did not pass and
+why.]**
 
-An engineer and a reviewer of a closed company were also run with the real Claude Code and scripted answers. The engineer wrote a
-small module, ran its tests, committed and handed in. The reviewer ran the tests and approved. Neither session was marked. The
-commands in between that tried a host, or a program that listens on this Mac, were refused.
+An engineer and a reviewer of a closed company were also run with the real Claude Code 2.1.357 and scripted answers, on this update
+as it was before the repair above. The engineer wrote a small module, ran its tests, committed and handed in. The reviewer ran the
+tests and approved. Neither session was marked. The commands in between that tried a host, or a program that listens on this Mac,
+were refused.
+
+The repair was tested with a stand-in for the sandbox check, not with the real Claude Code.
