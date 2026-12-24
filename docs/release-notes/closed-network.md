@@ -71,12 +71,13 @@ session was not marked, and only the lab needs clearing.
   agents went on waiting for the check of the old settings, and the alert stayed open. `brahma engine restart` was the way out. Now
   the agents ask for the check of the present settings within about a minute, and the old one is not run again. The same goes for a
   grant or an extension that opens a host in a closed company, and for a change of who pays for the turns.
-- **The alert about the check ends when it should.** It stays until every check has passed that an agent with work to do needs, also
-  while that agent waits for a free slot or the engine starts again. It also ends when those checks had passed before, for example
+- **The alert about the check ends when it should.** It stays while an agent that waited for a failed check is on its way to ask
+  again, also while it waits for a free slot. It also ends when all the checks that are needed had passed before, for example
   after a setting of your organization came and went.
-- **A paused agent may not count for it,** nor one whose company is paused or that waits for an answer. When the engine starts
-  again meanwhile, or you change the settings, the alert can end although the agent's check has not passed. The agent still does not
-  start without a pass: when it goes on, the check runs, and the alert comes back if it fails again.
+- **An agent may not count for it** in some cases: when it has not asked for its check yet, when its settings changed more than
+  once, when it or its company is paused, or when it waits for an answer. The alert can then end although that agent's check has
+  not passed. The agent still does not start without a pass: when it goes on, the check runs, and the alert comes back if it fails
+  again.
 
 ## Known limits
 
