@@ -1,4 +1,4 @@
-# Release notes: a closed network (draft)
+# Release notes: a closed network
 
 ## What changes for you
 
@@ -100,7 +100,7 @@ session was not marked, and only the lab needs clearing.
 - **Going back to an older version.** This update changes Brahma's data, and an older Brahma does not open it. The way back is
   [the one of the last release](engine-service.md#known-limits). An older Brahma knows no closed network: every company is open
   there.
-- **Not yet seen by us:** the sandbox check with the real Claude Code for a closed company, and the switch in the app's window.
+- **Not yet seen by us:** the switch in the app's window, and a company at work on a real model with its network closed.
 
 ## Tests
 
@@ -112,4 +112,5 @@ as it was before the repair above. The engineer wrote a small module, ran its te
 tests and approved. Neither session was marked. The commands in between that tried a host, or a program that listens on this Mac,
 were refused.
 
-The repair was tested with a stand-in for the sandbox check, not with the real Claude Code.
+The sandbox check itself ran once and passed on the final version, on one Mac, with the real Claude Code 2.1.358, for a company
+whose network is closed. The repair of what happens after a failed check was tested with a stand-in for the check.

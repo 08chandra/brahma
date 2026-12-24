@@ -44,7 +44,7 @@ Brahma is a set of limits, not a promise. In particular:
 - It does not stop a process that an earlier Workspace or Full turn left running when you switch the company back to Sandboxed. Check `ps`.
 - It does not redact the `claude` CLI's own copy of each session transcript under `~/.claude/projects`. Brahma's captured copy is redacted; the CLI's is not.
 - Other Seatbelt mount routes beyond the known DiskArbitration and `mount_*` routes have not been exhaustively reviewed.
-- Most live tests have not been run. [The sandbox](/docs/safety/sandbox/) says what was run on the final version of this release, and what those runs do not cover.
+- Most live tests have not been run. [The sandbox](/docs/safety/sandbox/) says what was run, and what those runs do not cover.
 
 Each page lists its own limits in more detail.
 
