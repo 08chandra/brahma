@@ -90,6 +90,8 @@ session was not marked, and only the lab needs clearing.
   back. Now it goes on.
 - **An item that became free while its agent waited.** Nobody took it, and others could wait for it in a circle. Now the agent goes
   on with it, and it is refused to wait for an item that waits on one of its own.
+- **A company that stands still.** When nobody works, nothing is on its way and items are unfinished, Brahma waits two minutes, then
+  wakes, once, whoever waits for a teammate that sleeps. If that does not help, you get one alert that says who waits for what.
 
 ## Known limits
 

@@ -199,6 +199,9 @@ public actor Orchestrator {
     var lastSweep: [String: Date] = [:]
     /// Company-active time of each company's last deadlock/aging scan.
     var lastLiveness: [String: Double] = [:]
+    /// Company-active time since when nobody in a company runs or is ready (`standstillTick`), and the companies in which somebody does.
+    var standstillSince: [String: Double] = [:]
+    var goingCompanies: Set<String> = []
     /// Companies whose handbook skeleton this engine has ensured since it started.
     var handbookSkeletons: Set<String> = []
     /// Company-active time of each company's last handbook refresh (auto pages and the `.brahma/kb` mirror).
@@ -1187,6 +1190,8 @@ public actor Orchestrator {
             }
             dispatchTick(now: now, companies: companies, skipping: Set(reaped.map(\.itemId)), freeSlots: free, companyFree: companyFree)
         }
+        // 6b. The net under a company that stands still. Not while something holds every company's turns.
+        if !held, !taintUnknown { standstillTick(now: now, companies: companies.filter { !taintHeld.contains($0.id) }, agents: all) }
         // 7. Plan X6a Task 5: measure's recorders, last: they read what this tick decided and change none of it. Under a stop
         //    too (a stopped company accrues nothing).
         measureTick(now: now, companies: companies, decisions: decisions, paceClosed: paceClosed, info: info,

@@ -242,6 +242,180 @@ import GRDB
         #expect(try world.store.openDeadlocks(companyId: c.id).isEmpty)
     }
 
+    // MARK: The net under a standstill
+
+    private func ready(_ w: W, _ title: String = "t", owner: Agent? = nil, reviewer: Agent? = nil) throws -> WorkItem {
+        try w.store.createWorkItem(companyId: w.company.id, by: .owner, draft: WorkItemDraft(
+            type: .task, title: title, checkSpec: CheckSpec(command: "true", paths: ["p/\(title)"]), ownerId: owner?.id, reviewerId: reviewer?.id,
+            status: .ready), now: w.now)
+    }
+    private func alerts(_ w: W, open: Bool = true) throws -> [Ask] {
+        try w.store.asks(companyId: w.company.id).filter {
+            $0.kind == .engineAlert && $0.subjectId == Store.engineAlertKey(Store.standstillReason(w.company.id)) && ($0.status == .pendingOwner) == open
+        }
+    }
+    /// The turn after a wake: it read what it was told and went back to the same wait.
+    private func waitAgain(_ w: W, _ a: Agent, _ blocker: Blocker) throws {
+        try w.store.markDelivered(itemIds: try w.store.pendingInbox(agentId: a.id).compactMap(\.0.id), turnId: "t")
+        _ = try w.store.transition(agentId: a.id, to: .blocked, blocker: blocker, now: w.now)
+    }
+
+    /// One wake, one alert, and nothing more until something was handed in or finished.
+    @Test func aStandstillWakesOnceThenTellsTheOwnerOnce() throws {
+        let w = try W()
+        let item = try ready(w, "first"); _ = try ready(w, "second")
+        try w.wait(w.e1, on: w.cto); try w.wait(w.e2, on: w.e1)
+        func step() throws { try w.store.breakStandstill(companyId: w.company.id, now: w.now) }
+        try step()
+        #expect(try w.fresh(w.e1).state == .ready)
+        #expect(try w.dms("eng-1") == ["@cto has nothing pending from you: go on, ask again, or name what is missing."])
+        #expect(try w.fresh(w.e2).state == .blocked, "who waits for somebody that waits is not woken")
+        #expect(try w.fresh(w.cto).state == .sleeping, "the line names @cto and wakes nobody else"); #expect(try alerts(w).isEmpty)
+        for _ in 0..<3 {
+            try waitAgain(w, w.e1, .agent(w.cto.id))
+            try step(); try step()
+            #expect(try w.fresh(w.e1).state == .blocked)
+            _ = try w.store.transition(agentId: w.e1.id, to: .ready, now: w.now)
+        }
+        #expect(try alerts(w).map(\.summary) == ["Acme stands still: @eng-1 waits for @cto (asleep); @eng-2 waits for @eng-1. "
+            + "A direct message from you to one of them gets it going again."])
+        #expect(try w.dms("owner").count == 1)
+        // Settled by the owner, the same standstill is not told again. Work goes on: the alert closes, and the next standstill has its own.
+        try w.store.endStandstill(companyId: w.company.id, now: w.now)
+        #expect(try alerts(w).isEmpty && alerts(w, open: false).count == 1)
+        try waitAgain(w, w.e1, .agent(w.cto.id))
+        try step()
+        #expect(try w.fresh(w.e1).state == .blocked); #expect(try alerts(w).count == 1)
+        // The sweep of old items leaves the marks alone. An item is finished: from here it may be woken once more.
+        try w.sweep()
+        try step()
+        #expect(try w.fresh(w.e1).state == .blocked)
+        try w.store.writer.write { db in _ = try w.store.engineSetStatus(db: db, itemId: item.id, to: .done, now: w.now) }
+        try step()
+        #expect(try w.fresh(w.e1).state == .ready)
+        try waitAgain(w, w.e1, .agent(w.cto.id))
+        try step()
+        #expect(try w.fresh(w.e1).state == .blocked)
+    }
+
+    /// Whoever waits is told what they wait for; who holds an item and named nobody comes after them, and a lost wake-up before.
+    @Test func theLinesOfAStandstill() throws {
+        func told(_ setUp: (W) throws -> Agent) throws -> String? {
+            let w = try W()
+            let agent = try setUp(w)
+            try w.store.breakStandstill(companyId: w.company.id, now: w.now)
+            #expect(try w.fresh(agent).state == .ready)
+            return try w.dms(agent.name).last
+        }
+        func on(_ w: W, _ a: Agent, _ i: WorkItem) throws -> Agent {
+            try w.store.transition(agentId: a.id, to: .blocked, blocker: .workItem(id: i.id, key: i.key), now: w.now)
+        }
+        #expect(try told { w in try on(w, w.e1, ready(w, owner: w.e2)) } == "@eng-2, who has ACME-1, is asleep: go on, ask again, or name what is missing.")
+        #expect(try told { w in
+            _ = try ready(w)
+            try w.store.setPaused(agentId: w.cto.id, true, now: w.now); try w.wait(w.e1, on: w.cto)
+            return w.e1
+        } == "@cto is paused: go on, ask somebody else, or name what is missing.")
+        #expect(try told { w in
+            let mine = try ready(w, "mine", owner: w.e1), middle = try ready(w, "middle", owner: w.e2), top = try ready(w, "top", owner: w.e5)
+            try w.store.addDependency(itemId: middle.id, dependsOn: mine.id, by: .owner)
+            try w.store.addDependency(itemId: top.id, dependsOn: middle.id, by: .owner)
+            _ = try on(w, w.e2, mine)
+            return try on(w, w.e1, top)
+        } == "ACME-3 waits on ACME-1, which is yours: go on with ACME-1, or name who or what it waits for.")
+        func stuck(_ w: W, _ status: String) throws {
+            _ = try w.store.claimLease(itemId: ready(w, "held").id, agentId: w.e2.id, now: w.now)
+            try w.store.writer.write { db in
+                try Turn(id: "t", agentId: w.e2.id, companyId: w.company.id, startedAt: w.now, endedAt: w.now + 1, outcome: .succeeded,
+                         reportedStatus: status).insert(db)
+            }
+        }
+        #expect(try told { w in try stuck(w, "BLOCKED"); return w.e2 }
+                == "You hold ACME-1 and named nobody you wait for: go on with it, or say with set_blocked who or what is missing.")
+        #expect(try told { w in
+            try stuck(w, "BLOCKED"); try w.wait(w.e1, on: w.cto)
+            _ = w.e2
+            return w.e1
+        } == "@cto has nothing pending from you: go on, ask again, or name what is missing.")
+        #expect(try told { w in try stuck(w, "DONE"); try w.wait(w.e1, on: w.cto); return w.e2 } == nil, "it has work and sleeps: woken without a line")
+    }
+
+    /// What is no standstill: something is on its way, or somebody else has the word.
+    @Test(arguments: ["somebody is ready", "a turn budget", "the doctor's hold", "an ask of the one waited for", "a named ask", "a check", "a merge",
+                      "a notice that comes due", "nothing unfinished", "paused"])
+    func notAStandstill(_ why: String) throws {
+        let w = try W()
+        let item = try ready(w)
+        try w.wait(w.e1, on: w.cto)
+        func ask(_ a: Agent) throws -> Ask {
+            try w.store.propose(companyId: w.company.id, by: .agent(a.id), kind: .other, category: "tooling", title: "T", summary: "why", viaOwner: true, now: w.now)
+        }
+        switch why {
+        case "somebody is ready": try w.unblock(w.m2)
+        case "a turn budget": try w.store.transition(agentId: w.m2.id, to: .blocked, blocker: .turnBudget(until: w.now + 1800), now: w.now)
+        case "the doctor's hold": try w.store.holdForDoctor(agentId: w.m2.id, reason: "x", now: w.now)
+        case "an ask of the one waited for": _ = try ask(w.cto)
+        case "a named ask": try w.store.transition(agentId: w.m2.id, to: .blocked, blocker: .owner(reason: "x", askId: ask(w.e5).id), now: w.now)
+        case "a check":
+            try w.store.writer.write { db in
+                try db.execute(sql: """
+                    INSERT INTO verificationRun (id, companyId, itemId, checkRevision, "commit", command, timeoutSeconds, purpose, status, createdAt)
+                    VALUES ('r', ?, ?, 0, 'a', 'true', 60, 'submission', 'queued', ?)
+                    """, arguments: [w.company.id, item.id, w.now])
+            }
+        case "a merge": try w.store.writer.write { db in try MergeRequest(companyId: w.company.id, itemId: item.id, number: 1, headCommit: "a", enqueuedAt: w.now).insert(db) }
+        case "a notice that comes due":
+            try w.store.writer.write { db in
+                try w.store.recordItemEvent(db: db, item: item, actor: "system", kind: .dependencyDone, text: "x", alsoNotify: [w.m2.id], alsoNotifyRole: .waiter,
+                                            onlyAlsoNotify: true, now: w.now)
+                try db.execute(sql: "UPDATE workNotice SET wakeAfterActive = 600")
+            }
+            try w.sleep(w.m2)
+        case "nothing unfinished": try w.store.writer.write { db in _ = try w.store.engineSetStatus(db: db, itemId: item.id, to: .done, now: w.now) }
+        default: var c = w.company; c.status = .paused; try w.store.updateCompany(c)
+        }
+        for _ in 0..<2 { try w.store.breakStandstill(companyId: w.company.id, now: w.now) }
+        #expect(try w.fresh(w.e1).state == .blocked); #expect(try alerts(w).isEmpty)
+    }
+
+    /// A circle that has an alert of its own is not told twice.
+    @Test(arguments: [true, false]) func aDeadlockWithItsOwnAlertIsNotToldTwice(_ told: Bool) throws {
+        let w = try W()
+        _ = try ready(w)
+        try w.wait(w.e1, on: w.e2); try w.wait(w.e2, on: w.e1)
+        if told { try EngineAlerts.raise(store: w.store, text: "Deadlock", now: w.now, reason: "deadlock:1", scope: .company(w.company.id)) }
+        try w.store.breakStandstill(companyId: w.company.id, now: w.now)
+        #expect(try alerts(w).count == (told ? 0 : 1))
+    }
+
+    /// Through the engine: agents that go back to the same wait after each turn, and one that writes to the other every time, take a turn
+    /// each for the net, however long it stands still. The owner's message closes the alert.
+    @Test func theNetCostsOneTurnEach() async throws {
+        let w = try World(); let c = try w.company("Acme")
+        let cto = try w.hire(c, "cto"), eng = try w.hire(c, "eng-1", role: "engineer"), eng2 = try w.hire(c, "eng-2", role: "engineer")
+        _ = try w.store.createWorkItem(companyId: c.id, by: .owner, draft: WorkItemDraft(type: .task, title: "t", ownerId: cto.id, status: .ready), now: w.clock.now)
+        let (router, clock) = (w.router, w.clock)
+        for a in [eng, eng2] {
+            let tools = CompanyTools(store: w.store, companyId: c.id, agentId: a.id, diagnostics: { _ in })
+            let again = FakeTurnRunner.Script(sideEffect: { _ in
+                if a.id == eng2.id { _ = try router.sendDM(companyId: c.id, from: .agent(eng2.id), to: "cto", text: "any news?", now: clock.now) }
+                _ = try tools.call(name: "set_blocked", arguments: ["on": .string("@cto"), "reason": .string("r")])
+            })
+            for _ in 0..<40 { w.fake.script(a.name, again) }
+            try w.dm(c, a)
+        }
+        func minutes(_ n: Int) async throws { for _ in 0..<n { w.clock.advance(60); try await w.cycle() } }
+        func alerts() throws -> [Ask] { try w.store.asks(companyId: c.id).filter { $0.kind == .engineAlert } }
+        try await minutes(3)
+        #expect(try w.turns(eng).count == 1); #expect(try w.turns(eng2).count == 1)
+        try await minutes(40)
+        #expect(try w.turns(eng).count == 2); #expect(try w.turns(eng2).count == 2); #expect(try w.turns(cto).count == 2, "for what eng-2 wrote")
+        #expect(try alerts().map(\.status) == [.pendingOwner])
+        try w.dm(c, cto, "go on")
+        try await minutes(1)
+        #expect(try alerts().map(\.status) == [.answered])
+    }
+
     // MARK: Aging
 
     private func inProgressItem(_ w: W, owner: Agent) throws -> WorkItem {

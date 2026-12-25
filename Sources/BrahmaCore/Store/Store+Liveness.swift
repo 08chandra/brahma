@@ -190,8 +190,9 @@ extension Store {
             try db.execute(sql: "INSERT OR REPLACE INTO agingNotice(companyId, subject, level) VALUES (?, ?, ?)",
                            arguments: [company.id, item.id, level])
         }
-        // An item that changed, got a lease or left `inProgress` starts over.
-        let noted = try String.fetchAll(db, sql: "SELECT subject FROM agingNotice WHERE companyId = ?", arguments: [company.id])
+        // An item that changed, got a lease or left `inProgress` starts over. (The marks of `breakStandstill` are not about items.)
+        let noted = try String.fetchAll(db, sql: "SELECT subject FROM agingNotice WHERE companyId = ? AND subject NOT LIKE 'standstill:%'",
+                                        arguments: [company.id])
         for subject in noted where !current.contains(subject) {
             try db.execute(sql: "DELETE FROM agingNotice WHERE companyId = ? AND subject = ?", arguments: [company.id, subject])
         }
