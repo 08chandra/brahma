@@ -817,8 +817,10 @@ next turn until it releases the item or the item is done. Every other secret is 
   with sandboxed agents, with scripted answers in place of a model and a stand-in for the hosting provider, so nothing
   was put online and the last check, that the deployed site answers, could not pass; and three probes of what a turn may
   do, one of them a short sandboxed turn with a real model (Haiku). With the closed network added, the sandbox check ran
-  once more and passed, for a company whose network is closed, with Claude Code 2.1.358. Not part of those runs: a
-  company at work on a real model, a deploy to a real provider, other Macs, and other versions of Claude Code.
+  once more and passed, for a company whose network is closed, with Claude Code 2.1.358. A company of five agents with a
+  closed network then worked on real models for 82 minutes, on that Mac, and agents that had stopped had to be sent on
+  by hand several times. Not part of those runs: longer work, a company with an open network at work on real models for
+  more than a few minutes, a deploy to a real provider, other Macs, and other versions of Claude Code.
 
 ## Live: preview, deploy and human tasks
 
