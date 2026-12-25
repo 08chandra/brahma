@@ -706,10 +706,12 @@ extension CompanyTools {
             guard let current = try WorkItem.fetchOne(db, key: found.id), current.status != .done else {
                 throw ToolError(message: "\(engine: found.key) is already done")
             }
-            // Nobody else ends that wait: the agent would wait for itself. In review the item is in other hands.
+            // Nobody else ends that wait: the agent would wait for itself. In review the item is in other hands, and an epic or a
+            // story is done when the items below it are.
             let mine = try current.ownerId == agentId || WorkLease.filter(Column("itemId") == found.id && Column("agentId") == agentId).fetchCount(db) > 0
-            if mine, current.status != .inReview {
-                throw ToolError(message: "that item is yours: nobody but you takes it on. Go on with it, name who or what it waits for, or end your turn: the next one goes on with it.")
+            let below = try WorkItem.filter(Column("parentId") == found.id && Column("status") != WorkItemStatus.done.rawValue).fetchCount(db)
+            if mine, current.status != .inReview, below == 0 {
+                throw ToolError(message: "that item is yours: nobody but you takes it on. Go on with it, name who or what it waits for, or end your turn.")
             }
             guard var me = try Agent.fetchOne(db, key: agentId) else { throw StoreError.notFound }
             me.requestedBlocker = .workItem(id: found.id, key: found.key)

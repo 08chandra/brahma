@@ -282,6 +282,12 @@ import GRDB
         // Assigned but not started, for example because it waits for another item: that one is what to name.
         try t.create(t.mgr, ["status": .string("ready"), "owner": .string("@eng-1"), "check": .object(["command": .string("true"), "paths": .array([.string("b")])])])
         #expect(try t.error(t.eng, "set_blocked", ["on": .string("ACME-2"), "reason": .string("r")]).hasPrefix("that item is yours"))
+        // Others finish what is below an epic: its owner may wait for it.
+        try t.create(t.mgr, ["type": .string("epic"), "owner": .string("@mgr")])
+        #expect(try t.error(t.mgr, "set_blocked", ["on": .string("ACME-3"), "reason": .string("r")]).hasPrefix("that item is yours"), "with nothing below it")
+        try t.create(t.mgr, ["parent": .string("ACME-3")])
+        _ = try t.call(t.mgr, "set_blocked", ["on": .string("ACME-3"), "reason": .string("r")])
+        #expect(try t.store.agent(id: t.mgr.id)?.requestedBlocker == .workItem(id: try t.item("ACME-3").id, key: "ACME-3"))
         _ = try t.store.claimLease(itemId: i.id, agentId: t.eng.id, now: Store.now())
         let refused = try t.error(t.eng, "set_blocked", wait)
         #expect(refused.hasPrefix("that item is yours"), "\(refused)")
