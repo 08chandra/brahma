@@ -185,6 +185,12 @@ extension Store {
     }
 
     private func waitEnd(_ db: Database, _ agent: Agent, now: Date) throws -> WaitEnd? {
+        guard let end = try newsThatEnds(db, agent, now: now) else { return nil }
+        // (Asked last: it reads the manager's messages.)
+        return try Store.engineHolds(db: db, agent.blocker, of: agent) ? nil : end
+    }
+
+    private func newsThatEnds(_ db: Database, _ agent: Agent, now: Date) throws -> WaitEnd? {
         switch agent.blocker {
         case .workItem(let id, let key)?:
             guard let item = try WorkItem.fetchOne(db, key: id) else { return .told("\(key) no longer exists; you no longer wait for it.") }
@@ -193,7 +199,6 @@ extension Store {
             guard let ask = try Ask.fetchOne(db, key: askId) else { return .told("The ask you waited for no longer exists.") }
             return ask.status.isPending ? nil : .told("\(ask.ref) is \(ask.status.rawValue); you no longer wait for it.")
         case .agent(let id)?:
-            guard try !Store.engineHolds(db: db, agent.blocker, of: agent) else { return nil }
             // The verdict it may have waited for: an item of its own that this teammate reviewed is merged.
             if let key = try String.fetchOne(db, sql: """
                 SELECT workItem.key \(Store.unreadNews) AND workItemEvent.kind = 'merged' AND workItem.status = 'done'
