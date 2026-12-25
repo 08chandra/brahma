@@ -119,9 +119,8 @@ session was not marked, and only the lab needs clearing.
 
 ## Tests
 
-On the final version of this update the whole test suite was run once, more than 7,200 tests. All but one passed: a test that
-looks whether the others have tidied up found a folder that was removed a moment later. Its group of 1,065 tests was run again,
-and all of them passed. Tests that need a real model or a login are not part of the suite.
+On the final version of this update the whole test suite was run once, more than 7,300 tests, and all of them passed. Tests that
+need a real model or a login are not part of it.
 
 An engineer and a reviewer of a closed company were also run with the real Claude Code 2.1.357 and scripted answers, on this update
 as it was before the repair above. The engineer wrote a small module, ran its tests, committed and handed in. The reviewer ran the
@@ -130,7 +129,8 @@ were refused.
 
 The sandbox check itself passed on one Mac with the real Claude Code 2.1.358, once for a company whose network is closed and once
 for an open one. An agent with a real model (Haiku) then wrote a document in a small open company. Then a company of five agents,
-with a closed network, built a small command line program on real models in 82 minutes: 32 items, reviewed and merged. Agents that
-had stopped had to be sent on by hand several times. The last two repairs above come from these runs. The one about agents that
-went on waiting has not been seen in such a run yet. The repair of what happens after a failed check was tested with a stand-in
-for the check.
+with a closed network, built a small command line program on real models in 82 minutes: 32 items, reviewed and merged. A second
+one built another in an hour of work and as much waiting: 30 items. In both, agents that had stopped had to be sent on by hand
+several times. The last six repairs above come from these runs. That an approval wakes the agent that waits for it, and that a
+turn ends well after an item was taken in it, was then seen with real agents. The last four have been tested, but not seen in such
+a run yet. The repair of what happens after a failed check was tested with a stand-in for the check.
