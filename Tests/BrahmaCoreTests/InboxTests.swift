@@ -265,10 +265,30 @@ import GRDB
         try waits(for: named)
         _ = try w.store.ownerReplan(askId: try w.propose(.other, category: "tooling").id, text: "smaller", now: w.now, owner: .test)
         #expect(try state() == .ready, "the one it named is decided")
-        for hold in ["watchdog: loop", Store.doctorHoldPrefix + "x"] {
+        let mine = try w.propose(.other, category: "tooling")
+        try waits("watchdog: I need \(mine.ref)", for: mine)
+        try decide(mine)
+        #expect(try state() == .ready, "it named its ask: no hold of the engine's, whatever it wrote")
+        for hold in ["watchdog: loop", Store.doctorHoldPrefix + "x", "3" + Store.unreadableHoldSuffix] {
             try waits(hold)
             try decide(try w.propose(.other, category: "tooling"))
             #expect(try state() == .blocked, "\(hold)")
+        }
+    }
+
+    /// An agent that named an ask of a teammate's, or of the engine's, goes on once it is decided, and is told.
+    @Test func aDecisionWakesWhoNamedTheAsk() throws {
+        let w = try W()
+        let engines = try w.store.propose(companyId: w.company.id, by: .system, kind: .other, category: "tooling", title: "T", summary: "why",
+                                          viaOwner: true, now: w.now)
+        for ask in [try w.propose(.other, by: w.cto, category: "tooling"), engines] {
+            try w.store.transition(agentId: w.eng.id, to: .blocked, blocker: .owner(reason: "x", askId: ask.id))
+            try w.store.sweepEndedWaits(now: w.now)
+            #expect(try w.store.agent(id: w.eng.id)?.state == .blocked, "still open")
+            _ = try w.store.ownerDecide(askId: ask.id, approve: true, now: w.now, owner: .test)
+            try w.store.sweepEndedWaits(now: w.now)
+            #expect(try w.store.agent(id: w.eng.id)?.state == .ready)
+            #expect(try w.dms("eng-1").last == "\(ask.ref) is approved; you no longer wait for it.")
         }
     }
 

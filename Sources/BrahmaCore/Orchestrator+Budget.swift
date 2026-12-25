@@ -226,8 +226,17 @@ extension Store {
     /// A passing doctor lets the agents parked by `holdForDoctor` run again.
     func releaseDoctorHeldAgents(now: Date) throws {
         try writer.write { db in
-            for a in try Agent.filter(Column("state") == AgentState.blocked.rawValue).fetchAll(db) {
-                guard case .owner(let reason, _)? = a.blocker, PathBytes.hasPrefix(reason, Store.doctorHoldPrefix) else { continue }
+            func held(_ blocker: Blocker?) -> Bool {
+                guard case .owner(let reason, _)? = blocker else { return false }
+                return PathBytes.hasPrefix(reason, Store.doctorHoldPrefix)
+            }
+            for var a in try Agent.filter(Column("state") != AgentState.killed.rawValue).fetchAll(db) {
+                // Put aside for a review turn: it does not come back.
+                if held(a.requestedBlocker) {
+                    a.requestedBlocker = nil
+                    try a.update(db, columns: ["requestedBlocker"])
+                }
+                guard a.state == .blocked, held(a.blocker) else { continue }
                 try Store.transition(db: db, agentId: a.id, to: a.paused ? .sleeping : .ready, now: now)
             }
         }

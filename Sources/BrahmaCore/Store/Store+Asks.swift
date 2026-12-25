@@ -363,7 +363,7 @@ extension Store {
               requester.state != .killed else { return nil }
         let message = try MessageRouter(store: self).sendDM(db: db, companyId: ask.companyId, from: .system, to: requester.name, text: text,
                                                             now: now, parseMentions: false)
-        if requester.state == .blocked, !requester.paused, try Store.decisionEnds(db: db, requester.blocker) {
+        if requester.state == .blocked, !requester.paused, try Store.decisionEnds(db: db, requester.blocker, of: requester) {
             try Store.transition(db: db, agentId: requester.id, to: .ready, now: now)
         }
         return message

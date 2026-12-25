@@ -652,7 +652,7 @@ extension Store {
     }
 
     /// Agents blocked on a done item are ready again (asleep if paused), with a notice that it is done.
-    private func wakeItemWaiters(db: Database, item: WorkItem, now: Date) throws {
+    func wakeItemWaiters(db: Database, item: WorkItem, now: Date) throws {
         var waiters: [String] = []
         for agent in try Agent.filter(Column("companyId") == item.companyId && Column("state") == AgentState.blocked.rawValue).fetchAll(db) {
             guard case .workItem(let id, _)? = agent.blocker, id == item.id else { continue }
@@ -662,27 +662,6 @@ extension Store {
         guard !waiters.isEmpty else { return }
         try recordItemEvent(db: db, item: item, actor: "system", kind: .dependencyDone, text: "\(item.key) is done",
                             alsoNotify: waiters, alsoNotifyRole: .waiter, onlyAlsoNotify: true, now: now)
-    }
-
-    /// The tick's pass over agents that wait for an item that is done, or gone. `completeItem` wakes only who is blocked at that
-    /// moment: an agent in a turn becomes blocked after it (its own `set_blocked`, or the blocker a review turn puts back,
-    /// `wakeBlockedReviewer`), and nothing else would wake it.
-    func sweepItemWaiters(now: Date = Store.now()) throws {
-        try writer.write { db in
-            var done = Set<String>()
-            for agent in try Agent.filter(Column("state") == AgentState.blocked.rawValue).fetchAll(db) {
-                guard case .workItem(let id, let key)? = agent.blocker, !done.contains(id) else { continue }
-                if let item = try WorkItem.fetchOne(db, key: id) {
-                    guard item.status == .done else { continue }
-                    done.insert(id)
-                    try wakeItemWaiters(db: db, item: item, now: now)
-                } else {
-                    try Store.transition(db: db, agentId: agent.id, to: agent.paused ? .sleeping : .ready, now: now)
-                    try MessageRouter(store: self).sendDM(db: db, companyId: agent.companyId, from: .system, to: agent.name,
-                                                          text: "\(key) no longer exists; you no longer wait for it.", now: now)
-                }
-            }
-        }
     }
 
     /// The container rule: an epic or story whose children are all done is done itself (and so on up).

@@ -239,13 +239,42 @@ import GRDB
                                  (w.ceo, .agent(w.eng.id))] {
             try w.store.transition(agentId: agent.id, to: .blocked, blocker: blocker)
         }
-        for _ in 0..<2 { try w.store.sweepItemWaiters(now: w.now) }
+        try w.store.sweepEndedWaits(now: w.now)
+        #expect(try QueryPlans.capture(w.store) { try w.store.sweepEndedWaits(now: w.now) }.count == 1, "nothing to do: one read")
         for agent in [w.eng, w.eng2, w.rev] {
             #expect(try w.state(agent) == .ready); #expect(try w.pending(agent), "it has something to act on")
         }
         #expect(try w.notices(w.eng).map(\.event.text) == ["ACME-1 is done"])
         #expect(try w.store.pendingInbox(agentId: w.rev.id).map(\.1.text) == ["ACME-9 no longer exists; you no longer wait for it."])
         #expect(try w.state(w.mgr) == .blocked); #expect(try w.state(w.ceo) == .blocked)
+    }
+
+    /// An item comes back to its assignee, who waits for that very item: it goes on, blocked before or only after (its turn still ran).
+    /// Not while the item is in review, not anyone else, and not again once a turn has shown it the notice.
+    @Test(arguments: [WorkEventKind.changesRequested, .verificationFailed, .mergeConflict, .mergeFailed], [true, false])
+    func anItemThatComesBackWakesWhoWaitsForIt(_ kind: WorkEventKind, blockedBefore: Bool) throws {
+        let w = try W()
+        let mine = try w.item("mine", owner: w.eng)
+        func wait(_ a: Agent) throws { try w.store.transition(agentId: a.id, to: .blocked, blocker: .workItem(id: mine.id, key: mine.key)) }
+        func move(_ to: WorkItemStatus) throws {
+            try w.store.writer.write { db in _ = try w.store.engineSetStatus(db: db, itemId: mine.id, to: to, now: w.now) }
+        }
+        try move(.inReview)
+        try wait(w.rev)
+        try w.record(mine, .verificationPassed, also: [w.rev.id], role: .reviewer)
+        if blockedBefore { try wait(w.eng) }
+        try w.record(mine, kind, also: [w.eng.id], role: .holder)
+        try w.store.sweepEndedWaits(now: w.now)
+        #expect(try w.state(w.eng) == (blockedBefore ? .blocked : .ready), "still in review")
+        try move(.inProgress)
+        if !blockedBefore { try wait(w.eng) }
+        try w.store.sweepEndedWaits(now: w.now)
+        #expect(try w.state(w.eng) == .ready); #expect(try w.pending(w.eng))
+        #expect(try w.state(w.rev) == .blocked)
+        try w.settle(w.eng)
+        try wait(w.eng)
+        try w.store.sweepEndedWaits(now: w.now)
+        #expect(try w.state(w.eng) == .blocked)
     }
 
     @Test func doneWakesAgentsBlockedOnItem() throws {

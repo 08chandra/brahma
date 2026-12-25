@@ -167,6 +167,31 @@ import GRDB
         #expect(try t.agent(eng).state == .ready)
     }
 
+    /// The hold after failed checks waits for the end of the running turn. It outlasts a turn that is cut short, and the next one does
+    /// not start before the manager has answered.
+    @Test(arguments: ["a crash", "a stop"]) func aHoldOutlastsATurnThatIsCutShort(_ how: String) async throws {
+        let t = try W()
+        let item = try t.leased()
+        let (store, now, hold) = (t.store, t.w.clock.now, Blocker.agent(t.mgr.id))
+        try store.transition(agentId: t.eng.id, to: .ready, now: now)
+        let turn = try #require(try store.beginTurn(agentId: t.eng.id, now: now)).1
+        try await store.writer.write { [eng = t.eng.id] db in
+            for _ in 0..<Watchdog.failedCheckLimit { try store.noteFailedCheck(db: db, itemId: item.id, holderId: eng, now: now) }
+        }
+        try store.dropOlderBlocker(hold, agentId: t.eng.id)
+        #expect(try t.agent(t.eng).requestedBlocker == hold, "no work turn drops it")
+        if how == "a crash" { _ = try store.recoverInterruptedTurns(now: now) } else {
+            try store.endTurn(agentId: t.eng.id, turn: turn, end: .interrupted(), deliveredItemIds: [], now: now)
+        }
+        try t.w.dm(t.c, t.eng, "go on")
+        t.w.clock.advance(30)
+        try await t.w.cycle()
+        #expect(try t.w.turns(t.eng).count == 1); #expect(try t.agent(t.eng).blocker == hold)
+        _ = try t.w.router.sendDM(companyId: t.c.id, from: .agent(t.mgr.id), to: "eng", text: "try again", now: t.w.clock.now)
+        try await t.w.cycle()
+        #expect(try t.w.turns(t.eng).count == 2); #expect(try t.agent(t.eng).state == .sleeping)
+    }
+
     @Test func repeatedToolCallsTriggerLoop() async throws {
         let t = try W()
         let item = try t.leased()

@@ -154,6 +154,9 @@ import GRDB
         }
         guard case .owner? = try w.agent(deep).blocker else { Issue.record("\(String(describing: try w.agent(deep).blocker))"); return }
         #expect(try alerts().count == 1)
+        // A decision on an ask of its own is no message of the owner's.
+        let ask = try w.store.propose(companyId: company.id, by: .agent(deep.id), kind: .prd, title: "PRD", summary: "why", now: w.clock.now)
+        _ = try w.store.ownerDecide(askId: ask.id, approve: false, now: w.clock.now, owner: .test)
         for _ in 0..<3 {
             w.clock.advance(3600)
             try await w.cycle()

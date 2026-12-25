@@ -912,8 +912,8 @@ public actor Orchestrator {
         // Sleeping agents whose debounced work notices have come due.
         attempt { try store.wakeDueNotices(now: now) }
 
-        // Agents blocked on an item that is done go on. Before the reviews, whose turns put an old blocker back.
-        attempt { try store.sweepItemWaiters(now: now) }
+        // Blocked agents whose wait is over go on. Before the reviews, whose turns put an old blocker back.
+        attempt { try store.sweepEndedWaits(now: now) }
 
         // Pending reviews: blocked reviewers wake for them, paused reviewers' reviews are re-routed after a day.
         attempt { _ = try store.sweepReviews(now: now) }
@@ -1145,6 +1145,7 @@ public actor Orchestrator {
         // Ruling 23: companies held because a turn's taint could not be recorded start no turn, dispatch or merge (`taintHeld`,
         // read at the top of the tick).
         let byId = Dictionary(uniqueKeysWithValues: companies.map { ($0.id, $0) })
+        attempt { try store.restoreEngineHolds(now: now) }
         let ready = try store.agents(states: [.ready])
         // The holder of an item whose merge is running gets no work turn until the merge ends.
         let mergingHolders = (try? store.agentsLockedOutByMerges()) ?? []
@@ -1947,8 +1948,7 @@ public actor Orchestrator {
                 try store.bindAuditTurn(turnId: turn.id, agentId: agent.id, itemIds: audit.itemIds)
                 turnToken = try store.issueTurnCredential(turnId: turn.id, kind: "audit")
             } else {
-                // A blocker kept for a review turn that did not come, or left by a crash, is not this turn's to end in.
-                if kind != .show, let stale = agent.requestedBlocker { try store.dropRequestedBlocker(stale, agentId: agent.id) }
+                if kind != .show, let older = agent.requestedBlocker { try store.dropOlderBlocker(older, agentId: agent.id) }
                 if kind != .work || scope.itemId != nil { try store.setTurnContext(turnId: turn.id, kind: kind, itemId: scope.itemId) }
                 if let cacheBreak { try store.setTurnCacheBreak(turnId: turn.id, cacheBreak) }
                 // A plan turn's server offers the read-mostly surface: its credential says so.
@@ -2975,9 +2975,9 @@ extension Store {
             case .failed: if infraClass == .none, lostScope == nil { agent.consecutiveFailures += 1 }
             default: break
             }
-            // A requested blocker belongs to the turn that set it.
+            // A requested blocker belongs to the turn that set it. A hold of the engine's outlasts a turn that was cut short.
             let requested = agent.requestedBlocker
-            agent.requestedBlocker = nil
+            if try completed || !Store.engineHolds(db: db, requested, of: agent) { agent.requestedBlocker = nil }
             let columns = ["consecutiveFailures", "consecutiveInfraFailures", "requestedBlocker"]
             if let lostScope {
                 try Store.resetSession(db: db, agentId: agentId, scope: lostScope)
@@ -3006,7 +3006,7 @@ extension Store {
                 let n = agent.consecutiveFailures
                 if telemetry.unreadableOutput, n >= Orchestrator.maxUnreadableTurns {
                     try Store.transition(db: db, agentId: agentId, to: .blocked,
-                                         blocker: .owner(reason: "\(n) turns in a row failed; the last one's output could not be read"), now: now)
+                                         blocker: .owner(reason: "\(n)\(Store.unreadableHoldSuffix)"), now: now)
                     return infraClass
                 }
                 try Store.transition(db: db, agentId: agentId, to: .blocked,
@@ -3016,29 +3016,12 @@ extension Store {
                 try Store.transition(db: db, agentId: agentId, to: .blocked, blocker: watchdogBlock, now: now)
             case .succeeded(_, let usageHold), .capped(_, let usageHold):
                 // Anything still pending arrived mid-turn: the router saw `running` and did not wake us.
-                let senders = try String.fetchAll(db, sql: """
-                    SELECT message.senderId FROM inboxItem JOIN message ON message.id = inboxItem.messageId
-                    WHERE inboxItem.agentId = ? AND inboxItem.deliveredTurnId IS NULL AND inboxItem.wakes = 1
-                    """, arguments: [agentId])
-                var answered = false
-                if let blocker = requested {
-                    switch blocker {
-                    case .agent(let id): answered = senders.contains(id)
-                    case .owner:
-                        answered = try senders.contains("owner")
-                            || (Store.decisionEnds(db: db, blocker) && Store.hasUnreadDecision(db: db, agentId: agentId))
-                    default: break   // an item that is done by now: the next tick (`sweepItemWaiters`)
-                    }
-                    if !answered, try Store.hasUnreadOwnerDM(db: db, agentId: agentId) {
-                        answered = try Store.ownerDMEnds(db: db, blocker, of: agent)
-                    }
+                if let blocker = requested, try !Store.answered(db: db, blocker, of: agent) {
                     // Still waiting on someone: when they answer, the usage gate re-checks before the next turn.
-                    if !answered {
-                        try Store.transition(db: db, agentId: agentId, to: .blocked, blocker: blocker, now: now)
-                        return infraClass
-                    }
+                    try Store.transition(db: db, agentId: agentId, to: .blocked, blocker: blocker, now: now)
+                    return infraClass
                 }
-                if senders.isEmpty, !(try Store.hasPendingWork(db: db, agentId: agentId)) {
+                if try Store.unreadSenders(db: db, agentId: agentId).isEmpty, !(try Store.hasPendingWork(db: db, agentId: agentId)) {
                     // Nothing left to do: sleep; a new message wakes it and the usage gate holds it if still closed.
                     try Store.transition(db: db, agentId: agentId, to: .sleeping, now: now)
                 } else if let usageHold {

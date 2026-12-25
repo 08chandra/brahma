@@ -84,33 +84,65 @@ extension Store {
 
     // MARK: What ends a wait
 
-    /// Whether the owner's own DM ends the agent's wait: also one for a teammate or an item, but not the watchdog's, which took
-    /// its work back and left it to its manager. Limits, budgets and retries have their own clocks.
+    /// The engine's own holds, all of them: the doctor's, the watchdog's (for the manager it told, else for the owner) and the one
+    /// after output that could not be read. An agent's own wait for the owner has the same shape, so they are told apart by their
+    /// reasons; one that names an ask is the agent's.
+    static func engineHolds(db: Database, _ blocker: Blocker?, of agent: Agent) throws -> Bool {
+        switch blocker {
+        case .owner(let reason, .none)?:
+            return PathBytes.hasPrefix(reason, doctorHoldPrefix) || PathBytes.hasPrefix(reason, Watchdog.holdPrefix)
+                || PathBytes.hasSuffix(reason, unreadableHoldSuffix)
+        case .agent(let managerId)?:
+            // The manager was told (`watchdogEscalate`), and no turn of the agent's own has ended since.
+            return try Int.fetchOne(db, sql: """
+                SELECT 1 FROM inboxItem JOIN message ON message.id = inboxItem.messageId
+                WHERE inboxItem.agentId = ? AND message.senderId = 'system' AND instr(message.text, ?) = 1
+                AND NOT EXISTS(SELECT 1 FROM turn WHERE turn.agentId = ? AND turn.kind IN ('work', 'plan', 'notice')
+                               AND (turn.outcome = 'succeeded' OR turn.stopReason IN (?, ?)) AND turn.startedAt > message.createdAt) LIMIT 1
+                """, arguments: [managerId, Watchdog.alertStart(agent.name), agent.id, TurnStop.turnCap, TurnStop.budgetCap]) != nil
+        default: return false
+        }
+    }
+
+    static let unreadableHoldSuffix = " turns in a row failed; the last one's output could not be read"
+
+    /// Whether the owner's own DM ends the agent's wait: also one for a teammate or an item, but not the watchdog's for a manager.
+    /// Limits, budgets and retries have their own clocks.
     static func ownerDMEnds(db: Database, _ blocker: Blocker?, of agent: Agent) throws -> Bool {
         switch blocker {
         case .owner?, .workItem?: return true
-        case .agent(let id)?: return try !watchdogHolds(db: db, agent, for: id)
+        case .agent?: return try !engineHolds(db: db, blocker, of: agent)
         case .usageLimit?, .turnBudget?, .retry?, nil: return false
         }
     }
 
-    /// The manager was told (`watchdogEscalate`), and the agent has had no turn of its own since (reviews aside).
-    private static func watchdogHolds(db: Database, _ agent: Agent, for managerId: String) throws -> Bool {
-        try Int.fetchOne(db, sql: """
-            SELECT 1 FROM inboxItem JOIN message ON message.id = inboxItem.messageId
-            WHERE inboxItem.agentId = ? AND message.senderId = 'system' AND instr(message.text, ?) = 1
-            AND NOT EXISTS(SELECT 1 FROM turn WHERE turn.agentId = ? AND turn.kind NOT IN ('review', 'audit')
-                           AND turn.startedAt > message.createdAt) LIMIT 1
-            """, arguments: [managerId, Watchdog.alertStart(agent.name), agent.id]) != nil
-    }
-
     /// Whether a decision on one of the agent's own asks ends its wait for the owner: not while an ask it named is open, and not
-    /// a hold of the watchdog or the doctor.
-    static func decisionEnds(db: Database, _ blocker: Blocker?) throws -> Bool {
-        guard case .owner(let reason, let askId)? = blocker, !PathBytes.hasPrefix(reason, Watchdog.holdPrefix),
-              !PathBytes.hasPrefix(reason, doctorHoldPrefix) else { return false }
+    /// a hold of the engine's.
+    static func decisionEnds(db: Database, _ blocker: Blocker?, of agent: Agent) throws -> Bool {
+        guard case .owner(_, let askId)? = blocker, try !engineHolds(db: db, blocker, of: agent) else { return false }
         guard let askId, let named = try Ask.fetchOne(db, key: askId) else { return true }
         return !named.status.isPending
+    }
+
+    /// Whether what came while the agent was not blocked, and no turn has shown it, ends the wait it is about to go (back) to. An
+    /// item or a named ask: the next tick looks at them (`sweepEndedWaits`).
+    static func answered(db: Database, _ blocker: Blocker?, of agent: Agent) throws -> Bool {
+        let senders = try unreadSenders(db: db, agentId: agent.id)
+        switch blocker {
+        case .agent(let id)? where senders.contains(id): return true
+        case .owner? where senders.contains("owner"): return true
+        case .owner?: if try decisionEnds(db: db, blocker, of: agent), try hasUnreadDecision(db: db, agentId: agent.id) { return true }
+        default: break
+        }
+        return try hasUnreadOwnerDM(db: db, agentId: agent.id) && ownerDMEnds(db: db, blocker, of: agent)
+    }
+
+    /// Who sent the waking messages that no turn has shown the agent.
+    static func unreadSenders(db: Database, agentId: String) throws -> [String] {
+        try String.fetchAll(db, sql: """
+            SELECT message.senderId FROM inboxItem JOIN message ON message.id = inboxItem.messageId
+            WHERE inboxItem.agentId = ? AND inboxItem.deliveredTurnId IS NULL AND inboxItem.wakes = 1
+            """, arguments: [agentId])
     }
 
     /// Whether the agent has a decision on one of its own asks (`tellRequester`: `A-<n> …` from @system) that no turn has shown it.
@@ -134,10 +166,85 @@ extension Store {
             """, arguments: [agentId]) != nil
     }
 
-    /// Drops a blocker requested before this turn, unless another one has taken its place.
-    func dropRequestedBlocker(_ stale: Blocker, agentId: String) throws {
+    /// Blocked agents whose wait is over: the item is done, gone, or came back to the agent itself (its assignee or holder, with
+    /// the notice of it unread), or the ask it named is decided or gone.
+    private static func endedWaits(_ db: Database) throws -> [Agent] {
+        try Agent.fetchAll(db, sql: """
+            SELECT agent.* FROM agent
+            LEFT JOIN workItem ON workItem.id = json_extract(agent.blocker, '$.workItem.id')
+            LEFT JOIN ask ON ask.id = json_extract(agent.blocker, '$.owner.askId')
+            WHERE agent.state = 'blocked' AND (
+                json_extract(agent.blocker, '$.owner.askId') IS NOT NULL
+                    AND (ask.id IS NULL OR ask.status NOT IN ('pendingInternal', 'pendingOwner'))
+                OR json_extract(agent.blocker, '$.workItem.id') IS NOT NULL AND (workItem.id IS NULL OR workItem.status = 'done'
+                    OR workItem.status = 'inProgress'
+                        AND agent.id IN (workItem.ownerId, (SELECT agentId FROM workLease WHERE itemId = workItem.id))
+                        AND EXISTS(SELECT 1 FROM workNotice JOIN workItemEvent ON workItemEvent.id = workNotice.eventId
+                                   WHERE workNotice.agentId = agent.id AND workNotice.deliveredTurnId IS NULL AND workNotice.wakes = 1
+                                   AND workItemEvent.itemId = workItem.id)))
+            """)
+    }
+
+    /// The tick's pass over them. What ends a wait wakes only who is blocked at that moment: an agent in a turn becomes blocked
+    /// after it (its own `set_blocked`, or the blocker a review turn puts back, `wakeBlockedReviewer`), and a notice wakes nobody
+    /// who is blocked.
+    func sweepEndedWaits(now: Date = Store.now()) throws {
+        guard try !writer.read({ try Store.endedWaits($0) }).isEmpty else { return }
         try writer.write { db in
-            guard var agent = try Agent.fetchOne(db, key: agentId), agent.requestedBlocker == stale else { return }
+            var done = Set<String>()
+            for agent in try Store.endedWaits(db) {
+                var text: String?
+                switch agent.blocker {
+                case .workItem(let id, let key)?:
+                    if done.contains(id) { continue }
+                    let item = try WorkItem.fetchOne(db, key: id)
+                    if let item, item.status == .done {
+                        done.insert(id)
+                        try wakeItemWaiters(db: db, item: item, now: now)
+                        continue
+                    }
+                    if item == nil { text = "\(key) no longer exists; you no longer wait for it." }
+                case .owner(_, let askId?)?:
+                    let ask = try Ask.fetchOne(db, key: askId)
+                    text = ask.map { "\($0.ref) is \($0.status.rawValue); you no longer wait for it." }
+                        ?? "The ask you waited for no longer exists."
+                default: continue
+                }
+                try Store.transition(db: db, agentId: agent.id, to: agent.paused ? .sleeping : .ready, now: now)
+                guard let text else { continue }
+                try MessageRouter(store: self).sendDM(db: db, companyId: agent.companyId, from: .system, to: agent.name, text: text, now: now)
+            }
+        }
+    }
+
+    // MARK: Blockers put aside
+
+    /// A hold of the engine's that was put aside (`requestedBlocker`), for a review that went away or by a turn that was cut short,
+    /// holds again before a turn starts, unless it was answered meanwhile.
+    func restoreEngineHolds(now: Date = Store.now()) throws {
+        let aside = """
+            SELECT * FROM agent WHERE state = 'ready' AND requestedBlocker IS NOT NULL AND id NOT IN
+            (SELECT reviewerId FROM workItem WHERE reviewerId IS NOT NULL AND \(Store.pendingReviewWhere))
+            """
+        guard try writer.read({ try Agent.fetchOne($0, sql: aside) }) != nil else { return }
+        try writer.write { db in
+            for var agent in try Agent.fetchAll(db, sql: aside) {
+                let hold = agent.requestedBlocker
+                guard try Store.engineHolds(db: db, hold, of: agent) else { continue }
+                agent.requestedBlocker = nil
+                try agent.update(db, columns: ["requestedBlocker"])
+                guard try !Store.answered(db: db, hold, of: agent) else { continue }
+                try Store.transition(db: db, agentId: agent.id, to: .blocked, blocker: hold, now: now)
+            }
+        }
+    }
+
+    /// A blocker requested before this work turn (for a review that did not come, or left by a crash) is not the turn's to end in,
+    /// unless it is a hold of the engine's.
+    func dropOlderBlocker(_ older: Blocker, agentId: String) throws {
+        try writer.write { db in
+            guard var agent = try Agent.fetchOne(db, key: agentId), agent.requestedBlocker == older,
+                  try !Store.engineHolds(db: db, older, of: agent) else { return }
             agent.requestedBlocker = nil
             try agent.update(db, columns: ["requestedBlocker"])
         }

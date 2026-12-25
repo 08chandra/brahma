@@ -758,6 +758,43 @@ import GRDB
         #expect(try r.world.agent(r.rev).state == .sleeping)
     }
 
+    /// An agent that waits for its own item to land goes on when the reviewer asks for changes.
+    @Test func theAuthorWhoWaitsForItsItemGoesOnWhenItComesBack() async throws {
+        let r = try R()
+        let i = try await r.verified()
+        try r.store.transition(agentId: r.eng.id, to: .blocked, blocker: .workItem(id: i.id, key: i.key), now: r.now)
+        _ = try r.review(r.rev, i, .requestChanges, notes: "add a test")
+        #expect(try r.world.agent(r.eng).state == .blocked)
+        try await r.cycle()
+        #expect(r.world.fake.requests.last { $0.agent.name == "eng-1" }?.prompt.contains("add a test") == true)
+    }
+
+    /// The doctor holds a reviewer, a review wakes it and goes away before its turn: it is held again and no turn starts, unless the
+    /// hold ended meanwhile.
+    @Test(arguments: ["nothing", "the doctor passes", "the owner writes", "the owner wakes it"])
+    func aHoldOutlastsAReviewThatWentAway(_ meanwhile: String) async throws {
+        let r = try R()
+        let i = try await r.verified()
+        try r.store.holdForDoctor(agentId: r.rev.id, reason: "an unexpected model billed", now: r.now)
+        let hold = try #require(try r.world.agent(r.rev).blocker)
+        #expect(try r.store.sweepReviews(now: r.now) == 1)
+        #expect(try r.world.agent(r.rev).requestedBlocker == hold)
+        try await r.store.writer.write { [store = r.store, now = r.now] db in
+            _ = try store.engineSetStatus(db: db, itemId: i.id, to: .inProgress, now: now)
+        }
+        switch meanwhile {
+        case "the doctor passes": try r.store.releaseDoctorHeldAgents(now: r.now)
+        case "the owner writes": try r.world.dm(r.company, r.rev, "go on")
+        case "the owner wakes it": try r.store.setPaused(agentId: r.rev.id, false, now: r.now)
+        default: break
+        }
+        _ = try r.world.router.sendDM(companyId: r.company.id, from: .agent(r.mgr.id), to: "rev", text: "fyi", now: r.now)
+        try await r.cycle()
+        let rev = try r.world.agent(r.rev)
+        #expect(try r.world.turns(r.rev).count == (meanwhile == "nothing" ? 0 : 1))
+        #expect(rev.blocker == (meanwhile == "nothing" ? hold : nil)); #expect(rev.requestedBlocker == nil)
+    }
+
     @Test func pausedReviewerReviewsRerouteAfterADay() async throws {
         let r = try R()
         let i = try await r.verified()

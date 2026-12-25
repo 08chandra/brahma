@@ -81,8 +81,9 @@ session was not marked, and only the lab needs clearing.
 - **Taking an item in the middle of a turn.** A Sandboxed agent cannot reach a new item's worktree in the turn in which it takes
   the item. It was not told, and could stop and ask you for access. Now it is told how to end that turn, so that its next one
   starts by itself and can work there.
-- **Agents that went on waiting.** An agent could wait for ever for an item that was done, or for a decision you had made. Now it
-  goes on, and a direct message from you also wakes an agent that waits for a teammate or an item.
+- **Agents that went on waiting.** An agent could wait for ever for an item that was done or had come back to it, or for a decision
+  that was made. Now it goes on. A direct message from you also wakes one that waits for a teammate or an item, unless Brahma
+  itself had taken its work back.
 
 ## Known limits
 

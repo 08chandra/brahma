@@ -17,6 +17,10 @@ extension Store {
                 let since: Double? = paused ? try Store.activeNow(db: db, companyId: current.companyId) : nil
                 _ = try Agent.filter(key: agentId).updateAll(db, Column("pausedActive").set(to: since))
             }
+            // Waking ends every wait, also one put aside for a review turn.
+            if !paused, current.state != .running {
+                _ = try Agent.filter(key: agentId).updateAll(db, Column("requestedBlocker").set(to: nil))
+            }
             if paused {
                 if current.state == .ready || current.state == .blocked {
                     return try Store.transition(db: db, agentId: agentId, to: .sleeping, now: now)
