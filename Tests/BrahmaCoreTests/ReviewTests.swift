@@ -769,6 +769,17 @@ import GRDB
         #expect(r.world.fake.requests.last { $0.agent.name == "eng-1" }?.prompt.contains("add a test") == true)
     }
 
+    /// Its author waits for the reviewer, who approves; once it is merged the author goes on.
+    @Test func theAuthorWhoWaitsForTheReviewerGoesOnWhenItIsMerged() async throws {
+        let r = try R()
+        let i = try await r.verified()
+        try r.store.transition(agentId: r.eng.id, to: .blocked, blocker: .agent(r.rev.id), now: r.now)
+        _ = try r.review(r.rev, i, .approve)
+        #expect(try await r.drive(i).status == .done)
+        try await r.cycle()
+        #expect(r.world.fake.requests.last { $0.agent.name == "eng-1" }?.prompt.contains("\(i.key) is merged; you no longer wait for its review.") == true)
+    }
+
     /// The doctor holds a reviewer, a review wakes it and goes away before its turn: it is held again and no turn starts, unless the
     /// hold ended meanwhile.
     @Test(arguments: ["nothing", "the doctor passes", "the owner writes", "the owner wakes it"])

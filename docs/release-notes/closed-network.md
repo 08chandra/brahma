@@ -86,6 +86,8 @@ session was not marked, and only the lab needs clearing.
   itself had taken its work back.
 - **A new item after a turn that was stuck.** An agent that had ended its last turn with BLOCKED or NEEDS_CONTEXT did not start on
   an item it was given afterwards, and `brahma wake` did not help. Now both lead to a turn.
+- **A verdict is an answer.** An agent that waited for the reviewer of its item went on waiting after the item was merged or sent
+  back. Now it goes on.
 
 ## Known limits
 

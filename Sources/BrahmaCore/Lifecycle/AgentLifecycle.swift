@@ -166,9 +166,11 @@ extension Store {
             """, arguments: [agentId]) != nil
     }
 
-    /// Blocked agents whose wait is over: the item is done, gone, or came back to the agent itself (its assignee or holder, with
-    /// the notice of it unread), or the ask it named is decided or gone.
-    private static func endedWaits(_ db: Database) throws -> [Agent] {
+    /// What ended a wait: its item is done, or what the agent is told (nil: an unread notice says it).
+    private enum WaitEnd { case done(WorkItem), told(String?) }
+
+    /// Blocked agents whose wait is over. The SQL finds who may be one of them, `waitEnd` decides.
+    private func endedWaits(_ db: Database) throws -> [(agent: Agent, end: WaitEnd)] {
         try Agent.fetchAll(db, sql: """
             SELECT agent.* FROM agent
             LEFT JOIN workItem ON workItem.id = json_extract(agent.blocker, '$.workItem.id')
@@ -176,43 +178,60 @@ extension Store {
             WHERE agent.state = 'blocked' AND (
                 json_extract(agent.blocker, '$.owner.askId') IS NOT NULL
                     AND (ask.id IS NULL OR ask.status NOT IN ('pendingInternal', 'pendingOwner'))
-                OR json_extract(agent.blocker, '$.workItem.id') IS NOT NULL AND (workItem.id IS NULL OR workItem.status = 'done'
-                    OR workItem.status = 'inProgress'
-                        AND agent.id IN (workItem.ownerId, (SELECT agentId FROM workLease WHERE itemId = workItem.id))
-                        AND EXISTS(SELECT 1 FROM workNotice JOIN workItemEvent ON workItemEvent.id = workNotice.eventId
-                                   WHERE workNotice.agentId = agent.id AND workNotice.deliveredTurnId IS NULL AND workNotice.wakes = 1
-                                   AND workItemEvent.itemId = workItem.id)))
-            """)
+                OR json_extract(agent.blocker, '$.workItem.id') IS NOT NULL AND (workItem.id IS NULL OR workItem.status = 'done')
+                OR COALESCE(json_extract(agent.blocker, '$.workItem.id'), json_extract(agent.blocker, '$.agent._0')) IS NOT NULL
+                    AND EXISTS(SELECT 1 FROM workNotice WHERE agentId = agent.id AND deliveredTurnId IS NULL))
+            """).compactMap { agent in try waitEnd(db, agent).map { (agent, $0) } }
     }
+
+    private func waitEnd(_ db: Database, _ agent: Agent) throws -> WaitEnd? {
+        switch agent.blocker {
+        case .workItem(let id, let key)?:
+            guard let item = try WorkItem.fetchOne(db, key: id) else { return .told("\(key) no longer exists; you no longer wait for it.") }
+            if item.status == .done { return .done(item) }
+        case .owner(_, let askId?)?:
+            guard let ask = try Ask.fetchOne(db, key: askId) else { return .told("The ask you waited for no longer exists.") }
+            return ask.status.isPending ? nil : .told("\(ask.ref) is \(ask.status.rawValue); you no longer wait for it.")
+        case .agent(let id)?:
+            guard try !Store.engineHolds(db: db, agent.blocker, of: agent) else { return nil }
+            // The verdict it may have waited for: an item of its own that this teammate reviewed is merged.
+            if let key = try String.fetchOne(db, sql: """
+                SELECT workItem.key \(Store.unreadNews) AND workItemEvent.kind = 'merged' AND workItem.status = 'done'
+                AND workItem.ownerId = workNotice.agentId AND workItem.reviewerId = ? ORDER BY workNotice.id DESC LIMIT 1
+                """, arguments: [agent.id, id]) {
+                return .told("\(key) is merged; you no longer wait for its review.")
+            }
+        default: return nil
+        }
+        // Work of its own came back to it, whoever it waits for: nobody else goes on with that.
+        return try Int.fetchOne(db, sql: """
+            SELECT 1 \(Store.unreadNews) AND workNotice.wakes = 1 AND workItemEvent.kind <> 'commented' AND workItem.status = 'inProgress'
+            AND workNotice.agentId IN (workItem.ownerId, (SELECT agentId FROM workLease WHERE itemId = workItem.id)) LIMIT 1
+            """, arguments: [agent.id]) == nil ? nil : .told(nil)
+    }
+
+    /// The notices no turn has shown an agent, with their events and items.
+    private static let unreadNews = """
+        FROM workNotice JOIN workItemEvent ON workItemEvent.id = workNotice.eventId JOIN workItem ON workItem.id = workItemEvent.itemId
+        WHERE workNotice.agentId = ? AND workNotice.deliveredTurnId IS NULL
+        """
 
     /// The tick's pass over them. What ends a wait wakes only who is blocked at that moment: an agent in a turn becomes blocked
     /// after it (its own `set_blocked`, or the blocker a review turn puts back, `wakeBlockedReviewer`), and a notice wakes nobody
-    /// who is blocked.
+    /// who is blocked. Each notice ends one wait: the next turn has read it.
     func sweepEndedWaits(now: Date = Store.now()) throws {
-        guard try !writer.read({ try Store.endedWaits($0) }).isEmpty else { return }
+        guard try !writer.read({ try endedWaits($0) }).isEmpty else { return }
         try writer.write { db in
             var done = Set<String>()
-            for agent in try Store.endedWaits(db) {
-                var text: String?
-                switch agent.blocker {
-                case .workItem(let id, let key)?:
-                    if done.contains(id) { continue }
-                    let item = try WorkItem.fetchOne(db, key: id)
-                    if let item, item.status == .done {
-                        done.insert(id)
-                        try wakeItemWaiters(db: db, item: item, now: now)
-                        continue
-                    }
-                    if item == nil { text = "\(key) no longer exists; you no longer wait for it." }
-                case .owner(_, let askId?)?:
-                    let ask = try Ask.fetchOne(db, key: askId)
-                    text = ask.map { "\($0.ref) is \($0.status.rawValue); you no longer wait for it." }
-                        ?? "The ask you waited for no longer exists."
-                default: continue
+            for (agent, end) in try endedWaits(db) {
+                switch end {
+                case .done(let item):
+                    if done.insert(item.id).inserted { try wakeItemWaiters(db: db, item: item, now: now) }
+                case .told(let text):
+                    try Store.transition(db: db, agentId: agent.id, to: agent.paused ? .sleeping : .ready, now: now)
+                    guard let text else { continue }
+                    try MessageRouter(store: self).sendDM(db: db, companyId: agent.companyId, from: .system, to: agent.name, text: text, now: now)
                 }
-                try Store.transition(db: db, agentId: agent.id, to: agent.paused ? .sleeping : .ready, now: now)
-                guard let text else { continue }
-                try MessageRouter(store: self).sendDM(db: db, companyId: agent.companyId, from: .system, to: agent.name, text: text, now: now)
             }
         }
     }

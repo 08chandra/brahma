@@ -277,6 +277,46 @@ import GRDB
         #expect(try w.state(w.eng) == .blocked)
     }
 
+    /// The author of an item waits for its reviewer: merged or sent back, that wait is over, blocked before the verdict or only after
+    /// (its turn still ran). Not before the merge, not again once a turn has read of it, not for anyone else, and no hold of the watchdog's.
+    @Test(arguments: [true, false], [true, false]) func aVerdictEndsTheWaitForTheReviewer(approved: Bool, blockedBefore: Bool) throws {
+        let w = try W()
+        let mine = try w.item("mine", owner: w.eng, reviewer: w.rev)
+        func wait(_ a: Agent) throws { try w.store.transition(agentId: a.id, to: .blocked, blocker: .agent(w.rev.id)) }
+        func move(_ to: WorkItemStatus, _ event: WorkEventKind = .statusChanged) throws {
+            try w.store.writer.write { db in _ = try w.store.engineSetStatus(db: db, itemId: mine.id, to: to, event: event, now: w.now) }
+        }
+        try move(.inReview)
+        try wait(w.mgr)
+        if blockedBefore { try wait(w.eng) }
+        if approved {
+            try w.record(mine, .reviewApproved, actor: w.rev.id)
+            try w.store.sweepEndedWaits(now: w.now)
+            #expect(try w.state(w.eng) == (blockedBefore ? .blocked : .sleeping), "not merged yet")
+            try move(.done, .merged)
+        } else {
+            try move(.inProgress)
+            try w.record(mine, .changesRequested, actor: w.rev.id)
+        }
+        if !blockedBefore { try wait(w.eng) }
+        try w.store.sweepEndedWaits(now: w.now)
+        #expect(try w.state(w.eng) == .ready); #expect(try w.pending(w.eng), "it has something to act on")
+        #expect(try w.store.pendingInbox(agentId: w.eng.id).map(\.1.text) == (approved ? ["ACME-1 is merged; you no longer wait for its review."] : []))
+        #expect(try w.state(w.mgr) == .blocked)
+        // Read: from now on it waits for the same teammate for another reason.
+        try w.store.markNoticesDelivered(ids: try w.notices(w.eng).compactMap(\.notice.id), turnId: "t")
+        try wait(w.eng)
+        try w.store.sweepEndedWaits(now: w.now)
+        #expect(try w.state(w.eng) == .blocked)
+        // The watchdog's hold is no wait for a verdict.
+        try w.record(mine, approved ? .merged : .changesRequested)
+        try w.store.writer.write { db in
+            try w.store.alert(db: db, companyId: w.company.id, agentId: w.rev.id, text: Watchdog.alertStart("eng-1") + "loop.", now: w.now)
+        }
+        try w.store.sweepEndedWaits(now: w.now)
+        #expect(try w.state(w.eng) == .blocked)
+    }
+
     @Test func doneWakesAgentsBlockedOnItem() throws {
         let w = try W()
         let dep = try w.item("dep", owner: w.eng2)
