@@ -167,9 +167,9 @@ extension Store {
     }
 
     /// An open item of the agent's own that `itemId` waits on, directly or through others, and that waits on nothing itself: whoever
-    /// waits for `itemId` waits for the agent.
-    static func ownItemBelow(db: Database, itemId: String, agentId: String) throws -> WorkItem? {
-        try WorkItem.fetchOne(db, sql: """
+    /// waits for `itemId` waits for the agent. Not a container: others work on what is below it.
+    func ownItemBelow(_ db: Database, itemId: String, agentId: String) throws -> WorkItem? {
+        try WorkItem.fetchAll(db, sql: """
             WITH RECURSIVE below(id) AS (
                 SELECT dependsOnId FROM workItemDependency WHERE itemId = ?
                 UNION SELECT d.dependsOnId FROM workItemDependency d JOIN below ON d.itemId = below.id)
@@ -177,13 +177,16 @@ extension Store {
             AND ? IN (ownerId, (SELECT agentId FROM workLease WHERE workLease.itemId = workItem.id))
             AND NOT EXISTS(SELECT 1 FROM workItemDependency d JOIN workItem dep ON dep.id = d.dependsOnId
                            WHERE d.itemId = workItem.id AND dep.status <> 'done')
-            ORDER BY number LIMIT 1
-            """, arguments: [itemId, agentId])
+            ORDER BY number
+            """, arguments: [itemId, agentId]).first { item in
+                let pack = try Company.fetchOne(db, key: item.companyId).flatMap { catalog.pack($0.packId) }
+                return pack?.itemType(item.type.rawValue)?.container != true
+            }
     }
 
     /// Refuses the wait for an item that waits on one of the agent's own, which it holds or could take now: a circle.
     func refuseWaitForItself(_ db: Database, item: WorkItem, agentId: String, now: Date = Store.now()) throws {
-        guard let own = try Self.ownItemBelow(db: db, itemId: item.id, agentId: agentId) else { return }
+        guard let own = try ownItemBelow(db, itemId: item.id, agentId: agentId) else { return }
         let active = try Self.activeNow(db: db, companyId: item.companyId)
         guard try own.status == .inProgress || claimRefusal(db, item: own, agentId: agentId, active: active, now: now) == nil else { return }
         throw WorkError.conflict("\(item.key) waits on \(own.key), which is yours: nobody but you takes that on. Go on with \(own.key), name "

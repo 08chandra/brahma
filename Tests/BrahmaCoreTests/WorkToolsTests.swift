@@ -322,6 +322,13 @@ import GRDB
         _ = try t.call(t.eng2, "set_blocked", ["on": .string(mine.key), "reason": .string("r")])
         try t.store.writer.write { db in _ = try t.store.engineSetStatus(db: db, itemId: mine.id, to: .inReview, now: Store.now()) }
         _ = try t.call(t.eng, "set_blocked", wait)
+        // Others work on what is below a lead's story: the lead may wait for what depends on it.
+        try t.create(t.mgr, ["type": .string("story"), "owner": .string("@mgr"), "status": .string("ready")])
+        let story = try #require(try t.store.workItems(companyId: t.company.id).max { $0.number < $1.number })
+        try t.create(t.mgr, ["parent": .string(story.key), "owner": .string("@eng-2")])
+        try t.store.addDependency(itemId: top.id, dependsOn: story.id, by: .owner)
+        try t.store.writer.write { db in _ = try t.store.engineSetStatus(db: db, itemId: story.id, to: .inProgress, now: Store.now()) }
+        _ = try t.call(t.mgr, "set_blocked", wait)
     }
 
     @Test func listWorkReadyScopeIsDispatchOrdered() throws {
