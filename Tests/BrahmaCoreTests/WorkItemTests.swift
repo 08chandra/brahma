@@ -317,6 +317,42 @@ import GRDB
         #expect(try w.state(w.eng) == .blocked)
     }
 
+    /// The last item that an agent's own one waited on is done while the agent waits for a teammate or an item: it goes on with its own,
+    /// as soon as it can be taken. Not while a limit or the owner holds it.
+    @Test func anItemThatBecomesFreeWakesItsAssignee() throws {
+        let w = try W()
+        func check(_ path: String) -> CheckSpec { CheckSpec(command: "true", paths: [path]) }
+        let first = try w.item("first"), second = try w.item("second"), other = try w.item("other", owner: w.eng2)
+        let busy = try w.item("busy", owner: w.eng2, status: .ready, check: check("src"))
+        let mine = try w.item("mine", owner: w.eng, status: .ready, check: check("src/a"))
+        for dep in [first, second] { try w.store.addDependency(itemId: mine.id, dependsOn: dep.id, by: .owner) }
+        _ = try w.store.claimLease(itemId: busy.id, agentId: w.eng2.id, now: w.now)
+        func done(_ i: WorkItem) throws {
+            try w.store.writer.write { db in _ = try w.store.engineSetStatus(db: db, itemId: i.id, to: .done, now: w.now) }
+            try w.store.sweepEndedWaits(now: w.now)
+        }
+        func wait(_ blocker: Blocker) throws {
+            var a = try w.agent(w.eng); a.state = .blocked; a.blocker = blocker; try w.store.save(a)
+            try w.store.sweepEndedWaits(now: w.now)
+        }
+        try wait(.workItem(id: other.id, key: other.key))
+        try done(first)
+        #expect(try w.state(w.eng) == .blocked, "it waits on the second one too")
+        try done(second)
+        #expect(try w.state(w.eng) == .blocked, "an item in progress has its paths")
+        try done(busy)
+        #expect(try w.state(w.eng) == .ready); #expect(try w.pending(w.eng))
+        try wait(.owner(reason: "a question"))
+        #expect(try w.state(w.eng) == .blocked)
+        try wait(.turnBudget(until: w.now + 60))
+        #expect(try w.state(w.eng) == .blocked)
+        try wait(.agent(w.mgr.id))
+        #expect(try w.state(w.eng) == .ready)
+        try w.settle(w.eng)
+        try wait(.agent(w.mgr.id))
+        #expect(try w.state(w.eng) == .blocked, "it has read of it and waits all the same")
+    }
+
     @Test func doneWakesAgentsBlockedOnItem() throws {
         let w = try W()
         let dep = try w.item("dep", owner: w.eng2)

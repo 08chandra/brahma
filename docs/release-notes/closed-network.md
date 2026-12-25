@@ -88,6 +88,8 @@ session was not marked, and only the lab needs clearing.
   an item it was given afterwards, and `brahma wake` did not help. Now both lead to a turn.
 - **A verdict is an answer.** An agent that waited for the reviewer of its item went on waiting after the item was merged or sent
   back. Now it goes on.
+- **An item that became free while its agent waited.** Nobody took it, and others could wait for it in a circle. Now the agent goes
+  on with it, and it is refused to wait for an item that waits on one of its own.
 
 ## Known limits
 

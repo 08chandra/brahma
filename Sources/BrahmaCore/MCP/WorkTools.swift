@@ -702,7 +702,7 @@ extension CompanyTools {
             throw ToolError(message: "no such work item or agent: \(engine: key)")
         }
         guard found.status != .done else { throw ToolError(message: "\(engine: found.key) is already done") }
-        try store.writer.write { [agentId] db in
+        try store.writer.write { [store, agentId] db in
             guard let current = try WorkItem.fetchOne(db, key: found.id), current.status != .done else {
                 throw ToolError(message: "\(engine: found.key) is already done")
             }
@@ -713,6 +713,7 @@ extension CompanyTools {
             if mine, current.status != .inReview, below == 0 {
                 throw ToolError(message: "that item is yours: nobody but you takes it on. Go on with it, name who or what it waits for, or end your turn.")
             }
+            try store.refuseWaitForItself(db, item: current, agentId: agentId)
             guard var me = try Agent.fetchOne(db, key: agentId) else { throw StoreError.notFound }
             me.requestedBlocker = .workItem(id: found.id, key: found.key)
             try me.update(db, columns: ["requestedBlocker"])

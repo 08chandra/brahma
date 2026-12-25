@@ -299,6 +299,31 @@ import GRDB
         #expect(try t.store.agent(id: t.eng.id)?.requestedBlocker == .workItem(id: i.id, key: "ACME-1"))
     }
 
+    /// An agent does not wait for an item that waits, through others, on one of its own that it could take now: it would wait for itself.
+    @Test func nobodyWaitsForThemselvesThroughOtherItems() throws {
+        let t = try T()
+        func item(_ path: String, _ owner: Agent, dependsOn: String? = nil) throws -> WorkItem {
+            try t.create(t.mgr, ["status": .string("ready"), "owner": .string("@\(owner.name)"),
+                                 "check": .object(["command": .string("true"), "paths": .array([.string(path)])])])
+            let made = try #require(try t.store.workItems(companyId: t.company.id).max { $0.number < $1.number })
+            if let dependsOn { try t.store.addDependency(itemId: made.id, dependsOn: try t.item(dependsOn).id, by: .owner) }
+            return made
+        }
+        let base = try item("a", t.eng2)
+        let mine = try item("b", t.eng, dependsOn: base.key)
+        let middle = try item("c", t.eng2, dependsOn: mine.key), top = try item("d", t.eng2, dependsOn: middle.key)
+        let wait: [String: JSONValue] = ["on": .string(top.key), "reason": .string("r")]
+        _ = try t.call(t.eng, "set_blocked", wait)
+        #expect(try t.store.agent(id: t.eng.id)?.requestedBlocker == .workItem(id: top.id, key: top.key), "its own waits on a teammate's")
+        try t.store.writer.write { db in _ = try t.store.engineSetStatus(db: db, itemId: base.id, to: .done, now: Store.now()) }
+        #expect(try t.error(t.eng, "set_blocked", wait).hasPrefix("\(top.key) waits on \(mine.key), which is yours"))
+        _ = try t.store.claimLease(itemId: mine.id, agentId: t.eng.id, now: Store.now())
+        #expect(try t.error(t.eng, "set_blocked", wait).hasPrefix("\(top.key) waits on \(mine.key), which is yours"))
+        _ = try t.call(t.eng2, "set_blocked", ["on": .string(mine.key), "reason": .string("r")])
+        try t.store.writer.write { db in _ = try t.store.engineSetStatus(db: db, itemId: mine.id, to: .inReview, now: Store.now()) }
+        _ = try t.call(t.eng, "set_blocked", wait)
+    }
+
     @Test func listWorkReadyScopeIsDispatchOrdered() throws {
         let t = try T()
         try t.create(t.mgr, ["title": .string("low"), "priority": .number(3), "status": .string("ready")])

@@ -166,6 +166,30 @@ extension Store {
         return try pathRefusal(db, item: item)
     }
 
+    /// An open item of the agent's own that `itemId` waits on, directly or through others, and that waits on nothing itself: whoever
+    /// waits for `itemId` waits for the agent.
+    static func ownItemBelow(db: Database, itemId: String, agentId: String) throws -> WorkItem? {
+        try WorkItem.fetchOne(db, sql: """
+            WITH RECURSIVE below(id) AS (
+                SELECT dependsOnId FROM workItemDependency WHERE itemId = ?
+                UNION SELECT d.dependsOnId FROM workItemDependency d JOIN below ON d.itemId = below.id)
+            SELECT * FROM workItem WHERE id IN (SELECT id FROM below) AND status NOT IN ('done', 'inReview')
+            AND ? IN (ownerId, (SELECT agentId FROM workLease WHERE workLease.itemId = workItem.id))
+            AND NOT EXISTS(SELECT 1 FROM workItemDependency d JOIN workItem dep ON dep.id = d.dependsOnId
+                           WHERE d.itemId = workItem.id AND dep.status <> 'done')
+            ORDER BY number LIMIT 1
+            """, arguments: [itemId, agentId])
+    }
+
+    /// Refuses the wait for an item that waits on one of the agent's own, which it holds or could take now: a circle.
+    func refuseWaitForItself(_ db: Database, item: WorkItem, agentId: String, now: Date = Store.now()) throws {
+        guard let own = try Self.ownItemBelow(db: db, itemId: item.id, agentId: agentId) else { return }
+        let active = try Self.activeNow(db: db, companyId: item.companyId)
+        guard try own.status == .inProgress || claimRefusal(db, item: own, agentId: agentId, active: active, now: now) == nil else { return }
+        throw WorkError.conflict("\(item.key) waits on \(own.key), which is yours: nobody but you takes that on. Go on with \(own.key), name "
+                                 + "who or what it waits for, or end your turn.")
+    }
+
     /// The path-overlap guard and the hot-path rule against the company's items in progress or in review.
     func pathRefusal(_ db: Database, item: WorkItem) throws -> String? {
         let others = try WorkItem.filter(Column("companyId") == item.companyId && Column("id") != item.id

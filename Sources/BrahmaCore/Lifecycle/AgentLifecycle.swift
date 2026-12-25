@@ -170,7 +170,7 @@ extension Store {
     private enum WaitEnd { case done(WorkItem), told(String?) }
 
     /// Blocked agents whose wait is over. The SQL finds who may be one of them, `waitEnd` decides.
-    private func endedWaits(_ db: Database) throws -> [(agent: Agent, end: WaitEnd)] {
+    private func endedWaits(_ db: Database, now: Date) throws -> [(agent: Agent, end: WaitEnd)] {
         try Agent.fetchAll(db, sql: """
             SELECT agent.* FROM agent
             LEFT JOIN workItem ON workItem.id = json_extract(agent.blocker, '$.workItem.id')
@@ -181,10 +181,10 @@ extension Store {
                 OR json_extract(agent.blocker, '$.workItem.id') IS NOT NULL AND (workItem.id IS NULL OR workItem.status = 'done')
                 OR COALESCE(json_extract(agent.blocker, '$.workItem.id'), json_extract(agent.blocker, '$.agent._0')) IS NOT NULL
                     AND EXISTS(SELECT 1 FROM workNotice WHERE agentId = agent.id AND deliveredTurnId IS NULL))
-            """).compactMap { agent in try waitEnd(db, agent).map { (agent, $0) } }
+            """).compactMap { agent in try waitEnd(db, agent, now: now).map { (agent, $0) } }
     }
 
-    private func waitEnd(_ db: Database, _ agent: Agent) throws -> WaitEnd? {
+    private func waitEnd(_ db: Database, _ agent: Agent, now: Date) throws -> WaitEnd? {
         switch agent.blocker {
         case .workItem(let id, let key)?:
             guard let item = try WorkItem.fetchOne(db, key: id) else { return .told("\(key) no longer exists; you no longer wait for it.") }
@@ -203,11 +203,19 @@ extension Store {
             }
         default: return nil
         }
-        // Work of its own came back to it, whoever it waits for: nobody else goes on with that.
-        return try Int.fetchOne(db, sql: """
-            SELECT 1 \(Store.unreadNews) AND workNotice.wakes = 1 AND workItemEvent.kind <> 'commented' AND workItem.status = 'inProgress'
-            AND workNotice.agentId IN (workItem.ownerId, (SELECT agentId FROM workLease WHERE itemId = workItem.id)) LIMIT 1
-            """, arguments: [agent.id]) == nil ? nil : .told(nil)
+        // Work of its own came to it, whoever it waits for, and nobody else goes on with that: an item came back, or the last item that
+        // one waited on is done and it can be taken now.
+        let active = try Store.activeNow(db: db, companyId: agent.companyId)
+        let its = try WorkItem.fetchAll(db, sql: """
+            SELECT DISTINCT workItem.* \(Store.unreadNews) AND workNotice.wakes = 1 AND (
+                workItem.status = 'inProgress' AND workItemEvent.kind <> 'commented'
+                    AND workNotice.agentId IN (workItem.ownerId, (SELECT agentId FROM workLease WHERE itemId = workItem.id))
+                OR workItem.status = 'ready' AND workItemEvent.kind = 'dependencyDone' AND workItem.ownerId = workNotice.agentId)
+            """, arguments: [agent.id])
+        let goesOn = try its.contains {
+            try $0.status == .inProgress || claimRefusal(db, item: $0, agentId: agent.id, active: active, now: now) == nil
+        }
+        return goesOn ? .told(nil) : nil
     }
 
     /// The notices no turn has shown an agent, with their events and items.
@@ -220,10 +228,10 @@ extension Store {
     /// after it (its own `set_blocked`, or the blocker a review turn puts back, `wakeBlockedReviewer`), and a notice wakes nobody
     /// who is blocked. Each notice ends one wait: the next turn has read it.
     func sweepEndedWaits(now: Date = Store.now()) throws {
-        guard try !writer.read({ try endedWaits($0) }).isEmpty else { return }
+        guard try !writer.read({ try endedWaits($0, now: now) }).isEmpty else { return }
         try writer.write { db in
             var done = Set<String>()
-            for (agent, end) in try endedWaits(db) {
+            for (agent, end) in try endedWaits(db, now: now) {
                 switch end {
                 case .done(let item):
                     if done.insert(item.id).inserted { try wakeItemWaiters(db: db, item: item, now: now) }
