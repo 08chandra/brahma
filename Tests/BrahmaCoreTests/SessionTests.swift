@@ -359,6 +359,7 @@ import GRDB
     @Test func leaseHolderKeepsWorkingUnlessBlocked() async throws {
         let s = try S()
         let i = try s.item(); try s.claim(i)
+        s.world.clock.advance(60)   // the claim took the real time: the turns end after it
         s.world.fake.script("eng-1", .init(text: "made progress\nSTATUS: DONE_WITH_CONCERNS"))
         try s.dm(s.eng); try await s.cycle()
         #expect(try s.fresh(s.eng).state == .ready, "it holds an in-progress item and did not say it is stuck")

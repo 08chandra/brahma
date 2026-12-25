@@ -73,7 +73,7 @@ import BrahmaSafety
         // What the reply promises: the agent has work after a turn that ends as it says, and none after one of the two it warns of.
         for (said, goesOn) in [("DONE", true), ("BLOCKED", false), ("NEEDS_CONTEXT", false)] where running {
             try l.store.writer.write { db in
-                try db.execute(sql: "UPDATE turn SET outcome = 'succeeded', endedAt = ?, reportedStatus = ? WHERE id = 't1'", arguments: [l.now, said])
+                try db.execute(sql: "UPDATE turn SET outcome = 'succeeded', endedAt = ?, reportedStatus = ? WHERE id = 't1'", arguments: [Store.now(), said])
             }
             #expect(try l.store.hasActionableWork(agentId: l.eng.id) == goesOn, "\(said)")
         }
@@ -464,6 +464,45 @@ import BrahmaSafety
         try await l.world.cycle()
         let request = try #require(l.world.fake.requests.first { $0.agent.id == urgent.agentId })
         #expect(request.workingDirectory == l.ws.worktreePath(key: a.key).path)
+    }
+
+    /// An agent whose last turn said BLOCKED is given an item afterwards: it works on it. Stuck on that one too, it rests, until the
+    /// owner wakes it, the item it waits for is done, or its ask is decided: each of them is a turn.
+    @Test(arguments: ["the owner's wake", "a done item", "a decision"])
+    func aStuckTurnIsNoWordOnALaterItem(_ then: String) async throws {
+        let l = try L()
+        for a in [l.eng2, l.rev] { try l.store.setPaused(agentId: a.id, true) }
+        l.world.fake.script("eng-1", .init(text: "STATUS: BLOCKED"), .init(text: "STATUS: NEEDS_CONTEXT"))
+        try l.world.dm(l.company, l.eng)
+        try await l.world.cycle()
+        #expect(try l.world.agent(l.eng).state == .sleeping)
+        func later() async throws { l.world.clock.advance(60); try await l.world.cycle() }
+        let i = try l.item()
+        try await later(); try await later()
+        #expect(try l.store.lease(agentId: l.eng.id)?.itemId == i.id)
+        #expect(try l.world.turns(l.eng).count == 2)
+        #expect(l.world.fake.requests.last?.workingDirectory == l.ws.worktreePath(key: i.key).path)
+        try await later(); try await later()
+        #expect(try l.world.turns(l.eng).count == 2, "it said that it is stuck on this one")
+        let told: String
+        switch then {
+        case "a done item":
+            let other = try l.item("other", status: .backlog)
+            try l.store.transition(agentId: l.eng.id, to: .blocked, blocker: .workItem(id: other.id, key: other.key), now: l.now)
+            try l.engineSet(other, .done)
+            told = "\(other.key) is done"
+        case "a decision":
+            let ask = try l.store.propose(companyId: l.company.id, by: .agent(l.eng.id), kind: .prd, title: "PRD", summary: "why", now: l.now)
+            try l.store.transition(agentId: l.eng.id, to: .blocked, blocker: .owner(reason: "PRD", askId: ask.id), now: l.now)
+            _ = try l.store.ownerDecide(askId: ask.id, approve: true, now: l.now, owner: .test)
+            told = "\(ask.ref) approved by the owner"
+        default:
+            try l.store.setPaused(agentId: l.eng.id, false, now: l.now)
+            told = "The owner woke you. You hold \(i.key)"
+        }
+        try await later()
+        #expect(try l.world.turns(l.eng).count == 3)
+        #expect(l.world.fake.requests.last?.prompt.contains(told) == true)
     }
 
     @Test func dispatchRespectsTeamAndDependencies() async throws {

@@ -793,7 +793,7 @@ extension Store {
     }
 
     /// Whether the agent has something to act on: a waking inbox item, a pending review, a waking notice that is due, or a
-    /// lease on an `inProgress` item whose last turn did not report `BLOCKED` or `NEEDS_CONTEXT` (the work goes on). Non-waking
+    /// lease on an `inProgress` item, unless its last turn reported `BLOCKED` or `NEEDS_CONTEXT` on it (the work goes on). Non-waking
     /// notices and debounced notices that are not yet due do not count.
     static func hasPendingWork(db: Database, agentId: String) throws -> Bool {
         if try hasPendingReview(db: db, agentId: agentId) { return true }
@@ -811,17 +811,18 @@ extension Store {
         return try holdsActionableLease(db: db, agentId: agentId)
     }
 
-    /// The agent holds an `inProgress` item and has not said it is stuck: it keeps working (the watchdog bounds a loop).
+    /// The agent holds an `inProgress` item and has not said it is stuck: it keeps working (the watchdog bounds a loop). What its
+    /// last turn said is no word on an item it was given after that turn.
     static func holdsActionableLease(db: Database, agentId: String) throws -> Bool {
-        guard try Int.fetchOne(db, sql: """
-            SELECT COUNT(*) FROM workLease JOIN workItem ON workItem.id = workLease.itemId
+        guard let leased = try Date.fetchOne(db, sql: """
+            SELECT MAX(workLease.acquiredAt) FROM workLease JOIN workItem ON workItem.id = workLease.itemId
             WHERE workLease.agentId = ? AND workItem.status = 'inProgress'
-            """, arguments: [agentId]) ?? 0 > 0 else { return false }
-        let last = try String.fetchOne(db, sql: """
-            SELECT reportedStatus FROM turn WHERE agentId = ? AND outcome <> 'inProgress' AND kind IN ('work', 'plan', 'notice')
+            """, arguments: [agentId]) else { return false }
+        guard let last = try Turn.fetchOne(db, sql: """
+            SELECT * FROM turn WHERE agentId = ? AND outcome <> 'inProgress' AND kind IN ('work', 'plan', 'notice')
             ORDER BY startedAt DESC, rowid DESC LIMIT 1
-            """, arguments: [agentId])
-        return !TurnStatus.isBlocked(last)
+            """, arguments: [agentId]), TurnStatus.isBlocked(last.reportedStatus), let ended = last.endedAt else { return true }
+        return leased > ended
     }
 
     /// Whether launching a turn for this agent would have anything to do (the engine skips an empty turn).

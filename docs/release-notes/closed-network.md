@@ -84,6 +84,8 @@ session was not marked, and only the lab needs clearing.
 - **Agents that went on waiting.** An agent could wait for ever for an item that was done or had come back to it, or for a decision
   that was made. Now it goes on. A direct message from you also wakes one that waits for a teammate or an item, unless Brahma
   itself had taken its work back.
+- **A new item after a turn that was stuck.** An agent that had ended its last turn with BLOCKED or NEEDS_CONTEXT did not start on
+  an item it was given afterwards, and `brahma wake` did not help. Now both lead to a turn.
 
 ## Known limits
 
