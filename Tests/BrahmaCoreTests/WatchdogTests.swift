@@ -322,6 +322,29 @@ import GRDB
         #expect(eng.state == .blocked); #expect(eng.blocker == .agent(t.mgr.id))
     }
 
+    /// The check that fails for the last time while its holder waits, for this very item or for a limit: the item goes back and the holder
+    /// waits for the one who was told. A hold of the engine's stays.
+    @Test(arguments: ["its own item", "a usage limit", "the doctor"])
+    func theLastFailedCheckOfAHolderWhoWaits(_ what: String) throws {
+        let t = try W()
+        let item = try t.leased(), now = t.w.clock.now
+        let waits: Blocker = switch what {
+        case "its own item": .workItem(id: item.id, key: item.key)
+        case "a usage limit": .usageLimit(until: now.addingTimeInterval(3600))
+        default: .owner(reason: "\(Store.doctorHoldPrefix)r")
+        }
+        try t.store.writer.write { db in
+            if try Agent.fetchOne(db, key: t.eng.id)?.state != .ready { try Store.transition(db: db, agentId: t.eng.id, to: .ready, now: now) }
+            try Store.transition(db: db, agentId: t.eng.id, to: .running, now: now)
+            try Store.transition(db: db, agentId: t.eng.id, to: .blocked, blocker: waits, now: now)
+            for _ in 0..<Watchdog.failedCheckLimit { try t.store.noteFailedCheck(db: db, itemId: item.id, holderId: t.eng.id, now: now) }
+        }
+        #expect(try t.fresh(item).status == .ready); #expect(try t.fresh(item).stopReason == "failed-checks")
+        #expect(try t.store.lease(itemId: item.id) == nil)
+        let eng = try t.agent(t.eng)
+        #expect(eng.state == .blocked); #expect(eng.blocker == (what == "the doctor" ? waits : .agent(t.mgr.id)), "\(what)")
+    }
+
     @Test func inconclusiveChecksDoNotCountTowardLoopGuard() throws {
         let t = try W()
         let item = try t.leased()

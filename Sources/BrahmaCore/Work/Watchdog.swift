@@ -235,7 +235,7 @@ extension Store {
     }
 
     /// Loop guard on checks (after a real failure returned the item): the `failedCheckLimit`-th failed check since the latest
-    /// claim takes the item back like the watchdog. The holder, if not mid-turn, is blocked at once; a running holder ends its
+    /// claim takes the item back like the watchdog. The holder, if not mid-turn, is blocked at once, or waits for this instead; a running holder ends its
     /// turn blocked (through `requestedBlocker`).
     func noteFailedCheck(db: Database, itemId: String, holderId: String?, now: Date) throws {
         try db.execute(sql: "UPDATE workItem SET failedChecksSinceClaim = failedChecksSinceClaim + 1 WHERE id = ?", arguments: [itemId])
@@ -251,6 +251,11 @@ extension Store {
         if holder.state == .running {
             holder.requestedBlocker = blocker
             try holder.update(db, columns: ["requestedBlocker"])
+        } else if holder.state == .blocked {
+            // It waits already, for this very item or for a limit: there is no step from blocked to blocked. A hold of the engine's stays.
+            guard try !Store.engineHolds(db: db, holder.blocker, of: holder) else { return }
+            holder.blocker = blocker
+            try holder.update(db, columns: ["blocker"])
         } else if !holder.paused {
             try Store.transition(db: db, agentId: holder.id, to: .blocked, blocker: blocker, now: now)
         }

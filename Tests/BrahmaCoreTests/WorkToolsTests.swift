@@ -279,9 +279,12 @@ import GRDB
         let t = try T()
         try t.create(t.mgr, ["status": .string("ready"), "check": .object(["command": .string("true"), "paths": .array([.string("a")])])])
         let i = try t.item("ACME-1"), wait: [String: JSONValue] = ["on": .string("ACME-1"), "reason": .string("r")]
+        // Assigned but not started, for example because it waits for another item: that one is what to name.
+        try t.create(t.mgr, ["status": .string("ready"), "owner": .string("@eng-1"), "check": .object(["command": .string("true"), "paths": .array([.string("b")])])])
+        #expect(try t.error(t.eng, "set_blocked", ["on": .string("ACME-2"), "reason": .string("r")]).hasPrefix("that item is yours"))
         _ = try t.store.claimLease(itemId: i.id, agentId: t.eng.id, now: Store.now())
         let refused = try t.error(t.eng, "set_blocked", wait)
-        #expect(refused.hasPrefix("that item is yours and in progress"), "\(refused)")
+        #expect(refused.hasPrefix("that item is yours"), "\(refused)")
         #expect(try t.store.agent(id: t.eng.id)?.requestedBlocker == nil)
         _ = try t.call(t.eng2, "set_blocked", wait)
         #expect(try t.store.agent(id: t.eng2.id)?.requestedBlocker == .workItem(id: i.id, key: "ACME-1"))
