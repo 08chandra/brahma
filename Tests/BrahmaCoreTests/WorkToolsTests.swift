@@ -273,6 +273,23 @@ import GRDB
         #expect(try t.store.agent(id: t.eng2.id)?.requestedBlocker == nil)
     }
 
+    /// An agent cannot wait for the item that it works on itself: nobody else would end that wait. A teammate can, and so can the holder
+    /// once the item is out of its hands, in review.
+    @Test func nobodyWaitsForTheItemTheyWorkOn() throws {
+        let t = try T()
+        try t.create(t.mgr, ["status": .string("ready"), "check": .object(["command": .string("true"), "paths": .array([.string("a")])])])
+        let i = try t.item("ACME-1"), wait: [String: JSONValue] = ["on": .string("ACME-1"), "reason": .string("r")]
+        _ = try t.store.claimLease(itemId: i.id, agentId: t.eng.id, now: Store.now())
+        let refused = try t.error(t.eng, "set_blocked", wait)
+        #expect(refused.hasPrefix("that item is yours and in progress"), "\(refused)")
+        #expect(try t.store.agent(id: t.eng.id)?.requestedBlocker == nil)
+        _ = try t.call(t.eng2, "set_blocked", wait)
+        #expect(try t.store.agent(id: t.eng2.id)?.requestedBlocker == .workItem(id: i.id, key: "ACME-1"))
+        try t.store.writer.write { db in _ = try t.store.engineSetStatus(db: db, itemId: i.id, to: .inReview, now: Store.now()) }
+        _ = try t.call(t.eng, "set_blocked", wait)
+        #expect(try t.store.agent(id: t.eng.id)?.requestedBlocker == .workItem(id: i.id, key: "ACME-1"))
+    }
+
     @Test func listWorkReadyScopeIsDispatchOrdered() throws {
         let t = try T()
         try t.create(t.mgr, ["title": .string("low"), "priority": .number(3), "status": .string("ready")])
