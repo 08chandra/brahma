@@ -355,13 +355,18 @@ extension Store {
     }
 
     /// DMs the requester when the ask reaches a final status (unless the engine filed it). To the requester alone: the note in it
-    /// is the approver's (or the owner's), and a handle in that reaches nobody.
+    /// is the approver's (or the owner's), and a handle in that reaches nobody. It ends the requester's wait for the owner
+    /// (`decisionEnds`), also one that named no ask.
     @discardableResult
     func tellRequester(_ db: Database, _ ask: Ask, text: String, now: Date) throws -> Message? {
         guard ask.requesterId != "system", let requester = try Agent.fetchOne(db, key: ask.requesterId),
               requester.state != .killed else { return nil }
-        return try MessageRouter(store: self).sendDM(db: db, companyId: ask.companyId, from: .system, to: requester.name, text: text, now: now,
-                                                     parseMentions: false)
+        let message = try MessageRouter(store: self).sendDM(db: db, companyId: ask.companyId, from: .system, to: requester.name, text: text,
+                                                            now: now, parseMentions: false)
+        if requester.state == .blocked, !requester.paused, try Store.decisionEnds(db: db, requester.blocker) {
+            try Store.transition(db: db, agentId: requester.id, to: .ready, now: now)
+        }
+        return message
     }
 
     /// O19 final review (independent review, item 1, and its re-review): the taint the requester's DM of a decision carries, or

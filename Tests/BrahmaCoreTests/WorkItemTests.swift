@@ -229,6 +229,25 @@ import GRDB
         #expect(try w.store.blockingDependentCount(itemId: mine.id) == 1)
     }
 
+    /// Blocked on an item that was done before, or that is gone (also in a database of an older version): the tick's pass wakes them.
+    @Test func sweepWakesWhoWaitsForADoneItem() throws {
+        let w = try W()
+        let done = try w.item("done"), open = try w.item("open")
+        try w.store.writer.write { db in _ = try w.store.engineSetStatus(db: db, itemId: done.id, to: .done, now: w.now) }
+        for (agent, blocker) in [(w.eng, Blocker.workItem(id: done.id, key: done.key)), (w.eng2, .workItem(id: done.id, key: done.key)),
+                                 (w.rev, .workItem(id: "gone", key: "ACME-9")), (w.mgr, .workItem(id: open.id, key: open.key)),
+                                 (w.ceo, .agent(w.eng.id))] {
+            try w.store.transition(agentId: agent.id, to: .blocked, blocker: blocker)
+        }
+        for _ in 0..<2 { try w.store.sweepItemWaiters(now: w.now) }
+        for agent in [w.eng, w.eng2, w.rev] {
+            #expect(try w.state(agent) == .ready); #expect(try w.pending(agent), "it has something to act on")
+        }
+        #expect(try w.notices(w.eng).map(\.event.text) == ["ACME-1 is done"])
+        #expect(try w.store.pendingInbox(agentId: w.rev.id).map(\.1.text) == ["ACME-9 no longer exists; you no longer wait for it."])
+        #expect(try w.state(w.mgr) == .blocked); #expect(try w.state(w.ceo) == .blocked)
+    }
+
     @Test func doneWakesAgentsBlockedOnItem() throws {
         let w = try W()
         let dep = try w.item("dep", owner: w.eng2)

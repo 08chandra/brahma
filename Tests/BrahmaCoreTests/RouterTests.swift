@@ -136,6 +136,22 @@ private struct RouterWorld {
     #expect(try w.state(w.eng) == .ready)
 }
 
+/// The owner's own DM wakes an agent whatever it waits for, but not one a limit, a budget or a retry holds, nor one it only names.
+@Test(.scratch) func ownerDMWakesAnAgentThatWaitsForSomeoneElse() throws {
+    let w = try RouterWorld()
+    let until = Date(timeIntervalSince1970: 4_000_000_000)
+    for (blocker, wakes) in [(Blocker.agent(w.cto.id), true), (.workItem(id: "i", key: "ACME-1"), true), (.usageLimit(until: until), false),
+                             (.turnBudget(until: until), false), (.retry(until: until, failures: 1), false)] {
+        try w.store.transition(agentId: w.eng.id, to: .blocked, blocker: blocker)
+        _ = try w.router.post(companyId: w.company.id, channel: "general", from: .owner, text: "hello all")
+        _ = try w.router.sendDM(companyId: w.company.id, from: .owner, to: "cto", text: "what does @eng1 wait for?")
+        #expect(try w.state(w.eng) == .blocked, "\(blocker): not the owner's DM to it")
+        _ = try w.router.sendDM(companyId: w.company.id, from: .owner, to: "eng1", text: "go on")
+        #expect(try w.state(w.eng) == (wakes ? .ready : .blocked), "\(blocker)")
+        if !wakes { try w.store.transition(agentId: w.eng.id, to: .ready) }
+    }
+}
+
 @Test(.scratch) func markDeliveredOnlyAffectsGivenItems() throws {
     let w = try RouterWorld()
     _ = try w.router.post(companyId: w.company.id, channel: "general", from: .agent(w.ceo.id), text: "@cto one")

@@ -912,6 +912,9 @@ public actor Orchestrator {
         // Sleeping agents whose debounced work notices have come due.
         attempt { try store.wakeDueNotices(now: now) }
 
+        // Agents blocked on an item that is done go on. Before the reviews, whose turns put an old blocker back.
+        attempt { try store.sweepItemWaiters(now: now) }
+
         // Pending reviews: blocked reviewers wake for them, paused reviewers' reviews are re-routed after a day.
         attempt { _ = try store.sweepReviews(now: now) }
 
@@ -1944,6 +1947,8 @@ public actor Orchestrator {
                 try store.bindAuditTurn(turnId: turn.id, agentId: agent.id, itemIds: audit.itemIds)
                 turnToken = try store.issueTurnCredential(turnId: turn.id, kind: "audit")
             } else {
+                // A blocker kept for a review turn that did not come, or left by a crash, is not this turn's to end in.
+                if kind != .show, let stale = agent.requestedBlocker { try store.dropRequestedBlocker(stale, agentId: agent.id) }
                 if kind != .work || scope.itemId != nil { try store.setTurnContext(turnId: turn.id, kind: kind, itemId: scope.itemId) }
                 if let cacheBreak { try store.setTurnCacheBreak(turnId: turn.id, cacheBreak) }
                 // A plan turn's server offers the read-mostly surface: its credential says so.
@@ -3019,8 +3024,13 @@ extension Store {
                 if let blocker = requested {
                     switch blocker {
                     case .agent(let id): answered = senders.contains(id)
-                    case .owner: answered = senders.contains("owner")
-                    default: break
+                    case .owner:
+                        answered = try senders.contains("owner")
+                            || (Store.decisionEnds(db: db, blocker) && Store.hasUnreadDecision(db: db, agentId: agentId))
+                    default: break   // an item that is done by now: the next tick (`sweepItemWaiters`)
+                    }
+                    if !answered, try Store.hasUnreadOwnerDM(db: db, agentId: agentId) {
+                        answered = try Store.ownerDMEnds(db: db, blocker, of: agent)
                     }
                     // Still waiting on someone: when they answer, the usage gate re-checks before the next turn.
                     if !answered {

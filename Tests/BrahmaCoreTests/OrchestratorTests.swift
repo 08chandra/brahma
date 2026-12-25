@@ -168,6 +168,50 @@ import GRDB
         #expect(after.requestedBlocker == nil)
     }
 
+    /// What an agent waits for comes in the very turn that ends in the wait: it goes on all the same.
+    @Test(arguments: ["the item is done", "its ask is decided", "the owner's DM"])
+    func theAnswerInTheTurnThatWaitsForIt(_ what: String) async throws {
+        let w = try World(); let c = try w.company("Acme")
+        let ceo = try w.hire(c, "ceo"); _ = try w.hire(c, "cto")
+        let item = try w.store.createWorkItem(companyId: c.id, by: .owner, draft: WorkItemDraft(type: .task, title: "Do it"), now: w.clock.now)
+        let ask = try w.store.propose(companyId: c.id, by: .agent(ceo.id), kind: .prd, title: "PRD", summary: "why", now: w.clock.now)
+        let tools = CompanyTools(store: w.store, companyId: c.id, agentId: ceo.id, diagnostics: { _ in })
+        let (store, router, now) = (w.store, w.router, w.clock.now)
+        w.fake.script("ceo", .init(sideEffect: { _ in
+            func wait(_ on: String) throws { _ = try tools.call(name: "set_blocked", arguments: ["on": .string(on), "reason": .string("r")]) }
+            switch what {
+            case "the item is done":
+                try wait(item.key)
+                try store.writer.write { db in _ = try store.engineSetStatus(db: db, itemId: item.id, to: .done, now: now) }
+            case "its ask is decided":
+                _ = try store.ownerDecide(askId: ask.id, approve: true, now: now, owner: .test)
+                try wait("owner")
+            default:
+                _ = try router.sendDM(companyId: c.id, from: .owner, to: "ceo", text: "go on without it", now: now)
+                try wait("@cto")
+            }
+        }))
+        try w.dm(c, ceo)
+        try await w.cycle()
+        try await w.cycle()
+        #expect(try w.turns(ceo).count == 2)
+        let told = ["the item is done": "\(item.key) is done", "its ask is decided": "A-1 approved by the owner"][what] ?? "go on without it"
+        #expect(w.fake.requests.last?.prompt.contains(told) == true)
+        #expect(try w.agent(ceo).state == .sleeping)
+    }
+
+    /// A blocker requested before a work turn (kept for a review that did not come, or left by a crash) is not what the turn ends in.
+    @Test func aWorkTurnDoesNotEndInAnOlderBlocker() async throws {
+        let w = try World(); let c = try w.company("Acme")
+        var ceo = try w.hire(c, "ceo"); let cto = try w.hire(c, "cto")
+        ceo.requestedBlocker = .agent(cto.id)
+        try w.store.save(ceo)
+        _ = try w.router.sendDM(companyId: c.id, from: .agent(cto.id), to: "ceo", text: "spec attached", now: w.clock.now)
+        try await w.cycle()
+        #expect(try w.turns(ceo).count == 1)
+        #expect(try w.agent(ceo).state == .sleeping); #expect(try w.agent(ceo).requestedBlocker == nil)
+    }
+
     @Test func failedTurnBacksOff() async throws {
         let w = try World(); let c = try w.company("Acme"); let ceo = try w.hire(c, "ceo")
         w.fake.script("ceo", .init(events: [], error: FakeError(description: "boom")), .init(events: [], error: FakeError(description: "boom")))

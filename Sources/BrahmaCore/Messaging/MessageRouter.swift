@@ -172,6 +172,7 @@ public struct MessageRouter: Sendable {
 
         var recipientIds = try String.fetchAll(db, sql: "SELECT member FROM channelMember WHERE channelId = ? ORDER BY rowid",
                                                arguments: [channel.id]).filter { $0 != "owner" && $0 != "system" && $0 != from.id }
+        let ownerDMTo = channel.kind == .dm && from == .owner ? recipientIds : []
         var mentionedIds = Set<String>()
         for mention in (parseMentions ? Self.mentions(in: text) : []) where mention != "owner" {
             if let a = try Agent.filter(Column("companyId") == channel.companyId && Column("name") == mention).fetchOne(db),
@@ -228,6 +229,8 @@ public struct MessageRouter: Sendable {
                 case .owner?: blockedOnSender = from == .owner
                 default: break
                 }
+                // The owner's own DM also reaches an agent that waits for a teammate or an item.
+                if ownerDMTo.contains(id) { blockedOnSender = try Store.ownerDMEnds(db: db, agent.blocker, of: agent) }
             }
             let wakes: Bool
             if let thread {
@@ -241,7 +244,7 @@ public struct MessageRouter: Sendable {
             }
             try InboxItem(id: nil, agentId: id, messageId: message.id, deliveredTurnId: nil, wakes: wakes).insert(db)
             guard wakes, agent.state != .killed, !agent.paused else { continue }
-            // Sleeping agents wake; a blocked agent wakes only on a reply from whoever it waits on.
+            // Sleeping agents wake; a blocked agent wakes only on a reply from whoever it waits on, or a DM of the owner's.
             if agent.state == .sleeping || (agent.state == .blocked && blockedOnSender) {
                 try Store.transition(db: db, agentId: id, to: .ready, now: now)
             }

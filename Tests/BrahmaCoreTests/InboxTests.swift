@@ -239,6 +239,39 @@ import GRDB
         #expect(try !w.store.hasApproved(companyId: w.company.id, kind: .prd))
     }
 
+    /// A decision on an agent's own ask ends its wait for the owner, whether it named the ask or not, but not a wait for another ask
+    /// that is still open, and not a hold of the engine's.
+    @Test func aDecisionWakesItsRequester() throws {
+        let w = try W()
+        func waits(_ reason: String = "PRD approval", for ask: Ask? = nil) throws {
+            if try w.store.agent(id: w.eng.id)?.state != .blocked { try w.store.transition(agentId: w.eng.id, to: .blocked) }
+            var a = try #require(try w.store.agent(id: w.eng.id))
+            a.blocker = .owner(reason: reason, askId: ask?.id)
+            try w.store.save(a)
+        }
+        func state() throws -> AgentState? { try w.store.agent(id: w.eng.id)?.state }
+        func decide(_ ask: Ask, _ approve: Bool = true) throws {
+            _ = try w.store.ownerDecide(askId: ask.id, approve: approve, now: w.now, owner: .test)
+        }
+        try waits()
+        try decide(try w.propose(.prd))
+        #expect(try state() == .ready, "it named no ask")
+        let named = try w.propose(.architecture), other = try w.propose(.other, category: "tooling")
+        try waits(for: named)
+        try decide(other)
+        #expect(try state() == .blocked, "it named another one, still open")
+        try decide(named, false)
+        #expect(try state() == .ready, "the one it named")
+        try waits(for: named)
+        _ = try w.store.ownerReplan(askId: try w.propose(.other, category: "tooling").id, text: "smaller", now: w.now, owner: .test)
+        #expect(try state() == .ready, "the one it named is decided")
+        for hold in ["watchdog: loop", Store.doctorHoldPrefix + "x"] {
+            try waits(hold)
+            try decide(try w.propose(.other, category: "tooling"))
+            #expect(try state() == .blocked, "\(hold)")
+        }
+    }
+
     @Test func changedDocumentNeedsReack() throws {
         let w = try W()
         let path = try w.writeDoc("docs/prd.md", "# PRD\nversion 1\n")

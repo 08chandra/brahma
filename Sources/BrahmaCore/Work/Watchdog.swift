@@ -79,6 +79,10 @@ public enum Watchdog {
         reason.hasPrefix("loop") ? "loop" : "no-progress"
     }
 
+    /// How the line to the agent's manager (or the owner) begins, and the reason of a wait for the owner.
+    static func alertStart(_ name: String) -> String { "Watchdog: @\(name) — " }
+    static let holdPrefix = "watchdog: "
+
     static func nudgeText(_ n: Int) -> String {
         "Watchdog: \(n) turns without work-item progress. Update your item, write a hand-off, or call set_blocked with what you need."
     }
@@ -221,13 +225,13 @@ extension Store {
                                 alsoNotify: lease.map { [$0.agentId] } ?? [], now: now)
         }
         let what = item?.key ?? "No item"
-        let text = "Watchdog: @\(agent.name) — \(reason). \(what) is back in Ready; reassign it or talk to @\(agent.name)."
+        let text = "\(Watchdog.alertStart(agent.name))\(reason). \(what) is back in Ready; reassign it or talk to @\(agent.name)."
         if let target = try Store.nearestLiveAncestor(db: db, of: agent) {
             try alert(db: db, companyId: agent.companyId, agentId: target.id, text: text, now: now)
             return .agent(target.id)
         }
         try MessageRouter(store: self).sendDM(db: db, companyId: agent.companyId, from: .system, to: "owner", text: text, now: now)
-        return .owner(reason: "watchdog: \(reason)")
+        return .owner(reason: "\(Watchdog.holdPrefix)\(reason)")
     }
 
     /// Loop guard on checks (after a real failure returned the item): the `failedCheckLimit`-th failed check since the latest

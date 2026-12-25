@@ -736,6 +736,28 @@ import GRDB
         #expect(mgr.state == .blocked); #expect(mgr.blocker == .workItem(id: i.id, key: i.key))
     }
 
+    /// The item a reviewer waits for is done while it reviews another one: the review turn puts the old blocker back, and the next
+    /// tick wakes it.
+    @Test func reviewerIsNotLeftWaitingForAnItemDoneDuringItsReview() async throws {
+        let r = try R()
+        let awaited = try r.item("awaited", status: .backlog)
+        let i = try r.item()
+        try r.claimAndSubmit(i, r.eng)
+        _ = try r.store.transition(agentId: r.rev.id, to: .blocked, blocker: .workItem(id: awaited.id, key: awaited.key), now: r.now)
+        let (store, tools, now) = (r.store, r.reviewTools(r.rev, i), r.now)
+        r.world.fake.script("rev", .init(sideEffect: { _ in
+            try store.writer.write { db in _ = try store.engineSetStatus(db: db, itemId: awaited.id, to: .done, now: now) }
+            _ = try tools.call(name: "review", arguments: ["key": .string(i.key), "decision": .string("approve"), "notes": .string("fine")])
+        }))
+        try await r.cycle()
+        try await r.cycle()
+        #expect(try r.events(i, .reviewApproved).count == 1)
+        #expect(try r.world.agent(r.rev).blocker == .workItem(id: awaited.id, key: awaited.key), "as before the review")
+        try await r.cycle()
+        #expect(r.world.fake.requests.last { $0.agent.name == "rev" }?.prompt.contains("\(awaited.key) is done") == true)
+        #expect(try r.world.agent(r.rev).state == .sleeping)
+    }
+
     @Test func pausedReviewerReviewsRerouteAfterADay() async throws {
         let r = try R()
         let i = try await r.verified()

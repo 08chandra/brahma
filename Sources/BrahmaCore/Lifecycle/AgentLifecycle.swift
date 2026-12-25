@@ -82,6 +82,67 @@ extension Store {
         }
     }
 
+    // MARK: What ends a wait
+
+    /// Whether the owner's own DM ends the agent's wait: also one for a teammate or an item, but not the watchdog's, which took
+    /// its work back and left it to its manager. Limits, budgets and retries have their own clocks.
+    static func ownerDMEnds(db: Database, _ blocker: Blocker?, of agent: Agent) throws -> Bool {
+        switch blocker {
+        case .owner?, .workItem?: return true
+        case .agent(let id)?: return try !watchdogHolds(db: db, agent, for: id)
+        case .usageLimit?, .turnBudget?, .retry?, nil: return false
+        }
+    }
+
+    /// The manager was told (`watchdogEscalate`), and the agent has had no turn of its own since (reviews aside).
+    private static func watchdogHolds(db: Database, _ agent: Agent, for managerId: String) throws -> Bool {
+        try Int.fetchOne(db, sql: """
+            SELECT 1 FROM inboxItem JOIN message ON message.id = inboxItem.messageId
+            WHERE inboxItem.agentId = ? AND message.senderId = 'system' AND instr(message.text, ?) = 1
+            AND NOT EXISTS(SELECT 1 FROM turn WHERE turn.agentId = ? AND turn.kind NOT IN ('review', 'audit')
+                           AND turn.startedAt > message.createdAt) LIMIT 1
+            """, arguments: [managerId, Watchdog.alertStart(agent.name), agent.id]) != nil
+    }
+
+    /// Whether a decision on one of the agent's own asks ends its wait for the owner: not while an ask it named is open, and not
+    /// a hold of the watchdog or the doctor.
+    static func decisionEnds(db: Database, _ blocker: Blocker?) throws -> Bool {
+        guard case .owner(let reason, let askId)? = blocker, !PathBytes.hasPrefix(reason, Watchdog.holdPrefix),
+              !PathBytes.hasPrefix(reason, doctorHoldPrefix) else { return false }
+        guard let askId, let named = try Ask.fetchOne(db, key: askId) else { return true }
+        return !named.status.isPending
+    }
+
+    /// Whether the agent has a decision on one of its own asks (`tellRequester`: `A-<n> …` from @system) that no turn has shown it.
+    static func hasUnreadDecision(db: Database, agentId: String) throws -> Bool {
+        try Int.fetchOne(db, sql: """
+            SELECT 1 FROM inboxItem JOIN message ON message.id = inboxItem.messageId
+            JOIN ask ON ask.companyId = message.companyId AND ask.requesterId = inboxItem.agentId
+            WHERE inboxItem.agentId = ? AND inboxItem.deliveredTurnId IS NULL AND message.senderId = 'system'
+            AND ask.status NOT IN ('pendingInternal', 'pendingOwner') AND message.text LIKE 'A-' || ask.number || ' %' LIMIT 1
+            """, arguments: [agentId]) != nil
+    }
+
+    /// Whether the agent has a DM of the owner's to it that no turn has shown it.
+    static func hasUnreadOwnerDM(db: Database, agentId: String) throws -> Bool {
+        try Int.fetchOne(db, sql: """
+            SELECT 1 FROM inboxItem JOIN message ON message.id = inboxItem.messageId
+            JOIN channel ON channel.id = message.channelId AND channel.kind = 'dm'
+            JOIN channelMember ON channelMember.channelId = channel.id AND channelMember.member = inboxItem.agentId
+            WHERE inboxItem.agentId = ? AND inboxItem.deliveredTurnId IS NULL AND inboxItem.wakes = 1 AND message.senderId = 'owner'
+            LIMIT 1
+            """, arguments: [agentId]) != nil
+    }
+
+    /// Drops a blocker requested before this turn, unless another one has taken its place.
+    func dropRequestedBlocker(_ stale: Blocker, agentId: String) throws {
+        try writer.write { db in
+            guard var agent = try Agent.fetchOne(db, key: agentId), agent.requestedBlocker == stale else { return }
+            agent.requestedBlocker = nil
+            try agent.update(db, columns: ["requestedBlocker"])
+        }
+    }
+
     public func startTurn(agentId: String, now: Date = Store.now()) throws -> Turn {
         try startTurn(agentId: agentId, now: now, fenceWait: PurgeFence.defaultWait)
     }

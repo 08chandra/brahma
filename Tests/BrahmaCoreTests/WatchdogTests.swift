@@ -144,6 +144,29 @@ import GRDB
         #expect(try t.agent(t.eng).state == .ready)
     }
 
+    /// Whom the watchdog stopped waits for its manager: the owner's DM does not end that. The manager's answer does, and a later wait
+    /// for the manager is the agent's own again.
+    @Test func ownerDMDoesNotEndTheWatchdogsHold() async throws {
+        let t = try W()
+        try t.leased()
+        let (router, c, mgr, eng, clock) = (t.w.router, t.c, t.mgr, t.eng, t.w.clock)
+        // The first of the owner's DMs comes in the very turn the watchdog ends.
+        var stopped = Self.tools(Array(repeating: "ls", count: 5))
+        stopped.sideEffect = { _ in _ = try router.sendDM(companyId: c.id, from: .owner, to: "eng", text: "how is it going?", now: clock.now) }
+        try await t.turn(nil, stopped)
+        #expect(try t.agent(eng).blocker == .agent(mgr.id))
+        try t.w.dm(c, eng, "go on")
+        #expect(try t.agent(eng).blocker == .agent(mgr.id))
+        _ = try router.sendDM(companyId: c.id, from: .agent(mgr.id), to: "eng", text: "try again", now: clock.now)
+        let tools = CompanyTools(store: t.store, companyId: c.id, agentId: eng.id, diagnostics: { _ in })
+        try await t.turn(nil, .init(sideEffect: { _ in
+            _ = try tools.call(name: "set_blocked", arguments: ["on": .string("@mgr"), "reason": .string("which item?")]).text
+        }))
+        #expect(try t.agent(eng).blocker == .agent(mgr.id))
+        try t.w.dm(c, eng, "take the next one")
+        #expect(try t.agent(eng).state == .ready)
+    }
+
     @Test func repeatedToolCallsTriggerLoop() async throws {
         let t = try W()
         let item = try t.leased()
