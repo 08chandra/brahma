@@ -68,9 +68,10 @@ import BrahmaSafety
         let i = try l.item()
         let out = try l.tools(l.eng).call(name: "claim_lease", arguments: ["key": .string(i.key)]).text
         #expect(out.hasPrefix("You hold \(i.key) until "))
-        #expect(out.contains("this turn cannot read or write there. End it now, without set_blocked") == (profile == .sandboxed && running), "\(out)")
-        // What the reply promises: ended without a blocker, the agent has work; ended blocked, it has not.
-        for (said, goesOn) in [("DONE", true), ("BLOCKED", false)] where running {
+        #expect(out.contains("this turn cannot read or write there. End it now with STATUS: DONE, not BLOCKED or NEEDS_CONTEXT, and without set_blocked")
+                == (profile == .sandboxed && running), "\(out)")
+        // What the reply promises: the agent has work after a turn that ends as it says, and none after one of the two it warns of.
+        for (said, goesOn) in [("DONE", true), ("BLOCKED", false), ("NEEDS_CONTEXT", false)] where running {
             try l.store.writer.write { db in
                 try db.execute(sql: "UPDATE turn SET outcome = 'succeeded', endedAt = ?, reportedStatus = ? WHERE id = 't1'", arguments: [l.now, said])
             }

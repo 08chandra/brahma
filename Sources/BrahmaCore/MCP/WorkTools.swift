@@ -520,12 +520,12 @@ extension CompanyTools {
     }
 
     /// The sandbox of a running turn is made before it starts, so it does not reach a worktree that the turn claims itself. The engine
-    /// goes on with a held item by itself (`Store.holdsActionableLease`), but not when the turn ends blocked: the agent is told.
+    /// goes on with a held item by itself (`Store.holdsActionableLease`), but not when the turn reports itself blocked: the agent is told.
     private func worktreeNote() throws -> FieldLine {
         guard let agent = try store.agent(id: agentId), let company = try store.company(id: companyId),
               company.profile(forRole: agent.role) == .sandboxed, try store.hasRunningTurn(agentId: agentId) else { return "" }
-        return " Your sandbox was made before this claim: this turn cannot read or write there. End it now, without set_blocked and without "
-            + "asking anyone. Your next turn starts by itself and can work there."
+        return " Your sandbox was made before this claim: this turn cannot read or write there. End it now with STATUS: DONE, not BLOCKED or "
+            + "NEEDS_CONTEXT, and without set_blocked or a question to anyone. Your next turn starts by itself and can work there."
     }
 
     /// Removes the item's worktree unless a lease exists again by the time the item's lock is taken (a new claim won the

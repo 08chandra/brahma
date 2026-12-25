@@ -79,8 +79,8 @@ session was not marked, and only the lab needs clearing.
   not passed. The agent still does not start without a pass: when it goes on, the check runs, and the alert comes back if it fails
   again.
 - **Taking an item in the middle of a turn.** A Sandboxed agent cannot reach a new item's worktree in the turn in which it takes
-  the item. It was not told, and could stop and ask you for access. Now it is told to end the turn: its next one starts by itself
-  and can work there.
+  the item. It was not told, and could stop and ask you for access. Now it is told how to end that turn, so that its next one
+  starts by itself and can work there.
 
 ## Known limits
 
@@ -115,5 +115,7 @@ as it was before the repair above. The engineer wrote a small module, ran its te
 tests and approved. Neither session was marked. The commands in between that tried a host, or a program that listens on this Mac,
 were refused.
 
-The sandbox check itself ran once and passed on the final version, on one Mac, with the real Claude Code 2.1.358, for a company
-whose network is closed. The repair of what happens after a failed check was tested with a stand-in for the check.
+The sandbox check itself passed on one Mac with the real Claude Code 2.1.358, once for a company whose network is closed and once
+for an open one. An agent with a real model (Haiku) then wrote a document in a small open company. That was before the last repair
+above, the one about taking an item in the middle of a turn, which this agent showed to be needed. The repair of what happens
+after a failed check was tested with a stand-in for the check.
