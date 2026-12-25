@@ -475,6 +475,17 @@ import GRDB
             }
         }
         func minutes(_ n: Int) async throws { for _ in 0..<n { w.clock.advance(60); try await w.cycle() } }
+        /// `body` while a check of `item` runs: quiet, and no standstill.
+        func quiet(_ item: WorkItem, _ body: () async throws -> Void) async throws {
+            try await w.store.writer.write { [c, now = w.clock.now] db in
+                try db.execute(sql: """
+                    INSERT INTO verificationRun(id, companyId, itemId, checkRevision, `commit`, command, workingDirectory, timeoutSeconds, purpose, attempt, status, flaky, requestedBy, createdAt)
+                    VALUES ('quiet', ?, ?, 0, 'c', 'true', '/', 60, 'submit', 1, 'running', 0, 'system', ?)
+                    """, arguments: [c.id, item.id, now])
+            }
+            try await body()
+            try await w.store.writer.write { db in try db.execute(sql: "DELETE FROM verificationRun WHERE id = 'quiet'") }
+        }
         func alerts() throws -> [AskStatus] { try w.store.asks(companyId: c.id).filter { $0.kind == .engineAlert }.map(\.status) }
     }
 
@@ -509,6 +520,42 @@ import GRDB
             try await n.minutes(20)
         }
         #expect(try n.alerts() == [.pendingOwner]); #expect(try w.turns(e1).count == 1)
+    }
+
+    /// The alert closes when work goes on, however long the pauses between two turns are, and the next standstill is told again, whether the
+    /// owner has settled the first alert or not.
+    @Test(arguments: [true, false]) func theNextStandstillIsToldToo(_ settled: Bool) async throws {
+        let n = try Net(World(config: World.config(turnBudget: 1000))), w = n.w
+        let cto = try n.hire("cto", "cto"), e1 = try n.hire("eng-1", "engineer", cto), e2 = try n.hire("eng-2", "engineer", cto), e3 = try n.hire("eng-3", "engineer", cto)
+        let first = try n.item(e1); _ = try n.item(e2)
+        try w.store.transition(agentId: e1.id, to: .blocked, blocker: .agent(cto.id), now: w.clock.now)
+        n.waitsAlways(e1, on: "@cto")
+        try w.store.transition(agentId: e2.id, to: .blocked, blocker: .agent(e1.id), now: w.clock.now)
+        n.waitsAlways(e2, on: "@eng-3")
+        try await n.minutes(20)
+        #expect(try n.alerts() == [.pendingOwner])
+        if settled { for a in try w.store.asks(companyId: n.c.id) where a.status == .pendingOwner { _ = try w.store.acknowledge(askId: a.id, now: w.clock.now, owner: .test) } }
+        try await w.store.writer.write { [store = w.store, now = w.clock.now] db in _ = try store.engineSetStatus(db: db, itemId: first.id, to: .done, now: now) }
+        // Something is on its way (a check that runs) for two hours, and a turn every four minutes.
+        for _ in 0..<30 {
+            _ = try w.router.sendDM(companyId: n.c.id, from: .system, to: e3.name, text: "work", now: w.clock.now)
+            try await n.quiet(first) { try await n.minutes(4) }
+        }
+        #expect(try !n.alerts().contains(.pendingOwner), "work goes on")
+        try await n.minutes(60)
+        #expect(try n.alerts().filter { $0 == .pendingOwner }.count == 1); #expect(try n.alerts().count == 2, "the second standstill")
+    }
+
+    /// Another company that keeps the only slot busy does not switch the net off.
+    @Test func theNetWorksBesideABusyCompany() async throws {
+        let n = try Net(World(config: World.config(hardCap: 1, turnBudget: 10_000))), w = n.w, other = try w.company("Busy")
+        let cto = try n.hire("cto", "cto"), e1 = try n.hire("eng-1", "engineer", cto)
+        let busy = try w.store.hire(companyId: other.id, name: "busy", role: "cto", model: "sonnet")
+        _ = try n.item(e1)
+        try w.store.transition(agentId: e1.id, to: .blocked, blocker: .agent(cto.id), now: w.clock.now)
+        n.waitsAlways(e1, on: "@cto")
+        for _ in 0..<60 { try w.dm(other, busy, "more"); try await n.minutes(1) }
+        #expect(try w.turns(e1).count == 1); #expect(try n.alerts() == [.pendingOwner])
     }
 
     /// Everybody sleeps, and a lead has a Ready item, which nobody dispatches: the lead gets one turn, then the owner one alert. While no

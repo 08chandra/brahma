@@ -1190,7 +1190,9 @@ public actor Orchestrator {
             }
             dispatchTick(now: now, companies: companies, skipping: Set(reaped.map(\.itemId)), freeSlots: free, companyFree: companyFree)
             // 6b. The net under a company that stands still.
-            standstillTick(now: now, companies: companies, open: free > 0 ? Set(companyFree.filter { $0.value > 0 }.keys) : [], agents: all)
+            //     (Slots that others fill are no limit: an agent that is woken gets the next one.)
+            standstillTick(now: now, companies: companies, open: free > 0 || runningCount() > 0 ? Set(companyFree.filter { $0.value > 0 }.keys) : [],
+                           agents: all)
         }
         // 7. Plan X6a Task 5: measure's recorders, last: they read what this tick decided and change none of it. Under a stop
         //    too (a stopped company accrues nothing).

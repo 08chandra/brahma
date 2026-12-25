@@ -38,11 +38,14 @@ extension Store {
     ///
     /// Nobody is woken twice before an item has been handed in or finished since (`moves`). So the net costs at most one turn per agent for
     /// each time that happens, and one before the first. What a woken agent says or asks counts for nothing.
-    func breakStandstill(companyId: String, now: Date = Store.now()) throws {
-        guard try writer.read({ try Self.nothingOnItsWay($0, companyId: companyId) }) else { return }
-        try writer.write { db in
+    ///
+    /// Whether it is a standstill: a company that is quiet for another reason is not.
+    @discardableResult
+    func breakStandstill(companyId: String, now: Date = Store.now()) throws -> Bool {
+        guard try writer.read({ try Self.nothingOnItsWay($0, companyId: companyId) }) else { return false }
+        return try writer.write { db in
             guard let company = try Company.fetchOne(db, key: companyId), company.status == .running,
-                  try Self.nothingOnItsWay(db, companyId: companyId), let found = try standstill(db, company: company, now: now) else { return }
+                  try Self.nothingOnItsWay(db, companyId: companyId), let found = try standstill(db, company: company, now: now) else { return false }
             let moves = try Self.moves(db, companyId: companyId)
             for step in [found.lost, found.hangsOn, found.waiters] {
                 let wake = try step.filter { try (Self.standstillLevel(db, companyId: companyId, $0.agent.id) ?? -1) < moves }
@@ -54,9 +57,10 @@ extension Store {
                     try MessageRouter(store: self).sendDM(db: db, companyId: companyId, from: .system, to: agent.name, text: line, now: now,
                                                           parseMentions: false)
                 }
-                return
+                return true
             }
             try tellOwnerOfStandstill(db, company: company, found, now: now)
+            return true
         }
     }
 
@@ -160,8 +164,10 @@ extension Store {
             return !told.contains(who)
         }
         while let next = all.first(where: { wait in isNews(wait) && wait.on.map { told.contains($0) } == true })?.who { told.insert(next) }
-        guard all.contains(where: isNews),
-              try Self.standstillLevel(db, companyId: company.id, "owner") == nil else { return }
+        // The open alert says it already. One that the owner has settled does not.
+        guard all.contains(where: isNews), try Ask.filter(Column("companyId") == company.id && Column("kind") == AskKind.engineAlert
+            && Column("status") == AskStatus.pendingOwner && Column("subjectId") == Self.engineAlertKey(Self.standstillReason(company.id)))
+            .fetchCount(db) == 0 else { return }
         let active = Int(try Store.activeNow(db: db, companyId: company.id))
         try db.execute(sql: "DELETE FROM agingNotice WHERE companyId = ? AND subject LIKE ? AND level <= ?",
                        arguments: [company.id, Self.standstillMark("told:%"), active - Int(Liveness.standstillAgain)])
@@ -222,7 +228,7 @@ extension Store {
 extension Orchestrator {
     /// Looks at each running company once per tick, from the agents the tick has read. A company that has stood still for
     /// `Liveness.standstillAfter` gets one step of `Store.breakStandstill`, then as long again. `open`: the companies in which an agent
-    /// would get a turn now; in another one a limit is what everybody waits for.
+    /// would get a turn now, or as soon as a running one ends; in another one a limit is what everybody waits for.
     func standstillTick(now: Date, companies: [Company], open: Set<String>, agents: [Agent]) {
         let byCompany = Dictionary(grouping: agents, by: \.companyId)
         for c in companies where c.status == .running {
@@ -245,8 +251,8 @@ extension Orchestrator {
             guard let since = standstillSince[c.id] else { standstillSince[c.id] = active; continue }
             guard active - since >= Liveness.standstillAfter else { continue }
             standstillSince[c.id] = active
-            standstillStep[c.id] = active
-            attempt { try store.breakStandstill(companyId: c.id, now: now) }
+            // Only a standstill keeps the alert open, not every quiet moment between two turns.
+            attempt { if try store.breakStandstill(companyId: c.id, now: now) { standstillStep[c.id] = active } }
         }
     }
 }
