@@ -78,6 +78,9 @@ session was not marked, and only the lab needs clearing.
   once, when it or its company is paused, or when it waits for an answer. The alert can then end although that agent's check has
   not passed. The agent still does not start without a pass: when it goes on, the check runs, and the alert comes back if it fails
   again.
+- **Taking an item in the middle of a turn.** A Sandboxed agent cannot reach a new item's worktree in the turn in which it takes
+  the item. It was not told, and could stop and ask you for access. Now it is told to end the turn: its next one starts by itself
+  and can work there.
 
 ## Known limits
 

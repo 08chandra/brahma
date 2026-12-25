@@ -54,6 +54,30 @@ import BrahmaSafety
         func fresh(_ i: WorkItem) throws -> WorkItem { try #require(try store.workItem(id: i.id)) }
     }
 
+    /// A sandboxed turn that claims an item cannot work in its worktree: it is told to end, and the engine goes on with the item when it
+    /// ends unblocked. Nobody else is told: a Workspace turn reaches it at once, and a claim outside a turn waits for none.
+    @Test(arguments: [PermissionProfile.sandboxed, .workspace], [true, false])
+    func aSandboxedTurnThatClaimsIsToldToEnd(_ profile: PermissionProfile, _ running: Bool) throws {
+        let l = try L()
+        try l.store.updateSandbox(companyId: l.company.id, SandboxPatch(profile: profile), userHome: l.world.root)
+        if running {
+            try l.store.writer.write { db in
+                try Turn(id: "t1", agentId: l.eng.id, companyId: l.company.id, startedAt: l.now, outcome: .inProgress).insert(db)
+            }
+        }
+        let i = try l.item()
+        let out = try l.tools(l.eng).call(name: "claim_lease", arguments: ["key": .string(i.key)]).text
+        #expect(out.hasPrefix("You hold \(i.key) until "))
+        #expect(out.contains("this turn cannot read or write there. End it now, without set_blocked") == (profile == .sandboxed && running), "\(out)")
+        // What the reply promises: ended without a blocker, the agent has work; ended blocked, it has not.
+        for (said, goesOn) in [("DONE", true), ("BLOCKED", false)] where running {
+            try l.store.writer.write { db in
+                try db.execute(sql: "UPDATE turn SET outcome = 'succeeded', endedAt = ?, reportedStatus = ? WHERE id = 't1'", arguments: [l.now, said])
+            }
+            #expect(try l.store.hasActionableWork(agentId: l.eng.id) == goesOn, "\(said)")
+        }
+    }
+
     @Test func claimCreatesWorktreeAndSetsOwner() throws {
         let l = try L()
         let i = try l.item(paths: ["src/a"])

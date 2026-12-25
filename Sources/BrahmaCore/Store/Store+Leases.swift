@@ -33,6 +33,13 @@ extension Store {
         try writer.read { db in try WorkLease.fetchOne(db, key: itemId) }
     }
 
+    /// Whether a turn of the agent runs now.
+    func hasRunningTurn(agentId: String) throws -> Bool {
+        try writer.read { db in
+            try Turn.filter(Column("agentId") == agentId && Column("outcome") == TurnOutcome.inProgress.rawValue).fetchCount(db) > 0
+        }
+    }
+
     public func lease(agentId: String) throws -> WorkLease? {
         try writer.read { db in try WorkLease.filter(Column("agentId") == agentId).fetchOne(db) }
     }
